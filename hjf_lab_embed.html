@@ -92,7 +92,7 @@
     </div>
   </div>
 
-  <!-- 顶部双页面导航页签 -->
+  <!-- 顶部三页面导航页签 -->
   <div class="bg-slate-100 border-b border-slate-200 px-4 sm:px-6 pt-2.5 flex items-center gap-2 overflow-x-auto">
     <button id="tabBtnWork" onclick="switchPage('work')" class="px-4 py-2.5 text-xs sm:text-sm font-bold rounded-t-lg border-t border-l border-r border-slate-200 bg-white text-blue-700 -mb-px whitespace-nowrap">
       1. 领料核算工作台
@@ -101,13 +101,23 @@
       <span>2. 历史出库底表（总账可编辑）</span>
       <span id="ledgerCountBadge" class="px-1.5 py-0.5 text-[11px] rounded-full bg-blue-100 text-blue-700 font-bold">0</span>
     </button>
+    <button id="tabBtnProc" onclick="switchPage('proc')" class="px-4 py-2.5 text-xs sm:text-sm font-semibold rounded-t-lg text-slate-600 hover:text-slate-900 flex items-center gap-1.5 whitespace-nowrap">
+      <span>3. 请购审批记录</span>
+      <span id="procPendingBadge" class="px-1.5 py-0.5 text-[11px] rounded-full bg-amber-100 text-amber-800 font-bold">0</span>
+    </button>
   </div>
 
   <!-- ==================== 页面 1：领料核算工作台 ==================== -->
   <div id="pageWork" class="p-4 sm:p-6 space-y-4">
     <!-- 参数导入卡片 -->
     <div class="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-4">
-      <h2 class="text-sm font-bold text-blue-900">1. 导入申报单与核算参数</h2>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="text-sm font-bold text-blue-900">1. 导入申报单与核算参数</h2>
+        <div class="flex items-center gap-2 text-xs">
+          <span id="hjfStockBadge" class="px-2.5 py-1 rounded-full bg-slate-200 text-slate-700 font-semibold">📦 HJF实时现存量：未导入</span>
+          <button onclick="openHjfStockModal()" class="h-7 px-2.5 bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 font-semibold rounded-lg">🔍 查看实时现存量</button>
+        </div>
+      </div>
 
       <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
         <div>
@@ -133,8 +143,8 @@
         </div>
       </div>
 
-      <!-- P3 / GD1 双独立现存量上传 -->
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs pt-1 border-t border-slate-200/80">
+      <!-- P3 / GD1 / HJF原始现存量 三独立上传 -->
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs pt-1 border-t border-slate-200/80">
         <div>
           <label class="block font-semibold text-slate-700 mb-1">P3 现存量表（可选，独立导入不覆盖 GD1）</label>
           <input type="file" id="p3FileInput" accept=".xlsx,.xls" class="w-full h-9 px-2 py-1 border border-slate-300 rounded-lg bg-white text-slate-700 file:mr-2 file:py-0.5 file:px-2 file:rounded file:border-0 file:text-xs file:font-semibold file:bg-emerald-50 file:text-emerald-700 hover:file:bg-emerald-100" />
@@ -142,6 +152,10 @@
         <div>
           <label class="block font-semibold text-slate-700 mb-1">GD1 现存量表（可选，独立导入不覆盖 P3）</label>
           <input type="file" id="gd1FileInput" accept=".xlsx,.xls" class="w-full h-9 px-2 py-1 border border-slate-300 rounded-lg bg-white text-slate-700 file:mr-2 file:py-0.5 file:px-2 file:rounded file:border-0 file:text-xs file:font-semibold file:bg-emerald-50 file:text-emerald-700 hover:file:bg-emerald-100" />
+        </div>
+        <div>
+          <label class="block font-semibold text-indigo-800 mb-1">📦 HJF 原始现存量表（实时扣减出库，不在账不管）</label>
+          <input type="file" id="hjfStockFileInput" accept=".xlsx,.xls,.csv" class="w-full h-9 px-2 py-1 border border-indigo-300 rounded-lg bg-white text-slate-700 file:mr-2 file:py-0.5 file:px-2 file:rounded file:border-0 file:text-xs file:font-semibold file:bg-indigo-50 file:text-indigo-700 hover:file:bg-indigo-100" />
         </div>
       </div>
 
@@ -275,6 +289,53 @@
         </thead>
         <tbody id="masterTbody">
           <tr><td colspan="16" class="text-center py-8 text-slate-400">暂无历史出库底表记录</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- ==================== 页面 3：请购审批记录（待同意 / 已同意 / 已拒绝） ==================== -->
+  <div id="pageProc" class="hidden p-4 sm:p-6 space-y-4">
+    <div class="bg-amber-50 border border-amber-200 rounded-xl p-4 space-y-3 text-xs">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="text-sm font-bold text-amber-900">📋 请购部物资审批记录（实时追踪待同意物资）</h2>
+          <p class="text-amber-800 mt-0.5">规则：<b>待同意</b>与<b>已拒绝</b>物资<b>不进入历史出库底表、不扣减现存量</b>；点「✅ 同意」后自动写入历史出库底表并实时扣减现存量（不在账物资不扣）。</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button onclick="approveAllPendingProc()" class="h-8 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg">✅ 一键全部同意待审</button>
+          <button onclick="clearRejectedProc()" class="h-8 px-3 bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 font-semibold rounded-lg">🗑️ 清理已拒绝记录</button>
+        </div>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <button id="procFilterPending" onclick="setProcFilter('pending')" class="h-8 px-3 bg-amber-600 text-white font-bold rounded-lg">⏳ 待同意 (0)</button>
+        <button id="procFilterApproved" onclick="setProcFilter('approved')" class="h-8 px-3 bg-white border border-slate-300 text-slate-700 font-semibold rounded-lg">✅ 已同意 (0)</button>
+        <button id="procFilterRejected" onclick="setProcFilter('rejected')" class="h-8 px-3 bg-white border border-slate-300 text-slate-700 font-semibold rounded-lg">❌ 已拒绝 (0)</button>
+        <button id="procFilterAll" onclick="setProcFilter('all')" class="h-8 px-3 bg-white border border-slate-300 text-slate-700 font-semibold rounded-lg">全部 (0)</button>
+      </div>
+    </div>
+
+    <div class="border border-slate-300 rounded-xl overflow-auto max-h-[68vh] bg-white">
+      <table class="w-full text-xs border-collapse">
+        <thead class="bg-slate-800 text-white sticky top-0 z-10">
+          <tr>
+            <th class="px-2.5 py-2.5 text-center w-10">#</th>
+            <th class="px-2.5 py-2.5 text-left whitespace-nowrap">业务日期</th>
+            <th class="px-2.5 py-2.5 text-left whitespace-nowrap">车间/部门</th>
+            <th class="px-2.5 py-2.5 text-left whitespace-nowrap">领料人</th>
+            <th class="px-2.5 py-2.5 text-center whitespace-nowrap">仓库</th>
+            <th class="px-2.5 py-2.5 text-center whitespace-nowrap">物料编码</th>
+            <th class="px-2.5 py-2.5 text-left min-w-[240px]">物资名称及规格（完整）</th>
+            <th class="px-2.5 py-2.5 text-right whitespace-nowrap">申领数量</th>
+            <th class="px-2.5 py-2.5 text-right whitespace-nowrap">实时现存量</th>
+            <th class="px-2.5 py-2.5 text-center whitespace-nowrap">单位</th>
+            <th class="px-2.5 py-2.5 text-left min-w-[140px]">用途/备注</th>
+            <th class="px-2.5 py-2.5 text-center whitespace-nowrap">状态</th>
+            <th class="px-2.5 py-2.5 text-center whitespace-nowrap">操作</th>
+          </tr>
+        </thead>
+        <tbody id="procApprovalTbody">
+          <tr><td colspan="13" class="text-center py-8 text-slate-400">暂无请购审批记录（在工作台点「📸 综合/配件仓请购询问图」即可自动记入待同意清单）</td></tr>
         </tbody>
       </table>
     </div>
@@ -2775,13 +2836,16 @@ function runAudit() {
 
   workRows = sortAndInsertBlankRows(candidates);
 
-  const newRealRows = candidates.map(it => ({ ...it }));
+  const newRealRows = candidates
+    .filter(it => typeof isBlockedByProcApproval === "function" ? !isBlockedByProcApproval(it) : true)
+    .map(it => ({ ...it }));
   masterRecords = mergeRecordsById(masterRecords, newRealRows);
 
   persistAllState(true);
   refreshMasterDateOptions();
   renderWorkTable();
   renderMasterTable();
+  if (typeof renderHjfStockBadge === "function") renderHjfStockBadge();
 
   const pgHitCount = candidates.filter(x => x._pgHit).length;
   const modeNote = `${isBatchMode ? `（已批量连算 ${state.filesProcessed} 个车间文件）` : ""}${state.anyHeaderless ? "（含无表头智能识别）" : ""}`;
@@ -2915,23 +2979,28 @@ function toggleDedupMode() {
 // 11. 双页签切换、表格渲染与类 Excel 多格框选
 // =========================================================================
 function switchPage(page) {
-  activeGrid = page;
+  activeGrid = page === "master" ? "master" : "work";
   const pWork = document.getElementById("pageWork");
   const pMaster = document.getElementById("pageMaster");
+  const pProc = document.getElementById("pageProc");
   const bWork = document.getElementById("tabBtnWork");
   const bMaster = document.getElementById("tabBtnMaster");
-  if (page === "work") {
-    pWork.classList.remove("hidden");
-    pMaster.classList.add("hidden");
-    bWork.className = "px-4 py-2.5 text-xs sm:text-sm font-bold rounded-t-lg border-t border-l border-r border-slate-200 bg-white text-blue-700 -mb-px whitespace-nowrap";
-    bMaster.className = "px-4 py-2.5 text-xs sm:text-sm font-semibold rounded-t-lg text-slate-600 hover:text-slate-900 flex items-center gap-1.5 whitespace-nowrap";
-  } else {
-    pWork.classList.add("hidden");
-    pMaster.classList.remove("hidden");
-    bMaster.className = "px-4 py-2.5 text-xs sm:text-sm font-bold rounded-t-lg border-t border-l border-r border-slate-200 bg-white text-blue-700 -mb-px flex items-center gap-1.5 whitespace-nowrap";
-    bWork.className = "px-4 py-2.5 text-xs sm:text-sm font-semibold rounded-t-lg text-slate-600 hover:text-slate-900 whitespace-nowrap";
+  const bProc = document.getElementById("tabBtnProc");
+  const activeCls = "px-4 py-2.5 text-xs sm:text-sm font-bold rounded-t-lg border-t border-l border-r border-slate-200 bg-white text-blue-700 -mb-px flex items-center gap-1.5 whitespace-nowrap";
+  const idleCls = "px-4 py-2.5 text-xs sm:text-sm font-semibold rounded-t-lg text-slate-600 hover:text-slate-900 flex items-center gap-1.5 whitespace-nowrap";
+
+  pWork?.classList.toggle("hidden", page !== "work");
+  pMaster?.classList.toggle("hidden", page !== "master");
+  pProc?.classList.toggle("hidden", page !== "proc");
+  if (bWork) bWork.className = page === "work" ? activeCls : idleCls;
+  if (bMaster) bMaster.className = page === "master" ? activeCls : idleCls;
+  if (bProc) bProc.className = page === "proc" ? activeCls : idleCls;
+
+  if (page === "master") {
     refreshMasterDateOptions();
     renderMasterTable();
+  } else if (page === "proc") {
+    if (typeof renderProcApprovalTable === "function") renderProcApprovalTable();
   }
 }
 
@@ -3518,6 +3587,7 @@ async function bootApp() {
   document.getElementById("sheetSelect")?.addEventListener("change", e => autoInspectSheet(e.target.value));
   document.getElementById("p3FileInput")?.addEventListener("change", e => handlePgFileUpload(e.target.files?.[0], "P3"));
   document.getElementById("gd1FileInput")?.addEventListener("change", e => handlePgFileUpload(e.target.files?.[0], "GD1"));
+  document.getElementById("hjfStockFileInput")?.addEventListener("change", e => handleHjfStockUpload(e.target.files?.[0]));
 
   setupGridInteractions("work");
   setupGridInteractions("master");
@@ -3527,10 +3597,15 @@ async function bootApp() {
   p3Items = await loadKv(STORAGE_KEYS.P3, []);
   gd1Items = await loadKv(STORAGE_KEYS.GD1, []);
   customPersonMaps = await loadKv(STORAGE_KEYS.CUSTOM_MAP, []);
+  hjfStockBase = await loadKv("hjf_stock_base_v1", []);
+  procApprovals = await loadKv("hjf_proc_approvals_v1", []);
+  rebuildHjfStockMap();
   rebuildPgMap();
   refreshMasterDateOptions();
   renderWorkTable();
   renderMasterTable();
+  renderHjfStockBadge();
+  renderProcApprovalTable();
 
   const hb = document.getElementById("engineHealthBadge");
   if (hb) {
@@ -3540,21 +3615,479 @@ async function bootApp() {
 }
 
 // =========================================================================
-// 13. 综合仓 / 配件仓一键生成请购询问高清表格图（纯前端 Canvas，直接 Ctrl+V 发群）
+// 13. HJF 原始现存量实时扣减引擎 + 请购审批记录 + 完整无截断请购询问图
 // =========================================================================
+let hjfStockBase = [];       // [{ code, baseQty, name, spec, unit, warehouses }]
+let hjfStockMap = new Map(); // code -> { baseQty, name, spec, unit, warehouses }
+let procApprovals = [];      // [{ id, sig, status: 'pending'|'approved'|'rejected', createdAt, updatedAt, row }]
+let procFilterStatus = "pending";
 let procItemsCache = [];
 
+function makeProcSignature(row) {
+  const d = String(row?.date || "").trim();
+  const dept = String(row?.dept || "").trim();
+  const wh = String(row?.warehouse || "").trim();
+  const code = normalizeMaterialCode(row?.code || "");
+  const name = String(row?.name || "").trim();
+  const qty = String(row?.qty ?? "").trim();
+  return `${d}||${dept}||${wh}||${code}||${name}||${qty}`;
+}
+
+function isBlockedByProcApproval(row) {
+  if (!row || !procApprovals.length) return false;
+  const sig = makeProcSignature(row);
+  const hit = procApprovals.find(p => p.sig === sig);
+  return !!(hit && (hit.status === "pending" || hit.status === "rejected"));
+}
+
+function rebuildHjfStockMap() {
+  hjfStockMap = new Map();
+  (hjfStockBase || []).forEach(it => {
+    const c = normalizeMaterialCode(it.code || "");
+    if (!c) return;
+    hjfStockMap.set(c, it);
+  });
+}
+
+/** 计算某个编码的实时现存量 = 原始导入现存量 - 历史出库底表已出库数量（不在账返回 null，不管） */
+function getLiveStockInfo(code) {
+  const c = normalizeMaterialCode(code || "");
+  if (!c || !hjfStockMap.has(c)) return null;
+  const base = hjfStockMap.get(c);
+  let usedQty = 0;
+  for (const r of (masterRecords || [])) {
+    if (!r || r._isBlank) continue;
+    if (normalizeMaterialCode(r.code || "") === c) {
+      usedQty += parseQtyValue(r.qty) || 0;
+    }
+  }
+  const liveQty = Math.round((base.baseQty - usedQty) * 1e6) / 1e6;
+  return {
+    code: c,
+    baseQty: base.baseQty,
+    usedQty: Math.round(usedQty * 1e6) / 1e6,
+    liveQty,
+    name: base.name || "",
+    spec: base.spec || "",
+    unit: base.unit || "",
+    warehouses: base.warehouses || ""
+  };
+}
+
+function formatLiveStockShort(code) {
+  const info = getLiveStockInfo(code);
+  if (!info) return "不在账";
+  return formatQtyNum(info.liveQty);
+}
+
+function renderHjfStockBadge() {
+  const el = document.getElementById("hjfStockBadge");
+  if (!el) return;
+  if (!hjfStockMap.size) {
+    el.textContent = "📦 HJF实时现存量：未导入";
+    el.className = "px-2.5 py-1 rounded-full bg-slate-200 text-slate-700 font-semibold";
+    return;
+  }
+  let deductedItems = 0;
+  const usedCodes = new Set();
+  for (const r of (masterRecords || [])) {
+    const c = normalizeMaterialCode(r?.code || "");
+    if (c && hjfStockMap.has(c)) {
+      deductedItems++;
+      usedCodes.add(c);
+    }
+  }
+  el.textContent = `📦 HJF实时现存量：在账 ${hjfStockMap.size} 项（已实时扣减 ${deductedItems} 笔出库 / ${usedCodes.size} 编码）`;
+  el.className = "px-2.5 py-1 rounded-full bg-indigo-100 text-indigo-800 font-bold";
+}
+
+async function handleHjfStockUpload(file) {
+  if (!file) return;
+  try {
+    const wb = await readWorkbookSafe(file);
+    const agg = new Map();
+    for (const sn of wb.SheetNames) {
+      const ws = wb.Sheets[sn];
+      const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "", raw: false });
+      if (!aoa || aoa.length < 2) continue;
+      let hdrIdx = -1;
+      for (let i = 0; i < Math.min(12, aoa.length); i++) {
+        const line = aoa[i].map(v => String(v ?? "").trim()).join(" ");
+        if (/存货编码|物料编码|物资编码/.test(line)) { hdrIdx = i; break; }
+      }
+      if (hdrIdx < 0) continue;
+      const h = aoa[hdrIdx].map(v => String(v ?? "").trim());
+      const findCol = (exList, incRe, exclRe) => {
+        for (const ex of exList) {
+          const i = h.findIndex(x => x === ex);
+          if (i >= 0) return i;
+        }
+        return h.findIndex(x => incRe.test(x) && (!exclRe || !exclRe.test(x)));
+      };
+      const iCode = findCol(["存货编码", "物料编码", "物资编码"], /存货编码|物料编码|物资编码/);
+      const iQty = findCol(["现存数量", "现存量", "可用数量", "结存主数量", "结存数量", "库存数量"], /现存|可用|结存|库存/, /金额|单价/);
+      const iName = findCol(["存货名称", "物料名称", "物资名称"], /存货名|物料名|物资名|名称/, /仓库|分类|货位|库位|部门/);
+      const iSpec = findCol(["规格型号", "规格"], /规格/);
+      const iUnit = findCol(["主计量单位", "计量单位", "单位"], /单位/);
+      const iWh = findCol(["仓库名称", "仓库"], /仓库/, /编码|代码/);
+      if (iCode < 0 || iQty < 0) continue;
+
+      for (let i = hdrIdx + 1; i < aoa.length; i++) {
+        const r = aoa[i];
+        const code = normalizeMaterialCode(r[iCode]);
+        if (!code || /合计|总计|编码/.test(code)) continue;
+        const qty = parseQtyValue(r[iQty]) || 0;
+        const wh = iWh >= 0 ? String(r[iWh] ?? "").trim() : "";
+        const name = iName >= 0 ? String(r[iName] ?? "").trim() : "";
+        const spec = iSpec >= 0 ? String(r[iSpec] ?? "").trim() : "";
+        const unit = iUnit >= 0 ? String(r[iUnit] ?? "").trim() : "";
+        if (!agg.has(code)) {
+          agg.set(code, { code, baseQty: 0, name, spec, unit, whSet: new Set() });
+        }
+        const entry = agg.get(code);
+        entry.baseQty = Math.round((entry.baseQty + qty) * 1e6) / 1e6;
+        if (!entry.name && name) entry.name = name;
+        if (!entry.spec && spec) entry.spec = spec;
+        if (!entry.unit && unit) entry.unit = unit;
+        if (wh) entry.whSet.add(wh);
+      }
+    }
+
+    if (!agg.size) {
+      return showToast("⚠️ 未在文件中识别到【存货编码 + 现存数量】列，请检查表格");
+    }
+    hjfStockBase = Array.from(agg.values()).map(x => ({
+      code: x.code,
+      baseQty: x.baseQty,
+      name: x.name,
+      spec: x.spec,
+      unit: x.unit,
+      warehouses: Array.from(x.whSet).join(" / ")
+    }));
+    rebuildHjfStockMap();
+    await saveKv("hjf_stock_base_v1", hjfStockBase);
+    renderHjfStockBadge();
+    renderProcApprovalTable();
+    if (!document.getElementById("procInquiryModal")?.classList.contains("hidden")) {
+      renderProcurementPreview();
+    }
+    showToast(`✅ HJF 原始现存量载入成功：共 ${hjfStockBase.length} 个在账编码（已自动关联历史出库底表实时扣减）`);
+  } catch (err) {
+    console.error(err);
+    showToast("❌ HJF 现存量导入失败：" + err.message);
+  }
+}
+
+function ensureHjfStockModalDom() {
+  if (document.getElementById("hjfStockModal")) return;
+  const wrap = document.createElement("div");
+  wrap.id = "hjfStockModal";
+  wrap.className = "hidden fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-3 sm:p-6";
+  wrap.innerHTML = `
+    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-5xl max-h-[88vh] flex flex-col overflow-hidden">
+      <div class="px-5 py-3.5 bg-indigo-700 text-white flex items-center justify-between">
+        <div>
+          <h3 class="font-bold text-sm sm:text-base">📦 HJF 实时现存量明细（原始导入量 − 已确认出库量 = 实时剩余量）</h3>
+          <p class="text-[11px] text-indigo-100">仅计算在账物资；未同意/已拒绝的请购物资不扣减现存量</p>
+        </div>
+        <button onclick="document.getElementById('hjfStockModal').classList.add('hidden')" class="px-2.5 py-1 bg-white/20 hover:bg-white/30 rounded-lg text-xs font-bold">✕ 关闭</button>
+      </div>
+      <div class="p-3 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center gap-2 text-xs">
+        <input type="text" id="hjfStockSearchInput" oninput="renderHjfStockModalTable()" placeholder="搜索物料编码 / 物资名称 / 仓库..." class="h-8 px-3 border border-slate-300 rounded-lg bg-white w-64" />
+        <label class="inline-flex items-center gap-1.5 cursor-pointer font-semibold text-slate-700">
+          <input type="checkbox" id="hjfStockOnlyDeducted" onchange="renderHjfStockModalTable()" class="accent-indigo-600" />
+          仅看已发生出库扣减的物资
+        </label>
+        <span id="hjfStockModalStat" class="ml-auto text-slate-600 font-semibold"></span>
+      </div>
+      <div class="overflow-auto flex-1">
+        <table class="w-full text-xs border-collapse">
+          <thead class="bg-slate-800 text-white sticky top-0">
+            <tr>
+              <th class="px-3 py-2 text-center">物料编码</th>
+              <th class="px-3 py-2 text-left">物资名称及规格</th>
+              <th class="px-3 py-2 text-center">仓库</th>
+              <th class="px-3 py-2 text-center">单位</th>
+              <th class="px-3 py-2 text-right">原始现存量</th>
+              <th class="px-3 py-2 text-right">已出库扣减</th>
+              <th class="px-3 py-2 text-right">实时现存量</th>
+            </tr>
+          </thead>
+          <tbody id="hjfStockModalTbody"></tbody>
+        </table>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(wrap);
+}
+
+function openHjfStockModal() {
+  ensureHjfStockModalDom();
+  if (!hjfStockBase.length) {
+    return showToast("请先在上方导入【📦 HJF 原始现存量表】");
+  }
+  document.getElementById("hjfStockModal").classList.remove("hidden");
+  renderHjfStockModalTable();
+}
+window.openHjfStockModal = openHjfStockModal;
+
+function renderHjfStockModalTable() {
+  const tbody = document.getElementById("hjfStockModalTbody");
+  if (!tbody) return;
+  const kw = (document.getElementById("hjfStockSearchInput")?.value || "").trim().toLowerCase();
+  const onlyDed = !!document.getElementById("hjfStockOnlyDeducted")?.checked;
+
+  // 预聚合已出库数量，O(N) 秒级渲染
+  const usedMap = new Map();
+  for (const r of (masterRecords || [])) {
+    const c = normalizeMaterialCode(r?.code || "");
+    if (!c) continue;
+    usedMap.set(c, (usedMap.get(c) || 0) + (parseQtyValue(r.qty) || 0));
+  }
+
+  const rows = [];
+  for (const b of hjfStockBase) {
+    const used = Math.round((usedMap.get(b.code) || 0) * 1e6) / 1e6;
+    if (onlyDed && used <= 0) continue;
+    const text = `${b.code} ${b.name} ${b.spec} ${b.warehouses}`.toLowerCase();
+    if (kw && !text.includes(kw)) continue;
+    const live = Math.round((b.baseQty - used) * 1e6) / 1e6;
+    rows.push({ ...b, used, live });
+  }
+
+  const statEl = document.getElementById("hjfStockModalStat");
+  if (statEl) statEl.textContent = `匹配 ${rows.length} / ${hjfStockBase.length} 项（展示前 300 项）`;
+
+  if (!rows.length) {
+    tbody.innerHTML = `<tr><td colspan="7" class="text-center py-8 text-slate-400">暂无匹配的现存量记录</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = rows.slice(0, 300).map(r => `
+    <tr class="border-b border-slate-100 hover:bg-slate-50 ${r.used > 0 ? "bg-indigo-50/40" : ""}">
+      <td class="px-3 py-2 text-center font-mono font-semibold text-slate-800">${escapeHtml(r.code)}</td>
+      <td class="px-3 py-2 text-left text-slate-800">${escapeHtml(r.name)}${r.spec ? `<span class="text-slate-500 ml-1">${escapeHtml(r.spec)}</span>` : ""}</td>
+      <td class="px-3 py-2 text-center text-blue-700">${escapeHtml(r.warehouses || "-")}</td>
+      <td class="px-3 py-2 text-center">${escapeHtml(r.unit || "")}</td>
+      <td class="px-3 py-2 text-right font-mono">${formatQtyNum(r.baseQty)}</td>
+      <td class="px-3 py-2 text-right font-mono ${r.used > 0 ? "text-rose-600 font-bold" : "text-slate-400"}">${r.used > 0 ? "-" + formatQtyNum(r.used) : "0"}</td>
+      <td class="px-3 py-2 text-right font-mono font-bold ${r.live < 0 ? "text-rose-700" : "text-emerald-700"}">${formatQtyNum(r.live)}</td>
+    </tr>
+  `).join("");
+}
+window.renderHjfStockModalTable = renderHjfStockModalTable;
+
+/* -------------------- 3. 请购审批记录逻辑 -------------------- */
+async function persistProcApprovals() {
+  await saveKv("hjf_proc_approvals_v1", procApprovals);
+  renderProcApprovalTable();
+  renderHjfStockBadge();
+}
+
+function removeMatchingFromMaster(row) {
+  const sig = makeProcSignature(row);
+  const before = masterRecords.length;
+  masterRecords = masterRecords.filter(r => makeProcSignature(r) !== sig);
+  if (masterRecords.length !== before) {
+    persistAllState(true);
+    refreshMasterDateOptions();
+    renderMasterTable();
+  }
+}
+
+async function submitRowsToProcApprovals(rows, silent = false) {
+  if (!rows || !rows.length) return 0;
+  let added = 0;
+  const nowStr = new Date().toLocaleString("zh-CN", { hour12: false });
+  for (const r of rows) {
+    const cleanRow = { ...r };
+    if (!cleanRow.date) cleanRow.date = document.getElementById("dateInput")?.value || "";
+    const sig = makeProcSignature(cleanRow);
+    const existing = procApprovals.find(p => p.sig === sig);
+    if (!existing) {
+      procApprovals.unshift({
+        id: "proc_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7),
+        sig,
+        status: "pending",
+        createdAt: nowStr,
+        updatedAt: nowStr,
+        row: cleanRow
+      });
+      // 尚未同意前，不计入历史出库底表、不扣减现存量
+      removeMatchingFromMaster(cleanRow);
+      added++;
+    } else if (existing.status === "pending" || existing.status === "rejected") {
+      removeMatchingFromMaster(cleanRow);
+    }
+  }
+  await persistProcApprovals();
+  if (!silent) {
+    showToast(added > 0
+      ? `✅ 已将 ${added} 项请购物资记入「3. 请购审批记录」（待同意状态暂不入底表、不扣现存量）`
+      : `该批物资已在「3. 请购审批记录」中（可在第 3 页查看或点击同意/拒绝）`);
+  }
+  return added;
+}
+
+async function approveProcItem(id) {
+  const item = procApprovals.find(p => p.id === id);
+  if (!item) return;
+  item.status = "approved";
+  item.updatedAt = new Date().toLocaleString("zh-CN", { hour12: false });
+  // 同意后写入历史出库底表，并自动实时扣减在账现存量
+  masterRecords = mergeRecordsById(masterRecords, [{ ...item.row }]);
+  persistAllState(true);
+  refreshMasterDateOptions();
+  renderMasterTable();
+  await persistProcApprovals();
+  const stockInfo = getLiveStockInfo(item.row.code);
+  const stockTip = stockInfo ? `；实时现存量已扣减为 ${formatQtyNum(stockInfo.liveQty)}` : "（不在账不扣现存量）";
+  showToast(`✅ 已同意「${item.row.name}」并记入历史出库底表${stockTip}`);
+}
+window.approveProcItem = approveProcItem;
+
+async function rejectProcItem(id) {
+  const item = procApprovals.find(p => p.id === id);
+  if (!item) return;
+  item.status = "rejected";
+  item.updatedAt = new Date().toLocaleString("zh-CN", { hour12: false });
+  // 拒绝后确保不在历史出库底表，也不扣减现存量
+  removeMatchingFromMaster(item.row);
+  await persistProcApprovals();
+  showToast(`❌ 已拒绝「${item.row.name}」：不记录历史出库底表，不扣减现存量`);
+}
+window.rejectProcItem = rejectProcItem;
+
+async function revertProcItem(id) {
+  const item = procApprovals.find(p => p.id === id);
+  if (!item) return;
+  item.status = "pending";
+  item.updatedAt = new Date().toLocaleString("zh-CN", { hour12: false });
+  removeMatchingFromMaster(item.row);
+  await persistProcApprovals();
+  showToast(`↩ 已撤回为「⏳ 待同意」（已从底表撤出，现存量已还原）`);
+}
+window.revertProcItem = revertProcItem;
+
+async function approveAllPendingProc() {
+  const pendings = procApprovals.filter(p => p.status === "pending");
+  if (!pendings.length) return showToast("当前没有待同意的请购记录");
+  const nowStr = new Date().toLocaleString("zh-CN", { hour12: false });
+  const toAdd = [];
+  pendings.forEach(p => {
+    p.status = "approved";
+    p.updatedAt = nowStr;
+    toAdd.push({ ...p.row });
+  });
+  masterRecords = mergeRecordsById(masterRecords, toAdd);
+  persistAllState(true);
+  refreshMasterDateOptions();
+  renderMasterTable();
+  await persistProcApprovals();
+  showToast(`✅ 已批量同意 ${pendings.length} 项请购物资，已全部写入历史出库底表并实时扣减现存量`);
+}
+window.approveAllPendingProc = approveAllPendingProc;
+
+async function clearRejectedProc() {
+  const before = procApprovals.length;
+  procApprovals = procApprovals.filter(p => p.status !== "rejected");
+  if (procApprovals.length === before) return showToast("当前没有已拒绝记录可清理");
+  await persistProcApprovals();
+  showToast(`🗑️ 已清理 ${before - procApprovals.length} 条已拒绝记录`);
+}
+window.clearRejectedProc = clearRejectedProc;
+
+function setProcFilter(status) {
+  procFilterStatus = status;
+  renderProcApprovalTable();
+}
+window.setProcFilter = setProcFilter;
+
+function renderProcApprovalTable() {
+  const pendingCnt = procApprovals.filter(p => p.status === "pending").length;
+  const approvedCnt = procApprovals.filter(p => p.status === "approved").length;
+  const rejectedCnt = procApprovals.filter(p => p.status === "rejected").length;
+  const totalCnt = procApprovals.length;
+
+  const tabBadge = document.getElementById("procPendingBadge");
+  if (tabBadge) {
+    tabBadge.textContent = String(pendingCnt);
+    tabBadge.className = pendingCnt > 0
+      ? "px-1.5 py-0.5 text-[11px] rounded-full bg-rose-600 text-white font-bold"
+      : "px-1.5 py-0.5 text-[11px] rounded-full bg-slate-200 text-slate-600 font-bold";
+  }
+
+  const setBtn = (id, label, active, activeColor) => {
+    const b = document.getElementById(id);
+    if (!b) return;
+    b.textContent = label;
+    b.className = active
+      ? `h-8 px-3 ${activeColor} text-white font-bold rounded-lg`
+      : "h-8 px-3 bg-white border border-slate-300 text-slate-700 font-semibold rounded-lg";
+  };
+  setBtn("procFilterPending", `⏳ 待同意 (${pendingCnt})`, procFilterStatus === "pending", "bg-amber-600");
+  setBtn("procFilterApproved", `✅ 已同意 (${approvedCnt})`, procFilterStatus === "approved", "bg-emerald-600");
+  setBtn("procFilterRejected", `❌ 已拒绝 (${rejectedCnt})`, procFilterStatus === "rejected", "bg-rose-600");
+  setBtn("procFilterAll", `全部 (${totalCnt})`, procFilterStatus === "all", "bg-blue-600");
+
+  const tbody = document.getElementById("procApprovalTbody");
+  if (!tbody) return;
+  const list = procFilterStatus === "all"
+    ? procApprovals
+    : procApprovals.filter(p => p.status === procFilterStatus);
+
+  if (!list.length) {
+    tbody.innerHTML = `<tr><td colspan="13" class="text-center py-8 text-slate-400">当前筛选下暂无请购审批记录</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = list.map((p, idx) => {
+    const r = p.row || {};
+    const stInfo = getLiveStockInfo(r.code);
+    const stHtml = stInfo
+      ? `<span class="font-mono font-bold ${stInfo.liveQty < (parseQtyValue(r.qty) || 0) ? "text-rose-600" : "text-emerald-700"}">${formatQtyNum(stInfo.liveQty)}</span>`
+      : `<span class="text-slate-400">不在账</span>`;
+    const statusBadge = p.status === "pending"
+      ? `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold">⏳ 待同意</span>`
+      : (p.status === "approved"
+        ? `<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">✅ 已同意</span>`
+        : `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 font-bold">❌ 已拒绝</span>`);
+    const actions = p.status === "pending"
+      ? `<button onclick="approveProcItem('${p.id}')" class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-bold mr-1">✅ 同意</button>
+         <button onclick="rejectProcItem('${p.id}')" class="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded font-bold">❌ 拒绝</button>`
+      : `<button onclick="revertProcItem('${p.id}')" class="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded font-semibold">↩ 撤回待审</button>`;
+
+    return `
+      <tr class="border-b border-slate-200 hover:bg-slate-50 ${p.status === "rejected" ? "bg-rose-50/40 text-slate-400" : ""}">
+        <td class="px-2.5 py-2 text-center text-slate-500">${idx + 1}</td>
+        <td class="px-2.5 py-2 whitespace-nowrap font-mono">${escapeHtml(r.date || "")}</td>
+        <td class="px-2.5 py-2 whitespace-nowrap">${escapeHtml(r.dept || "")}</td>
+        <td class="px-2.5 py-2 whitespace-nowrap">${escapeHtml(r.person || "")}</td>
+        <td class="px-2.5 py-2 text-center whitespace-nowrap text-blue-700 font-semibold">${escapeHtml(r.warehouse || "")}</td>
+        <td class="px-2.5 py-2 text-center whitespace-nowrap font-mono font-bold">${escapeHtml(r.code || "")}</td>
+        <td class="px-2.5 py-2 text-left whitespace-normal break-words leading-snug">${escapeHtml(r.name || "")}</td>
+        <td class="px-2.5 py-2 text-right font-mono font-bold text-rose-700">${escapeHtml(r.qty ?? "")}</td>
+        <td class="px-2.5 py-2 text-right whitespace-nowrap">${stHtml}</td>
+        <td class="px-2.5 py-2 text-center whitespace-nowrap">${escapeHtml(r.unit || "")}</td>
+        <td class="px-2.5 py-2 text-left whitespace-normal break-words leading-snug">${escapeHtml(r.remark || "")}</td>
+        <td class="px-2.5 py-2 text-center whitespace-nowrap">${statusBadge}</td>
+        <td class="px-2.5 py-2 text-center whitespace-nowrap">${actions}</td>
+      </tr>
+    `;
+  }).join("");
+}
+
+/* -------------------- 4. 综合/配件仓请购询问高清图（全规格自动换行不截断 + 现存量列） -------------------- */
 function ensureProcurementModalDom() {
   if (document.getElementById("procInquiryModal")) return;
   const wrap = document.createElement("div");
   wrap.id = "procInquiryModal";
   wrap.className = "hidden fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-3 sm:p-6";
   wrap.innerHTML = `
-    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden">
+    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-6xl max-h-[92vh] flex flex-col overflow-hidden">
       <div class="px-5 py-3.5 bg-amber-600 text-white flex items-center justify-between">
         <div>
-          <h3 class="font-bold text-sm sm:text-base">📸 综合仓 / 配件仓 — 请购部一键询问图</h3>
-          <p class="text-[11px] text-amber-100">自动筛选综合仓与配件仓申报物资，纯前端生成高清无截断表格图，点「复制图片」即可在微信/钉钉直接 Ctrl+V 发送</p>
+          <h3 class="font-bold text-sm sm:text-base">📸 综合仓 / 配件仓 — 请购部一键询问图（完整规格无截断 + 实时现存量）</h3>
+          <p class="text-[11px] text-amber-100">物资名称及规格自动多行换行全部看清；点「复制高清图片」或「加入待审批」会自动记入「3. 请购审批记录」等待同意（未同意前不入底表、不扣现存量）</p>
         </div>
         <button onclick="closeProcurementModal()" class="px-2.5 py-1 bg-white/20 hover:bg-white/30 rounded-lg text-xs font-bold">✕ 关闭</button>
       </div>
@@ -3569,6 +4102,7 @@ function ensureProcurementModalDom() {
           <span id="procCountBadge" class="px-2.5 py-1 bg-amber-100 text-amber-900 rounded-full font-bold">0 条</span>
         </div>
         <div class="flex flex-wrap items-center gap-2">
+          <button onclick="pushActiveProcToApproval()" class="h-8 px-3 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg shadow-sm">📨 记入「请购审批」待同意</button>
           <button onclick="copyProcurementImage()" class="h-8 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg shadow-sm">📋 复制高清图片（Ctrl+V发群）</button>
           <button onclick="copyProcurementText()" class="h-8 px-3 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg">💬 复制询问话术</button>
           <button onclick="downloadProcurementImage()" class="h-8 px-3 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg">📥 下载 PNG</button>
@@ -3621,16 +4155,49 @@ function getActiveProcRows() {
   }).map(it => it.row);
 }
 
+async function pushActiveProcToApproval() {
+  const rows = getActiveProcRows();
+  if (!rows.length) return showToast("请至少勾选 1 条物资");
+  await submitRowsToProcApprovals(rows, false);
+}
+window.pushActiveProcToApproval = pushActiveProcToApproval;
+
+/** Canvas 自动多行换行（完整展示全部规格文字，绝不截断 ...） */
+function wrapCanvasText(ctx, text, maxW) {
+  const raw = String(text ?? "").replace(/\r\n/g, "\n");
+  if (!raw) return [""];
+  const out = [];
+  const paragraphs = raw.split("\n");
+  for (const para of paragraphs) {
+    if (!para) { out.push(""); continue; }
+    let line = "";
+    for (const ch of para) {
+      const test = line + ch;
+      if (ctx.measureText(test).width > maxW && line.length > 0) {
+        out.push(line);
+        line = ch;
+      } else {
+        line = test;
+      }
+    }
+    if (line) out.push(line);
+  }
+  return out.length ? out : [""];
+}
+
 function renderProcurementPreview() {
   const f = document.getElementById("procWhFilter")?.value || "ALL";
   const listEl = document.getElementById("procCheckList");
   const eligible = procItemsCache.filter(it => f === "ALL" || String(it.row.warehouse || "").includes(f));
-  listEl.innerHTML = eligible.map(it => `
-    <label class="inline-flex items-center gap-1 px-2 py-1 rounded-lg border cursor-pointer ${it.checked ? "bg-amber-50 border-amber-300 text-amber-900" : "bg-slate-50 border-slate-200 text-slate-400 line-through"}">
-      <input type="checkbox" ${it.checked ? "checked" : ""} onchange="toggleProcItem(${it.idx})" class="accent-amber-600" />
-      <span>${escapeHtml(it.row.dept)} · ${escapeHtml(String(it.row.name || "").slice(0, 14))} (${escapeHtml(it.row.qty)}${escapeHtml(it.row.unit)})</span>
-    </label>
-  `).join("");
+  listEl.innerHTML = eligible.map(it => {
+    const st = formatLiveStockShort(it.row.code);
+    return `
+      <label class="inline-flex items-center gap-1 px-2 py-1 rounded-lg border cursor-pointer ${it.checked ? "bg-amber-50 border-amber-300 text-amber-900" : "bg-slate-50 border-slate-200 text-slate-400 line-through"}">
+        <input type="checkbox" ${it.checked ? "checked" : ""} onchange="toggleProcItem(${it.idx})" class="accent-amber-600" />
+        <span>${escapeHtml(it.row.dept)} · ${escapeHtml(String(it.row.name || "").slice(0, 24))} (申领${escapeHtml(it.row.qty)}${escapeHtml(it.row.unit)} / 现存:${escapeHtml(st)})</span>
+      </label>
+    `;
+  }).join("");
 
   const rows = getActiveProcRows();
   const badge = document.getElementById("procCountBadge");
@@ -3640,19 +4207,42 @@ function renderProcurementPreview() {
   if (!canvas) return;
   const dpr = 2;
   const cols = [
-    { key: "_no", title: "序号", w: 48, align: "center" },
-    { key: "dept", title: "车间/部门", w: 110, align: "left" },
-    { key: "warehouse", title: "仓库", w: 96, align: "center" },
-    { key: "code", title: "物料编码", w: 120, align: "center" },
-    { key: "name", title: "物资名称及规格", w: 300, align: "left" },
-    { key: "qty", title: "数量", w: 72, align: "right" },
-    { key: "unit", title: "单位", w: 54, align: "center" },
-    { key: "remark", title: "用途/备注", w: 210, align: "left" }
+    { key: "_no", title: "序号", w: 46, align: "center", wrap: false },
+    { key: "dept", title: "车间/部门", w: 108, align: "left", wrap: true },
+    { key: "warehouse", title: "仓库", w: 88, align: "center", wrap: false },
+    { key: "code", title: "物料编码", w: 122, align: "center", wrap: false },
+    { key: "name", title: "物资名称及规格（完整）", w: 380, align: "left", wrap: true },
+    { key: "qty", title: "申领数量", w: 72, align: "right", wrap: false },
+    { key: "_stock", title: "现存量", w: 80, align: "right", wrap: false },
+    { key: "unit", title: "单位", w: 50, align: "center", wrap: false },
+    { key: "remark", title: "用途/备注", w: 220, align: "left", wrap: true }
   ];
-  const padX = 20, titleH = 56, headH = 36, rowH = 34, footH = 34;
+  const padX = 20, titleH = 56, headH = 38, lineH = 20, padY = 10, footH = 36;
   const tableW = cols.reduce((s, c) => s + c.w, 0);
   const W = tableW + padX * 2;
-  const H = titleH + headH + Math.max(1, rows.length) * rowH + footH + 16;
+
+  // 预先测量每一行多行换行后的真实高度，保证规格全部看清零截断
+  const measureCtx = canvas.getContext("2d");
+  measureCtx.font = "12.5px 'Microsoft YaHei', sans-serif";
+  const rowLayouts = rows.map((r, idx) => {
+    const cells = cols.map(col => {
+      let val = "";
+      if (col.key === "_no") val = String(idx + 1);
+      else if (col.key === "_stock") val = formatLiveStockShort(r.code);
+      else val = String(r[col.key] ?? "");
+      measureCtx.font = (col.key === "qty" || col.key === "code" || col.key === "_stock")
+        ? "bold 12.5px 'Microsoft YaHei', sans-serif"
+        : "12.5px 'Microsoft YaHei', sans-serif";
+      const lines = col.wrap ? wrapCanvasText(measureCtx, val, col.w - 14) : [val];
+      return { col, val, lines };
+    });
+    const maxLines = Math.max(1, ...cells.map(c => c.lines.length));
+    const h = Math.max(38, maxLines * lineH + padY * 2);
+    return { r, cells, h };
+  });
+
+  const bodyH = rowLayouts.length ? rowLayouts.reduce((s, x) => s + x.h, 0) : 40;
+  const H = titleH + headH + bodyH + footH + 16;
 
   canvas.width = W * dpr;
   canvas.height = H * dpr;
@@ -3677,45 +4267,50 @@ function renderProcurementPreview() {
   ctx.font = "bold 13px 'Microsoft YaHei', sans-serif";
   let x = padX;
   for (const col of cols) {
-    ctx.fillText(col.title, x + 8, y + 23);
+    ctx.fillText(col.title, x + 8, y + 24);
     x += col.w;
   }
   y += headH;
 
-  const fitText = (text, maxW) => {
-    const s = String(text ?? "");
-    if (ctx.measureText(s).width <= maxW) return s;
-    let out = s;
-    while (out.length > 1 && ctx.measureText(out + "…").width > maxW) out = out.slice(0, -1);
-    return out + "…";
-  };
-
-  ctx.font = "12.5px 'Microsoft YaHei', sans-serif";
-  if (rows.length === 0) {
+  if (!rowLayouts.length) {
     ctx.fillStyle = "#94a3b8";
-    ctx.fillText("（未勾选任何行）", padX + 16, y + 22);
-    y += rowH;
+    ctx.font = "12.5px 'Microsoft YaHei', sans-serif";
+    ctx.fillText("（未勾选任何行）", padX + 16, y + 25);
+    y += 40;
   } else {
-    rows.forEach((r, idx) => {
+    rowLayouts.forEach((lay, idx) => {
+      const rh = lay.h;
       ctx.fillStyle = idx % 2 === 0 ? "#ffffff" : "#f8fafc";
-      ctx.fillRect(padX, y, tableW, rowH);
+      ctx.fillRect(padX, y, tableW, rh);
       ctx.strokeStyle = "#e2e8f0";
-      ctx.strokeRect(padX, y, tableW, rowH);
+      ctx.strokeRect(padX, y, tableW, rh);
+
       let cx = padX;
-      for (const col of cols) {
-        const val = col.key === "_no" ? String(idx + 1) : String(r[col.key] ?? "");
-        ctx.fillStyle = col.key === "qty" ? "#b91c1c" : (col.key === "warehouse" ? "#1d4ed8" : "#0f172a");
-        ctx.font = (col.key === "qty" || col.key === "code") ? "bold 12.5px 'Microsoft YaHei', sans-serif" : "12.5px 'Microsoft YaHei', sans-serif";
-        const txt = fitText(val, col.w - 14);
-        ctx.fillText(txt, cx + 7, y + 22);
+      for (const cell of lay.cells) {
+        const col = cell.col;
+        if (col.key === "qty") ctx.fillStyle = "#b91c1c";
+        else if (col.key === "warehouse") ctx.fillStyle = "#1d4ed8";
+        else if (col.key === "_stock") ctx.fillStyle = cell.val === "不在账" ? "#94a3b8" : "#15803d";
+        else ctx.fillStyle = "#0f172a";
+
+        ctx.font = (col.key === "qty" || col.key === "code" || col.key === "_stock")
+          ? "bold 12.5px 'Microsoft YaHei', sans-serif"
+          : "12.5px 'Microsoft YaHei', sans-serif";
+
+        const totalTextH = cell.lines.length * lineH;
+        const startY = y + Math.max(padY, (rh - totalTextH) / 2) + 14;
+        cell.lines.forEach((ln, li) => {
+          ctx.fillText(ln, cx + 7, startY + li * lineH);
+        });
+
         ctx.beginPath();
         ctx.moveTo(cx + col.w, y);
-        ctx.lineTo(cx + col.w, y + rowH);
+        ctx.lineTo(cx + col.w, y + rh);
         ctx.strokeStyle = "#e2e8f0";
         ctx.stroke();
         cx += col.w;
       }
-      y += rowH;
+      y += rh;
     });
   }
 
@@ -3726,39 +4321,46 @@ function renderProcurementPreview() {
 
 async function copyProcurementImage() {
   const canvas = document.getElementById("procCanvas");
-  if (!canvas) return;
+  const rows = getActiveProcRows();
+  if (!canvas || !rows.length) return showToast("请至少勾选 1 条物资");
+  // 自动记入「3. 请购审批记录」待同意（暂不入历史底表、不扣现存量）
+  await submitRowsToProcApprovals(rows, true);
   try {
     const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
     if (navigator.clipboard && window.ClipboardItem) {
       await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-      showToast("✅ 高清表格图已复制到剪贴板！切到微信/钉钉按 Ctrl+V 直接发送");
+      showToast("✅ 高清全规格图已复制（Ctrl+V发群），并已记入「3. 请购审批记录」待同意！");
     } else {
       downloadProcurementImage();
-      showToast("当前浏览器不支持直接复制图片，已自动为你下载 PNG");
+      showToast("已自动下载 PNG，并已记入「3. 请购审批记录」待同意");
     }
   } catch (err) {
     console.error(err);
     downloadProcurementImage();
-    showToast("剪贴板权限受限，已自动下载 PNG 图片");
+    showToast("剪贴板权限受限，已自动下载 PNG 并记入「3. 请购审批记录」待同意");
   }
 }
 window.copyProcurementImage = copyProcurementImage;
 
-function copyProcurementText() {
+async function copyProcurementText() {
   const rows = getActiveProcRows();
   if (!rows.length) return showToast("请至少勾选 1 条物资");
+  await submitRowsToProcApprovals(rows, true);
   const bizDate = rows[0].date || document.getElementById("dateInput")?.value || "";
   const lines = [`请购部老师好，麻烦核实一下 ${bizDate} 以下综合仓/配件仓申报物资是否提供，谢谢！`];
   rows.forEach((r, i) => {
-    lines.push(`${i + 1}. [${r.warehouse}] ${r.dept} | ${r.code} | ${r.name} | ${r.qty}${r.unit}${r.remark ? `（${r.remark}）` : ""}`);
+    const st = formatLiveStockShort(r.code);
+    lines.push(`${i + 1}. [${r.warehouse}] ${r.dept} | ${r.code} | ${r.name} | 申领:${r.qty}${r.unit} | 现存量:${st}${r.remark ? `（${r.remark}）` : ""}`);
   });
-  navigator.clipboard?.writeText(lines.join("\n")).then(() => showToast("✅ 已复制询问话术，可直接粘贴发送"));
+  navigator.clipboard?.writeText(lines.join("\n")).then(() => showToast("✅ 已复制询问话术，并已记入「3. 请购审批记录」待同意"));
 }
 window.copyProcurementText = copyProcurementText;
 
-function downloadProcurementImage() {
+async function downloadProcurementImage() {
   const canvas = document.getElementById("procCanvas");
+  const rows = getActiveProcRows();
   if (!canvas) return;
+  if (rows.length) await submitRowsToProcApprovals(rows, true);
   const bizDate = document.getElementById("dateInput")?.value || "today";
   const a = document.createElement("a");
   a.href = canvas.toDataURL("image/png");

@@ -200,6 +200,27 @@
       background: rgba(219, 234, 254, 0.35);
       border-radius: 12px;
     }
+    body.has-wallpaper {
+      background-size: cover !important;
+      background-position: center center !important;
+      background-attachment: fixed !important;
+      background-repeat: no-repeat !important;
+    }
+    body.has-wallpaper .panel {
+      background: rgba(255, 255, 255, var(--wp-alpha, 0.90));
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+    }
+    body.has-wallpaper .tabbar {
+      background: rgba(255, 255, 255, var(--wp-alpha, 0.92));
+      backdrop-filter: blur(8px);
+    }
+    .wp-swatch {
+      height: 44px; border-radius: 8px; cursor: pointer; border: 2px solid transparent;
+      display: flex; align-items: flex-end; padding: 4px 7px; font-size: 11px; font-weight: 700;
+      box-shadow: inset 0 0 0 1px rgba(15,23,42,.08); transition: transform .12s;
+    }
+    .wp-swatch:hover { transform: scale(1.03); border-color: #2563eb; }
   </style>
 </head>
 <body>
@@ -214,6 +235,9 @@
     </div>
     <div style="display:flex;align-items:center;gap:8px;">
       <span id="wb-bg-pill" title="点击跳转查看后台识别结果" style="display:none;cursor:pointer;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;background:#1d4ed8;color:#dbeafe;"></span>
+      <span id="wb-wp-pill" title="自定义网页壁纸 / 护眼主题与毛玻璃透明度" style="cursor:pointer;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;background:#475569;color:#f8fafc;">
+        🖼️ 换壁纸
+      </span>
       <span id="wb-fmt-pill" title="粘贴原表格1个单元格即可自动吸取本板块专属格式（复制与导出同步生效，各板块互不影响）" style="cursor:pointer;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;background:#334155;color:#e2e8f0;">
         🖌️ 格式刷：默认
       </span>
@@ -222,6 +246,37 @@
       </span>
     </div>
   </header>
+
+  <!-- 网页壁纸与护眼主题弹窗 -->
+  <div id="wp-modal" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:9998;align-items:center;justify-content:center;">
+    <div style="background:#fff;border-radius:12px;padding:18px 20px;width:92%;max-width:480px;box-shadow:0 12px 32px rgba(0,0,0,.25);">
+      <div style="font-weight:700;font-size:15px;margin-bottom:10px;">🖼️ 更换工作台壁纸（存在本机，刷新不丢）</div>
+      <div style="margin-bottom:12px;">
+        <button class="btn btn-primary" id="wp-btn-upload" style="width:100%;justify-content:center;">📁 上传本机照片/壁纸图片 (JPG / PNG / WebP)</button>
+        <input id="wp-file-input" type="file" accept="image/*" class="hidden-input" />
+      </div>
+      <div style="font-size:12px;font-weight:600;color:#475569;margin-bottom:6px;">或一键选择内置护眼主题：</div>
+      <div id="wp-presets" style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:14px;">
+        <div class="wp-swatch" data-bg="default" style="background:#f1f5f9;color:#334155;">默认极简灰</div>
+        <div class="wp-swatch" data-bg="linear-gradient(135deg,#e0f2fe 0%,#f0fdf4 100%)" style="background:linear-gradient(135deg,#e0f2fe 0%,#f0fdf4 100%);color:#0369a1;">晴空薄荷</div>
+        <div class="wp-swatch" data-bg="linear-gradient(135deg,#ecfdf5 0%,#d1fae5 100%)" style="background:linear-gradient(135deg,#ecfdf5 0%,#d1fae5 100%);color:#065f46;">护眼浅绿</div>
+        <div class="wp-swatch" data-bg="linear-gradient(135deg,#fef3c7 0%,#ffedd5 100%)" style="background:linear-gradient(135deg,#fef3c7 0%,#ffedd5 100%);color:#92400e;">暖阳米杏</div>
+        <div class="wp-swatch" data-bg="linear-gradient(135deg,#fce7f3 0%,#ede9fe 100%)" style="background:linear-gradient(135deg,#fce7f3 0%,#ede9fe 100%);color:#6b21a8;">淡樱紫霞</div>
+        <div class="wp-swatch" data-bg="linear-gradient(135deg,#0f172a 0%,#1e3a8a 100%)" style="background:linear-gradient(135deg,#0f172a 0%,#1e3a8a 100%);color:#e2e8f0;">深空暗夜</div>
+      </div>
+      <div style="margin-bottom:14px;font-size:12px;">
+        <label style="display:flex;justify-content:space-between;font-weight:600;color:#334155;margin-bottom:4px;">
+          <span>卡片毛玻璃不透明度（越低透壁纸越多，越高文字越清晰）</span>
+          <span id="wp-alpha-val">90%</span>
+        </label>
+        <input id="wp-alpha-range" type="range" min="70" max="100" value="90" style="width:100%;" />
+      </div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;">
+        <button class="btn btn-danger" id="wp-btn-reset">🔄 恢复默认</button>
+        <button class="btn" id="wp-btn-close">关闭</button>
+      </div>
+    </div>
+  </div>
 
   <!-- 分板块独立格式刷弹窗（Ctrl+V 粘贴单元格自动吸取字体/字号/对齐/框线） -->
   <div id="fmt-modal" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:9998;align-items:center;justify-content:center;">
@@ -290,7 +345,7 @@
   <!-- 核心公共库 -->
   <script src="./core_utils.js?v=20261126e"></script>
   <!-- 7 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
-  <script src="./modules/mod_hjf_embed.js?v=20261126"></script>
+  <script src="./modules/mod_hjf_embed.js?v=20261129b"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261126h"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261126e"></script>
   <script src="./modules/mod_photo_check.js?v=20261126h"></script>
@@ -626,6 +681,105 @@
           WB.Utils.toast('拉取失败：' + err.message, 'error');
         }
       };
+
+      // 绑定壁纸与护眼主题控制器（高清图片存本机 IndexedDB，刷新不丢）
+      (function initWallpaper() {
+        const WP_DB = 'WB_Wallpaper_DB_v1';
+        const wpModal = document.getElementById('wp-modal');
+        const wpFile = document.getElementById('wp-file-input');
+        const alphaRange = document.getElementById('wp-alpha-range');
+        const alphaVal = document.getElementById('wp-alpha-val');
+
+        const openWpDb = () => new Promise((res, rej) => {
+          const req = indexedDB.open(WP_DB, 1);
+          req.onupgradeneeded = () => { if (!req.result.objectStoreNames.contains('kv')) req.result.createObjectStore('kv'); };
+          req.onsuccess = () => res(req.result);
+          req.onerror = () => rej(req.error);
+        });
+        const saveWp = async (cfg) => {
+          try {
+            const db = await openWpDb();
+            await new Promise((res, rej) => {
+              const tx = db.transaction('kv', 'readwrite');
+              tx.objectStore('kv').put(cfg, 'wallpaper');
+              tx.oncomplete = res; tx.onerror = () => rej(tx.error);
+            });
+          } catch {}
+        };
+        const loadWp = async () => {
+          try {
+            const db = await openWpDb();
+            return await new Promise((res, rej) => {
+              const tx = db.transaction('kv', 'readonly');
+              const req = tx.objectStore('kv').get('wallpaper');
+              req.onsuccess = () => res(req.result || null);
+              req.onerror = () => rej(req.error);
+            });
+          } catch { return null; }
+        };
+
+        let curCfg = { mode: 'default', value: '', alpha: 90 };
+        const applyWp = (cfg) => {
+          curCfg = cfg || { mode: 'default', value: '', alpha: 90 };
+          const a = Math.min(100, Math.max(70, Number(curCfg.alpha || 90)));
+          document.documentElement.style.setProperty('--wp-alpha', (a / 100).toFixed(2));
+          if (alphaRange) alphaRange.value = String(a);
+          if (alphaVal) alphaVal.textContent = `${a}%`;
+          if (curCfg.mode === 'image' && curCfg.value) {
+            document.body.classList.add('has-wallpaper');
+            document.body.style.background = '';
+            document.body.style.backgroundImage = `url("${curCfg.value}")`;
+          } else if (curCfg.mode === 'preset' && curCfg.value && curCfg.value !== 'default') {
+            document.body.classList.add('has-wallpaper');
+            document.body.style.backgroundImage = curCfg.value;
+          } else {
+            document.body.classList.remove('has-wallpaper');
+            document.body.style.backgroundImage = '';
+            document.body.style.background = '';
+          }
+        };
+
+        loadWp().then(saved => { if (saved) applyWp(saved); });
+
+        document.getElementById('wb-wp-pill').onclick = () => { wpModal.style.display = 'flex'; };
+        document.getElementById('wp-btn-close').onclick = () => { wpModal.style.display = 'none'; };
+        document.getElementById('wp-btn-upload').onclick = () => wpFile.click();
+        wpFile.onchange = e => {
+          const f = e.target.files && e.target.files[0];
+          e.target.value = '';
+          if (!f) return;
+          const reader = new FileReader();
+          reader.onload = async () => {
+            const next = { mode: 'image', value: reader.result, alpha: Number(alphaRange.value || 90) };
+            applyWp(next);
+            await saveWp(next);
+            WB.Utils.toast('✅ 自定义壁纸已应用（本机持久化，刷新不丢）', 'success');
+          };
+          reader.readAsDataURL(f);
+        };
+        document.querySelectorAll('#wp-presets .wp-swatch').forEach(el => {
+          el.onclick = async () => {
+            const bg = el.dataset.bg;
+            const next = bg === 'default'
+              ? { mode: 'default', value: '', alpha: 100 }
+              : { mode: 'preset', value: bg, alpha: Number(alphaRange.value || 90) };
+            applyWp(next);
+            await saveWp(next);
+            WB.Utils.toast(`已切换壁纸主题：${el.textContent}`, 'success');
+          };
+        });
+        alphaRange.oninput = async () => {
+          const next = { ...curCfg, alpha: Number(alphaRange.value || 90) };
+          applyWp(next);
+          await saveWp(next);
+        };
+        document.getElementById('wp-btn-reset').onclick = async () => {
+          const next = { mode: 'default', value: '', alpha: 100 };
+          applyWp(next);
+          await saveWp(next);
+          WB.Utils.toast('已恢复默认清爽背景', 'info');
+        };
+      })();
 
       switchTab(activeId);
     })();
