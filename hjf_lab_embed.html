@@ -2669,7 +2669,7 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
 
   const isJunkFallbackRemark = (s) => {
     if (!s) return true;
-    if (/^(无|没有|配送|送货|206|311|207|P3|GD1)$/i.test(s)) return true;
+    if (/^(无|没有|暂无|否|正常配送|配送|送货|\/|-+|—+|206|311|207|P3|GD1)$/i.test(s)) return true;
     if (/^\d{1,4}(\.\d+)?$/.test(s)) return true;
     if (pDate(s)) return true;
     if (s.length <= 1 && !/[\u4e00-\u9fa5]/.test(s)) return true;
@@ -2700,7 +2700,13 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
     }
 
     let extractedUsageCode = "";
-    let finalRemark = "";
+    const remarkParts = [];
+    const tryAddRemarkPart = (val) => {
+      const s = kText(val);
+      if (!s || checkMaintCode(s) || isJunkFallbackRemark(s)) return;
+      if (remarkParts.some(p => p === s || p.includes(s))) return;
+      remarkParts.push(s);
+    };
 
     // 维修车间专用纯数字编码提取（仅限维修车间）
     const checkMaintCode = (val) => {
@@ -2712,45 +2718,28 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
       return false;
     };
 
-    // 1. 优先原样取最长主备注列
+    // 1. 优先保留最长主备注列（排在最前）
     if (primaryRemarkCol >= 0) {
-      const pv = kText(row[primaryRemarkCol]);
-      if (pv && !checkMaintCode(pv) && pv !== "无") {
-        finalRemark = pv;
-      }
+      tryAddRemarkPart(row[primaryRemarkCol]);
     }
 
-    // 2. 主备注列为空或为“无”时，才回退其他备注列与未占用文本列（并过滤无/配送/206/311/短数字）
-    if (!finalRemark) {
-      const altParts = [];
-      const seen = new Set();
-      const tryAdd = (v) => {
-        const s = kText(v);
-        if (!s || checkMaintCode(s) || isJunkFallbackRemark(s)) return;
-        if (!seen.has(s)) { seen.add(s); altParts.push(s); }
-      };
-      for (const rc of rCols) {
-        if (rc === primaryRemarkCol) continue;
-        tryAdd(row[rc]);
-      }
-      if (altParts.length === 0 && c.fallbackTextCols && c.fallbackTextCols.length > 0) {
-        for (const fc of c.fallbackTextCols) {
-          if (fc === lockedQtyCol) continue;
-          tryAdd(row[fc]);
-        }
-      }
-      if (altParts.length === 0 && rowDeptCfg._personMatched && rawDeptCell && !isPureNumericSpecialCode(rawDeptCell)) {
-        if (rawDeptCell !== rowDeptCfg.std && !rowDeptCfg.keys?.some(k => k.toUpperCase() === rawDeptCell.toUpperCase())) {
-          tryAdd(rawDeptCell);
-        }
-      }
-      finalRemark = altParts.join(" ");
-    } else if (rowDeptCfg.type === "maint" && !extractedUsageCode) {
-      // 维修车间即使主备注列有值，也检查其余备注列是否含纯数字使用位置编码
-      for (const rc of rCols) {
-        checkMaintCode(row[rc]);
+    // 2. 合并其余备注/用途/位置/未占用附加列（如「中区生活区」「装1栋家具」「自取/自提补单」「20根/30根」等要求，自动跳过 无/空白/没有）
+    for (const rc of rCols) {
+      if (rc === primaryRemarkCol) continue;
+      tryAddRemarkPart(row[rc]);
+    }
+    if (c.fallbackTextCols && c.fallbackTextCols.length > 0) {
+      for (const fc of c.fallbackTextCols) {
+        if (fc === lockedQtyCol || fc === primaryRemarkCol || rCols.includes(fc)) continue;
+        tryAddRemarkPart(row[fc]);
       }
     }
+    if (remarkParts.length === 0 && rowDeptCfg._personMatched && rawDeptCell && !isPureNumericSpecialCode(rawDeptCell)) {
+      if (rawDeptCell !== rowDeptCfg.std && !rowDeptCfg.keys?.some(k => k.toUpperCase() === rawDeptCell.toUpperCase())) {
+        tryAddRemarkPart(rawDeptCell);
+      }
+    }
+    const finalRemark = remarkParts.join(" ");
 
     const item = classifyRow({
       code,
