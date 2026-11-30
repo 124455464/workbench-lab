@@ -345,6 +345,26 @@
       const sheets = {};
       wb.SheetNames.forEach(name => {
         const ws = wb.Sheets[name];
+        if (ws && ws['!ref']) {
+          const orig = XLSX.utils.decode_range(ws['!ref']);
+          // 防止 WPS/Excel 误带整列格式导致 !ref 虚胖为 A1:N1048576，拖垮浏览器内存与卡顿
+          if ((orig.e.r - orig.s.r) > 5000 || (orig.e.c - orig.s.c) > 100) {
+            let minR = Infinity, maxR = -1, minC = Infinity, maxC = -1;
+            for (const k of Object.keys(ws)) {
+              if (k.charCodeAt(0) === 33) continue;
+              const cell = ws[k];
+              if (!cell || (cell.v === undefined && cell.w === undefined && cell.f === undefined)) continue;
+              const pos = XLSX.utils.decode_cell(k);
+              if (pos.r < minR) minR = pos.r;
+              if (pos.r > maxR) maxR = pos.r;
+              if (pos.c < minC) minC = pos.c;
+              if (pos.c > maxC) maxC = pos.c;
+            }
+            if (maxR >= minR && maxC >= minC) {
+              ws['!ref'] = XLSX.utils.encode_range({ s: { r: minR, c: minC }, e: { r: maxR, c: maxC } });
+            }
+          }
+        }
         sheets[name] = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false });
       });
       return { sheetNames: wb.SheetNames, sheets, fileName: file.name, wb };

@@ -1524,21 +1524,57 @@ async function readWorkbookSafe(file, extraOpts = {}) {
     if (text.includes("\uFFFD")) {
       try { text = new TextDecoder("gbk").decode(buf); } catch (_) {}
     }
-    return XLSX.read(text, { type: "string", raw: true, ...extraOpts });
+    const wbStr = XLSX.read(text, { type: "string", raw: true, ...extraOpts });
+    clampWorkbookRefs(wbStr);
+    return wbStr;
   }
-  return XLSX.read(buf, { type: "array", ...extraOpts });
+  const wbArr = XLSX.read(buf, { type: "array", ...extraOpts });
+  clampWorkbookRefs(wbArr);
+  return wbArr;
+}
+
+/** 防止 WPS/Excel 整列空格式导致 !ref 虚胖为 A1:N1048576（104万空行），瞬间收缩回真实有值单元格边界 */
+function clampSheetRefToActualCells(ws) {
+  if (!ws || !ws["!ref"]) return ws;
+  const orig = XLSX.utils.decode_range(ws["!ref"]);
+  if ((orig.e.r - orig.s.r) <= 5000 && (orig.e.c - orig.s.c) <= 100) return ws;
+  let minR = Infinity, maxR = -1, minC = Infinity, maxC = -1;
+  for (const k of Object.keys(ws)) {
+    if (k.charCodeAt(0) === 33) continue;
+    const cell = ws[k];
+    if (!cell || (cell.v === undefined && cell.w === undefined && cell.f === undefined)) continue;
+    const pos = XLSX.utils.decode_cell(k);
+    if (pos.r < minR) minR = pos.r;
+    if (pos.r > maxR) maxR = pos.r;
+    if (pos.c < minC) minC = pos.c;
+    if (pos.c > maxC) maxC = pos.c;
+  }
+  if (maxR >= minR && maxC >= minC) {
+    ws["!ref"] = XLSX.utils.encode_range({ s: { r: minR, c: minC }, e: { r: maxR, c: maxC } });
+  }
+  return ws;
+}
+
+function clampWorkbookRefs(wb) {
+  if (!wb || !wb.Sheets) return wb;
+  for (const name of (wb.SheetNames || [])) {
+    clampSheetRefToActualCells(wb.Sheets[name]);
+  }
+  return wb;
 }
 
 function sheetToMatrixWithMerges(ws) {
   if (!ws || !ws["!ref"]) return [];
+  clampSheetRefToActualCells(ws);
   const raw = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "", raw: true });
   const range = XLSX.utils.decode_range(ws["!ref"]);
+  const maxColBound = Math.max(0, (range.e.c - range.s.c) + 5);
   const merges = ws["!merges"] || [];
   for (const mg of merges) {
     const r0 = mg.s.r - range.s.r;
     const c0 = mg.s.c - range.s.c;
     const r1 = mg.e.r - range.s.r;
-    const c1 = mg.e.c - range.s.c;
+    const c1 = Math.min(mg.e.c - range.s.c, maxColBound);
     if (r0 < 0 || c0 < 0 || !raw[r0]) continue;
     const val = raw[r0][c0];
     if (val === "" || val === undefined || val === null) continue;
@@ -1630,7 +1666,7 @@ async function handlePgFileUpload(file, tag) {
   if (!file) return;
   try {
     const buf = await file.arrayBuffer();
-    const wb = XLSX.read(buf, { type: "array" });
+    const wb = clampWorkbookRefs(XLSX.read(buf, { type: "array" }));
     const ws = wb.Sheets[wb.SheetNames[0]];
     const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "" });
     let codeCol = -1, nameCol = -1, specCol = -1, whCol = -1, qtyCol = -1, startRow = 0;
@@ -3806,7 +3842,7 @@ async function importWorkbookLedger(e) {
   if (!file) return;
   try {
     const buf = await file.arrayBuffer();
-    const wb = XLSX.read(buf, { type: "array", cellDates: true });
+    const wb = clampWorkbookRefs(XLSX.read(buf, { type: "array", cellDates: true }));
     const targetSheet = wb.SheetNames.find(n => n.includes("历史出库底表")) || wb.SheetNames[0];
     const rows = XLSX.utils.sheet_to_json(wb.Sheets[targetSheet], { header: 1, defval: "" });
     if (rows.length < 2) return showToast("工作簿中未找到可恢复的历史记录");
@@ -5576,7 +5612,7 @@ async function importSteelWeightExcel(evt) {
   if (!file) return;
   try {
     const buf = await file.arrayBuffer();
-    const wb = XLSX.read(buf, { type: "array", cellDates: false });
+    const wb = clampWorkbookRefs(XLSX.read(buf, { type: "array", cellDates: false }));
     let imported = 0;
     for (const sName of wb.SheetNames) {
       const ws = wb.Sheets[sName];
