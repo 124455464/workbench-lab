@@ -1573,8 +1573,29 @@ function parseQtyValue(v) {
     if (!Number.isFinite(v) || v < 0) return null;
     return v;
   }
+  // 抢救被 Excel 误设为日期格式的数量（如把数量 5 误格式化为 1900-1-5）
+  if (v instanceof Date && !isNaN(v.getTime())) {
+    const yr = v.getUTCFullYear();
+    if (yr === 1899 || yr === 1900) {
+      const serial = Math.round((v.getTime() - Date.UTC(1899, 11, 31)) / 86400000);
+      const fixed = serial >= 60 ? serial + 1 : serial;
+      if (fixed > 0 && fixed < 1000) return fixed;
+    }
+    return null;
+  }
   let s = String(v).trim();
   if (!s || /^[-—–/\\无空]+$/.test(s)) return null;
+  // 字符串形态的 1900-1-5 / 1900/1/5 -> 还原为真实数量 5
+  const m1900 = s.match(/^1900[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  if (m1900) {
+    const mm = Number(m1900[1]), dd = Number(m1900[2]);
+    if (mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31) {
+      const dt = Date.UTC(1900, mm - 1, dd);
+      const serial = Math.round((dt - Date.UTC(1899, 11, 31)) / 86400000);
+      const fixed = (mm >= 3) ? serial + 1 : serial;
+      if (fixed > 0 && fixed < 1000) return fixed;
+    }
+  }
   // 排除完整日期与长编码（严禁调用 pDate，防止 0.5 / 1.5 / 2.5 被误判为月.日）
   if (/^20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}/.test(s)) return null;
   if (/^0\d{5,}$/.test(s) || /^\d{7,}$/.test(s)) return null;
