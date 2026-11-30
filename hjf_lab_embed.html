@@ -4154,32 +4154,32 @@ async function updateProcItemDept(id, val) {
 }
 window.updateProcItemDept = updateProcItemDept;
 
-async function approveProcItem(id) {
-  const item = procApprovals.find(p => p.id === id);
-  if (!item) return;
-  const wasUnopened = item.status === "unopened";
-  item.status = "approved";
-  item.updatedAt = new Date().toLocaleString("zh-CN", { hour12: false });
-  // 同意/已开单后写入历史出库底表，并自动实时扣减在账现存量
-  masterRecords = mergeRecordsById(masterRecords, [{ ...item.row }]);
-  persistAllState(true);
-  refreshMasterDateOptions();
-  renderMasterTable();
+async function updateProcSlipDept(idsCsv, val) {
+  const idSet = new Set(String(idsCsv || "").split(",").filter(Boolean));
+  if (!idSet.size) return;
+  const clean = String(val || "").trim();
+  const nowStr = new Date().toLocaleString("zh-CN", { hour12: false });
+  let changed = 0;
+  procApprovals.forEach(p => {
+    if (idSet.has(p.id) && (p.procDept || "") !== clean) {
+      p.procDept = clean;
+      p.updatedAt = nowStr;
+      changed++;
+    }
+  });
+  if (!changed) return;
   await persistProcApprovals();
-  const stockInfo = getLiveStockInfo(item.row.code);
-  const stockTip = stockInfo ? `；实时现存量已扣减为 ${formatQtyNum(stockInfo.liveQty)}` : "（不在账不扣现存量）";
-  showToast(`✅ ${wasUnopened ? "已开单" : "已同意"}「${item.row.name}」并记入历史出库底表${stockTip}`);
+  showToast(clean ? `✅ 已将本单 ${changed} 项统一移至「${clean}」` : `已清空本单 ${changed} 项请购部门`);
 }
-window.approveProcItem = approveProcItem;
+window.updateProcSlipDept = updateProcSlipDept;
 
-async function approveProcGroup(groupKey) {
-  const targetKey = groupKey === "__EMPTY__" ? "" : groupKey;
-  const pendings = procApprovals.filter(p => (p.status === "pending" || p.status === "unopened") && String(p.procDept || "").trim() === targetKey);
-  if (!pendings.length) return showToast("该分组没有待同意或未开单记录");
+async function commitProcItemsToApproved(items, tipLabel = "") {
+  if (!items || !items.length) return;
   const nowStr = new Date().toLocaleString("zh-CN", { hour12: false });
   const toAdd = [];
-  pendings.forEach(p => {
+  items.forEach(p => {
     p.status = "approved";
+    p.preApproved = false;
     p.updatedAt = nowStr;
     toAdd.push({ ...p.row });
   });
@@ -4188,7 +4188,83 @@ async function approveProcGroup(groupKey) {
   refreshMasterDateOptions();
   renderMasterTable();
   await persistProcApprovals();
-  showToast(`✅ 已批量确认「${targetKey || "未指定分组"}」${pendings.length} 项物资，已入历史底表并扣减现存量`);
+  showToast(tipLabel || `✅ 已同意/开单 ${items.length} 项物资，已写入历史出库底表并扣减在账现存量`);
+}
+
+async function approveProcItem(id) {
+  const item = procApprovals.find(p => p.id === id);
+  if (!item) return;
+  const wasUnopened = item.status === "unopened";
+  await commitProcItemsToApproved([item], "");
+  const stockInfo = getLiveStockInfo(item.row.code);
+  const stockTip = stockInfo ? `；实时现存量已扣减为 ${formatQtyNum(stockInfo.liveQty)}` : "（不在账不扣现存量）";
+  showToast(`✅ ${wasUnopened ? "已开单" : "已同意"}「${item.row.name}」并记入历史出库底表${stockTip}`);
+}
+window.approveProcItem = approveProcItem;
+
+/**
+ * 领料单内单行「暂定同意」开关：
+ * - 单内仅部分物资同意时，保留在本单内并高亮「🟢 已暂定同意」，暂不入底表、不扣现存量；
+ * - 当本单全部待审物资均已标记同意（或本单仅 1 项）时，自动整单划入「已同意」并写入历史底表扣减现存量；
+ * - 若只想先放行已勾选同意的那几项，可随时点本单右上角「⚡ 分开同意已选」。
+ */
+async function togglePreApproveProcItem(id, slipIdsCsv) {
+  const item = procApprovals.find(p => p.id === id);
+  if (!item || item.status !== "pending") return;
+  item.preApproved = !item.preApproved;
+  item.updatedAt = new Date().toLocaleString("zh-CN", { hour12: false });
+
+  const idSet = new Set(String(slipIdsCsv || "").split(",").filter(Boolean));
+  const slipPendings = procApprovals.filter(p => idSet.has(p.id) && p.status === "pending");
+
+  if (slipPendings.length > 0 && slipPendings.every(p => p.preApproved)) {
+    await commitProcItemsToApproved(
+      slipPendings,
+      `✅ 本单全部 ${slipPendings.length} 项均已同意，已整单写入历史出库底表并实时扣减现存量`
+    );
+    return;
+  }
+
+  await persistProcApprovals();
+  if (item.preApproved) {
+    const doneCnt = slipPendings.filter(p => p.preApproved).length;
+    showToast(`🟢 已标记「${item.row.name}」为暂定同意（${doneCnt}/${slipPendings.length}，暂留本单等待其余项，未入底表；也可点「⚡ 分开同意已选」）`);
+  } else {
+    showToast(`↩ 已取消「${item.row.name}」的暂定同意标记`);
+  }
+}
+window.togglePreApproveProcItem = togglePreApproveProcItem;
+
+async function commitPreApprovedInSlip(slipIdsCsv) {
+  const idSet = new Set(String(slipIdsCsv || "").split(",").filter(Boolean));
+  const picked = procApprovals.filter(p => idSet.has(p.id) && p.status === "pending" && p.preApproved);
+  if (!picked.length) return showToast("本单尚未标记任何「🟢 已暂定同意」物资");
+  await commitProcItemsToApproved(
+    picked,
+    `⚡ 已分开同意本单中已标记的 ${picked.length} 项物资（已入历史底表并扣减现存量，其余未同意项仍保留在原单内）`
+  );
+}
+window.commitPreApprovedInSlip = commitPreApprovedInSlip;
+
+async function approveProcSlipAll(slipIdsCsv) {
+  const idSet = new Set(String(slipIdsCsv || "").split(",").filter(Boolean));
+  const targets = procApprovals.filter(p => idSet.has(p.id) && (p.status === "pending" || p.status === "unopened"));
+  if (!targets.length) return showToast("本单没有待处理物资");
+  await commitProcItemsToApproved(
+    targets,
+    `✅ 已整单同意/开单 ${targets.length} 项物资，已写入历史出库底表并实时扣减现存量`
+  );
+}
+window.approveProcSlipAll = approveProcSlipAll;
+
+async function approveProcGroup(groupKey) {
+  const targetKey = groupKey === "__EMPTY__" ? "" : groupKey;
+  const pendings = procApprovals.filter(p => (p.status === "pending" || p.status === "unopened") && String(p.procDept || "").trim() === targetKey);
+  if (!pendings.length) return showToast("该分组没有待同意或未开单记录");
+  await commitProcItemsToApproved(
+    pendings,
+    `✅ 已批量确认「${targetKey || "未指定分组"}」${pendings.length} 项物资，已入历史底表并扣减现存量`
+  );
 }
 window.approveProcGroup = approveProcGroup;
 
@@ -4196,6 +4272,7 @@ async function rejectProcItem(id) {
   const item = procApprovals.find(p => p.id === id);
   if (!item) return;
   item.status = "rejected";
+  item.preApproved = false;
   item.updatedAt = new Date().toLocaleString("zh-CN", { hour12: false });
   // 拒绝后确保不在历史出库底表，也不扣减现存量
   removeMatchingFromMaster(item.row);
@@ -4218,6 +4295,7 @@ async function revertProcItem(id) {
   const item = procApprovals.find(p => p.id === id);
   if (!item) return;
   item.status = (item.procDept && item.procDept.includes("未开单")) ? "unopened" : "pending";
+  item.preApproved = false;
   item.updatedAt = new Date().toLocaleString("zh-CN", { hour12: false });
   removeMatchingFromMaster(item.row);
   await persistProcApprovals();
@@ -4228,19 +4306,10 @@ window.revertProcItem = revertProcItem;
 async function approveAllPendingProc() {
   const pendings = procApprovals.filter(p => p.status === "pending");
   if (!pendings.length) return showToast("当前没有待同意的请购记录");
-  const nowStr = new Date().toLocaleString("zh-CN", { hour12: false });
-  const toAdd = [];
-  pendings.forEach(p => {
-    p.status = "approved";
-    p.updatedAt = nowStr;
-    toAdd.push({ ...p.row });
-  });
-  masterRecords = mergeRecordsById(masterRecords, toAdd);
-  persistAllState(true);
-  refreshMasterDateOptions();
-  renderMasterTable();
-  await persistProcApprovals();
-  showToast(`✅ 已批量同意 ${pendings.length} 项请购物资，已全部写入历史出库底表并实时扣减现存量`);
+  await commitProcItemsToApproved(
+    pendings,
+    `✅ 已批量同意 ${pendings.length} 项请购物资，已全部写入历史出库底表并实时扣减现存量`
+  );
 }
 window.approveAllPendingProc = approveAllPendingProc;
 
@@ -4350,28 +4419,40 @@ function renderProcApprovalTable() {
     return true;
   });
 
-  const makeStatusBadge = (st, compact = false) => {
+  const makeStatusBadge = (p, compact = false) => {
+    const st = typeof p === "string" ? p : p.status;
+    const pre = typeof p === "object" && !!p.preApproved;
     const sz = compact ? "" : " text-[11px]";
-    if (st === "pending") return `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold${sz}">⏳ 待同意</span>`;
-    if (st === "unopened") return `<span class="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 font-bold${sz}">📌 未开单（之后开）</span>`;
-    if (st === "approved") return `<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold${sz}">✅ 已同意/已开</span>`;
+    if (st === "pending") {
+      if (pre) return `<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold${sz}">🟢 已暂定同意</span>`;
+      return `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold${sz}">⏳ 未同意</span>`;
+    }
+    if (st === "unopened") return `<span class="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 font-bold${sz}">📌 未开单</span>`;
+    if (st === "approved") return `<span class="px-2 py-0.5 rounded-full bg-emerald-600 text-white font-bold${sz}">✅ 已同意/已开</span>`;
     return `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 font-bold${sz}">❌ 已拒绝</span>`;
   };
 
-  const makeActions = (p, compact = false) => {
-    const pad = compact ? "px-2.5 py-1 rounded" : "px-3 py-1 rounded-md shadow-sm";
+  const makeRowActions = (p, slipIdsCsv = "", compact = false) => {
+    const pad = compact ? "px-2 py-0.5 rounded text-[11px]" : "px-2.5 py-1 rounded-md text-xs";
     if (p.status === "pending") {
-      return `<button onclick="approveProcItem('${p.id}')" class="${pad} bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs mr-1">✅ 同意</button>
-              <button onclick="rejectProcItem('${p.id}')" class="${pad} bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs">❌ 拒绝</button>`;
+      if (slipIdsCsv) {
+        const safeSlip = slipIdsCsv.replace(/'/g, "\\'");
+        const toggleBtn = p.preApproved
+          ? `<button onclick="togglePreApproveProcItem('${p.id}','${safeSlip}')" class="${pad} bg-emerald-100 hover:bg-emerald-200 text-emerald-900 border border-emerald-400 font-bold mr-1" title="点击取消暂定同意">↩ 取消同意</button>`
+          : `<button onclick="togglePreApproveProcItem('${p.id}','${safeSlip}')" class="${pad} bg-emerald-600 hover:bg-emerald-700 text-white font-bold mr-1" title="先标记此项同意并留在单内等待其余项；全部同意时自动整单入底表">✔ 标记同意</button>`;
+        return `${toggleBtn}<button onclick="rejectProcItem('${p.id}')" class="${pad} bg-rose-600 hover:bg-rose-700 text-white font-bold">❌ 拒绝</button>`;
+      }
+      return `<button onclick="approveProcItem('${p.id}')" class="${pad} bg-emerald-600 hover:bg-emerald-700 text-white font-bold mr-1">✅ 同意</button>
+              <button onclick="rejectProcItem('${p.id}')" class="${pad} bg-rose-600 hover:bg-rose-700 text-white font-bold">❌ 拒绝</button>`;
     }
     if (p.status === "unopened") {
-      return `<button onclick="approveProcItem('${p.id}')" class="${pad} bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs mr-1" title="开单并写入历史出库底表、扣减现存量">✅ 已开单</button>
-              <button onclick="cancelUnopenedProcItem('${p.id}')" class="${pad} bg-slate-700 hover:bg-slate-800 text-white font-bold text-xs" title="不开单直接去掉，不入底表不扣现存量">🚫 不开/去掉</button>`;
+      return `<button onclick="approveProcItem('${p.id}')" class="${pad} bg-emerald-600 hover:bg-emerald-700 text-white font-bold mr-1" title="开单并写入历史出库底表、扣减现存量">✅ 已开单</button>
+              <button onclick="cancelUnopenedProcItem('${p.id}')" class="${pad} bg-slate-700 hover:bg-slate-800 text-white font-bold" title="不开单直接去掉，不入底表不扣现存量">🚫 不开/去掉</button>`;
     }
-    return `<button onclick="revertProcItem('${p.id}')" class="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-md font-semibold text-xs">↩ 撤回</button>`;
+    return `<button onclick="revertProcItem('${p.id}')" class="${pad} bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 font-semibold">↩ 撤回</button>`;
   };
 
-  // 1) 渲染按请购部门/分类分组的卡片视图（类似 ERP 单据卡片）
+  // 1) 渲染按「请购部门大组 → 同领用部门+同仓库+同日期合并单据卡片」视图
   if (cardWrap) {
     if (!list.length) {
       cardWrap.innerHTML = `<div class="bg-white border border-slate-200 rounded-xl py-10 text-center text-slate-400 text-xs">当前筛选下暂无记录（在工作台点「📌 标记未开单」或「📸 综合/配件仓请购询问图」即可记入）</div>`;
@@ -4389,67 +4470,110 @@ function renderProcApprovalTable() {
       });
 
       cardWrap.innerHTML = sortedKeys.map(gKey => {
-        const items = groups.get(gKey);
-        const title = gKey === "__EMPTY__" ? "未填写请购部门（可在卡片中直接填写）" : gKey;
-        const gWait = items.filter(x => x.status === "pending" || x.status === "unopened").length;
+        const groupItems = groups.get(gKey);
+        const title = gKey === "__EMPTY__" ? "未填写请购部门（可在单据头直接填写）" : gKey;
+        const gWait = groupItems.filter(x => x.status === "pending" || x.status === "unopened").length;
         const safeGroupArg = gKey.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
 
-        const cardsHtml = items.map(p => {
+        // 按「领用部门 + 仓库 + 业务日期」把同一部门同仓库物资合并为一张完整单据卡片
+        const slips = new Map();
+        for (const p of groupItems) {
           const r = p.row || {};
-          const stInfo = getLiveStockInfo(r.code);
-          const stHtml = stInfo
-            ? `<span class="font-mono font-bold ${stInfo.liveQty < (parseQtyValue(r.qty) || 0) ? "text-rose-600" : "text-emerald-700"}">${formatQtyNum(stInfo.liveQty)}</span>`
-            : `<span class="text-slate-400">不在账</span>`;
+          const sKey = `${String(r.dept || "").trim()}||${String(r.warehouse || "").trim()}||${String(r.date || "").trim()}`;
+          if (!slips.has(sKey)) slips.set(sKey, []);
+          slips.get(sKey).push(p);
+        }
+
+        const slipCardsHtml = Array.from(slips.values()).map(slipItems => {
+          const firstRow = slipItems[0].row || {};
+          const slipIdsCsv = slipItems.map(x => x.id).join(",");
+          const safeSlipCsv = slipIdsCsv.replace(/'/g, "\\'");
+
+          // 合并去重领料人与备注（同备注只显示一次，不同备注用「 / 」清晰分隔）
+          const persons = Array.from(new Set(slipItems.map(x => String(x.row?.person || "").trim()).filter(Boolean)));
+          const remarks = Array.from(new Set(slipItems.map(x => String(x.row?.remark || "").trim()).filter(Boolean)));
+          const mergedRemark = remarks.join(" / ");
+
+          const slipPending = slipItems.filter(x => x.status === "pending");
+          const slipUnopened = slipItems.filter(x => x.status === "unopened");
+          const slipPreCnt = slipPending.filter(x => x.preApproved).length;
+          const slipWaitCnt = slipPending.length + slipUnopened.length;
+          const isAllUnopened = slipItems.every(x => x.status === "unopened");
+          const isAllRejected = slipItems.every(x => x.status === "rejected");
+
+          const rowsHtml = slipItems.map((p, rIdx) => {
+            const r = p.row || {};
+            const stInfo = getLiveStockInfo(r.code);
+            const stHtml = stInfo
+              ? `<span class="font-mono font-bold ${stInfo.liveQty < (parseQtyValue(r.qty) || 0) ? "text-rose-600" : "text-emerald-700"}">${formatQtyNum(stInfo.liveQty)}</span>`
+              : `<span class="text-slate-400">不在账</span>`;
+            const rowBg = p.status === "rejected"
+              ? "bg-rose-50/50 text-slate-400 line-through"
+              : (p.status === "pending" && p.preApproved
+                ? "bg-emerald-50/80"
+                : (rIdx % 2 === 1 ? "bg-slate-50/60" : "bg-white"));
+
+            return `
+              <tr class="border-b border-slate-200/80 last:border-b-0 hover:bg-blue-50/40 ${rowBg}">
+                <td class="px-2.5 py-2 text-center text-slate-400 font-mono w-10">${rIdx + 1}</td>
+                <td class="px-2.5 py-2 font-mono font-bold text-blue-700 whitespace-nowrap">${escapeHtml(r.code || "-")}</td>
+                <td class="px-2.5 py-2 text-slate-900 font-medium whitespace-normal break-words leading-snug">${escapeHtml(r.name || "")}</td>
+                <td class="px-2.5 py-2 text-right font-mono font-bold text-rose-700 text-sm whitespace-nowrap">${escapeHtml(r.qty ?? "")}</td>
+                <td class="px-2.5 py-2 text-right whitespace-nowrap">${stHtml}</td>
+                <td class="px-2.5 py-2 text-center text-slate-700 whitespace-nowrap">${escapeHtml(r.unit || "")}</td>
+                <td class="px-2.5 py-2 text-center whitespace-nowrap">${makeStatusBadge(p, true)}</td>
+                <td class="px-2.5 py-2 text-center whitespace-nowrap">${makeRowActions(p, slipIdsCsv, true)}</td>
+              </tr>
+            `;
+          }).join("");
 
           return `
-            <div class="bg-white border ${p.status === "rejected" ? "border-rose-200 opacity-75" : (p.status === "unopened" ? "border-indigo-300" : "border-slate-300")} rounded-xl shadow-sm overflow-hidden">
-              <!-- 上半区：单据头信息（领用部门 / 仓库 / 日期 / 备注 / 可编辑请购部门） -->
-              <div class="px-4 py-2.5 ${p.status === "unopened" ? "bg-indigo-50/60" : "bg-slate-50"} border-b border-slate-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs items-center">
-                <div class="flex items-center gap-1.5">
-                  <span class="text-slate-500 shrink-0">领用部门：</span>
-                  <span class="font-bold text-slate-900 bg-white border border-slate-200 px-2 py-0.5 rounded">${escapeHtml(r.dept || "-")}</span>
-                  ${r.person ? `<span class="text-slate-500 truncate">(${escapeHtml(r.person)})</span>` : ""}
+            <div class="bg-white border ${isAllRejected ? "border-rose-200 opacity-75" : (isAllUnopened ? "border-indigo-300" : (slipPreCnt > 0 ? "border-emerald-400" : "border-slate-300"))} rounded-xl shadow-sm overflow-hidden">
+              <!-- 单据合并抬头（同部门+同仓库+同日期只显示一次） -->
+              <div class="px-4 py-2.5 ${isAllUnopened ? "bg-indigo-50/70" : (slipPreCnt > 0 ? "bg-emerald-50/50" : "bg-slate-50")} border-b border-slate-200 space-y-2 text-xs">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="text-slate-500">领用部门：</span>
+                    <span class="font-extrabold text-slate-900 bg-white border border-slate-300 px-2.5 py-0.5 rounded-md shadow-2xs">${escapeHtml(firstRow.dept || "-")}</span>
+                    ${persons.length ? `<span class="text-slate-600">(${escapeHtml(persons.join(" / "))})</span>` : ""}
+                    <span class="text-slate-300">|</span>
+                    <span class="font-bold text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded">${escapeHtml(firstRow.warehouse || "-")}</span>
+                    <span class="font-mono text-slate-600">${escapeHtml(firstRow.date || "-")}</span>
+                    <span class="px-2 py-0.5 rounded-full bg-slate-200/80 text-slate-700 font-bold">共 ${slipItems.length} 项</span>
+                    ${slipPending.length > 1 ? `<span class="px-2 py-0.5 rounded-full ${slipPreCnt > 0 ? "bg-emerald-100 text-emerald-800 border border-emerald-300" : "bg-amber-100 text-amber-800"} font-bold">暂定同意 ${slipPreCnt} / ${slipPending.length}</span>` : ""}
+                  </div>
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <label class="text-slate-500">请购/分类：</label>
+                    <input type="text" list="procDeptPresetList" value="${escapeHtml(slipItems[0].procDept || "")}"
+                      placeholder="填写如：设备/电气..."
+                      onchange="updateProcSlipDept('${safeSlipCsv}', this.value)"
+                      class="h-7 w-32 px-2 border border-amber-300 rounded bg-amber-50/70 focus:bg-white text-amber-950 font-bold text-xs" />
+                    ${slipPreCnt > 0 && slipPreCnt < slipPending.length
+                      ? `<button onclick="commitPreApprovedInSlip('${safeSlipCsv}')" class="h-7 px-2.5 bg-teal-600 hover:bg-teal-700 text-white font-bold rounded-md shadow-xs" title="只把已标记🟢暂定同意的 ${slipPreCnt} 项分开入底表扣库存，其余继续留在单内">⚡ 分开同意已选 (${slipPreCnt})</button>`
+                      : ""}
+                    ${slipWaitCnt > 0
+                      ? `<button onclick="approveProcSlipAll('${safeSlipCsv}')" class="h-7 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-md shadow-xs">✅ 整单全部同意/已开 (${slipWaitCnt})</button>`
+                      : ""}
+                  </div>
                 </div>
-                <div class="flex items-center gap-1.5">
-                  <span class="text-slate-500 shrink-0">仓库 / 日期：</span>
-                  <span class="font-semibold text-blue-700">${escapeHtml(r.warehouse || "-")}</span>
-                  <span class="text-slate-400">·</span>
-                  <span class="font-mono text-slate-700">${escapeHtml(r.date || "-")}</span>
-                </div>
-                <div class="flex items-center gap-1.5">
-                  <span class="text-slate-500 shrink-0">请购/分类：</span>
-                  <input type="text" list="procDeptPresetList" value="${escapeHtml(p.procDept || "")}"
-                    placeholder="填写如：设备/未开单..."
-                    onchange="updateProcItemDept('${p.id}', this.value)"
-                    class="h-7 w-32 px-2 border border-amber-300 rounded bg-amber-50/70 focus:bg-white text-amber-950 font-bold text-xs" />
-                </div>
-                <div class="flex items-center justify-end gap-2">
-                  ${makeStatusBadge(p.status, false)}
-                  ${makeActions(p, false)}
-                </div>
-                ${r.remark ? `<div class="sm:col-span-2 lg:col-span-4 text-[11px] text-slate-600 pt-1 border-t border-slate-200/70"><span class="text-slate-400">备注/用途：</span>${escapeHtml(r.remark)}</div>` : ""}
+                ${mergedRemark ? `<div class="text-[11px] text-slate-700 bg-white/80 border border-slate-200/80 rounded-md px-2.5 py-1 leading-relaxed"><span class="text-slate-400 font-semibold">备注/用途：</span>${escapeHtml(mergedRemark)}</div>` : ""}
               </div>
-              <!-- 下半区：物资明细行（完整规格 + 申领数量 + 实时现存量） -->
+              <!-- 统一物资明细表（与底表一致紧凑排列） -->
               <div class="overflow-x-auto">
                 <table class="w-full text-xs border-collapse">
-                  <thead class="bg-slate-100/80 text-slate-600 border-b border-slate-200">
+                  <thead class="bg-slate-800 text-white">
                     <tr>
-                      <th class="px-3 py-1.5 text-left whitespace-nowrap w-32">物料编码</th>
-                      <th class="px-3 py-1.5 text-left">物资名称及规格（完整）</th>
-                      <th class="px-3 py-1.5 text-right whitespace-nowrap w-24">申领数量</th>
-                      <th class="px-3 py-1.5 text-right whitespace-nowrap w-24">实时现存量</th>
-                      <th class="px-3 py-1.5 text-center whitespace-nowrap w-16">单位</th>
+                      <th class="px-2.5 py-1.5 text-center w-10">#</th>
+                      <th class="px-2.5 py-1.5 text-left whitespace-nowrap w-32">物料编码</th>
+                      <th class="px-2.5 py-1.5 text-left">物资名称及规格（完整）</th>
+                      <th class="px-2.5 py-1.5 text-right whitespace-nowrap w-20">申领数量</th>
+                      <th class="px-2.5 py-1.5 text-right whitespace-nowrap w-20">实时现存量</th>
+                      <th class="px-2.5 py-1.5 text-center whitespace-nowrap w-14">单位</th>
+                      <th class="px-2.5 py-1.5 text-center whitespace-nowrap w-28">状态区分</th>
+                      <th class="px-2.5 py-1.5 text-center whitespace-nowrap w-40">操作</th>
                     </tr>
                   </thead>
-                  <tbody>
-                    <tr>
-                      <td class="px-3 py-2 font-mono font-bold text-blue-700 whitespace-nowrap">${escapeHtml(r.code || "-")}</td>
-                      <td class="px-3 py-2 text-slate-900 font-medium whitespace-normal break-words leading-snug">${escapeHtml(r.name || "")}</td>
-                      <td class="px-3 py-2 text-right font-mono font-bold text-rose-700 text-sm whitespace-nowrap">${escapeHtml(r.qty ?? "")}</td>
-                      <td class="px-3 py-2 text-right whitespace-nowrap">${stHtml}</td>
-                      <td class="px-3 py-2 text-center text-slate-700 whitespace-nowrap">${escapeHtml(r.unit || "")}</td>
-                    </tr>
-                  </tbody>
+                  <tbody>${rowsHtml}</tbody>
                 </table>
               </div>
             </div>
@@ -4461,12 +4585,12 @@ function renderProcApprovalTable() {
             <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
               <div class="flex items-center gap-2.5">
                 <span class="text-xl font-extrabold tracking-tight ${gKey === "__EMPTY__" ? "text-slate-500 text-base" : "text-slate-900"}">${escapeHtml(title)}</span>
-                <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-xs font-bold">${items.length} 项</span>
+                <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-xs font-bold">${slips.size} 单 · ${groupItems.length} 项</span>
                 ${gWait > 0 ? `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-xs font-bold">待处理 ${gWait}</span>` : ""}
               </div>
               ${gWait > 0 ? `<button onclick="approveProcGroup('${safeGroupArg}')" class="h-7 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-xs">✅ 本组全部同意/已开单 (${gWait})</button>` : ""}
             </div>
-            <div class="space-y-3">${cardsHtml}</div>
+            <div class="space-y-3">${slipCardsHtml}</div>
           </div>
         `;
       }).join("");
@@ -4487,11 +4611,11 @@ function renderProcApprovalTable() {
     const stHtml = stInfo
       ? `<span class="font-mono font-bold ${stInfo.liveQty < (parseQtyValue(r.qty) || 0) ? "text-rose-600" : "text-emerald-700"}">${formatQtyNum(stInfo.liveQty)}</span>`
       : `<span class="text-slate-400">不在账</span>`;
-    const statusBadge = makeStatusBadge(p.status, true);
-    const actions = makeActions(p, true);
+    const statusBadge = makeStatusBadge(p, true);
+    const actions = makeRowActions(p, "", true);
 
     return `
-      <tr class="border-b border-slate-200 hover:bg-slate-50 ${p.status === "rejected" ? "bg-rose-50/40 text-slate-400" : ""}">
+      <tr class="border-b border-slate-200 hover:bg-slate-50 ${p.status === "rejected" ? "bg-rose-50/40 text-slate-400" : (p.status === "pending" && p.preApproved ? "bg-emerald-50/70" : "")}">
         <td class="px-2.5 py-2 text-center text-slate-500">${idx + 1}</td>
         <td class="px-2.5 py-2 whitespace-nowrap">
           <input type="text" list="procDeptPresetList" value="${escapeHtml(p.procDept || "")}"
