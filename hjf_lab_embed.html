@@ -236,6 +236,90 @@
         </tbody>
       </table>
     </div>
+
+    <!-- ==================== 钢材重量 / 根数智能换算面板（紧贴工作台下方，可直接关联并一键替换） ==================== -->
+    <div id="steelConverterPanel" class="bg-slate-50 border border-slate-300 rounded-xl overflow-hidden text-xs shadow-2xs">
+      <div class="px-4 py-2.5 bg-slate-800 text-white flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="font-bold text-sm">⚖️ 钢材重量 / 根数智能换算（自动关联上方工作台）</span>
+          <span id="steelDictBadge" class="px-2 py-0.5 rounded-full bg-amber-500/30 border border-amber-300/50 text-amber-100 font-semibold">钢材单重库：0 条</span>
+        </div>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <label class="h-7 px-2.5 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-lg cursor-pointer inline-flex items-center gap-1" title="导入含「编码、名称、每根重量(kg)」的 Excel/CSV，永久保存在本地">
+            📥 导入单重表(Excel)
+            <input type="file" id="steelDictFileInput" accept=".xlsx,.xls,.csv" onchange="importSteelWeightExcel(event)" class="hidden" />
+          </label>
+          <button type="button" onclick="openSteelDictModal()" class="h-7 px-2.5 bg-white/15 hover:bg-white/25 text-white font-semibold rounded-lg">⚙️ 维护单重库</button>
+          <button type="button" onclick="toggleSteelPanelBody()" id="steelToggleBtn" class="h-7 px-2.5 bg-white/10 hover:bg-white/20 text-slate-200 rounded-lg font-semibold">▾ 收起</button>
+        </div>
+      </div>
+
+      <div id="steelPanelBody" class="p-3.5 space-y-3">
+        <!-- 快捷操作栏 -->
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button type="button" onclick="loadSteelRowsFromWorktable()" class="h-8 px-3 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg shadow-xs" title="自动扫描上方工作台中的钢材或单重库已收录物料">🔗 从上方工作台自动载入钢材</button>
+            <button type="button" onclick="loadSelectedWorkRowsToSteel()" class="h-8 px-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg" title="把上方工作台当前选中的任意行载入换算">📥 载入上方选中行</button>
+            <button type="button" onclick="addBlankSteelCalcRow()" class="h-8 px-2.5 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-semibold rounded-lg">+ 手动加一行</button>
+            <button type="button" onclick="toggleSteelPasteBox()" class="h-8 px-2.5 bg-white hover:bg-amber-50 border border-amber-300 text-amber-900 font-semibold rounded-lg">📋 粘贴 HJF 格式</button>
+            <span class="text-slate-300">|</span>
+            <button type="button" onclick="setAllSteelCalcMode('pcs')" class="h-7 px-2 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 rounded">全按「根数→重量」</button>
+            <button type="button" onclick="setAllSteelCalcMode('weight')" class="h-7 px-2 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 rounded">全按「重量→整根重」</button>
+            <button type="button" onclick="clearSteelCalcRows()" class="h-7 px-2 bg-white hover:bg-rose-50 border border-rose-200 text-rose-700 rounded">清空列表</button>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <label class="inline-flex items-center gap-1 text-slate-700 cursor-pointer" title="回填上方工作台时同步把单位改为「千克」">
+              <input type="checkbox" id="steelSyncUnitChk" checked class="accent-emerald-600" />
+              <span>单位改为千克</span>
+            </label>
+            <label class="inline-flex items-center gap-1 text-slate-700 cursor-pointer" title="回填上方工作台时在12.备注末尾追加如 (11根)">
+              <input type="checkbox" id="steelAppendPcsRemarkChk" checked class="accent-emerald-600" />
+              <span>备注写根数</span>
+            </label>
+            <button type="button" onclick="applySteelResultsToWorktable()" class="h-8 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg shadow-xs">🔄 一键替换上方工作台数据</button>
+            <button type="button" onclick="copySteelCalcResults()" class="h-8 px-2.5 bg-slate-700 hover:bg-slate-800 text-white font-semibold rounded-lg">📋 复制换算结果</button>
+          </div>
+        </div>
+
+        <!-- HJF 格式粘贴区（默认折叠，点击「粘贴 HJF 格式」展开） -->
+        <div id="steelPasteBox" class="hidden bg-amber-50/70 border border-amber-200 rounded-lg p-3 space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-amber-950 font-semibold">直接从 Excel 或 HJF 出库表复制粘贴（支持：<code>编码 | 物资名称 | 数量 | 单位</code> 或 <code>编码 | 数量</code> 或整行 14 列）：</span>
+            <div class="flex items-center gap-2">
+              <select id="steelPasteModeSel" class="h-7 px-2 border border-amber-300 rounded bg-white text-slate-800">
+                <option value="auto">按单位自动识别（根/支→根数，kg/千克→重量）</option>
+                <option value="pcs">强制按「申报根数」计算</option>
+                <option value="weight">强制按「申报重量(kg)」四舍五入整根计算</option>
+              </select>
+              <button type="button" onclick="parseSteelPasteInput()" class="h-7 px-3 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded">解析加入换算表</button>
+            </div>
+          </div>
+          <textarea id="steelPasteTextarea" rows="3" placeholder="示例（直接 Ctrl+V 粘贴）：&#10;05000106981&#9;角钢\∠50×50×5mm Q235B&#9;100&#9;千克" class="w-full p-2 border border-amber-300 rounded bg-white font-mono text-xs"></textarea>
+        </div>
+
+        <!-- 换算明细表 -->
+        <div class="border border-slate-300 rounded-lg overflow-auto max-h-[38vh] bg-white">
+          <table class="w-full text-xs border-collapse">
+            <thead class="bg-slate-700 text-white sticky top-0 z-10">
+              <tr>
+                <th class="px-2 py-2 text-center w-9">#</th>
+                <th class="px-2 py-2 text-left whitespace-nowrap w-32">物料编码</th>
+                <th class="px-2 py-2 text-left min-w-[200px]">物资名称及规格</th>
+                <th class="px-2 py-2 text-right whitespace-nowrap w-28" title="每根重量(kg)，直接填写即自动记住到单重库">单根重(kg/根)</th>
+                <th class="px-2 py-2 text-center whitespace-nowrap w-32">换算方式</th>
+                <th class="px-2 py-2 text-right whitespace-nowrap w-24">申报数</th>
+                <th class="px-2 py-2 text-center whitespace-nowrap w-24">折合整根</th>
+                <th class="px-2 py-2 text-right whitespace-nowrap w-28">换算后重量(kg)</th>
+                <th class="px-2 py-2 text-center whitespace-nowrap w-28">操作</th>
+              </tr>
+            </thead>
+            <tbody id="steelCalcTbody">
+              <tr><td colspan="9" class="text-center py-6 text-slate-400">点击上方「🔗 从上方工作台自动载入钢材」或「📋 粘贴 HJF 格式」即可开始换算（例：申报 100kg、单重 9kg/根 → 四舍五入 11 根 → 自动换算 99kg）</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- ==================== 页面 2：历史出库底表（总账可编辑） ==================== -->
@@ -3791,13 +3875,16 @@ async function bootApp() {
   customPersonMaps = await loadKv(STORAGE_KEYS.CUSTOM_MAP, []);
   hjfStockBase = await loadKv("hjf_stock_base_v1", []);
   procApprovals = await loadKv("hjf_proc_approvals_v1", []);
+  hjfSteelWeights = await loadKv("hjf_steel_weights_v1", []);
   rebuildHjfStockMap();
+  rebuildSteelWeightMap();
   rebuildPgMap();
   refreshMasterDateOptions();
   renderWorkTable();
   renderMasterTable();
   renderHjfStockBadge();
   renderProcApprovalTable();
+  renderSteelDictBadge();
 
   const hb = document.getElementById("engineHealthBadge");
   if (hb) {
@@ -5029,6 +5116,606 @@ async function downloadProcurementImage() {
   a.click();
 }
 window.downloadProcurementImage = downloadProcurementImage;
+
+// =========================================================================
+// 14. 钢材重量 / 根数智能换算引擎（本地单重库 + 关联上方工作台 + 一键替换回填）
+// =========================================================================
+let hjfSteelWeights = [];      // [{ code, name, unitWeight }]
+let hjfSteelWeightMap = new Map(); // code -> { code, name, unitWeight }
+let steelCalcRows = [];        // [{ id, workRowId, code, name, unitWeight, mode: 'pcs'|'weight', inputVal, origUnit }]
+
+const STEEL_DETECT_RE = /(钢板|角钢|槽钢|工字钢|H型钢|圆钢|螺纹钢|扁钢|方管|矩形管|无缝管|焊管|钢管|镀锌管|钢轨|钢棒|钢筋|钢带|型钢|钢材|不锈钢管|不锈钢板|花纹板|中厚板|卷板|Steel|Plate|Angle|Channel|Beam|Pipe|Rebar)/i;
+
+function rebuildSteelWeightMap() {
+  hjfSteelWeightMap = new Map();
+  (hjfSteelWeights || []).forEach(it => {
+    const c = normalizeMaterialCode(it.code || "");
+    const w = parseFloat(it.unitWeight);
+    if (!c || !(w > 0)) return;
+    hjfSteelWeightMap.set(c, { code: c, name: String(it.name || "").trim(), unitWeight: w });
+  });
+}
+
+async function persistSteelWeights() {
+  rebuildSteelWeightMap();
+  await saveKv("hjf_steel_weights_v1", hjfSteelWeights);
+  renderSteelDictBadge();
+}
+
+function renderSteelDictBadge() {
+  const b = document.getElementById("steelDictBadge");
+  if (b) b.textContent = `钢材单重库：${hjfSteelWeightMap.size} 条`;
+}
+
+function inferSteelCalcMode(unitStr) {
+  const u = String(unitStr || "").trim().toLowerCase();
+  if (/^(根|支|张|块|条|件|pcs|pc|个|套|捆)$/.test(u)) return "pcs";
+  if (/(kg|千克|公斤|吨|t)/.test(u)) return "weight";
+  return "weight";
+}
+
+function calcSteelRowValues(row) {
+  const w = parseFloat(row.unitWeight);
+  const v = parseFloat(row.inputVal);
+  if (!(w > 0) || !(v > 0)) return { pieces: null, finalWeight: null };
+  if (row.mode === "pcs") {
+    const pieces = v;
+    const finalWeight = Math.round(pieces * w * 1000) / 1000;
+    return { pieces, finalWeight };
+  } else {
+    // 按申报重量算：四舍五入为整数根（至少 1 根），再乘以单根重量
+    const pieces = Math.max(1, Math.round(v / w));
+    const finalWeight = Math.round(pieces * w * 1000) / 1000;
+    return { pieces, finalWeight };
+  }
+}
+
+function formatSteelNum(n) {
+  if (n === null || n === undefined || Number.isNaN(n)) return "-";
+  return String(Math.round(n * 1000) / 1000);
+}
+
+function toggleSteelPanelBody() {
+  const body = document.getElementById("steelPanelBody");
+  const btn = document.getElementById("steelToggleBtn");
+  if (!body || !btn) return;
+  const hidden = body.classList.toggle("hidden");
+  btn.textContent = hidden ? "▸ 展开" : "▾ 收起";
+}
+window.toggleSteelPanelBody = toggleSteelPanelBody;
+
+function toggleSteelPasteBox() {
+  document.getElementById("steelPasteBox")?.classList.toggle("hidden");
+}
+window.toggleSteelPasteBox = toggleSteelPasteBox;
+
+function upsertSteelWeightMemory(code, name, unitWeight) {
+  const c = normalizeMaterialCode(code || "");
+  const w = parseFloat(unitWeight);
+  if (!c || !(w > 0)) return false;
+  const idx = hjfSteelWeights.findIndex(x => normalizeMaterialCode(x.code) === c);
+  if (idx >= 0) {
+    hjfSteelWeights[idx].unitWeight = w;
+    if (name && !hjfSteelWeights[idx].name) hjfSteelWeights[idx].name = String(name).trim();
+  } else {
+    hjfSteelWeights.push({ code: c, name: String(name || "").trim(), unitWeight: w });
+  }
+  return true;
+}
+
+function loadSteelRowsFromWorktable() {
+  const realRows = (workRows || []).filter(r => r && !r._isBlank);
+  if (!realRows.length) return showToast("上方工作台当前暂无数据，请先核算或粘贴");
+  const matched = realRows.filter(r => {
+    const c = normalizeMaterialCode(r.code || "");
+    return (c && hjfSteelWeightMap.has(c)) || STEEL_DETECT_RE.test(String(r.name || ""));
+  });
+  if (!matched.length) {
+    return showToast("上方工作台未自动识别到钢材行（也可框选任意行后点「📥 载入上方选中行」）");
+  }
+  steelCalcRows = matched.map(r => {
+    const c = normalizeMaterialCode(r.code || "");
+    const dict = hjfSteelWeightMap.get(c);
+    const q = parseQtyValue(r.qty);
+    return {
+      id: "st_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+      workRowId: r._id || "",
+      code: c,
+      name: String(r.name || dict?.name || ""),
+      unitWeight: dict ? dict.unitWeight : "",
+      mode: inferSteelCalcMode(r.unit),
+      inputVal: q !== null ? q : "",
+      origUnit: String(r.unit || "")
+    };
+  });
+  document.getElementById("steelPanelBody")?.classList.remove("hidden");
+  renderSteelCalcTable();
+  showToast(`🔗 已从上方工作台自动载入 ${steelCalcRows.length} 条钢材记录`);
+}
+window.loadSteelRowsFromWorktable = loadSteelRowsFromWorktable;
+
+function loadSelectedWorkRowsToSteel() {
+  const b = getSelBounds("work");
+  if (!b) return showToast("请先在上方工作台点击或框选要换算的行");
+  const slice = workRows.slice(b.rMin, b.rMax + 1).filter(r => r && !r._isBlank && (r.code || r.name));
+  if (!slice.length) return showToast("选中范围内没有有效物资行");
+  let added = 0;
+  for (const r of slice) {
+    const c = normalizeMaterialCode(r.code || "");
+    const dict = hjfSteelWeightMap.get(c);
+    const q = parseQtyValue(r.qty);
+    steelCalcRows.push({
+      id: "st_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+      workRowId: r._id || "",
+      code: c,
+      name: String(r.name || dict?.name || ""),
+      unitWeight: dict ? dict.unitWeight : "",
+      mode: inferSteelCalcMode(r.unit),
+      inputVal: q !== null ? q : "",
+      origUnit: String(r.unit || "")
+    });
+    added++;
+  }
+  document.getElementById("steelPanelBody")?.classList.remove("hidden");
+  renderSteelCalcTable();
+  showToast(`📥 已将上方选中的 ${added} 行载入钢材换算表`);
+}
+window.loadSelectedWorkRowsToSteel = loadSelectedWorkRowsToSteel;
+
+function addBlankSteelCalcRow() {
+  steelCalcRows.push({
+    id: "st_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+    workRowId: "",
+    code: "",
+    name: "",
+    unitWeight: "",
+    mode: "weight",
+    inputVal: "",
+    origUnit: ""
+  });
+  renderSteelCalcTable();
+}
+window.addBlankSteelCalcRow = addBlankSteelCalcRow;
+
+function clearSteelCalcRows() {
+  steelCalcRows = [];
+  renderSteelCalcTable();
+}
+window.clearSteelCalcRows = clearSteelCalcRows;
+
+function setAllSteelCalcMode(mode) {
+  steelCalcRows.forEach(r => { r.mode = mode; });
+  renderSteelCalcTable();
+}
+window.setAllSteelCalcMode = setAllSteelCalcMode;
+
+function parseSteelPasteInput() {
+  const raw = document.getElementById("steelPasteTextarea")?.value || "";
+  const modeSel = document.getElementById("steelPasteModeSel")?.value || "auto";
+  const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  if (!lines.length) return showToast("请先粘贴 HJF 格式数据");
+
+  let added = 0;
+  for (const line of lines) {
+    const parts = line.includes("\t") ? line.split("\t").map(s => s.trim()) : line.split(/\s{2,}|[,，]/).map(s => s.trim());
+    if (!parts.length) continue;
+    // 自动寻找物料编码列（7~14位数字）
+    let codeIdx = parts.findIndex(p => /^0?\d{7,13}$/.test(p.replace(/^'/, "")));
+    let code = "", name = "", qty = "", unit = "";
+    if (codeIdx >= 0) {
+      code = normalizeMaterialCode(parts[codeIdx].replace(/^'/, ""));
+      // 如果后面有 >=2 列：典型 HJF 格式为 [编码, 名称, 数量, 单位]
+      const rest = parts.slice(codeIdx + 1);
+      if (rest.length >= 2) {
+        const numIdx = rest.findIndex(x => parseQtyValue(x) !== null && !/^0?\d{7,13}$/.test(x));
+        if (numIdx >= 0) {
+          name = rest.slice(0, numIdx).join(" ").trim();
+          qty = parseQtyValue(rest[numIdx]);
+          unit = rest[numIdx + 1] || "";
+        } else {
+          name = rest[0] || "";
+        }
+      } else if (rest.length === 1) {
+        const qv = parseQtyValue(rest[0]);
+        if (qv !== null) qty = qv;
+        else name = rest[0];
+      }
+    } else {
+      // 无编码：可能是 [名称, 数量, 单位]
+      const numIdx = parts.findIndex(x => parseQtyValue(x) !== null);
+      if (numIdx >= 0) {
+        name = parts.slice(0, numIdx).join(" ").trim();
+        qty = parseQtyValue(parts[numIdx]);
+        unit = parts[numIdx + 1] || "";
+      } else {
+        continue;
+      }
+    }
+
+    const dict = code ? hjfSteelWeightMap.get(code) : null;
+    // 尝试自动关联上方工作台中同编码行
+    const matchWork = code ? (workRows || []).find(w => w && !w._isBlank && normalizeMaterialCode(w.code) === code) : null;
+    const mode = modeSel === "auto" ? inferSteelCalcMode(unit || matchWork?.unit) : modeSel;
+    steelCalcRows.push({
+      id: "st_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+      workRowId: matchWork?._id || "",
+      code,
+      name: name || dict?.name || matchWork?.name || "",
+      unitWeight: dict ? dict.unitWeight : "",
+      mode,
+      inputVal: qty !== "" && qty !== null ? qty : "",
+      origUnit: unit || matchWork?.unit || ""
+    });
+    added++;
+  }
+  if (!added) return showToast("未能识别出有效行，请确认格式如：编码 [Tab] 物资名称 [Tab] 数量 [Tab] 单位");
+  document.getElementById("steelPasteTextarea").value = "";
+  renderSteelCalcTable();
+  showToast(`✅ 已解析加入 ${added} 行至钢材换算表`);
+}
+window.parseSteelPasteInput = parseSteelPasteInput;
+
+async function onSteelRowFieldChange(id, field, val) {
+  const row = steelCalcRows.find(r => r.id === id);
+  if (!row) return;
+  if (field === "code") {
+    const c = normalizeMaterialCode(val);
+    row.code = c;
+    const dict = hjfSteelWeightMap.get(c);
+    if (dict) {
+      row.unitWeight = dict.unitWeight;
+      if (!row.name && dict.name) row.name = dict.name;
+    }
+    const mw = (workRows || []).find(w => w && !w._isBlank && normalizeMaterialCode(w.code) === c);
+    if (mw) {
+      row.workRowId = mw._id || "";
+      if (!row.name) row.name = mw.name || "";
+    }
+  } else if (field === "unitWeight") {
+    row.unitWeight = val;
+    if (row.code && parseFloat(val) > 0) {
+      if (upsertSteelWeightMemory(row.code, row.name, val)) {
+        await persistSteelWeights();
+      }
+    }
+  } else if (field === "mode") {
+    row.mode = val === "pcs" ? "pcs" : "weight";
+  } else if (field === "inputVal") {
+    row.inputVal = val;
+  } else if (field === "name") {
+    row.name = val;
+  }
+  renderSteelCalcTable();
+}
+window.onSteelRowFieldChange = onSteelRowFieldChange;
+
+function removeSteelCalcRow(id) {
+  steelCalcRows = steelCalcRows.filter(r => r.id !== id);
+  renderSteelCalcTable();
+}
+window.removeSteelCalcRow = removeSteelCalcRow;
+
+function applySingleSteelRowToWorktable(id) {
+  const row = steelCalcRows.find(r => r.id === id);
+  if (!row) return;
+  const calc = calcSteelRowValues(row);
+  if (calc.finalWeight === null) return showToast("请先填写有效的「单根重(kg/根)」与「申报数」");
+  const target = (row.workRowId ? workRows.find(w => w && w._id === row.workRowId) : null)
+    || (row.code ? workRows.find(w => w && !w._isBlank && normalizeMaterialCode(w.code) === row.code) : null);
+  if (!target) return showToast("上方工作台未找到匹配该编码的行（可直接点「📋 复制换算结果」）");
+
+  const syncUnit = document.getElementById("steelSyncUnitChk")?.checked;
+  const appendPcs = document.getElementById("steelAppendPcsRemarkChk")?.checked;
+  target.qty = formatSteelNum(calc.finalWeight);
+  if (syncUnit) target.unit = "千克";
+  if (appendPcs && calc.pieces !== null) {
+    const cleanRem = String(target.remark || "").replace(/\s*[（(]\s*\d+(?:\.\d+)?\s*根\s*[）)]/g, "").trim();
+    target.remark = cleanRem ? `${cleanRem} (${formatSteelNum(calc.pieces)}根)` : `${formatSteelNum(calc.pieces)}根`;
+  }
+  syncMasterRowEdit(target);
+  persistAllState(true);
+  renderWorkTable();
+  renderMasterTable();
+  renderHjfStockBadge();
+  showToast(`🔄 已替换上方工作台「${target.name}」数量为 ${target.qty}${target.unit}（${formatSteelNum(calc.pieces)}根）`);
+}
+window.applySingleSteelRowToWorktable = applySingleSteelRowToWorktable;
+
+function applySteelResultsToWorktable() {
+  if (!steelCalcRows.length) return showToast("换算表为空");
+  const syncUnit = document.getElementById("steelSyncUnitChk")?.checked;
+  const appendPcs = document.getElementById("steelAppendPcsRemarkChk")?.checked;
+  let updated = 0, skipped = 0;
+
+  for (const row of steelCalcRows) {
+    const calc = calcSteelRowValues(row);
+    if (calc.finalWeight === null) { skipped++; continue; }
+    const target = (row.workRowId ? workRows.find(w => w && w._id === row.workRowId) : null)
+      || (row.code ? workRows.find(w => w && !w._isBlank && normalizeMaterialCode(w.code) === row.code) : null);
+    if (!target) { skipped++; continue; }
+    target.qty = formatSteelNum(calc.finalWeight);
+    if (syncUnit) target.unit = "千克";
+    if (appendPcs && calc.pieces !== null) {
+      const cleanRem = String(target.remark || "").replace(/\s*[（(]\s*\d+(?:\.\d+)?\s*根\s*[）)]/g, "").trim();
+      target.remark = cleanRem ? `${cleanRem} (${formatSteelNum(calc.pieces)}根)` : `${formatSteelNum(calc.pieces)}根`;
+    }
+    syncMasterRowEdit(target);
+    updated++;
+  }
+  if (!updated) return showToast("没有可替换的有效换算行（请检查单根重、申报数以及上方工作台是否存在对应编码）");
+  persistAllState(true);
+  renderWorkTable();
+  renderMasterTable();
+  renderHjfStockBadge();
+  showToast(`✅ 已一键替换上方工作台 ${updated} 行钢材数据${skipped > 0 ? `（另有 ${skipped} 行未填单重或未匹配工作台已跳过）` : ""}`);
+}
+window.applySteelResultsToWorktable = applySteelResultsToWorktable;
+
+function copySteelCalcResults() {
+  if (!steelCalcRows.length) return showToast("换算表为空");
+  const lines = steelCalcRows.map(r => {
+    const c = calcSteelRowValues(r);
+    return [r.code || "", r.name || "", c.finalWeight !== null ? formatSteelNum(c.finalWeight) : "", "千克", c.pieces !== null ? `${formatSteelNum(c.pieces)}根` : ""].join("\t");
+  });
+  navigator.clipboard?.writeText(lines.join("\n")).then(() => showToast(`✅ 已复制 ${lines.length} 行钢材换算结果（编码 / 名称 / 重量 / 千克 / 根数）`));
+}
+window.copySteelCalcResults = copySteelCalcResults;
+
+function renderSteelCalcTable() {
+  const tbody = document.getElementById("steelCalcTbody");
+  if (!tbody) return;
+  if (!steelCalcRows.length) {
+    tbody.innerHTML = `<tr><td colspan="9" class="text-center py-6 text-slate-400">点击上方「🔗 从上方工作台自动载入钢材」或「📋 粘贴 HJF 格式」即可开始换算（例：申报 100kg、单重 9kg/根 → 四舍五入 11 根 → 自动换算 99kg）</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = steelCalcRows.map((r, idx) => {
+    const calc = calcSteelRowValues(r);
+    const hasLink = !!(r.workRowId || (r.code && (workRows || []).some(w => w && !w._isBlank && normalizeMaterialCode(w.code) === r.code)));
+    return `
+      <tr class="border-b border-slate-200 hover:bg-blue-50/30">
+        <td class="px-2 py-1.5 text-center text-slate-400 font-mono">${idx + 1}</td>
+        <td class="px-2 py-1.5">
+          <input type="text" value="${escapeHtml(r.code || "")}" placeholder="物料编码"
+            onchange="onSteelRowFieldChange('${r.id}','code',this.value)"
+            class="h-7 w-full px-1.5 border border-slate-300 rounded font-mono font-bold text-blue-700 bg-white" />
+        </td>
+        <td class="px-2 py-1.5">
+          <input type="text" value="${escapeHtml(r.name || "")}" placeholder="钢材名称/规格"
+            onchange="onSteelRowFieldChange('${r.id}','name',this.value)"
+            class="h-7 w-full px-1.5 border border-slate-200 rounded bg-white text-slate-800" />
+        </td>
+        <td class="px-2 py-1.5">
+          <input type="number" step="any" min="0" value="${escapeHtml(r.unitWeight ?? "")}" placeholder="如 9"
+            onchange="onSteelRowFieldChange('${r.id}','unitWeight',this.value)"
+            class="h-7 w-full px-1.5 border ${r.unitWeight > 0 ? "border-emerald-300 bg-emerald-50/40" : "border-amber-400 bg-amber-50"} rounded text-right font-mono font-bold text-slate-900" />
+        </td>
+        <td class="px-2 py-1.5 text-center">
+          <select onchange="onSteelRowFieldChange('${r.id}','mode',this.value)" class="h-7 px-1.5 border border-slate-300 rounded bg-white text-slate-800 font-semibold">
+            <option value="pcs" ${r.mode === "pcs" ? "selected" : ""}>按根数 → 重量</option>
+            <option value="weight" ${r.mode === "weight" ? "selected" : ""}>按重量 → 整根重</option>
+          </select>
+        </td>
+        <td class="px-2 py-1.5">
+          <input type="number" step="any" min="0" value="${escapeHtml(r.inputVal ?? "")}" placeholder="申报数"
+            onchange="onSteelRowFieldChange('${r.id}','inputVal',this.value)"
+            class="h-7 w-full px-1.5 border border-slate-300 rounded text-right font-mono font-bold text-slate-900 bg-white" />
+        </td>
+        <td class="px-2 py-1.5 text-center font-mono font-bold text-indigo-700 whitespace-nowrap">
+          ${calc.pieces !== null ? `${formatSteelNum(calc.pieces)} 根` : `<span class="text-slate-300">-</span>`}
+        </td>
+        <td class="px-2 py-1.5 text-right font-mono font-extrabold text-sm ${calc.finalWeight !== null ? "text-emerald-700" : "text-slate-300"} whitespace-nowrap">
+          ${calc.finalWeight !== null ? `${formatSteelNum(calc.finalWeight)} kg` : "-"}
+        </td>
+        <td class="px-2 py-1.5 text-center whitespace-nowrap">
+          ${hasLink && calc.finalWeight !== null
+            ? `<button type="button" onclick="applySingleSteelRowToWorktable('${r.id}')" class="px-2 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-bold mr-1" title="替换上方工作台对应行">🔄 替换</button>`
+            : ""}
+          <button type="button" onclick="removeSteelCalcRow('${r.id}')" class="px-1.5 py-1 bg-slate-100 hover:bg-rose-100 text-slate-500 hover:text-rose-700 rounded font-bold">✕</button>
+        </td>
+      </tr>
+    `;
+  }).join("");
+}
+
+/* -------------------- 钢材单重库 Excel 导入与维护弹窗 -------------------- */
+async function importSteelWeightExcel(evt) {
+  const file = evt?.target?.files?.[0];
+  if (!file) return;
+  try {
+    const buf = await file.arrayBuffer();
+    const wb = XLSX.read(buf, { type: "array", cellDates: false });
+    let imported = 0;
+    for (const sName of wb.SheetNames) {
+      const ws = wb.Sheets[sName];
+      const mat = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "", raw: false });
+      if (!mat.length) continue;
+      let hRow = -1, cCode = -1, cName = -1, cSpec = -1, cWeight = -1;
+      for (let r = 0; r < Math.min(mat.length, 15); r++) {
+        const row = mat[r] || [];
+        let tc = -1, tn = -1, ts = -1, tw = -1;
+        row.forEach((cell, ci) => {
+          const s = kText(cell);
+          if (!s) return;
+          if (tc < 0 && /(物料编码|物资编码|存货编码|编码|代码)/.test(s)) tc = ci;
+          else if (tn < 0 && /(物资名称|物料名称|存货名称|品名|名称)/.test(s)) tn = ci;
+          else if (ts < 0 && /(规格|型号)/.test(s)) ts = ci;
+          else if (tw < 0 && /(单根|每根|单重|理论重|重量|kg|千克)/i.test(s)) tw = ci;
+        });
+        if (tc >= 0 && tw >= 0) { hRow = r; cCode = tc; cName = tn; cSpec = ts; cWeight = tw; break; }
+      }
+      // 无表头兜底：自动找编码列与最后一列数字作为单重
+      const startR = hRow >= 0 ? hRow + 1 : 0;
+      for (let r = startR; r < mat.length; r++) {
+        const row = mat[r] || [];
+        let code = cCode >= 0 ? normalizeMaterialCode(row[cCode]) : "";
+        let weight = cWeight >= 0 ? parseQtyValue(row[cWeight]) : null;
+        let name = cName >= 0 ? kText(row[cName]) : "";
+        if (cSpec >= 0 && kText(row[cSpec])) name = mergeNameAndSpec(name, kText(row[cSpec]));
+        if (hRow < 0) {
+          const ci = row.findIndex(x => /^0?\d{7,13}$/.test(kText(x).replace(/^'/, "")));
+          if (ci < 0) continue;
+          code = normalizeMaterialCode(kText(row[ci]).replace(/^'/, ""));
+          for (let k = row.length - 1; k > ci; k--) {
+            const pv = parseQtyValue(row[k]);
+            if (pv !== null && pv > 0) { weight = pv; break; }
+          }
+          if (!name && row[ci + 1]) name = kText(row[ci + 1]);
+        }
+        if (code && weight !== null && weight > 0) {
+          if (upsertSteelWeightMemory(code, name, weight)) imported++;
+        }
+      }
+    }
+    await persistSteelWeights();
+    // 顺带把当前换算表里空单重的行自动补齐
+    steelCalcRows.forEach(r => {
+      const d = hjfSteelWeightMap.get(normalizeMaterialCode(r.code));
+      if (d && !(parseFloat(r.unitWeight) > 0)) r.unitWeight = d.unitWeight;
+    });
+    renderSteelCalcTable();
+    showToast(`✅ 已导入 ${imported} 条钢材单重记录，当前单重库共 ${hjfSteelWeightMap.size} 条（已永久保存）`);
+  } catch (err) {
+    console.error(err);
+    showToast("导入钢材单重表失败：" + err.message);
+  } finally {
+    if (evt?.target) evt.target.value = "";
+  }
+}
+window.importSteelWeightExcel = importSteelWeightExcel;
+
+function ensureSteelDictModalDom() {
+  if (document.getElementById("steelDictModal")) return;
+  const wrap = document.createElement("div");
+  wrap.id = "steelDictModal";
+  wrap.className = "hidden fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4";
+  wrap.innerHTML = `
+    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[88vh] flex flex-col overflow-hidden text-xs">
+      <div class="px-5 py-3.5 bg-slate-800 text-white flex items-center justify-between">
+        <div>
+          <h3 class="font-bold text-sm">⚙️ 维护钢材单重库（每根重量 kg/根 · 永久保存在本地）</h3>
+          <p class="text-[11px] text-slate-300 mt-0.5">支持批量粘贴（编码 [Tab] 名称 [Tab] 每根重量）或单条新增，换算时按编码自动匹配每根重量</p>
+        </div>
+        <button onclick="closeSteelDictModal()" class="px-2.5 py-1 bg-white/20 hover:bg-white/30 rounded-lg font-bold">✕ 关闭</button>
+      </div>
+      <div class="p-4 border-b border-slate-200 bg-slate-50 space-y-2.5">
+        <div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
+          <input id="steelAddCode" placeholder="物料编码（如 05000106981）" class="h-8 px-2.5 border border-slate-300 rounded bg-white font-mono" />
+          <input id="steelAddName" placeholder="钢材名称及规格（选填）" class="h-8 px-2.5 border border-slate-300 rounded bg-white" />
+          <input id="steelAddWeight" type="number" step="any" min="0" placeholder="每根重量(kg)，如 9" class="h-8 px-2.5 border border-slate-300 rounded bg-white font-mono" />
+          <button onclick="addSingleSteelDictItem()" class="h-8 px-3 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded">➕ 保存到单重库</button>
+        </div>
+        <div class="space-y-1">
+          <div class="flex items-center justify-between">
+            <span class="font-semibold text-slate-700">📋 批量粘贴导入（支持 <code>编码 [Tab] 名称 [Tab] 单重kg</code> 或 <code>编码 [Tab] 单重kg</code>）：</span>
+            <button onclick="batchPasteSteelDict()" class="h-7 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded">批量导入保存</button>
+          </div>
+          <textarea id="steelDictBatchInput" rows="2" placeholder="05000106981&#9;角钢∠50×50×5mm&#9;22.62" class="w-full p-2 border border-slate-300 rounded bg-white font-mono text-xs"></textarea>
+        </div>
+        <div class="flex items-center justify-between gap-2">
+          <input id="steelDictSearch" oninput="renderSteelDictModalTable()" placeholder="搜索编码或钢材名称..." class="h-8 px-2.5 border border-slate-300 rounded bg-white w-72" />
+          <span id="steelDictModalStat" class="text-slate-500">共 0 条</span>
+        </div>
+      </div>
+      <div class="overflow-auto flex-1">
+        <table class="w-full text-xs border-collapse">
+          <thead class="bg-slate-700 text-white sticky top-0">
+            <tr>
+              <th class="px-3 py-2 text-left w-36">物料编码</th>
+              <th class="px-3 py-2 text-left">钢材名称及规格</th>
+              <th class="px-3 py-2 text-right w-32">每根重量(kg/根)</th>
+              <th class="px-3 py-2 text-center w-20">操作</th>
+            </tr>
+          </thead>
+          <tbody id="steelDictModalTbody"></tbody>
+        </table>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(wrap);
+}
+
+function openSteelDictModal() {
+  ensureSteelDictModalDom();
+  document.getElementById("steelDictModal").classList.remove("hidden");
+  renderSteelDictModalTable();
+}
+window.openSteelDictModal = openSteelDictModal;
+
+function closeSteelDictModal() {
+  document.getElementById("steelDictModal")?.classList.add("hidden");
+}
+window.closeSteelDictModal = closeSteelDictModal;
+
+async function addSingleSteelDictItem() {
+  const c = normalizeMaterialCode(document.getElementById("steelAddCode")?.value || "");
+  const n = kText(document.getElementById("steelAddName")?.value || "");
+  const w = parseFloat(document.getElementById("steelAddWeight")?.value || "");
+  if (!c || !(w > 0)) return showToast("请填写正确的物料编码和大于 0 的每根重量(kg)");
+  upsertSteelWeightMemory(c, n, w);
+  await persistSteelWeights();
+  document.getElementById("steelAddCode").value = "";
+  document.getElementById("steelAddName").value = "";
+  document.getElementById("steelAddWeight").value = "";
+  renderSteelDictModalTable();
+  renderSteelCalcTable();
+  showToast(`✅ 已保存 ${c}（${w} kg/根）到单重库`);
+}
+window.addSingleSteelDictItem = addSingleSteelDictItem;
+
+async function batchPasteSteelDict() {
+  const txt = document.getElementById("steelDictBatchInput")?.value || "";
+  const lines = txt.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  let cnt = 0;
+  for (const line of lines) {
+    const parts = line.includes("\t") ? line.split("\t").map(s => s.trim()) : line.split(/\s{2,}|[,，]/).map(s => s.trim());
+    const ci = parts.findIndex(p => /^0?\d{7,13}$/.test(p.replace(/^'/, "")));
+    if (ci < 0) continue;
+    const code = normalizeMaterialCode(parts[ci].replace(/^'/, ""));
+    let weight = null, name = "";
+    for (let k = parts.length - 1; k > ci; k--) {
+      const pv = parseQtyValue(parts[k]);
+      if (pv !== null && pv > 0) { weight = pv; name = parts.slice(ci + 1, k).join(" ").trim(); break; }
+    }
+    if (code && weight > 0 && upsertSteelWeightMemory(code, name, weight)) cnt++;
+  }
+  if (!cnt) return showToast("未识别到有效行（每行需包含物料编码和每根重量）");
+  await persistSteelWeights();
+  document.getElementById("steelDictBatchInput").value = "";
+  renderSteelDictModalTable();
+  renderSteelCalcTable();
+  showToast(`✅ 批量导入 ${cnt} 条钢材单重记录`);
+}
+window.batchPasteSteelDict = batchPasteSteelDict;
+
+async function deleteSteelDictItem(code) {
+  hjfSteelWeights = hjfSteelWeights.filter(x => normalizeMaterialCode(x.code) !== normalizeMaterialCode(code));
+  await persistSteelWeights();
+  renderSteelDictModalTable();
+}
+window.deleteSteelDictItem = deleteSteelDictItem;
+
+function renderSteelDictModalTable() {
+  const tbody = document.getElementById("steelDictModalTbody");
+  if (!tbody) return;
+  const kw = kText(document.getElementById("steelDictSearch")?.value || "").toLowerCase();
+  const rows = hjfSteelWeights.filter(it => !kw || `${it.code} ${it.name}`.toLowerCase().includes(kw));
+  const stat = document.getElementById("steelDictModalStat");
+  if (stat) stat.textContent = `显示 ${rows.length} / 共 ${hjfSteelWeights.length} 条`;
+  if (!rows.length) {
+    tbody.innerHTML = `<tr><td colspan="4" class="text-center py-8 text-slate-400">暂无单重记录，可直接在上方粘贴或导入 Excel</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = rows.slice(0, 300).map(it => `
+    <tr class="border-b border-slate-100 hover:bg-slate-50">
+      <td class="px-3 py-2 font-mono font-bold text-blue-700">${escapeHtml(it.code)}</td>
+      <td class="px-3 py-2 text-slate-800">${escapeHtml(it.name || "-")}</td>
+      <td class="px-3 py-2 text-right font-mono font-bold text-emerald-700">${formatSteelNum(it.unitWeight)} kg</td>
+      <td class="px-3 py-2 text-center"><button onclick="deleteSteelDictItem('${escapeHtml(it.code)}')" class="px-2 py-0.5 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded font-semibold">删除</button></td>
+    </tr>
+  `).join("");
+}
+window.renderSteelDictModalTable = renderSteelDictModalTable;
 
 window.addEventListener("DOMContentLoaded", bootApp);
 </script>
