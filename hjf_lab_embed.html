@@ -393,15 +393,13 @@
   <!-- ==================== 页面 3：请购审批记录（待同意 / 已同意 / 已拒绝） ==================== -->
   <div id="pageProc" class="hidden p-4 sm:p-6 space-y-4">
     <datalist id="procDeptPresetList">
-      <option value="设备"></option>
-      <option value="电气"></option>
-      <option value="仪表"></option>
       <option value="机修"></option>
-      <option value="土建"></option>
-      <option value="综合"></option>
-      <option value="生产"></option>
-      <option value="安全"></option>
-      <option value="行政"></option>
+      <option value="设备"></option>
+      <option value="电厂"></option>
+      <option value="维修"></option>
+      <option value="电仪"></option>
+      <option value="人事"></option>
+      <option value="施工"></option>
     </datalist>
 
     <div class="bg-amber-50 border border-amber-200 rounded-xl p-4 space-y-3 text-xs">
@@ -4011,7 +4009,7 @@ let procFilterStatus = "pending";
 let procFilterDept = "ALL";
 let procViewMode = "card";
 let procItemsCache = [];
-const PROC_DEPT_PRESETS = ["设备", "电气", "仪表", "机修", "土建", "综合", "生产"];
+const PROC_DEPT_PRESETS = ["机修", "设备", "电厂", "维修", "电仪", "人事", "施工"];
 
 function makeProcSignature(row) {
   const d = String(row?.date || "").trim();
