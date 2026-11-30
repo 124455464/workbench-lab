@@ -1497,7 +1497,6 @@ function getWarehouseRank(wh) {
 function getGroupOrder(row) {
   const sp = String(row.special || "");
   const pk = String(row.pickup || "");
-  if (sp.includes("大修") || row.project === "HFG250001NC4#9999") return 60;
   if (pk.includes("已领取") || pk.includes("补单")) return 50;
   if (pk.includes("自取")) return 40;
   if (sp.includes("油脂")) return 30;
@@ -2359,12 +2358,6 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
   }
   const pickupCol13 = pickupFlag === "补单" ? "已领取" : (pickupFlag === "自取" ? "自取" : pickupRaw);
 
-  const isOverhaul = /大修/.test(allText) || project === "HFG250001NC4#9999";
-  if (isOverhaul) {
-    project = "HFG250001NC4#9999";
-    if (!specials.includes("大修")) specials.push("大修");
-  }
-
   // 广义劳保用品与办公用品判定（以物资名称为主，兼顾备注）
   const isLabor = LABOR_KW.some(k => fullName.includes(k)) && !LABOR_EXCLUDE.some(k => fullName.includes(k));
   const isOffice = !isLabor && OFFICE_KW.some(k => fullName.includes(k)) && !OFFICE_EXCLUDE.some(k => fullName.includes(k));
@@ -2550,10 +2543,6 @@ function sortAndInsertBlankRows(rows) {
   if (realRows.length === 0) return [];
 
   const sorted = [...realRows].sort((a, b) => {
-    const ovA = getGroupOrder(a) === 60 ? 1 : 0;
-    const ovB = getGroupOrder(b) === 60 ? 1 : 0;
-    if (ovA !== ovB) return ovA - ovB;
-
     if ((a.date || "") !== (b.date || "")) return (a.date || "").localeCompare(b.date || "");
     const drA = a._deptRank || 999, drB = b._deptRank || 999;
     if (drA !== drB) return drA - drB;
