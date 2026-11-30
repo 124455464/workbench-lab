@@ -296,32 +296,60 @@
 
   <!-- ==================== 页面 3：请购审批记录（待同意 / 已同意 / 已拒绝） ==================== -->
   <div id="pageProc" class="hidden p-4 sm:p-6 space-y-4">
+    <datalist id="procDeptPresetList">
+      <option value="设备"></option>
+      <option value="电气"></option>
+      <option value="仪表"></option>
+      <option value="机修"></option>
+      <option value="土建"></option>
+      <option value="综合"></option>
+      <option value="生产"></option>
+      <option value="安全"></option>
+      <option value="行政"></option>
+    </datalist>
+
     <div class="bg-amber-50 border border-amber-200 rounded-xl p-4 space-y-3 text-xs">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 class="text-sm font-bold text-amber-900">📋 请购部物资审批记录（实时追踪待同意物资）</h2>
-          <p class="text-amber-800 mt-0.5">规则：<b>待同意</b>与<b>已拒绝</b>物资<b>不进入历史出库底表、不扣减现存量</b>；点「✅ 同意」后自动写入历史出库底表并实时扣减现存量（不在账物资不扣）。</p>
+          <h2 class="text-sm font-bold text-amber-900">📋 请购部物资审批记录（按请购部门分组 · 实时追踪待同意物资）</h2>
+          <p class="text-amber-800 mt-0.5">规则：<b>待同意</b>与<b>已拒绝</b>物资<b>不进入历史出库底表、不扣减现存量</b>；可直接在卡片/表格中填写或修改「请购部门」；点「✅ 同意」后自动写入历史出库底表并实时扣减现存量（不在账物资不扣）。</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <button onclick="approveAllPendingProc()" class="h-8 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg">✅ 一键全部同意待审</button>
           <button onclick="clearRejectedProc()" class="h-8 px-3 bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 font-semibold rounded-lg">🗑️ 清理已拒绝记录</button>
         </div>
       </div>
-      <div class="flex flex-wrap items-center gap-2">
-        <button id="procFilterPending" onclick="setProcFilter('pending')" class="h-8 px-3 bg-amber-600 text-white font-bold rounded-lg">⏳ 待同意 (0)</button>
-        <button id="procFilterApproved" onclick="setProcFilter('approved')" class="h-8 px-3 bg-white border border-slate-300 text-slate-700 font-semibold rounded-lg">✅ 已同意 (0)</button>
-        <button id="procFilterRejected" onclick="setProcFilter('rejected')" class="h-8 px-3 bg-white border border-slate-300 text-slate-700 font-semibold rounded-lg">❌ 已拒绝 (0)</button>
-        <button id="procFilterAll" onclick="setProcFilter('all')" class="h-8 px-3 bg-white border border-slate-300 text-slate-700 font-semibold rounded-lg">全部 (0)</button>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <button id="procFilterPending" onclick="setProcFilter('pending')" class="h-8 px-3 bg-amber-600 text-white font-bold rounded-lg">⏳ 待同意 (0)</button>
+          <button id="procFilterApproved" onclick="setProcFilter('approved')" class="h-8 px-3 bg-white border border-slate-300 text-slate-700 font-semibold rounded-lg">✅ 已同意 (0)</button>
+          <button id="procFilterRejected" onclick="setProcFilter('rejected')" class="h-8 px-3 bg-white border border-slate-300 text-slate-700 font-semibold rounded-lg">❌ 已拒绝 (0)</button>
+          <button id="procFilterAll" onclick="setProcFilter('all')" class="h-8 px-3 bg-white border border-slate-300 text-slate-700 font-semibold rounded-lg">全部 (0)</button>
+          <span class="text-slate-400 mx-1">|</span>
+          <label class="text-slate-700 font-semibold">请购部门：</label>
+          <select id="procAskDeptFilter" onchange="setProcDeptFilter(this.value)" class="h-8 px-2.5 border border-slate-300 rounded-lg bg-white text-slate-800">
+            <option value="ALL">全部请购部门</option>
+          </select>
+        </div>
+        <div class="flex items-center gap-1 bg-white border border-slate-300 rounded-lg p-0.5">
+          <button id="procViewCardBtn" onclick="setProcViewMode('card')" class="h-7 px-2.5 rounded-md bg-slate-800 text-white font-bold">🃏 部门卡片视图</button>
+          <button id="procViewTableBtn" onclick="setProcViewMode('table')" class="h-7 px-2.5 rounded-md text-slate-600 hover:bg-slate-100 font-semibold">📋 表格视图</button>
+        </div>
       </div>
     </div>
 
-    <div class="border border-slate-300 rounded-xl overflow-auto max-h-[68vh] bg-white">
+    <!-- 卡片视图（按请购部门分组，直观展示领用部门、物资、请购部门） -->
+    <div id="procApprovalCardWrap" class="space-y-4"></div>
+
+    <!-- 表格视图 -->
+    <div id="procApprovalTableWrap" class="hidden border border-slate-300 rounded-xl overflow-auto max-h-[68vh] bg-white">
       <table class="w-full text-xs border-collapse">
         <thead class="bg-slate-800 text-white sticky top-0 z-10">
           <tr>
             <th class="px-2.5 py-2.5 text-center w-10">#</th>
+            <th class="px-2.5 py-2.5 text-left whitespace-nowrap">请购部门</th>
             <th class="px-2.5 py-2.5 text-left whitespace-nowrap">业务日期</th>
-            <th class="px-2.5 py-2.5 text-left whitespace-nowrap">车间/部门</th>
+            <th class="px-2.5 py-2.5 text-left whitespace-nowrap">领用部门</th>
             <th class="px-2.5 py-2.5 text-left whitespace-nowrap">领料人</th>
             <th class="px-2.5 py-2.5 text-center whitespace-nowrap">仓库</th>
             <th class="px-2.5 py-2.5 text-center whitespace-nowrap">物料编码</th>
@@ -335,7 +363,7 @@
           </tr>
         </thead>
         <tbody id="procApprovalTbody">
-          <tr><td colspan="13" class="text-center py-8 text-slate-400">暂无请购审批记录（在工作台点「📸 综合/配件仓请购询问图」即可自动记入待同意清单）</td></tr>
+          <tr><td colspan="14" class="text-center py-8 text-slate-400">暂无请购审批记录（在工作台点「📸 综合/配件仓请购询问图」即可自动记入待同意清单）</td></tr>
         </tbody>
       </table>
     </div>
@@ -3658,9 +3686,12 @@ async function bootApp() {
 // =========================================================================
 let hjfStockBase = [];       // [{ code, baseQty, name, spec, unit, warehouses }]
 let hjfStockMap = new Map(); // code -> { baseQty, name, spec, unit, warehouses }
-let procApprovals = [];      // [{ id, sig, status: 'pending'|'approved'|'rejected', createdAt, updatedAt, row }]
+let procApprovals = [];      // [{ id, sig, procDept, status: 'pending'|'approved'|'rejected', createdAt, updatedAt, row }]
 let procFilterStatus = "pending";
+let procFilterDept = "ALL";
+let procViewMode = "card";
 let procItemsCache = [];
+const PROC_DEPT_PRESETS = ["设备", "电气", "仪表", "机修", "土建", "综合", "生产"];
 
 function makeProcSignature(row) {
   const d = String(row?.date || "").trim();
@@ -3920,6 +3951,10 @@ async function persistProcApprovals() {
   await saveKv("hjf_proc_approvals_v1", procApprovals);
   renderProcApprovalTable();
   renderHjfStockBadge();
+  // 如果询问弹窗正开着，顺带刷新勾选清单上的“待审/已审”状态标记
+  if (!document.getElementById("procInquiryModal")?.classList.contains("hidden")) {
+    renderProcurementPreview();
+  }
 }
 
 function removeMatchingFromMaster(row) {
@@ -3933,9 +3968,11 @@ function removeMatchingFromMaster(row) {
   }
 }
 
-async function submitRowsToProcApprovals(rows, silent = false) {
+async function submitRowsToProcApprovals(rows, silent = false, procDept = "") {
   if (!rows || !rows.length) return 0;
   let added = 0;
+  let updatedDept = 0;
+  const cleanProcDept = String(procDept || "").trim();
   const nowStr = new Date().toLocaleString("zh-CN", { hour12: false });
   for (const r of rows) {
     const cleanRow = { ...r };
@@ -3946,6 +3983,7 @@ async function submitRowsToProcApprovals(rows, silent = false) {
       procApprovals.unshift({
         id: "proc_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7),
         sig,
+        procDept: cleanProcDept,
         status: "pending",
         createdAt: nowStr,
         updatedAt: nowStr,
@@ -3954,18 +3992,42 @@ async function submitRowsToProcApprovals(rows, silent = false) {
       // 尚未同意前，不计入历史出库底表、不扣减现存量
       removeMatchingFromMaster(cleanRow);
       added++;
-    } else if (existing.status === "pending" || existing.status === "rejected") {
-      removeMatchingFromMaster(cleanRow);
+    } else {
+      if (cleanProcDept && existing.procDept !== cleanProcDept) {
+        existing.procDept = cleanProcDept;
+        existing.updatedAt = nowStr;
+        updatedDept++;
+      }
+      if (existing.status === "pending" || existing.status === "rejected") {
+        removeMatchingFromMaster(cleanRow);
+      }
     }
   }
   await persistProcApprovals();
   if (!silent) {
-    showToast(added > 0
-      ? `✅ 已将 ${added} 项请购物资记入「3. 请购审批记录」（待同意状态暂不入底表、不扣现存量）`
-      : `该批物资已在「3. 请购审批记录」中（可在第 3 页查看或点击同意/拒绝）`);
+    const deptLabel = cleanProcDept ? `【${cleanProcDept}】` : "";
+    if (added > 0) {
+      showToast(`✅ 已将 ${added} 项请购物资记入${deptLabel}「3. 请购审批记录」（待同意状态暂不入底表、不扣现存量）`);
+    } else if (updatedDept > 0) {
+      showToast(`✅ 已将 ${updatedDept} 项记录的请购部门更新为「${cleanProcDept}」`);
+    } else {
+      showToast(`该批物资已在「3. 请购审批记录」中（可在第 3 页查看或点击同意/拒绝）`);
+    }
   }
   return added;
 }
+
+async function updateProcItemDept(id, val) {
+  const item = procApprovals.find(p => p.id === id);
+  if (!item) return;
+  const clean = String(val || "").trim();
+  if ((item.procDept || "") === clean) return;
+  item.procDept = clean;
+  item.updatedAt = new Date().toLocaleString("zh-CN", { hour12: false });
+  await persistProcApprovals();
+  showToast(clean ? `✅ 已设置请购部门为「${clean}」` : `已清空该项请购部门`);
+}
+window.updateProcItemDept = updateProcItemDept;
 
 async function approveProcItem(id) {
   const item = procApprovals.find(p => p.id === id);
@@ -3983,6 +4045,26 @@ async function approveProcItem(id) {
   showToast(`✅ 已同意「${item.row.name}」并记入历史出库底表${stockTip}`);
 }
 window.approveProcItem = approveProcItem;
+
+async function approveProcGroup(groupKey) {
+  const targetKey = groupKey === "__EMPTY__" ? "" : groupKey;
+  const pendings = procApprovals.filter(p => p.status === "pending" && String(p.procDept || "").trim() === targetKey);
+  if (!pendings.length) return showToast("该分组没有待同意记录");
+  const nowStr = new Date().toLocaleString("zh-CN", { hour12: false });
+  const toAdd = [];
+  pendings.forEach(p => {
+    p.status = "approved";
+    p.updatedAt = nowStr;
+    toAdd.push({ ...p.row });
+  });
+  masterRecords = mergeRecordsById(masterRecords, toAdd);
+  persistAllState(true);
+  refreshMasterDateOptions();
+  renderMasterTable();
+  await persistProcApprovals();
+  showToast(`✅ 已批量同意「${targetKey || "未指定请购部门"}」${pendings.length} 项物资，已入历史底表并扣减现存量`);
+}
+window.approveProcGroup = approveProcGroup;
 
 async function rejectProcItem(id) {
   const item = procApprovals.find(p => p.id === id);
@@ -4041,6 +4123,18 @@ function setProcFilter(status) {
 }
 window.setProcFilter = setProcFilter;
 
+function setProcDeptFilter(dept) {
+  procFilterDept = dept || "ALL";
+  renderProcApprovalTable();
+}
+window.setProcDeptFilter = setProcDeptFilter;
+
+function setProcViewMode(mode) {
+  procViewMode = mode === "table" ? "table" : "card";
+  renderProcApprovalTable();
+}
+window.setProcViewMode = setProcViewMode;
+
 function renderProcApprovalTable() {
   const pendingCnt = procApprovals.filter(p => p.status === "pending").length;
   const approvedCnt = procApprovals.filter(p => p.status === "approved").length;
@@ -4068,14 +4162,172 @@ function renderProcApprovalTable() {
   setBtn("procFilterRejected", `❌ 已拒绝 (${rejectedCnt})`, procFilterStatus === "rejected", "bg-rose-600");
   setBtn("procFilterAll", `全部 (${totalCnt})`, procFilterStatus === "all", "bg-blue-600");
 
+  // 刷新请购部门下拉选项
+  const deptSel = document.getElementById("procAskDeptFilter");
+  if (deptSel) {
+    const deptSet = new Set();
+    let hasEmpty = false;
+    procApprovals.forEach(p => {
+      const d = String(p.procDept || "").trim();
+      if (d) deptSet.add(d);
+      else hasEmpty = true;
+    });
+    const opts = [`<option value="ALL">全部请购部门</option>`];
+    Array.from(deptSet).sort().forEach(d => {
+      opts.push(`<option value="${escapeHtml(d)}">${escapeHtml(d)}</option>`);
+    });
+    if (hasEmpty) opts.push(`<option value="__EMPTY__">未填写请购部门</option>`);
+    deptSel.innerHTML = opts.join("");
+    if (procFilterDept !== "ALL" && procFilterDept !== "__EMPTY__" && !deptSet.has(procFilterDept)) {
+      procFilterDept = "ALL";
+    }
+    if (procFilterDept === "__EMPTY__" && !hasEmpty) procFilterDept = "ALL";
+    deptSel.value = procFilterDept;
+  }
+
+  // 切换卡片 / 表格视图按钮高亮
+  const cardWrap = document.getElementById("procApprovalCardWrap");
+  const tableWrap = document.getElementById("procApprovalTableWrap");
+  const cardBtn = document.getElementById("procViewCardBtn");
+  const tableBtn = document.getElementById("procViewTableBtn");
+  if (cardBtn && tableBtn) {
+    cardBtn.className = procViewMode === "card"
+      ? "h-7 px-2.5 rounded-md bg-slate-800 text-white font-bold"
+      : "h-7 px-2.5 rounded-md text-slate-600 hover:bg-slate-100 font-semibold";
+    tableBtn.className = procViewMode === "table"
+      ? "h-7 px-2.5 rounded-md bg-slate-800 text-white font-bold"
+      : "h-7 px-2.5 rounded-md text-slate-600 hover:bg-slate-100 font-semibold";
+  }
+  if (cardWrap && tableWrap) {
+    cardWrap.classList.toggle("hidden", procViewMode !== "card");
+    tableWrap.classList.toggle("hidden", procViewMode !== "table");
+  }
+
+  const list = procApprovals.filter(p => {
+    if (procFilterStatus !== "all" && p.status !== procFilterStatus) return false;
+    const d = String(p.procDept || "").trim();
+    if (procFilterDept === "__EMPTY__") return !d;
+    if (procFilterDept !== "ALL") return d === procFilterDept;
+    return true;
+  });
+
+  // 1) 渲染按请购部门分组的卡片视图（类似 ERP 单据卡片）
+  if (cardWrap) {
+    if (!list.length) {
+      cardWrap.innerHTML = `<div class="bg-white border border-slate-200 rounded-xl py-10 text-center text-slate-400 text-xs">当前筛选下暂无请购审批记录（在工作台点「📸 综合/配件仓请购询问图」挑选物资即可记入）</div>`;
+    } else {
+      const groups = new Map();
+      for (const p of list) {
+        const key = String(p.procDept || "").trim() || "__EMPTY__";
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(p);
+      }
+      // 有部门名的排前面，未填写的排后面
+      const sortedKeys = Array.from(groups.keys()).sort((a, b) => {
+        if (a === "__EMPTY__") return 1;
+        if (b === "__EMPTY__") return -1;
+        return a.localeCompare(b, "zh-CN");
+      });
+
+      cardWrap.innerHTML = sortedKeys.map(gKey => {
+        const items = groups.get(gKey);
+        const title = gKey === "__EMPTY__" ? "未填写请购部门（可在卡片中直接填写）" : gKey;
+        const gPending = items.filter(x => x.status === "pending").length;
+        const safeGroupArg = gKey.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+
+        const cardsHtml = items.map(p => {
+          const r = p.row || {};
+          const stInfo = getLiveStockInfo(r.code);
+          const stHtml = stInfo
+            ? `<span class="font-mono font-bold ${stInfo.liveQty < (parseQtyValue(r.qty) || 0) ? "text-rose-600" : "text-emerald-700"}">${formatQtyNum(stInfo.liveQty)}</span>`
+            : `<span class="text-slate-400">不在账</span>`;
+          const statusBadge = p.status === "pending"
+            ? `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold text-[11px]">⏳ 待同意</span>`
+            : (p.status === "approved"
+              ? `<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold text-[11px]">✅ 已同意</span>`
+              : `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 font-bold text-[11px]">❌ 已拒绝</span>`);
+          const actions = p.status === "pending"
+            ? `<button onclick="approveProcItem('${p.id}')" class="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-md font-bold text-xs shadow-sm">✅ 同意</button>
+               <button onclick="rejectProcItem('${p.id}')" class="px-3 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-md font-bold text-xs shadow-sm">❌ 拒绝</button>`
+            : `<button onclick="revertProcItem('${p.id}')" class="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-md font-semibold text-xs">↩ 撤回待审</button>`;
+
+          return `
+            <div class="bg-white border ${p.status === "rejected" ? "border-rose-200 opacity-75" : "border-slate-300"} rounded-xl shadow-sm overflow-hidden">
+              <!-- 上半区：单据头信息（领用部门 / 仓库 / 日期 / 备注 / 可编辑请购部门） -->
+              <div class="px-4 py-2.5 bg-slate-50 border-b border-slate-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs items-center">
+                <div class="flex items-center gap-1.5">
+                  <span class="text-slate-500 shrink-0">领用部门：</span>
+                  <span class="font-bold text-slate-900 bg-white border border-slate-200 px-2 py-0.5 rounded">${escapeHtml(r.dept || "-")}</span>
+                  ${r.person ? `<span class="text-slate-500 truncate">(${escapeHtml(r.person)})</span>` : ""}
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <span class="text-slate-500 shrink-0">仓库 / 日期：</span>
+                  <span class="font-semibold text-blue-700">${escapeHtml(r.warehouse || "-")}</span>
+                  <span class="text-slate-400">·</span>
+                  <span class="font-mono text-slate-700">${escapeHtml(r.date || "-")}</span>
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <span class="text-slate-500 shrink-0">请购部门：</span>
+                  <input type="text" list="procDeptPresetList" value="${escapeHtml(p.procDept || "")}"
+                    placeholder="填写如：设备/电气..."
+                    onchange="updateProcItemDept('${p.id}', this.value)"
+                    class="h-7 w-32 px-2 border border-amber-300 rounded bg-amber-50/70 focus:bg-white text-amber-950 font-bold text-xs" />
+                </div>
+                <div class="flex items-center justify-end gap-2">
+                  ${statusBadge}
+                  ${actions}
+                </div>
+                ${r.remark ? `<div class="sm:col-span-2 lg:col-span-4 text-[11px] text-slate-600 pt-1 border-t border-slate-200/70"><span class="text-slate-400">备注/用途：</span>${escapeHtml(r.remark)}</div>` : ""}
+              </div>
+              <!-- 下半区：物资明细行（完整规格 + 申领数量 + 实时现存量） -->
+              <div class="overflow-x-auto">
+                <table class="w-full text-xs border-collapse">
+                  <thead class="bg-slate-100/80 text-slate-600 border-b border-slate-200">
+                    <tr>
+                      <th class="px-3 py-1.5 text-left whitespace-nowrap w-32">物料编码</th>
+                      <th class="px-3 py-1.5 text-left">物资名称及规格（完整）</th>
+                      <th class="px-3 py-1.5 text-right whitespace-nowrap w-24">申领数量</th>
+                      <th class="px-3 py-1.5 text-right whitespace-nowrap w-24">实时现存量</th>
+                      <th class="px-3 py-1.5 text-center whitespace-nowrap w-16">单位</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td class="px-3 py-2 font-mono font-bold text-blue-700 whitespace-nowrap">${escapeHtml(r.code || "-")}</td>
+                      <td class="px-3 py-2 text-slate-900 font-medium whitespace-normal break-words leading-snug">${escapeHtml(r.name || "")}</td>
+                      <td class="px-3 py-2 text-right font-mono font-bold text-rose-700 text-sm whitespace-nowrap">${escapeHtml(r.qty ?? "")}</td>
+                      <td class="px-3 py-2 text-right whitespace-nowrap">${stHtml}</td>
+                      <td class="px-3 py-2 text-center text-slate-700 whitespace-nowrap">${escapeHtml(r.unit || "")}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          `;
+        }).join("");
+
+        return `
+          <div class="bg-white/90 border border-slate-300 rounded-2xl p-4 shadow-sm space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
+              <div class="flex items-center gap-2.5">
+                <span class="text-xl font-extrabold tracking-tight ${gKey === "__EMPTY__" ? "text-slate-500 text-base" : "text-slate-900"}">${escapeHtml(title)}</span>
+                <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-xs font-bold">${items.length} 项</span>
+                ${gPending > 0 ? `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-xs font-bold">待同意 ${gPending}</span>` : ""}
+              </div>
+              ${gPending > 0 ? `<button onclick="approveProcGroup('${safeGroupArg}')" class="h-7 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-xs">✅ 同意本组全部待审 (${gPending})</button>` : ""}
+            </div>
+            <div class="space-y-3">${cardsHtml}</div>
+          </div>
+        `;
+      }).join("");
+    }
+  }
+
+  // 2) 同步渲染表格视图
   const tbody = document.getElementById("procApprovalTbody");
   if (!tbody) return;
-  const list = procFilterStatus === "all"
-    ? procApprovals
-    : procApprovals.filter(p => p.status === procFilterStatus);
-
   if (!list.length) {
-    tbody.innerHTML = `<tr><td colspan="13" class="text-center py-8 text-slate-400">当前筛选下暂无请购审批记录</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="14" class="text-center py-8 text-slate-400">当前筛选下暂无请购审批记录</td></tr>`;
     return;
   }
 
@@ -4098,8 +4350,14 @@ function renderProcApprovalTable() {
     return `
       <tr class="border-b border-slate-200 hover:bg-slate-50 ${p.status === "rejected" ? "bg-rose-50/40 text-slate-400" : ""}">
         <td class="px-2.5 py-2 text-center text-slate-500">${idx + 1}</td>
+        <td class="px-2.5 py-2 whitespace-nowrap">
+          <input type="text" list="procDeptPresetList" value="${escapeHtml(p.procDept || "")}"
+            placeholder="填写请购部门"
+            onchange="updateProcItemDept('${p.id}', this.value)"
+            class="h-7 w-24 px-1.5 border border-amber-300 rounded bg-amber-50/70 focus:bg-white text-amber-950 font-bold text-xs" />
+        </td>
         <td class="px-2.5 py-2 whitespace-nowrap font-mono">${escapeHtml(r.date || "")}</td>
-        <td class="px-2.5 py-2 whitespace-nowrap">${escapeHtml(r.dept || "")}</td>
+        <td class="px-2.5 py-2 whitespace-nowrap font-semibold">${escapeHtml(r.dept || "")}</td>
         <td class="px-2.5 py-2 whitespace-nowrap">${escapeHtml(r.person || "")}</td>
         <td class="px-2.5 py-2 text-center whitespace-nowrap text-blue-700 font-semibold">${escapeHtml(r.warehouse || "")}</td>
         <td class="px-2.5 py-2 text-center whitespace-nowrap font-mono font-bold">${escapeHtml(r.code || "")}</td>
@@ -4115,39 +4373,67 @@ function renderProcApprovalTable() {
   }).join("");
 }
 
-/* -------------------- 4. 综合/配件仓请购询问高清图（全规格自动换行不截断 + 现存量列） -------------------- */
+/* -------------------- 4. 综合/配件仓请购询问高清图（按需自由挑选 + 请购部门标签 + 全规格不截断） -------------------- */
 function ensureProcurementModalDom() {
   if (document.getElementById("procInquiryModal")) return;
   const wrap = document.createElement("div");
   wrap.id = "procInquiryModal";
   wrap.className = "hidden fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-3 sm:p-6";
+  const presetBtns = PROC_DEPT_PRESETS.map(d =>
+    `<button type="button" onclick="pickProcAskDept('${d}')" class="px-2 py-0.5 rounded-md bg-white hover:bg-amber-100 border border-amber-300 text-amber-900 font-semibold text-[11px]">${d}</button>`
+  ).join("");
+
   wrap.innerHTML = `
     <div class="bg-white rounded-2xl shadow-2xl w-full max-w-6xl max-h-[92vh] flex flex-col overflow-hidden">
       <div class="px-5 py-3.5 bg-amber-600 text-white flex items-center justify-between">
         <div>
-          <h3 class="font-bold text-sm sm:text-base">📸 综合仓 / 配件仓 — 请购部一键询问图（完整规格无截断 + 实时现存量）</h3>
-          <p class="text-[11px] text-amber-100">物资名称及规格自动多行换行全部看清；点「复制高清图片」或「加入待审批」会自动记入「3. 请购审批记录」等待同意（未同意前不入底表、不扣现存量）</p>
+          <h3 class="font-bold text-sm sm:text-base">📸 综合仓 / 配件仓 — 请购部自由挑选询问图（完整规格无截断 + 实时现存量）</h3>
+          <p class="text-[11px] text-amber-100">支持自由勾选 1~N 项分批询问不同请购部门；填写「请购部门」后点复制或记入待审，将自动按部门归类进「3. 请购审批记录」</p>
         </div>
         <button onclick="closeProcurementModal()" class="px-2.5 py-1 bg-white/20 hover:bg-white/30 rounded-lg text-xs font-bold">✕ 关闭</button>
       </div>
-      <div class="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs bg-slate-50">
-        <div class="flex flex-wrap items-center gap-2">
-          <span class="font-semibold text-slate-700">筛选仓库：</span>
-          <select id="procWhFilter" onchange="renderProcurementPreview()" class="h-8 px-2.5 border border-slate-300 rounded-lg bg-white text-slate-800">
-            <option value="ALL">综合仓 + 配件仓（合并）</option>
-            <option value="综合仓">仅综合仓</option>
-            <option value="配件仓">仅配件仓</option>
-          </select>
-          <span id="procCountBadge" class="px-2.5 py-1 bg-amber-100 text-amber-900 rounded-full font-bold">0 条</span>
+      <div class="p-3.5 border-b border-slate-200 space-y-2.5 text-xs bg-slate-50">
+        <!-- 第一排：筛选与快捷勾选（方便只挑1~2条或全选） -->
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="font-semibold text-slate-700">仓库：</span>
+            <select id="procWhFilter" onchange="renderProcurementPreview()" class="h-8 px-2 border border-slate-300 rounded-lg bg-white text-slate-800">
+              <option value="ALL">综合仓 + 配件仓</option>
+              <option value="综合仓">仅综合仓</option>
+              <option value="配件仓">仅配件仓</option>
+            </select>
+            <span class="font-semibold text-slate-700">领用部门：</span>
+            <select id="procDeptFilter" onchange="renderProcurementPreview()" class="h-8 px-2 border border-slate-300 rounded-lg bg-white text-slate-800">
+              <option value="ALL">全部领用部门</option>
+            </select>
+            <span class="text-slate-300">|</span>
+            <button type="button" onclick="selectVisibleProcItems(true)" class="h-8 px-2.5 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-semibold rounded-lg">☑ 全选当前</button>
+            <button type="button" onclick="selectVisibleProcItems(false)" class="h-8 px-2.5 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-semibold rounded-lg">☐ 全部取消</button>
+            <button type="button" onclick="invertVisibleProcItems()" class="h-8 px-2.5 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-semibold rounded-lg">⇄ 反选</button>
+            <button type="button" onclick="selectUnsentProcItems()" class="h-8 px-2.5 bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 font-semibold rounded-lg" title="只勾选还未发过待审批的物资，方便分批询问">✨ 只选未发待审</button>
+          </div>
+          <span id="procCountBadge" class="px-2.5 py-1 bg-amber-100 text-amber-900 rounded-full font-bold">已选 0 / 0 条</span>
         </div>
-        <div class="flex flex-wrap items-center gap-2">
-          <button onclick="pushActiveProcToApproval()" class="h-8 px-3 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg shadow-sm">📨 记入「请购审批」待同意</button>
-          <button onclick="copyProcurementImage()" class="h-8 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg shadow-sm">📋 复制高清图片（Ctrl+V发群）</button>
-          <button onclick="copyProcurementText()" class="h-8 px-3 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg">💬 复制询问话术</button>
-          <button onclick="downloadProcurementImage()" class="h-8 px-3 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg">📥 下载 PNG</button>
+
+        <!-- 第二排：询问/请购部门输入 + 快捷标签 + 输出按钮 -->
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <label class="font-bold text-amber-900">请购部门：</label>
+            <input type="text" id="procAskDeptInput" list="procDeptPresetList" oninput="renderProcurementPreview()"
+              placeholder="如：设备 / 电气 / 机修..."
+              class="h-8 w-36 px-2.5 border border-amber-400 rounded-lg bg-white text-slate-900 font-bold" />
+            <div class="flex flex-wrap items-center gap-1">${presetBtns}</div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button onclick="pushActiveProcToApproval()" class="h-8 px-3 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg shadow-sm">📨 记入「请购审批」待同意</button>
+            <button onclick="copyProcurementImage()" class="h-8 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg shadow-sm">📋 复制高清图片（Ctrl+V发群）</button>
+            <button onclick="copyProcurementText()" class="h-8 px-3 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg">💬 复制询问话术</button>
+            <button onclick="downloadProcurementImage()" class="h-8 px-3 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg">📥 下载 PNG</button>
+          </div>
         </div>
       </div>
       <div class="p-4 overflow-auto flex-1 space-y-3">
+        <div class="text-[11px] text-slate-500">💡 提示：点击下方卡片即可勾选或取消单条物资（点「全部取消」后再点 1~2 条，即可单独发给对应请购部门）：</div>
         <div id="procCheckList" class="flex flex-wrap gap-1.5 text-[11px]"></div>
         <div class="border border-slate-200 rounded-xl p-2 bg-slate-100 overflow-auto text-center">
           <canvas id="procCanvas" class="mx-auto shadow bg-white max-w-full"></canvas>
@@ -4158,6 +4444,16 @@ function ensureProcurementModalDom() {
   document.body.appendChild(wrap);
 }
 
+function getEligibleProcItems() {
+  const whF = document.getElementById("procWhFilter")?.value || "ALL";
+  const deptF = document.getElementById("procDeptFilter")?.value || "ALL";
+  return procItemsCache.filter(it => {
+    if (whF !== "ALL" && !String(it.row.warehouse || "").includes(whF)) return false;
+    if (deptF !== "ALL" && String(it.row.dept || "").trim() !== deptF) return false;
+    return true;
+  });
+}
+
 function openProcurementModal() {
   ensureProcurementModalDom();
   const realRows = (workRows || []).filter(r => r && !r._isBlank);
@@ -4166,6 +4462,16 @@ function openProcurementModal() {
     return showToast("当前工作台结果中没有「综合仓」或「配件仓」物资");
   }
   procItemsCache = filtered.map((r, idx) => ({ idx, checked: true, row: r }));
+
+  // 填充领用部门下拉选项
+  const deptSel = document.getElementById("procDeptFilter");
+  if (deptSel) {
+    const depts = Array.from(new Set(filtered.map(r => String(r.dept || "").trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b, "zh-CN"));
+    deptSel.innerHTML = `<option value="ALL">全部领用部门 (${depts.length})</option>` +
+      depts.map(d => `<option value="${escapeHtml(d)}">${escapeHtml(d)}</option>`).join("");
+    deptSel.value = "ALL";
+  }
+
   document.getElementById("procInquiryModal").classList.remove("hidden");
   renderProcurementPreview();
 }
@@ -4176,6 +4482,17 @@ function closeProcurementModal() {
 }
 window.closeProcurementModal = closeProcurementModal;
 
+function pickProcAskDept(dept) {
+  const inp = document.getElementById("procAskDeptInput");
+  if (inp) inp.value = dept || "";
+  renderProcurementPreview();
+}
+window.pickProcAskDept = pickProcAskDept;
+
+function getCurrentProcAskDept() {
+  return String(document.getElementById("procAskDeptInput")?.value || "").trim();
+}
+
 function toggleProcItem(idx) {
   const it = procItemsCache.find(x => x.idx === idx);
   if (it) it.checked = !it.checked;
@@ -4183,21 +4500,39 @@ function toggleProcItem(idx) {
 }
 window.toggleProcItem = toggleProcItem;
 
+function selectVisibleProcItems(flag) {
+  const eligible = getEligibleProcItems();
+  eligible.forEach(it => { it.checked = !!flag; });
+  renderProcurementPreview();
+}
+window.selectVisibleProcItems = selectVisibleProcItems;
+
+function invertVisibleProcItems() {
+  const eligible = getEligibleProcItems();
+  eligible.forEach(it => { it.checked = !it.checked; });
+  renderProcurementPreview();
+}
+window.invertVisibleProcItems = invertVisibleProcItems;
+
+function selectUnsentProcItems() {
+  const eligible = getEligibleProcItems();
+  const sentSigs = new Set(procApprovals.map(p => p.sig));
+  eligible.forEach(it => {
+    const sig = makeProcSignature({ ...it.row, date: it.row.date || document.getElementById("dateInput")?.value || "" });
+    it.checked = !sentSigs.has(sig);
+  });
+  renderProcurementPreview();
+}
+window.selectUnsentProcItems = selectUnsentProcItems;
+
 function getActiveProcRows() {
-  const f = document.getElementById("procWhFilter")?.value || "ALL";
-  return procItemsCache.filter(it => {
-    if (!it.checked) return false;
-    const wh = String(it.row.warehouse || "");
-    if (f === "综合仓") return wh.includes("综合仓");
-    if (f === "配件仓") return wh.includes("配件仓");
-    return true;
-  }).map(it => it.row);
+  return getEligibleProcItems().filter(it => it.checked).map(it => it.row);
 }
 
 async function pushActiveProcToApproval() {
   const rows = getActiveProcRows();
   if (!rows.length) return showToast("请至少勾选 1 条物资");
-  await submitRowsToProcApprovals(rows, false);
+  await submitRowsToProcApprovals(rows, false, getCurrentProcAskDept());
 }
 window.pushActiveProcToApproval = pushActiveProcToApproval;
 
@@ -4226,28 +4561,41 @@ function wrapCanvasText(ctx, text, maxW) {
 
 function renderProcurementPreview() {
   const f = document.getElementById("procWhFilter")?.value || "ALL";
+  const askDept = getCurrentProcAskDept();
   const listEl = document.getElementById("procCheckList");
-  const eligible = procItemsCache.filter(it => f === "ALL" || String(it.row.warehouse || "").includes(f));
+  const eligible = getEligibleProcItems();
+  const approvalBySig = new Map(procApprovals.map(p => [p.sig, p]));
+  const fallbackDate = document.getElementById("dateInput")?.value || "";
+
   listEl.innerHTML = eligible.map(it => {
     const st = formatLiveStockShort(it.row.code);
+    const sig = makeProcSignature({ ...it.row, date: it.row.date || fallbackDate });
+    const ap = approvalBySig.get(sig);
+    let apTag = "";
+    if (ap) {
+      const dTxt = ap.procDept ? `·${ap.procDept}` : "";
+      if (ap.status === "pending") apTag = `<span class="ml-1 px-1.5 py-0.2 rounded bg-amber-200/80 text-amber-950 font-bold text-[10px]">待审${escapeHtml(dTxt)}</span>`;
+      else if (ap.status === "approved") apTag = `<span class="ml-1 px-1.5 py-0.2 rounded bg-emerald-200/80 text-emerald-950 font-bold text-[10px]">已同意${escapeHtml(dTxt)}</span>`;
+      else apTag = `<span class="ml-1 px-1.5 py-0.2 rounded bg-rose-200/80 text-rose-950 font-bold text-[10px]">已拒绝${escapeHtml(dTxt)}</span>`;
+    }
     return `
-      <label class="inline-flex items-center gap-1 px-2 py-1 rounded-lg border cursor-pointer ${it.checked ? "bg-amber-50 border-amber-300 text-amber-900" : "bg-slate-50 border-slate-200 text-slate-400 line-through"}">
+      <label class="inline-flex items-center gap-1 px-2 py-1 rounded-lg border cursor-pointer transition ${it.checked ? "bg-amber-50 border-amber-400 text-amber-950 shadow-xs" : "bg-slate-50 border-slate-200 text-slate-400"}">
         <input type="checkbox" ${it.checked ? "checked" : ""} onchange="toggleProcItem(${it.idx})" class="accent-amber-600" />
-        <span>${escapeHtml(it.row.dept)} · ${escapeHtml(String(it.row.name || "").slice(0, 24))} (申领${escapeHtml(it.row.qty)}${escapeHtml(it.row.unit)} / 现存:${escapeHtml(st)})</span>
+        <span class="${it.checked ? "" : "line-through"}"><b>${escapeHtml(it.row.dept)}</b> · ${escapeHtml(String(it.row.name || "").slice(0, 26))} (${escapeHtml(it.row.qty)}${escapeHtml(it.row.unit)} / 现存:${escapeHtml(st)})</span>${apTag}
       </label>
     `;
   }).join("");
 
   const rows = getActiveProcRows();
   const badge = document.getElementById("procCountBadge");
-  if (badge) badge.textContent = `${rows.length} 条`;
+  if (badge) badge.textContent = `已选 ${rows.length} / ${eligible.length} 条`;
 
   const canvas = document.getElementById("procCanvas");
   if (!canvas) return;
   const dpr = 2;
   const cols = [
     { key: "_no", title: "序号", w: 46, align: "center", wrap: false },
-    { key: "dept", title: "车间/部门", w: 108, align: "left", wrap: true },
+    { key: "dept", title: "领用部门", w: 110, align: "left", wrap: true },
     { key: "warehouse", title: "仓库", w: 88, align: "center", wrap: false },
     { key: "code", title: "物料编码", w: 122, align: "center", wrap: false },
     { key: "name", title: "物资名称及规格（完整）", w: 380, align: "left", wrap: true },
@@ -4293,11 +4641,12 @@ function renderProcurementPreview() {
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, W, H);
 
-  const bizDate = (rows[0]?.date) || document.getElementById("dateInput")?.value || "";
+  const bizDate = (rows[0]?.date) || fallbackDate;
   const whLabel = f === "ALL" ? "综合仓 / 配件仓" : f;
+  const deptPrefix = askDept ? `【${askDept}】` : "";
   ctx.fillStyle = "#1e3a8a";
   ctx.font = "bold 18px 'Microsoft YaHei', sans-serif";
-  ctx.fillText(`HJF ${whLabel} 领料请购确认清单（${bizDate} · 共 ${rows.length} 项）`, padX, 34);
+  ctx.fillText(`${deptPrefix}HJF ${whLabel} 领料请购确认清单（${bizDate} · 共 ${rows.length} 项）`, padX, 34);
 
   let y = titleH;
   ctx.fillStyle = "#1e293b";
@@ -4314,7 +4663,7 @@ function renderProcurementPreview() {
   if (!rowLayouts.length) {
     ctx.fillStyle = "#94a3b8";
     ctx.font = "12.5px 'Microsoft YaHei', sans-serif";
-    ctx.fillText("（未勾选任何行）", padX + 16, y + 25);
+    ctx.fillText("（未勾选任何行 — 请在上方勾选需要询问的 1 条或多条物资）", padX + 16, y + 25);
     y += 40;
   } else {
     rowLayouts.forEach((lay, idx) => {
@@ -4355,28 +4704,31 @@ function renderProcurementPreview() {
 
   ctx.fillStyle = "#475569";
   ctx.font = "12px 'Microsoft YaHei', sans-serif";
-  ctx.fillText("请购部老师好：麻烦核实以上申报物资是否提供，谢谢！", padX, y + 24);
+  const askGreeting = askDept ? `${askDept}请购老师好` : "请购部老师好";
+  ctx.fillText(`${askGreeting}：麻烦核实以上申报物资是否提供，谢谢！`, padX, y + 24);
 }
 
 async function copyProcurementImage() {
   const canvas = document.getElementById("procCanvas");
   const rows = getActiveProcRows();
   if (!canvas || !rows.length) return showToast("请至少勾选 1 条物资");
+  const askDept = getCurrentProcAskDept();
   // 自动记入「3. 请购审批记录」待同意（暂不入历史底表、不扣现存量）
-  await submitRowsToProcApprovals(rows, true);
+  await submitRowsToProcApprovals(rows, true, askDept);
+  const deptTip = askDept ? `【${askDept}】` : "";
   try {
     const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
     if (navigator.clipboard && window.ClipboardItem) {
       await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-      showToast("✅ 高清全规格图已复制（Ctrl+V发群），并已记入「3. 请购审批记录」待同意！");
+      showToast(`✅ 高清全规格图已复制（Ctrl+V发群），并已记入${deptTip}「3. 请购审批记录」待同意！`);
     } else {
       downloadProcurementImage();
-      showToast("已自动下载 PNG，并已记入「3. 请购审批记录」待同意");
+      showToast(`已自动下载 PNG，并已记入${deptTip}「3. 请购审批记录」待同意`);
     }
   } catch (err) {
     console.error(err);
     downloadProcurementImage();
-    showToast("剪贴板权限受限，已自动下载 PNG 并记入「3. 请购审批记录」待同意");
+    showToast(`剪贴板权限受限，已自动下载 PNG 并记入${deptTip}「3. 请购审批记录」待同意`);
   }
 }
 window.copyProcurementImage = copyProcurementImage;
@@ -4384,14 +4736,16 @@ window.copyProcurementImage = copyProcurementImage;
 async function copyProcurementText() {
   const rows = getActiveProcRows();
   if (!rows.length) return showToast("请至少勾选 1 条物资");
-  await submitRowsToProcApprovals(rows, true);
+  const askDept = getCurrentProcAskDept();
+  await submitRowsToProcApprovals(rows, true, askDept);
   const bizDate = rows[0].date || document.getElementById("dateInput")?.value || "";
-  const lines = [`请购部老师好，麻烦核实一下 ${bizDate} 以下综合仓/配件仓申报物资是否提供，谢谢！`];
+  const askGreeting = askDept ? `${askDept}请购老师好` : "请购部老师好";
+  const lines = [`${askGreeting}，麻烦核实一下 ${bizDate} 以下综合仓/配件仓申报物资是否提供，谢谢！`];
   rows.forEach((r, i) => {
     const st = formatLiveStockShort(r.code);
-    lines.push(`${i + 1}. [${r.warehouse}] ${r.dept} | ${r.code} | ${r.name} | 申领:${r.qty}${r.unit} | 现存量:${st}${r.remark ? `（${r.remark}）` : ""}`);
+    lines.push(`${i + 1}. [${r.warehouse}] 领用部门:${r.dept} | ${r.code} | ${r.name} | 申领:${r.qty}${r.unit} | 现存量:${st}${r.remark ? `（${r.remark}）` : ""}`);
   });
-  navigator.clipboard?.writeText(lines.join("\n")).then(() => showToast("✅ 已复制询问话术，并已记入「3. 请购审批记录」待同意"));
+  navigator.clipboard?.writeText(lines.join("\n")).then(() => showToast(`✅ 已复制询问话术，并已记入${askDept ? `【${askDept}】` : ""}「3. 请购审批记录」待同意`));
 }
 window.copyProcurementText = copyProcurementText;
 
@@ -4399,11 +4753,12 @@ async function downloadProcurementImage() {
   const canvas = document.getElementById("procCanvas");
   const rows = getActiveProcRows();
   if (!canvas) return;
-  if (rows.length) await submitRowsToProcApprovals(rows, true);
+  const askDept = getCurrentProcAskDept();
+  if (rows.length) await submitRowsToProcApprovals(rows, true, askDept);
   const bizDate = document.getElementById("dateInput")?.value || "today";
   const a = document.createElement("a");
   a.href = canvas.toDataURL("image/png");
-  a.download = `HJF请购确认_${bizDate}.png`;
+  a.download = `HJF请购确认${askDept ? "_" + askDept : ""}_${bizDate}.png`;
   a.click();
 }
 window.downloadProcurementImage = downloadProcurementImage;
