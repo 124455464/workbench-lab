@@ -459,7 +459,7 @@
 
     let newlyAuto = 0;
     scoped.forEach(t => {
-      if (t.matchType === 'manual') return;
+      if (t.matchType === 'manual' || t.matchType === 'not_issued') return;
 
       const tCodes = Array.from(new Set(
         t.items.map(it => U.formatCode(it.code)).filter(c => /^0[1-9]\d{8,10}$/.test(c))
@@ -789,10 +789,14 @@
     const total = scopedTickets.length;
     const autoDone = scopedTickets.filter(t => t.checked && t.matchType === 'auto').length;
     const manualDone = scopedTickets.filter(t => t.checked && t.matchType === 'manual').length;
+    const notIssuedDone = scopedTickets.filter(t => t.checked && t.matchType === 'not_issued').length;
     const missing = scopedTickets.filter(t => !t.checked);
 
     let listToShow = scopedTickets;
     if (state.auditFilter === 'unmatched') listToShow = missing;
+    else if (state.auditFilter === 'auto') listToShow = scopedTickets.filter(t => t.checked && t.matchType === 'auto');
+    else if (state.auditFilter === 'manual') listToShow = scopedTickets.filter(t => t.checked && t.matchType === 'manual');
+    else if (state.auditFilter === 'not_issued') listToShow = scopedTickets.filter(t => t.checked && t.matchType === 'not_issued');
     else if (state.auditFilter === 'done') listToShow = scopedTickets.filter(t => t.checked);
 
     const visiblePages = state.onlyUnmatchedPages
@@ -812,10 +816,11 @@
           <span class="pill ${missing.length ? 'pill-red' : 'pill-green'}">日期：${U.escHtml(rangeLabel)} ｜ 待人工核对：${missing.length} / ${total}</span>
         </div>
         <div class="kpi-grid">
-          <div class="kpi-card blue"><div class="kpi-label">区间内 HJF 独立单据数</div><div class="kpi-val">${total}</div></div>
-          <div class="kpi-card green"><div class="kpi-label">🤖 平台自动核销</div><div class="kpi-val">${autoDone}</div></div>
-          <div class="kpi-card"><div class="kpi-label">👤 人工确认已核</div><div class="kpi-val">${manualDone}</div></div>
-          <div class="kpi-card ${missing.length ? 'red' : 'green'}"><div class="kpi-label">🔴 未检索到（待人工核对）</div><div class="kpi-val">${missing.length}</div></div>
+          <div class="kpi-card blue" id="p-kpi-all" style="cursor:pointer;" title="点击查看全部单据"><div class="kpi-label">区间内 HJF 独立单据数</div><div class="kpi-val">${total}</div></div>
+          <div class="kpi-card green" id="p-kpi-auto" style="cursor:pointer;" title="点击只看平台自动核销"><div class="kpi-label">🤖 平台自动核销</div><div class="kpi-val">${autoDone}</div></div>
+          <div class="kpi-card" id="p-kpi-manual" style="cursor:pointer;border-color:#c4b5fd;" title="点击只看人工确认已核"><div class="kpi-label">👤 人工确认已核</div><div class="kpi-val" style="color:#6d28d9;">${manualDone}</div></div>
+          <div class="kpi-card" id="p-kpi-notissued" style="cursor:pointer;border-color:#cbd5e1;" title="点击只看已标不开"><div class="kpi-label">🚫 已标注不开</div><div class="kpi-val" style="color:#475569;">${notIssuedDone}</div></div>
+          <div class="kpi-card ${missing.length ? 'red' : 'green'}" id="p-kpi-unmatched" style="cursor:pointer;" title="点击只看未检索到"><div class="kpi-label">🔴 未检索到（待核对）</div><div class="kpi-val">${missing.length}</div></div>
         </div>
         <div class="toolbar">
           <button class="btn btn-primary" id="p-sync-hjf">🔄 1. 同步 HJF 历史出库底表</button>
@@ -885,35 +890,54 @@
         <div class="panel">
           <div class="panel-title">
             <span>📑 右侧：HJF 单据核对区（仅显示 [${U.escHtml(rangeLabel)}]）</span>
-            <div style="display:flex;gap:5px;">
+            <div style="display:flex;gap:4px;flex-wrap:wrap;">
               <button class="btn-sm ${state.auditFilter === 'unmatched' ? 'btn-primary' : ''}" id="p-f-unmatched">🔴 未检索到 (${missing.length})</button>
-              <button class="btn-sm ${state.auditFilter === 'done' ? 'btn-primary' : ''}" id="p-f-done">✅ 已核对 (${autoDone + manualDone})</button>
+              <button class="btn-sm ${state.auditFilter === 'auto' ? 'btn-primary' : ''}" id="p-f-auto">🤖 平台已核 (${autoDone})</button>
+              <button class="btn-sm ${state.auditFilter === 'manual' ? 'btn-primary' : ''}" id="p-f-manual">👤 人工已核 (${manualDone})</button>
+              <button class="btn-sm ${state.auditFilter === 'not_issued' ? 'btn-primary' : ''}" id="p-f-notissued">🚫 已标不开 (${notIssuedDone})</button>
               <button class="btn-sm ${state.auditFilter === 'all' ? 'btn-primary' : ''}" id="p-f-all">全部 (${total})</button>
             </div>
           </div>
           <div style="max-height:600px;overflow-y:auto;padding-right:4px;">
-            ${listToShow.length === 0 ? `<div class="empty-cell">${total === 0 ? '请点上方「🔄 同步 HJF 历史出库底表」或拖入《HJF物资出库总账.xlsx》' : '🎉 当前日期区间所有 HJF 单据均已核对完成！'}</div>` :
-              listToShow.map(t => `
-                <div class="photo-card ${t.checked ? 'checked' : 'missing'}" style="cursor:default;">
+            ${listToShow.length === 0 ? `<div class="empty-cell">${total === 0 ? '请点上方「🔄 同步 HJF 历史出库底表」或拖入《HJF物资出库总账.xlsx》' : (state.auditFilter === 'unmatched' ? '🎉 当前日期区间所有 HJF 单据均已核对/处理完成！' : '当前分类下暂无单据')}</div>` :
+              listToShow.map(t => {
+                const isAuto = t.checked && t.matchType === 'auto';
+                const isManual = t.checked && t.matchType === 'manual';
+                const isNotIssued = t.checked && t.matchType === 'not_issued';
+                const cardStyle = isNotIssued
+                  ? 'cursor:default;background:#f1f5f9;border-color:#94a3b8;opacity:0.85;'
+                  : (isManual
+                    ? 'cursor:default;background:#f5f3ff;border-color:#c4b5fd;'
+                    : 'cursor:default;');
+                const icon = isNotIssued ? '🚫' : (isManual ? '👤' : (isAuto ? '✅' : '🔴'));
+                const statusPill = isNotIssued
+                  ? `<span class="pill" style="background:#e2e8f0;color:#334155;">🚫 已标不开</span>`
+                  : (isManual
+                    ? `<span class="pill" style="background:#ede9fe;color:#6d28d9;">👤 人工已核</span>`
+                    : `<span class="pill pill-green">🤖 平台已核</span>`);
+                return `
+                <div class="photo-card ${t.checked ? 'checked' : 'missing'}" style="${cardStyle}">
                   <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:5px;">
                     <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                      <b style="font-size:13px;">${t.checked ? '✅' : '🔴'} ${U.escHtml(t.dept)}</b>
+                      <b style="font-size:13px;${isNotIssued ? 'text-decoration:line-through;color:#64748b;' : ''}">${icon} ${U.escHtml(t.dept)}</b>
                       ${t.tag ? `<span class="pill pill-blue">${U.escHtml(t.tag)}</span>` : ''}
                       <span style="font-size:11.5px;color:#64748b;">${U.escHtml(t.date || '')}${t.rec ? ' · ' + U.escHtml(t.rec) : ''}</span>
                     </div>
-                    <div style="display:flex;gap:5px;align-items:center;">
+                    <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;">
                       ${t.matchedPage ? `<button class="btn-sm p-jump-page" data-page="${t.matchedPage}" title="跳转到左侧 PDF 对应页复查">👁 第${t.matchedPage}页</button>` : ''}
                       ${t.checked
-                        ? `<span class="pill pill-green">${t.matchType === 'auto' ? '🤖 平台已核' : '👤 人工已核'}</span>
+                        ? `${statusPill}
                            <button class="btn-sm p-toggle-one" data-tid="${t.id}">↩ 撤销</button>`
-                        : `<button class="btn-sm btn-primary p-toggle-one" data-tid="${t.id}" style="background:#2563eb;color:#fff;border-color:#2563eb;">✔ 人工确认已发</button>`}
+                        : `<button class="btn-sm btn-primary p-toggle-one" data-tid="${t.id}" style="background:#2563eb;color:#fff;border-color:#2563eb;">✔ 人工确认已发</button>
+                           <button class="btn-sm p-mark-notissued" data-tid="${t.id}" style="background:#475569;color:#fff;border-color:#475569;" title="标记此单不开，不计入缺单催办">🚫 标注不开</button>`}
                     </div>
                   </div>
-                  <div style="font-size:12px;color:#1e293b;line-height:1.55;">
+                  <div style="font-size:12px;color:${isNotIssued ? '#64748b' : '#1e293b'};line-height:1.55;${isNotIssued ? 'text-decoration:line-through;' : ''}">
                     ${t.items.map(it => `${U.escHtml(it.name)}(<b>${U.escHtml(it.qty)}${U.escHtml(it.unit)}</b>)`).join('、')}
                   </div>
                 </div>
-              `).join('')}
+              `;
+              }).join('')}
           </div>
         </div>
       </div>
@@ -983,9 +1007,17 @@
     root.querySelector('#m-prev').onclick = () => { state.activePageIdx = Math.max(0, state.activePageIdx - 1); renderModule(root); };
     root.querySelector('#m-next').onclick = () => { state.activePageIdx = Math.min(visiblePages.length - 1, state.activePageIdx + 1); renderModule(root); };
 
-    root.querySelector('#p-f-unmatched').onclick = () => { state.auditFilter = 'unmatched'; renderModule(root); };
-    root.querySelector('#p-f-done').onclick = () => { state.auditFilter = 'done'; renderModule(root); };
-    root.querySelector('#p-f-all').onclick = () => { state.auditFilter = 'all'; renderModule(root); };
+    const setAuditFilter = (f) => { state.auditFilter = f; persistState(); renderModule(root); };
+    root.querySelector('#p-f-unmatched').onclick = () => setAuditFilter('unmatched');
+    root.querySelector('#p-f-auto').onclick = () => setAuditFilter('auto');
+    root.querySelector('#p-f-manual').onclick = () => setAuditFilter('manual');
+    root.querySelector('#p-f-notissued').onclick = () => setAuditFilter('not_issued');
+    root.querySelector('#p-f-all').onclick = () => setAuditFilter('all');
+    const kpiMap = { '#p-kpi-all': 'all', '#p-kpi-auto': 'auto', '#p-kpi-manual': 'manual', '#p-kpi-notissued': 'not_issued', '#p-kpi-unmatched': 'unmatched' };
+    Object.entries(kpiMap).forEach(([sel, f]) => {
+      const el = root.querySelector(sel);
+      if (el) el.onclick = () => setAuditFilter(f);
+    });
 
     const pdfFileNames = Array.from(new Set(state.pdfPages.map(p => p.fileName).filter(Boolean)));
     root.querySelectorAll('.p-del-pdf-file').forEach(btn => {
@@ -1013,6 +1045,20 @@
         else { t.checked = true; t.matchType = 'manual'; }
         persistState();
         renderModule(root);
+      };
+    });
+
+    root.querySelectorAll('.p-mark-notissued').forEach(btn => {
+      btn.onclick = e => {
+        e.stopPropagation();
+        const tid = Number(btn.dataset.tid);
+        const t = state.tickets.find(x => x.id === tid);
+        if (!t) return;
+        t.checked = true;
+        t.matchType = 'not_issued';
+        persistState();
+        renderModule(root);
+        U.toast(`已标注不开：${t.dept}（不再计入缺单催办）`, 'info');
       };
     });
 
