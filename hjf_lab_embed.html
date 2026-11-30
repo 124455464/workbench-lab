@@ -108,6 +108,7 @@
       </button>
     </div>
     <div class="flex items-center gap-1.5 pb-1.5 text-xs">
+      <button onclick="triggerQuickPickAndAudit()" class="h-7 px-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg shadow-xs whitespace-nowrap" title="无需回滚到顶部，选完领料单自动一键核算">📂 选单自动核算</button>
       <button onclick="openSendSelectedToProcModal()" class="h-7 px-2.5 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-lg shadow-xs whitespace-nowrap" title="将工作台选中的行填写请购部门后转入第3页请购审批">📨 选中行询问请购</button>
       <button onclick="openHjfStockModal()" class="h-7 px-2.5 bg-white hover:bg-indigo-50 text-indigo-800 border border-indigo-200 font-semibold rounded-lg whitespace-nowrap" title="随时查看实时现存量">🔍 现存量</button>
     </div>
@@ -6238,6 +6239,113 @@ async function addManualProcItem() {
   document.getElementById("manualProcName")?.focus();
 }
 window.addManualProcItem = addManualProcItem;
+
+// =========================================================================
+// 16. 全页任意位置拖入领料单自动识别 & 一键核算（无需回滚到顶部）
+// =========================================================================
+let _hjfDragDepth = 0;
+let _quickPickAutoAudit = false;
+
+function ensurePageDropOverlayDom() {
+  if (document.getElementById("hjfPageDropOverlay")) return;
+  const ov = document.createElement("div");
+  ov.id = "hjfPageDropOverlay";
+  ov.className = "hidden fixed inset-0 z-[60] bg-blue-900/45 backdrop-blur-[2px] flex items-center justify-center p-6 pointer-events-none";
+  ov.innerHTML = `
+    <div class="bg-white/95 border-4 border-dashed border-blue-500 rounded-2xl px-10 py-8 text-center shadow-2xl max-w-lg">
+      <div class="text-4xl mb-2">📥</div>
+      <div class="text-lg font-extrabold text-blue-900">松开鼠标，立即自动载入并一键核算</div>
+      <div class="text-xs text-slate-600 mt-1.5">支持一次拖入 1 份或多份车间领料单（.xlsx / .xls），无需回滚到顶部；<br/>若在第 3 页拖入图片截图，将自动进行 OCR 识别</div>
+    </div>
+  `;
+  document.body.appendChild(ov);
+}
+
+function triggerQuickPickAndAudit() {
+  const inp = document.getElementById("fileInput");
+  if (!inp) return;
+  _quickPickAutoAudit = true;
+  inp.value = "";
+  inp.click();
+}
+window.triggerQuickPickAndAudit = triggerQuickPickAndAudit;
+
+async function handlePageDroppedExcelFiles(files) {
+  const excelFiles = Array.from(files || []).filter(f => /\.(xlsx|xls|xlsm|csv)$/i.test(f.name));
+  if (!excelFiles.length) return false;
+  switchPage("work");
+  showToast(`📥 正在自动载入并核算 ${excelFiles.length} 份领料单...`);
+  await handleMainFileChange({ target: { files: excelFiles } });
+  // 载入完成后立即自动执行一键核算
+  if (wbBatchCache && wbBatchCache.length > 0) {
+    runAudit();
+  }
+  return true;
+}
+
+window.addEventListener("DOMContentLoaded", () => {
+  ensurePageDropOverlayDom();
+
+  // 选单快捷按钮触发的 fileInput 选择完成后自动一键核算
+  const fi = document.getElementById("fileInput");
+  if (fi) {
+    fi.addEventListener("change", () => {
+      if (_quickPickAutoAudit) {
+        _quickPickAutoAudit = false;
+        setTimeout(() => {
+          if (wbBatchCache && wbBatchCache.length > 0) {
+            switchPage("work");
+            runAudit();
+          }
+        }, 120);
+      }
+    });
+  }
+
+  document.addEventListener("dragenter", e => {
+    if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes("Files")) return;
+    e.preventDefault();
+    _hjfDragDepth++;
+    document.getElementById("hjfPageDropOverlay")?.classList.remove("hidden");
+  });
+
+  document.addEventListener("dragover", e => {
+    if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes("Files")) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  });
+
+  document.addEventListener("dragleave", e => {
+    if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes("Files")) return;
+    _hjfDragDepth = Math.max(0, _hjfDragDepth - 1);
+    if (_hjfDragDepth === 0) {
+      document.getElementById("hjfPageDropOverlay")?.classList.add("hidden");
+    }
+  });
+
+  document.addEventListener("drop", async e => {
+    _hjfDragDepth = 0;
+    document.getElementById("hjfPageDropOverlay")?.classList.add("hidden");
+    const files = Array.from(e.dataTransfer?.files || []);
+    if (!files.length) return;
+
+    // 若拖入的是图片且在第 3 页（或直接拖进截图框），走截图 OCR 识别
+    const imgFile = files.find(f => f.type && f.type.startsWith("image/"));
+    const pageProc = document.getElementById("pageProc");
+    if (imgFile && pageProc && !pageProc.classList.contains("hidden")) {
+      e.preventDefault();
+      handleProcScreenshotFile(imgFile);
+      return;
+    }
+
+    // 否则凡是 Excel 领料单，在任意滚动位置松手即自动载入并一键核算
+    const excelFiles = files.filter(f => /\.(xlsx|xls|xlsm|csv)$/i.test(f.name));
+    if (excelFiles.length) {
+      e.preventDefault();
+      await handlePageDroppedExcelFiles(excelFiles);
+    }
+  });
+});
 
 window.addEventListener("DOMContentLoaded", bootApp);
 </script>
