@@ -93,21 +93,21 @@
   </div>
 
   <!-- 顶部三页面导航页签（滚动吸顶，随时一键切换请购审批/未开单，无需来回翻页） -->
-  <div id="hjfStickyTabBar" class="sticky top-0 z-30 bg-slate-100/95 backdrop-blur-xs border-b border-slate-300 shadow-xs px-4 sm:px-6 pt-2 flex flex-wrap items-center justify-between gap-2">
-    <div class="flex items-center gap-2 overflow-x-auto">
-      <button id="tabBtnWork" onclick="switchPage('work')" class="px-4 py-2 text-xs sm:text-sm font-bold rounded-t-lg border-t border-l border-r border-slate-200 bg-white text-blue-700 -mb-px whitespace-nowrap">
+  <div id="hjfStickyTabBar" class="sticky top-0 z-30 bg-slate-100/95 backdrop-blur-xs border-b border-slate-300 shadow-xs px-3 sm:px-5 pt-1.5 flex flex-wrap items-center justify-between gap-2">
+    <div class="flex items-center gap-1.5 flex-wrap">
+      <button id="tabBtnWork" onclick="switchPage('work')" class="px-3 py-1.5 text-xs sm:text-sm font-bold rounded-t-lg border-t border-l border-r border-slate-200 bg-white text-blue-700 whitespace-nowrap">
         1. 领料核算工作台
       </button>
-      <button id="tabBtnMaster" onclick="switchPage('master')" class="px-4 py-2 text-xs sm:text-sm font-semibold rounded-t-lg text-slate-600 hover:text-slate-900 flex items-center gap-1.5 whitespace-nowrap">
-        <span>2. 历史出库底表（总账可编辑）</span>
+      <button id="tabBtnMaster" onclick="switchPage('master')" class="px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-t-lg text-slate-600 hover:text-slate-900 flex items-center gap-1.5 whitespace-nowrap">
+        <span>2. 历史出库底表</span>
         <span id="ledgerCountBadge" class="px-1.5 py-0.5 text-[11px] rounded-full bg-blue-100 text-blue-700 font-bold">0</span>
       </button>
-      <button id="tabBtnProc" onclick="switchPage('proc')" class="px-4 py-2 text-xs sm:text-sm font-semibold rounded-t-lg text-slate-600 hover:text-slate-900 flex items-center gap-1.5 whitespace-nowrap">
+      <button id="tabBtnProc" onclick="switchPage('proc')" class="px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-t-lg text-slate-600 hover:text-slate-900 flex items-center gap-1.5 whitespace-nowrap">
         <span>3. 请购审批 / 未开单</span>
         <span id="procPendingBadge" class="px-1.5 py-0.5 text-[11px] rounded-full bg-amber-100 text-amber-800 font-bold">0</span>
       </button>
     </div>
-    <div class="flex items-center gap-1.5 pb-1.5 text-xs">
+    <div class="flex items-center gap-1.5 pb-1 text-xs">
       <button onclick="triggerQuickPickAndAudit()" class="h-7 px-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg shadow-xs whitespace-nowrap" title="无需回滚到顶部，选完领料单自动一键核算">📂 选单自动核算</button>
       <button onclick="openSendSelectedToProcModal()" class="h-7 px-2.5 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-lg shadow-xs whitespace-nowrap" title="将工作台选中的行填写请购部门后转入第3页请购审批">📨 选中行询问请购</button>
       <button onclick="openHjfStockModal()" class="h-7 px-2.5 bg-white hover:bg-indigo-50 text-indigo-800 border border-indigo-200 font-semibold rounded-lg whitespace-nowrap" title="随时查看实时现存量">🔍 现存量</button>
@@ -4733,11 +4733,11 @@ function renderProcApprovalTable() {
         const gWait = groupItems.filter(x => x.status === "pending" || x.status === "unopened").length;
         const safeGroupArg = gKey.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
 
-        // 按「领用部门 + 仓库 + 业务日期」把同一领用部门同仓库物资合并为一张完整单据卡片（不同请购部门留在同一张单里按行区分）
+        // 同领用部门大组内，按「仓库 + 业务日期 + 请购部门」分单；请购部门直接留在单据顶部方便一键修改，不挤占下方物资名称列宽
         const slips = new Map();
         for (const p of groupItems) {
           const r = p.row || {};
-          const sKey = `${String(r.dept || "").trim()}||${String(r.warehouse || "").trim()}||${String(r.date || "").trim()}`;
+          const sKey = `${String(r.dept || "").trim()}||${String(r.warehouse || "").trim()}||${String(r.date || "").trim()}||${String(p.procDept || "").trim()}`;
           if (!slips.has(sKey)) slips.set(sKey, []);
           slips.get(sKey).push(p);
         }
@@ -4747,9 +4747,8 @@ function renderProcApprovalTable() {
           const slipIdsCsv = slipItems.map(x => x.id).join(",");
           const safeSlipCsv = slipIdsCsv.replace(/'/g, "\\'");
 
-          // 合并去重领料人、请购部门与备注
+          // 合并去重领料人与备注
           const persons = Array.from(new Set(slipItems.map(x => String(x.row?.person || "").trim()).filter(Boolean)));
-          const procDepts = Array.from(new Set(slipItems.map(x => String(x.procDept || "").trim()).filter(Boolean)));
           const remarks = Array.from(new Set(slipItems.map(x => String(x.row?.remark || "").trim()).filter(Boolean)));
           const mergedRemark = remarks.join(" / ");
 
@@ -4775,14 +4774,8 @@ function renderProcApprovalTable() {
             return `
               <tr class="border-b border-slate-200/80 last:border-b-0 hover:bg-blue-50/40 ${rowBg}">
                 <td class="px-2.5 py-2 text-center text-slate-400 font-mono w-10">${rIdx + 1}</td>
-                <td class="px-2 py-2 whitespace-nowrap">
-                  <input type="text" list="procDeptPresetList" value="${escapeHtml(p.procDept || "")}"
-                    placeholder="填写请购部门"
-                    onchange="updateProcItemDept('${p.id}', this.value)"
-                    class="h-7 w-24 px-1.5 border border-amber-300 rounded bg-amber-50/80 focus:bg-white text-amber-950 font-bold text-xs" />
-                </td>
                 <td class="px-2.5 py-2 font-mono font-bold text-blue-700 whitespace-nowrap">${escapeHtml(r.code || "-")}</td>
-                <td class="px-2.5 py-2 text-slate-900 font-medium whitespace-normal break-words leading-snug">${escapeHtml(r.name || "")}</td>
+                <td class="px-2.5 py-2 text-slate-900 font-medium min-w-[260px] whitespace-normal break-words leading-snug">${escapeHtml(r.name || "")}</td>
                 <td class="px-2.5 py-2 text-right font-mono font-bold text-rose-700 text-sm whitespace-nowrap">${escapeHtml(r.qty ?? "")}</td>
                 <td class="px-2.5 py-2 text-right whitespace-nowrap">${stHtml}</td>
                 <td class="px-2.5 py-2 text-center text-slate-700 whitespace-nowrap">${escapeHtml(r.unit || "")}</td>
@@ -4794,7 +4787,7 @@ function renderProcApprovalTable() {
 
           return `
             <div class="bg-white border ${isAllRejected ? "border-rose-200 opacity-75" : (isAllUnopened ? "border-indigo-300" : (slipPreCnt > 0 ? "border-emerald-400" : "border-slate-300"))} rounded-xl shadow-sm overflow-hidden">
-              <!-- 单据合并抬头（同领用部门+同仓库+同日期合并在一张单里，不同请购部门按行独立标注） -->
+              <!-- 单据合并抬头（请购部门固定在顶部一条显示，方便一键修改，不挤占下方表格） -->
               <div class="px-4 py-2.5 ${isAllUnopened ? "bg-indigo-50/70" : (slipPreCnt > 0 ? "bg-emerald-50/50" : "bg-slate-50")} border-b border-slate-200 space-y-2 text-xs">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <div class="flex flex-wrap items-center gap-2">
@@ -4805,10 +4798,14 @@ function renderProcApprovalTable() {
                     <span class="font-bold text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded">${escapeHtml(firstRow.warehouse || "-")}</span>
                     <span class="font-mono text-slate-600">${escapeHtml(firstRow.date || "-")}</span>
                     <span class="px-2 py-0.5 rounded-full bg-slate-200/80 text-slate-700 font-bold">共 ${slipItems.length} 项</span>
-                    ${procDepts.length ? `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 font-bold">请购：${escapeHtml(procDepts.join(" / "))}</span>` : ""}
                     ${slipPending.length > 1 ? `<span class="px-2 py-0.5 rounded-full ${slipPreCnt > 0 ? "bg-emerald-100 text-emerald-800 border border-emerald-300" : "bg-amber-100 text-amber-800"} font-bold">暂定同意 ${slipPreCnt} / ${slipPending.length}</span>` : ""}
                   </div>
                   <div class="flex flex-wrap items-center gap-1.5">
+                    <label class="text-slate-500 font-semibold">请购部门：</label>
+                    <input type="text" list="procDeptPresetList" value="${escapeHtml(slipItems[0].procDept || "")}"
+                      placeholder="填写如：机修 / 设备..."
+                      onchange="updateProcSlipDept('${safeSlipCsv}', this.value)"
+                      class="h-7 w-36 px-2 border border-amber-300 rounded bg-amber-50/80 focus:bg-white text-amber-950 font-bold text-xs" />
                     ${slipPreCnt > 0 && slipPreCnt < slipPending.length
                       ? `<button onclick="commitPreApprovedInSlip('${safeSlipCsv}')" class="h-7 px-2.5 bg-teal-600 hover:bg-teal-700 text-white font-bold rounded-md shadow-xs" title="只把已标记🟢暂定同意的 ${slipPreCnt} 项分开入底表扣库存，其余继续留在单内">⚡ 分开同意已选 (${slipPreCnt})</button>`
                       : ""}
@@ -4819,15 +4816,14 @@ function renderProcApprovalTable() {
                 </div>
                 ${mergedRemark ? `<div class="text-[11px] text-slate-700 bg-white/80 border border-slate-200/80 rounded-md px-2.5 py-1 leading-relaxed"><span class="text-slate-400 font-semibold">备注/用途：</span>${escapeHtml(mergedRemark)}</div>` : ""}
               </div>
-              <!-- 统一物资明细表（与底表一致紧凑排列，每行独立显示/修改请购部门） -->
+              <!-- 统一物资明细表（物资名称及规格宽敞展示，不被挤成竖条） -->
               <div class="overflow-x-auto">
                 <table class="w-full text-xs border-collapse">
                   <thead class="bg-slate-800 text-white">
                     <tr>
                       <th class="px-2.5 py-1.5 text-center w-10">#</th>
-                      <th class="px-2 py-1.5 text-left whitespace-nowrap w-28">请购部门</th>
                       <th class="px-2.5 py-1.5 text-left whitespace-nowrap w-32">物料编码</th>
-                      <th class="px-2.5 py-1.5 text-left">物资名称及规格（完整）</th>
+                      <th class="px-2.5 py-1.5 text-left min-w-[260px]">物资名称及规格（完整）</th>
                       <th class="px-2.5 py-1.5 text-right whitespace-nowrap w-20">申领数量</th>
                       <th class="px-2.5 py-1.5 text-right whitespace-nowrap w-20">实时现存量</th>
                       <th class="px-2.5 py-1.5 text-center whitespace-nowrap w-14">单位</th>
