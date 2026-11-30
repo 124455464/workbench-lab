@@ -15,7 +15,72 @@
   const GAS_KEYWORDS = ['氧气', '乙炔', '二氧化碳', '氩气', '氮气', '丙烷', '液化气', '混合气', '丁烷气', '丁烷'];
   const DOC_REGEX = /(?:CCHF|CK)\d{10,22}/gi;
   const FUZZY_DOC_REGEX = /(?:[CGOQ0]{2}[HN][FEP]|C[KH])\s*[0-9OIL]{10,22}/gi;
-  const CODE_REGEX = /\b0[356789]\d{8,9}\b/g;
+  const CODE_REGEX = /\b0[1-9]\d{8,10}\b/g;
+
+  /** OCR 抗噪编码提取：自动纠正 O/Q/D→0、I/l/L/|→1、S→5、B→8、G→6 及内部误插空格，绝不把右侧数量列粘到编码末尾 */
+  function extractCodesFromText(rawText) {
+    const out = new Set();
+    const text = String(rawText || '');
+    const normChunk = s => String(s || '')
+      .replace(/[OQD]/gi, '0')
+      .replace(/[IlL|]/g, '1')
+      .replace(/S/gi, '5')
+      .replace(/B/g, '8')
+      .replace(/G/g, '6')
+      .replace(/Z/gi, '2');
+
+    // 1) 原文直接抓标准 10~11 位前导 0 编码
+    (text.match(/(?<!\d)0[1-9]\d{8,9}(?!\d)/g) || []).forEach(c => out.add(c));
+
+    // 2) 逐行容错纠偏：先抓连续无空格词元，绝不把右侧数量粘进编码
+    const lines = text.split(/[\r\n]+/);
+    for (const line of lines) {
+      const stripped = line.replace(/(?:[CGOQ0]{2}[HN][FEP]|C[KH])\s*[0-9OIL]{8,22}/gi, ' ');
+
+      // 2a) 连续 10~11 位（含 O/Q/I/L/S/B/Z 误读）
+      const solidTokens = stripped.match(/[0-9OQDIlLSBGZ|]{10,12}/g) || [];
+      for (const tok of solidTokens) {
+        const n = normChunk(tok);
+        if (/^0[1-9]\d{8,9}$/.test(n)) out.add(n);
+        else if (/^[356789]00\d{7}$/.test(n)) out.add('0' + n);
+      }
+
+      // 2b) 中间被 OCR 拆出 1 个空格的 10~11 位编码（如 "07000 002102"）
+      const splitTokens = stripped.match(/[0OQ][1-9OQDIlLSBGZ|][0-9OQDIlLSBGZ|]{1,5}\s+[0-9OQDIlLSBGZ|]{4,8}/g) || [];
+      for (const tok of splitTokens) {
+        const n = normChunk(tok).replace(/\s+/g, '');
+        if (/^0[1-9]\d{8,9}$/.test(n)) out.add(n);
+      }
+    }
+    return Array.from(out);
+  }
+
+  /** 判断 OCR 识别到的编码与台账编码的匹配度：精确=10，1位误差/后6位精确=6，不匹配=0 */
+  function codeMatchScore(tCode, pCodes) {
+    if (!tCode || !pCodes || !pCodes.length) return 0;
+    if (pCodes.includes(tCode)) return 10;
+    const tLen = tCode.length;
+    const tTail6 = tLen >= 8 ? tCode.slice(-6) : '';
+    for (const pc of pCodes) {
+      if (pc === tCode) return 10;
+      // 同长度（10~12位）且最多 1 位 OCR 误读（如 8↔6 / 3↔8 / 0↔9）
+      if (pc.length === tLen && tLen >= 10) {
+        let diff = 0;
+        for (let i = 0; i < tLen; i++) {
+          if (pc[i] !== tCode[i]) {
+            diff++;
+            if (diff > 1) break;
+          }
+        }
+        if (diff === 1) return 6;
+      }
+      // 前缀 05000/07000 略有增减但后 6 位唯一流水号完全一致且同属前导 0 编码
+      if (tTail6 && pc.length >= 9 && pc.slice(-6) === tTail6 && pc[0] === tCode[0]) {
+        return 6;
+      }
+    }
+    return 0;
+  }
 
   function extractDocsFromText(rawText) {
     const out = new Set();
@@ -382,7 +447,7 @@
     return state.tickets.filter(t => !t.date || (t.date >= s && t.date <= e));
   }
 
-  /** 严格只对「当前日期区间内」的 HJF 单据执行自动核对（按物料编码集合 + 日期匹配 PDF 页） */
+  /** 严格只对「当前日期区间内」的 HJF 单据执行自动核对（支持抗噪编码精确/1位容错匹配 + 跨页汇总，绝不因 OCR 日期误读丢弃已命中编码的单据） */
   function runAutoMatchScoped() {
     const scoped = getScopedTickets();
     if (!scoped.length || !state.pdfPages.length) return 0;
@@ -397,34 +462,38 @@
       if (t.matchType === 'manual') return;
 
       const tCodes = Array.from(new Set(
-        t.items.map(it => U.formatCode(it.code)).filter(c => /^0[356789]\d{8,9}$/.test(c))
+        t.items.map(it => U.formatCode(it.code)).filter(c => /^0[1-9]\d{8,10}$/.test(c))
       ));
       if (!tCodes.length) return;
 
       let bestPage = 0;
       let bestScore = 0;
       let bestDoc = '';
+      const matchedPages = [];
 
       state.pdfPages.forEach((p, idx) => {
-        // 若 PDF 页面识别出了明确日期，且该 HJF 单据也有明确日期，优先要求同日或落于选定区间内
-        if (t.date && p.dates && p.dates.length > 0) {
-          const sameDay = p.dates.includes(t.date);
-          const inRange = sDate && eDate && p.dates.some(d => d >= sDate && d <= eDate);
-          if (!sameDay && !inRange) return;
-        }
         if (!p.codes || !p.codes.length) return;
-        const pSet = new Set(p.codes);
-        let hits = 0;
-        tCodes.forEach(c => { if (pSet.has(c)) hits++; });
-        const need = tCodes.length === 1 ? 1 : Math.ceil(tCodes.length * 0.5);
-        if (hits >= need) {
-          const sameDayBonus = (t.date && p.dates && p.dates.includes(t.date)) ? 10 : 0;
-          const score = hits * 2 + sameDayBonus;
-          if (score > bestScore) {
-            bestScore = score;
-            bestPage = idx + 1;
-            bestDoc = (p.docs && p.docs[0]) || '';
-          }
+        let pageCodeScore = 0;
+        let exactHits = 0;
+        let fuzzyHits = 0;
+        tCodes.forEach(c => {
+          const sc = codeMatchScore(c, p.codes);
+          if (sc >= 10) { exactHits++; pageCodeScore += 10; }
+          else if (sc > 0) { fuzzyHits++; pageCodeScore += sc; }
+        });
+        if (exactHits === 0 && fuzzyHits === 0) return;
+
+        // 同一天命中额外加分；若 OCR 没读出日期或读错 1 位，绝不直接抛弃已命中的 11 位物料编码
+        const sameDay = !!(t.date && p.dates && p.dates.includes(t.date));
+        const inRange = !!(sDate && eDate && p.dates && p.dates.some(d => d >= sDate && d <= eDate));
+        const dateBonus = sameDay ? 15 : (inRange ? 5 : 0);
+        const score = pageCodeScore + dateBonus;
+
+        matchedPages.push(idx + 1);
+        if (score > bestScore) {
+          bestScore = score;
+          bestPage = idx + 1;
+          bestDoc = (p.docs && p.docs[0]) || '';
         }
       });
 
@@ -434,22 +503,85 @@
         t.matchType = 'auto';
         t.matchedPage = bestPage;
         t.matchedDoc = bestDoc;
-        const pageObj = state.pdfPages[bestPage - 1];
-        if (pageObj && !pageObj.matchedTicketIds.includes(t.id)) {
-          pageObj.matchedTicketIds.push(t.id);
-        }
+        matchedPages.forEach(pNum => {
+          const pageObj = state.pdfPages[pNum - 1];
+          if (pageObj && !pageObj.matchedTicketIds.includes(t.id)) {
+            pageObj.matchedTicketIds.push(t.id);
+          }
+        });
       }
     });
     return newlyAuto;
+  }
+
+  /** 对手机拍摄/黄单扫描页做灰度对比度拉伸，大幅提升 Tesseract 对 11 位物料编码的识别率 */
+  function preprocessScanCanvas(src, rotateDeg = 0) {
+    const sw = src.width;
+    const sh = src.height;
+    const c = document.createElement('canvas');
+    if (rotateDeg === 90 || rotateDeg === 270) {
+      c.width = sh;
+      c.height = sw;
+    } else {
+      c.width = sw;
+      c.height = sh;
+    }
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, c.width, c.height);
+    if (rotateDeg === 90) {
+      ctx.translate(c.width, 0);
+      ctx.rotate(Math.PI / 2);
+    } else if (rotateDeg === 270) {
+      ctx.translate(0, c.height);
+      ctx.rotate(-Math.PI / 2);
+    }
+    ctx.drawImage(src, 0, 0);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+
+    try {
+      const imgData = ctx.getImageData(0, 0, c.width, c.height);
+      const d = imgData.data;
+      // 采样统计亮度分布，避开极端黑边/白边（5% ~ 95% 分位做线性拉伸）
+      const hist = new Uint32Array(256);
+      for (let i = 0; i < d.length; i += 16) {
+        const g = (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
+        hist[g]++;
+      }
+      const totalSamples = (d.length >> 4) || 1;
+      let acc = 0, lo = 0, hi = 255;
+      for (let v = 0; v < 256; v++) {
+        acc += hist[v];
+        if (acc >= totalSamples * 0.04) { lo = v; break; }
+      }
+      acc = 0;
+      for (let v = 255; v >= 0; v--) {
+        acc += hist[v];
+        if (acc >= totalSamples * 0.06) { hi = v; break; }
+      }
+      const span = Math.max(32, hi - lo);
+      const scale = 255 / span;
+      for (let i = 0; i < d.length; i += 4) {
+        const g = (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
+        let v = (g - lo) * scale;
+        // 轻微压深文字墨迹、提亮黄纸底色
+        v = v < 155 ? v * 0.78 : Math.min(255, v * 1.12);
+        const out = v < 0 ? 0 : (v > 255 ? 255 : v);
+        d[i] = d[i + 1] = d[i + 2] = out;
+      }
+      ctx.putImageData(imgData, 0, 0);
+    } catch { /* ignore */ }
+    return c;
   }
 
   async function getOcrWorkerPool() {
     if (!window.Tesseract || typeof Tesseract.createWorker !== 'function') return null;
     if (ocrWorkers && ocrWorkers.length) return ocrWorkers;
     const pool = [];
-    for (let i = 0; i < 2; i++) {
+    const nWorkers = Math.min(3, (navigator.hardwareConcurrency || 4) >= 4 ? 3 : 2);
+    for (let i = 0; i < nWorkers; i++) {
       const w = await Tesseract.createWorker('eng');
-      await w.setParameters({ tessedit_char_whitelist: 'CCHFKGOQIL0123456789-./' });
+      await w.setParameters({ tessedit_char_whitelist: 'CCHFKGOQILSBZ0123456789-./ ' });
       pool.push(w);
     }
     ocrWorkers = pool;
@@ -524,17 +656,17 @@
           for (let p = 1; p <= item.pdf.numPages; p++) {
             globalPageSeq++;
             const page = await item.pdf.getPage(p);
-            const vp = page.getViewport({ scale: 1.8 });
+            const vp = page.getViewport({ scale: 2.2 });
             const canvas = document.createElement('canvas');
             canvas.width = vp.width;
             canvas.height = vp.height;
             await page.render({ canvasContext: canvas.getContext('2d'), viewport: vp }).promise;
-            const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+            const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
 
             const textContent = await page.getTextContent();
             const textStr = textContent.items.map(it => it.str).join(' ');
             const docs = extractDocsFromText(textStr);
-            const codes = Array.from(new Set(textStr.match(CODE_REGEX) || []));
+            const codes = extractCodesFromText(textStr);
             const dates = extractDatesFromPage(textStr, docs);
 
             const pageEntry = {
@@ -548,7 +680,7 @@
             };
             state.pdfPages.push(pageEntry);
 
-            if (codes.length > 0 || docs.length > 0) {
+            if (codes.length > 0) {
               donePages++;
               runAutoMatchScoped();
               updateStatus(`高速解析第 ${donePages}/${totalPages} 页`);
@@ -561,7 +693,7 @@
         refreshIfVisible();
 
         if (ocrQueue.length > 0 && window.Tesseract) {
-          updateStatus(`启动双核 OCR 识别 ${ocrQueue.length} 页出库单（抓物料编码与日期）...`);
+          updateStatus(`启动高对比度多核 OCR 识别 ${ocrQueue.length} 页出库单（抓物料编码与日期）...`);
           const pool = await getOcrWorkerPool();
           let qIdx = 0;
 
@@ -571,22 +703,26 @@
               ocrPages++;
               const src = job.canvas;
 
-              // 1) 上半部表头区（抓单据号/日期）
-              const topCanvas = document.createElement('canvas');
-              topCanvas.width = src.width;
-              topCanvas.height = Math.max(100, Math.round(src.height * 0.42));
-              topCanvas.getContext('2d').drawImage(src, 0, 0, topCanvas.width, topCanvas.height, 0, 0, topCanvas.width, topCanvas.height);
+              // 1) 高对比度灰度增强整页 OCR（去黄底、锐化针打/激光数字）
+              const enhanced = preprocessScanCanvas(src, 0);
+              const rFull = worker ? await worker.recognize(enhanced) : await Tesseract.recognize(enhanced, 'eng');
+              let combinedTxt = rFull.data.text || '';
+              let codes = extractCodesFromText(combinedTxt);
 
-              const rTop = worker ? await worker.recognize(topCanvas) : await Tesseract.recognize(topCanvas, 'eng');
-              const topTxt = rTop.data.text || '';
+              // 2) 若正向未抓到编码（如手机横拍/旋转90°的出库单），自动尝试顺时针90°旋转再扫一次
+              if (codes.length === 0) {
+                const rot90 = preprocessScanCanvas(src, 90);
+                const rRot = worker ? await worker.recognize(rot90) : await Tesseract.recognize(rot90, 'eng');
+                const rotTxt = rRot.data.text || '';
+                const rotCodes = extractCodesFromText(rotTxt);
+                if (rotCodes.length > 0) {
+                  combinedTxt += '\n' + rotTxt;
+                  codes = rotCodes;
+                }
+              }
 
-              // 2) 全页识别（抓全部 10/11 位物料编码）
-              const rFull = worker ? await worker.recognize(src) : await Tesseract.recognize(src, 'eng');
-              const fullTxt = rFull.data.text || '';
-
-              const docs = Array.from(new Set([...extractDocsFromText(topTxt), ...extractDocsFromText(fullTxt)]));
-              const codes = Array.from(new Set(fullTxt.match(CODE_REGEX) || []));
-              const dates = extractDatesFromPage(`${topTxt} ${fullTxt}`, docs);
+              const docs = Array.from(new Set([...(job.pageEntry.docs || []), ...extractDocsFromText(combinedTxt)]));
+              const dates = Array.from(new Set([...(job.pageEntry.dates || []), ...extractDatesFromPage(combinedTxt, docs)])).sort();
 
               job.pageEntry.docs = docs;
               job.pageEntry.codes = codes;
