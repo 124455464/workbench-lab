@@ -41,7 +41,41 @@
     .grid-scroll::-webkit-scrollbar-track { background: #f1f5f9; border-radius: 6px; }
     .grid-scroll::-webkit-scrollbar-thumb { background: #94a3b8; border-radius: 6px; border: 2px solid #f1f5f9; }
     .grid-scroll::-webkit-scrollbar-thumb:hover { background: #64748b; }
+    /* 当外层工作台启用壁纸时，HJF 内部自动切换毛玻璃透明，让壁纸透出可见 */
+    html.has-wallpaper, body.has-wallpaper { background: transparent !important; }
+    body.has-wallpaper > div.max-w-\[1680px\],
+    body.has-wallpaper #pageWork,
+    body.has-wallpaper #pageMaster,
+    body.has-wallpaper #pageProc {
+      background: rgba(255, 255, 255, var(--wp-alpha, 0.72)) !important;
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+    }
+    body.has-wallpaper .bg-white,
+    body.has-wallpaper .bg-slate-50,
+    body.has-wallpaper .bg-slate-100\/95 {
+      background-color: rgba(255, 255, 255, var(--wp-alpha, 0.72)) !important;
+    }
   </style>
+  <script>
+    (function () {
+      function applyParentWp(active, alpha) {
+        const a = Math.min(95, Math.max(35, Number(alpha || 72)));
+        document.documentElement.style.setProperty('--wp-alpha', (a / 100).toFixed(2));
+        document.documentElement.classList.toggle('has-wallpaper', !!active);
+        if (document.body) document.body.classList.toggle('has-wallpaper', !!active);
+      }
+      window.addEventListener('message', e => {
+        if (e.data && e.data.type === 'wb-wallpaper') applyParentWp(e.data.active, e.data.alpha);
+      });
+      document.addEventListener('DOMContentLoaded', () => {
+        try {
+          const saved = JSON.parse(localStorage.getItem('wb_lab_wp_state') || 'null');
+          if (saved && saved.active) applyParentWp(true, saved.alpha);
+        } catch {}
+      });
+    })();
+  </script>
 </head>
 <body class="bg-slate-100 text-slate-800 min-h-screen">
 

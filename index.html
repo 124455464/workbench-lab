@@ -211,14 +211,35 @@
       background-attachment: fixed !important;
       background-repeat: no-repeat !important;
     }
-    body.has-wallpaper .panel {
-      background: rgba(255, 255, 255, var(--wp-alpha, 0.90));
+    body.has-wallpaper .nav-tabs {
+      background: rgba(255, 255, 255, var(--wp-alpha, 0.72));
       backdrop-filter: blur(8px);
       -webkit-backdrop-filter: blur(8px);
     }
-    body.has-wallpaper .tabbar {
-      background: rgba(255, 255, 255, var(--wp-alpha, 0.92));
+    body.has-wallpaper .nav-tab.active {
+      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.72) + 0.14));
+    }
+    body.has-wallpaper .panel,
+    body.has-wallpaper .unrec-box {
+      background: rgba(255, 255, 255, var(--wp-alpha, 0.72));
       backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+    }
+    body.has-wallpaper .kpi-card,
+    body.has-wallpaper .unrec-item,
+    body.has-wallpaper .table-wrap,
+    body.has-wallpaper .dropzone {
+      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.72) * 0.85));
+    }
+    body.has-wallpaper .data-table th {
+      background: rgba(248, 250, 252, calc(var(--wp-alpha, 0.72) + 0.12));
+    }
+    body.has-wallpaper .data-table td,
+    body.has-wallpaper .data-table tbody tr {
+      background: transparent;
+    }
+    body.has-wallpaper iframe {
+      background: transparent !important;
     }
     .wp-swatch {
       height: 44px; border-radius: 8px; cursor: pointer; border: 2px solid transparent;
@@ -271,10 +292,10 @@
       </div>
       <div style="margin-bottom:14px;font-size:12px;">
         <label style="display:flex;justify-content:space-between;font-weight:600;color:#334155;margin-bottom:4px;">
-          <span>卡片毛玻璃不透明度（越低透壁纸越多，越高文字越清晰）</span>
-          <span id="wp-alpha-val">90%</span>
+          <span>卡片毛玻璃不透明度（越低壁纸越清晰，越高文字对比越强）</span>
+          <span id="wp-alpha-val">72%</span>
         </label>
-        <input id="wp-alpha-range" type="range" min="70" max="100" value="90" style="width:100%;" />
+        <input id="wp-alpha-range" type="range" min="35" max="95" value="72" style="width:100%;" />
       </div>
       <div style="display:flex;gap:8px;justify-content:flex-end;align-items:center;">
         <button class="btn btn-danger" id="wp-btn-reset" style="margin-right:auto;">🔄 恢复默认</button>
@@ -357,7 +378,7 @@
   <!-- 核心公共库 -->
   <script src="./core_utils.js?v=20261130h"></script>
   <!-- 7 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
-  <script src="./modules/mod_hjf_embed.js?v=20261130h"></script>
+  <script src="./modules/mod_hjf_embed.js?v=20261130j"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261130d"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261126e"></script>
   <script src="./modules/mod_photo_check.js?v=20261130i"></script>
@@ -896,10 +917,16 @@
           } catch { return null; }
         };
 
-        let curCfg = { mode: 'default', value: '', alpha: 90 };
+        let curCfg = { mode: 'default', value: '', alpha: 72 };
+        const syncWpToIframes = (active, alpha) => {
+          try { localStorage.setItem('wb_lab_wp_state', JSON.stringify({ active, alpha })); } catch {}
+          document.querySelectorAll('iframe').forEach(ifr => {
+            try { ifr.contentWindow && ifr.contentWindow.postMessage({ type: 'wb-wallpaper', active, alpha }, '*'); } catch {}
+          });
+        };
         const applyWp = (cfg) => {
-          curCfg = cfg || { mode: 'default', value: '', alpha: 90 };
-          const a = Math.min(100, Math.max(70, Number(curCfg.alpha || 90)));
+          curCfg = cfg || { mode: 'default', value: '', alpha: 72 };
+          const a = Math.min(95, Math.max(35, Number(curCfg.alpha || 72)));
           document.documentElement.style.setProperty('--wp-alpha', (a / 100).toFixed(2));
           if (alphaRange) alphaRange.value = String(a);
           if (alphaVal) alphaVal.textContent = `${a}%`;
@@ -907,13 +934,16 @@
             document.body.classList.add('has-wallpaper');
             document.body.style.background = '';
             document.body.style.backgroundImage = `url("${curCfg.value}")`;
+            syncWpToIframes(true, a);
           } else if (curCfg.mode === 'preset' && curCfg.value && curCfg.value !== 'default') {
             document.body.classList.add('has-wallpaper');
             document.body.style.backgroundImage = curCfg.value;
+            syncWpToIframes(true, a);
           } else {
             document.body.classList.remove('has-wallpaper');
             document.body.style.backgroundImage = '';
             document.body.style.background = '';
+            syncWpToIframes(false, 100);
           }
         };
 
@@ -928,26 +958,28 @@
           if (!f) return;
           const reader = new FileReader();
           reader.onload = async () => {
-            const next = { mode: 'image', value: reader.result, alpha: Number(alphaRange.value || 90) };
+            const curA = Number(alphaRange.value || 72);
+            const next = { mode: 'image', value: reader.result, alpha: curA > 85 ? 72 : curA };
             applyWp(next);
             await saveWp(next);
-            WB.Utils.toast('✅ 自定义壁纸已应用（本机持久化，刷新不丢）', 'success');
+            WB.Utils.toast('✅ 自定义壁纸已应用（本机持久化，可在弹窗微调透明度）', 'success');
           };
           reader.readAsDataURL(f);
         };
         document.querySelectorAll('#wp-presets .wp-swatch').forEach(el => {
           el.onclick = async () => {
             const bg = el.dataset.bg;
+            const curA = Number(alphaRange.value || 72);
             const next = bg === 'default'
               ? { mode: 'default', value: '', alpha: 100 }
-              : { mode: 'preset', value: bg, alpha: Number(alphaRange.value || 90) };
+              : { mode: 'preset', value: bg, alpha: curA > 85 ? 72 : curA };
             applyWp(next);
             await saveWp(next);
             WB.Utils.toast(`已切换壁纸主题：${el.textContent}`, 'success');
           };
         });
         alphaRange.oninput = async () => {
-          const next = { ...curCfg, alpha: Number(alphaRange.value || 90) };
+          const next = { ...curCfg, alpha: Number(alphaRange.value || 72) };
           applyWp(next);
           await saveWp(next);
         };
