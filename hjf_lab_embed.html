@@ -1648,7 +1648,8 @@ function formatQtyNum(n) {
 }
 
 function getMainHeaderTitle(h) {
-  return cleanHeaderKey(h).split(/[：:（(【\[]/)[0].trim();
+  // 先按冒号/括号/换行截取主标题，再清洗空白，防止“备注：1.要求...填写子项号...”长说明文字误触其他列关键字
+  return cleanHeaderKey(kText(h).split(/[：:（(【\[\r\n]/)[0]);
 }
 
 function isQtyHeaderExcluded(h) {
@@ -1694,6 +1695,27 @@ function detectHeaderAndCols(matrix) {
     usageCode: -1, project: -1, subitem: -1, pickup: -1, special: -1
   };
 
+  const isMetaOrBannerRow = (rArr) => {
+    const nonEmpty = (rArr || []).map(x => kText(x)).filter(Boolean);
+    if (nonEmpty.length <= 2) return true;
+    const freq = new Map();
+    for (const s of nonEmpty) freq.set(s, (freq.get(s) || 0) + 1);
+    const maxFreq = Math.max(...freq.values());
+    // 若同一文本横跨 >=50% 非空列（如 A1:K1 标题 或 B2:K2 合并“回转窑二车间”），属于元信息/标题行，绝非双行表头首行
+    return nonEmpty.length >= 3 && (maxFreq / nonEmpty.length) >= 0.5;
+  };
+
+  const hasCodeAndNameHeader = (rArr) => {
+    let hasC = false, hasN = false;
+    for (const cell of (rArr || [])) {
+      const m = getMainHeaderTitle(cell);
+      if (!m) continue;
+      if (m.includes("编码") || m.includes("代码") || /MaterialCode/i.test(m)) hasC = true;
+      if (m.includes("名称") || m === "品名" || /MaterialName/i.test(m)) hasN = true;
+    }
+    return hasC && hasN;
+  };
+
   const looksLikeSubHeaderRow = (nextRow) => {
     if (!nextRow || !nextRow.length) return false;
     let kwHits = 0, codeHits = 0, dateHits = 0;
@@ -1710,10 +1732,16 @@ function detectHeaderAndCols(matrix) {
   for (let r = 0; r < Math.min(matrix.length, 50); r++) {
     const row = matrix[r] || [];
     const nextRow = matrix[r + 1] || [];
-    const hasSubHeader = looksLikeSubHeaderRow(nextRow);
+    const hasSubHeader = !isMetaOrBannerRow(row)
+      && !(hasCodeAndNameHeader(nextRow) && !hasCodeAndNameHeader(row))
+      && looksLikeSubHeaderRow(nextRow);
     const maxLen = Math.max(row.length, hasSubHeader ? nextRow.length : 0);
     const combinedHeaders = [];
+    const rawCombinedHeaders = [];
     for (let c = 0; c < maxLen; c++) {
+      const r1 = kText(row[c]);
+      const r2 = hasSubHeader ? kText(nextRow[c]) : "";
+      rawCombinedHeaders[c] = (r2 && r2 !== r1) ? (r1 ? `${r1} ${r2}` : r2) : r1;
       const h1 = cleanHeaderKey(row[c]);
       const h2 = hasSubHeader ? cleanHeaderKey(nextRow[c]) : "";
       if (h2 && h2 !== h1) combinedHeaders[c] = h1 ? `${h1} ${h2}` : h2;
@@ -1732,7 +1760,7 @@ function detectHeaderAndCols(matrix) {
     for (let c = 0; c < maxLen; c++) {
       const h = combinedHeaders[c];
       if (!h) continue;
-      const main = getMainHeaderTitle(h);
+      const main = getMainHeaderTitle(rawCombinedHeaders[c]);
 
       // 优先拦截以「使用位置 / 备注」开头的长表头，防止说明文字里出现“车间”误判为 dept
       if (/^(使用位置|位置|备注|用途|说明)/.test(main)) {
