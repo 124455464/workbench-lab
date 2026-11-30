@@ -6029,89 +6029,188 @@ function ensureTesseractLoaded() {
   return _tesseractLoadPromise;
 }
 
-function parseProcurementOcrText(rawText) {
-  const txt = String(rawText || "").replace(/\r\n/g, "\n");
-  const lines = txt.split("\n").map(l => l.trim()).filter(Boolean);
-  const full = lines.join(" ");
+/**
+ * 针对用友 NC ERP 固定模板截图的图像预处理：
+ * 1) 放大 2.5 倍（彻底解决 12px 小字识别乱码）
+ * 2) 去除灰色输入框边框与淡色表头背景，将深色汉字与蓝色编码统一增强为纯黑字+纯白底
+ */
+function preprocessErpCanvas(img, crop = null, scale = 2.5) {
+  const sx = crop ? Math.floor(img.width * crop.x) : 0;
+  const sy = crop ? Math.floor(img.height * crop.y) : 0;
+  const sw = crop ? Math.max(1, Math.floor(img.width * crop.w)) : img.width;
+  const sh = crop ? Math.max(1, Math.floor(img.height * crop.h)) : img.height;
 
-  // 1. 识别仓库
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(sw * scale);
+  canvas.height = Math.round(sh * scale);
+  const ctx = canvas.getContext("2d");
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+
+  const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const d = imgData.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i], g = d[i + 1], b = d[i + 2];
+    // 蓝色链接（如物料编码 05000132967）的 R 通道很低、B 通道较高，优先保留为深黑
+    const isBlueLink = (b - r > 45 && b > 100);
+    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    // ERP 灰色边框/浅灰表头亮度约 190~245，直接洗白；文字像素加深为纯黑
+    const v = (isBlueLink || lum < 172) ? 0 : 255;
+    d[i] = d[i + 1] = d[i + 2] = v;
+  }
+  ctx.putImageData(imgData, 0, 0);
+  return canvas;
+}
+
+function loadImageFromFile(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+    img.onerror = e => { URL.revokeObjectURL(url); reject(new Error("图片读取失败")); };
+    img.src = url;
+  });
+}
+
+/** 通过已识别的 10/11 位物料编码，从现存量库/工作台/历史底表中反查 100% 精确无截断的物资名称与规格 */
+function lookupExactMaterialByCode(code) {
+  const c = normalizeMaterialCode(code || "");
+  if (!c) return null;
+  const st = hjfStockMap?.get(c);
+  if (st && (st.name || st.spec)) {
+    return {
+      name: mergeNameAndSpec(st.name || "", st.spec || ""),
+      warehouse: st.warehouses || "",
+      unit: st.unit || ""
+    };
+  }
+  const inWork = (workRows || []).find(r => r && !r._isBlank && normalizeMaterialCode(r.code) === c);
+  if (inWork) return { name: inWork.name || "", warehouse: inWork.warehouse || "", unit: inWork.unit || "" };
+  const inMaster = (masterRecords || []).find(r => r && !r._isBlank && normalizeMaterialCode(r.code) === c);
+  if (inMaster) return { name: inMaster.name || "", warehouse: inMaster.warehouse || "", unit: inMaster.unit || "" };
+  const inSteel = hjfSteelWeightMap?.get(c);
+  if (inSteel && inSteel.name) return { name: inSteel.name, warehouse: "", unit: inSteel.mainUnit || "" };
+  return null;
+}
+
+function parseProcurementOcrText(headerLeftText, headerRightText, tableText) {
+  const cleanSpace = s => String(s || "").replace(/\s+/g, " ").trim();
+  const leftLines = String(headerLeftText || "").split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const rightLines = String(headerRightText || "").split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const tblLines = String(tableText || "").split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const leftCompact = leftLines.join("\n");
+  const allFull = [...leftLines, ...rightLines, ...tblLines].join(" ");
+
+  // 1. 仓库（左表头固定位置：仓库 -> 综合仓 / 配件仓 / 通用仓 / 辅料仓）
   let warehouse = "";
-  const whMatch = full.match(/(配件仓|综合仓|通用仓|辅料仓|五金仓|备件仓)/);
+  const whMatch = leftCompact.replace(/\s+/g, "").match(/(配件仓|综合仓|通用仓|辅料仓|五金仓|备件仓)/)
+    || allFull.replace(/\s+/g, "").match(/(配件仓|综合仓|通用仓|辅料仓|五金仓|备件仓)/);
   if (whMatch) warehouse = whMatch[1];
 
-  // 2. 识别领用部门（先按 ERP「部门 XXX」正则，再用已知车间词典兜底）
+  // 2. 领用部门（左表头固定位置：业务归属部门 / 部门 右侧文字）
   let dept = "";
-  const deptLabelMatch = txt.match(/(?:领用部门|领料部门|部门)\s*[:：]?\s*([\u4e00-\u9fa5A-Za-z0-9#\-]{2,16})/);
-  if (deptLabelMatch && !/^(实际领用人|实际领用|承包商|单据号|分类|仓库)$/.test(deptLabelMatch[1])) {
-    dept = deptLabelMatch[1];
+  for (const l of leftLines) {
+    const cp = l.replace(/\s+/g, "");
+    const m = cp.match(/(?:业务归属部门|归属部门|领用部门|领料部门|部门)[:：]?([\u4e00-\u9fa5A-Za-z0-9#\-]{2,18})/);
+    if (m && !/^(实际领用|领料员|承包商|单据号|分类|仓库)$/.test(m[1])) {
+      dept = m[1];
+      break;
+    }
+  }
+  // 备注（右表头固定位置：备注 右侧文字）
+  let remark = "";
+  for (const l of rightLines) {
+    const m = l.match(/备\s*注\s*[:：]?\s*(.+)$/);
+    if (m && m[1].trim().length >= 2) { remark = m[1].trim(); break; }
   }
   if (!dept && typeof DEPT_CONFIGS !== "undefined") {
+    const probe = (leftCompact + " " + remark).toUpperCase();
     for (const cfg of DEPT_CONFIGS) {
-      if (cfg.std && full.includes(cfg.std)) { dept = cfg.std; break; }
+      if (cfg.std && leftCompact.replace(/\s+/g, "").includes(cfg.std)) { dept = cfg.std; break; }
       if (cfg.keys) {
-        const hit = cfg.keys.find(k => k.length >= 2 && full.includes(k));
+        const hit = cfg.keys.find(k => k.length >= 2 && probe.includes(k.toUpperCase()));
         if (hit) { dept = cfg.std; break; }
       }
     }
   }
   if (!dept) {
-    const fallbackDept = full.match(/([\u4e00-\u9fa5]{1,6}(?:车间|部|科|站|队|厂|诊所|食堂|码头))/);
-    if (fallbackDept) dept = fallbackDept[1];
+    const fb = leftCompact.replace(/\s+/g, "").match(/([\u4e00-\u9fa5]{2,10}(?:车间|维修科公共|维修科|部|科|站|队|厂|诊所|食堂|码头))/);
+    if (fb) dept = fb[1];
   }
 
-  // 3. 识别物料编码（9~12位数字，常见 05000.../07000.../09000...）
+  // 3. 物料编码（底部明细行固定位置：9~12位数字，常见 05000.../07000.../09000...；避免把行号“1 10”粘到编码上）
   let code = "";
-  const codeMatch = full.match(/\b(0\d{8,11})\b/) || full.match(/\b(\d{10,12})\b/);
+  const tblJoined = tblLines.join("\n");
+  const codeMatch = tblJoined.match(/(?<!\d)(0\d{8,11})(?!\d)/)
+    || tblJoined.match(/(?<!\d)(\d{10,12})(?!\d)/)
+    || tblJoined.replace(/(?<=\d)\s+(?=\d)/g, "").match(/(0\d{9,10})/);
   if (codeMatch) code = codeMatch[1];
 
-  // 4. 识别数量（优先 ERP「应发主数量 / 实发主数量 / 数量」后的数字）
+  // 4. 数量（优先左表头「总数量 / 数量」或底部明细行「1.0000 / 60.0000」小数格式）
   let qty = "";
-  const qtyLabelMatch = txt.match(/(?:实发主数量|应发主数量|申领数量|领用数量|数量)\s*[:：]?\s*(\d+(?:\.\d+)?)/);
-  if (qtyLabelMatch) {
-    qty = String(parseFloat(qtyLabelMatch[1]));
-  } else {
-    // 兜底：在包含编码的那一行里找非编码的数字（如 60.0000）
-    const codeLine = code ? lines.find(l => l.includes(code)) : "";
-    if (codeLine) {
-      const afterCode = codeLine.slice(codeLine.indexOf(code) + code.length);
-      const decMatch = afterCode.match(/(\d+\.\d{2,4})/) || afterCode.match(/\b(\d{1,5})\b/);
-      if (decMatch) qty = String(parseFloat(decMatch[1]));
+  for (const l of leftLines) {
+    const cp = l.replace(/\s+/g, "");
+    const m = cp.match(/(?:总数量|数量)[:：]?(\d+(?:\.\d+)?)/);
+    if (m) { qty = String(parseFloat(m[1])); break; }
+  }
+  if (!qty) {
+    const decMatches = tblLines.join(" ").match(/\b(\d+\.\d{2,4})\b/g);
+    if (decMatches && decMatches.length) {
+      qty = String(parseFloat(decMatches[0]));
     }
   }
 
-  // 5. 识别物资名称（优先编码同行右侧文字，其次在 ERP 表格明细行里取最长中文/规格描述）
+  // 5. 物资名称及规格（优先用物料编码反查现存量/底表 100% 精确无截断名称；查不到再取底部明细行文本）
   let name = "";
-  if (code) {
-    const codeLine = lines.find(l => l.includes(code)) || "";
-    const afterCode = codeLine.slice(codeLine.indexOf(code) + code.length).trim();
-    // 去掉尾部连续数字/单据号（如 TRHF2026... 60.0000 150 个）
-    const cleaned = afterCode
-      .replace(/TRHF[A-Z0-9]+.*$/i, "")
-      .replace(/\b\d+\.\d{2,4}\b.*$/, "")
-      .replace(/\s+/g, " ")
-      .trim();
-    if (cleaned.length >= 2) name = cleaned;
+  let unit = "";
+  const exactHit = lookupExactMaterialByCode(code);
+  if (exactHit && exactHit.name) {
+    name = exactHit.name;
+    if (!warehouse && exactHit.warehouse) warehouse = exactHit.warehouse;
+    if (exactHit.unit) unit = exactHit.unit;
   }
+
   if (!name) {
-    // 若编码行没抓到，寻找包含反斜杠规格或典型物资描述的行
-    const specLine = lines.find(l => /[\u4e00-\u9fa5]{2,}.*[\\\/Φφ×\*]/.test(l));
-    if (specLine) {
-      name = specLine.replace(/^\d+\s+/, "").replace(/TRHF[A-Z0-9]+.*$/i, "").replace(/\b\d+\.\d{2,4}\b.*$/, "").trim();
-    } else {
-      const cand = lines.filter(l => {
-        const compact = l.replace(/\s+/g, "");
-        return /[\u4e00-\u9fa5]{2,}/.test(compact) && !/(PT\.|HALMAHERA|单据号|单据日期|出入库类型|业务归属|承包商|应发主数量|实发主数|行号|物料编码|物料名称|长描述|长指述|对应入库|现存量)/.test(compact);
-      });
-      if (cand.length) name = cand.sort((a, b) => b.length - a.length)[0].slice(0, 80);
+    // 严格剔除 ERP 固定表头行（行号 / 物料编码 / 物料名称 / 长描述 / 应发主数量 / 对应入库单 / 实发主数量 / 现存量）
+    const dataLines = tblLines.filter(l => {
+      const cp = l.replace(/\s+/g, "");
+      if (!cp || cp.length < 2) return false;
+      if (/(行号|物料编码|物料名称|长描述|长指述|应发主数量|对应入库|实发主数|现存量|主单位)/.test(cp)) return false;
+      return true;
+    });
+    const targetLine = (code && dataLines.find(l => l.replace(/\s+/g, "").includes(code))) || dataLines[0] || "";
+    if (targetLine) {
+      let s = targetLine;
+      if (code) {
+        const idx = s.replace(/\s+/g, "").indexOf(code);
+        if (idx >= 0) {
+          // 截取编码之后的内容
+          const rx = new RegExp(code.split("").join("\\s*"));
+          const mm = s.match(rx);
+          if (mm) s = s.slice(mm.index + mm[0].length);
+        }
+      }
+      // 去掉末尾数量、入库单号(TRHF...)、单位等
+      s = s
+        .replace(/TRHF[A-Z0-9.\s]+.*$/i, "")
+        .replace(/\b\d+\.\d{2,4}\b.*$/, "")
+        .replace(/^\s*10\s+/, "")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (s.length >= 2) name = s;
     }
   }
 
-  // 6. 识别备注
-  let remark = "";
-  const remMatch = txt.match(/备注\s*[:：]?\s*([^\n]{2,60})/);
-  if (remMatch) remark = remMatch[1].trim();
+  // 6. 主单位（底部明细行末尾常见单字单位）
+  if (!unit) {
+    const uMatch = tblLines.join(" ").match(/\b(个|件|根|张|套|米|千克|公斤|吨|箱|卷|把|块|条|台|支)\s*$/);
+    if (uMatch) unit = uMatch[1];
+  }
 
-  return { dept, code, name, qty, warehouse, remark };
+  return { dept, code, name, qty, warehouse, unit, remark, exactHit: !!exactHit };
 }
 
 async function handleProcScreenshotFile(file) {
@@ -6120,22 +6219,36 @@ async function handleProcScreenshotFile(file) {
   const thumbEl = document.getElementById("procOcrThumb");
   const url = URL.createObjectURL(file);
   if (thumbEl) { thumbEl.src = url; thumbEl.classList.remove("hidden"); }
-  if (statusEl) statusEl.textContent = "⏳ 正在识别截图中的部门、物资与数量...";
+  if (statusEl) statusEl.textContent = "⏳ 正在按 ERP 固定模板分区高清识别...";
 
   try {
-    const Tesseract = await ensureTesseractLoaded();
-    const res = await Tesseract.recognize(file, "chi_sim+eng", {
-      logger: m => {
-        if (m.status === "recognizing text" && statusEl) {
-          statusEl.textContent = `⏳ 截图识别中 ${Math.round((m.progress || 0) * 100)}%...`;
-        }
-      }
-    });
-    const parsed = parseProcurementOcrText(res?.data?.text || "");
+    const [Tesseract, img] = await Promise.all([ensureTesseractLoaded(), loadImageFromFile(file)]);
+
+    // 按固定用友 NC ERP 出库单布局精准切分为 3 个高对比度 2.5x 区域：
+    // 1) 左表头（仓库 / 业务归属部门 / 总数量）：x=0..0.38, y=0.22..0.64
+    // 2) 右表头（单据日期 / 备注）：x=0.58..1.0, y=0.22..0.64
+    // 3) 底部明细行（物料编码 / 名称 / 长描述 / 数量）：x=0..1.0, y=0.74..1.0
+    const cLeft = preprocessErpCanvas(img, { x: 0.0, y: 0.20, w: 0.38, h: 0.46 }, 2.5);
+    const cRight = preprocessErpCanvas(img, { x: 0.56, y: 0.20, w: 0.44, h: 0.46 }, 2.5);
+    const cTable = preprocessErpCanvas(img, { x: 0.0, y: 0.72, w: 1.0, h: 0.28 }, 2.5);
+
+    if (statusEl) statusEl.textContent = "⏳ 识别表头部门与数量 (1/3)...";
+    const rLeft = await Tesseract.recognize(cLeft, "chi_sim+eng");
+    if (statusEl) statusEl.textContent = "⏳ 识别备注信息 (2/3)...";
+    const rRight = await Tesseract.recognize(cRight, "chi_sim+eng");
+    if (statusEl) statusEl.textContent = "⏳ 识别底部物料编码与规格 (3/3)...";
+    const rTable = await Tesseract.recognize(cTable, "chi_sim+eng");
+
+    const parsed = parseProcurementOcrText(
+      rLeft?.data?.text || "",
+      rRight?.data?.text || "",
+      rTable?.data?.text || ""
+    );
+
     _ocrExtraMeta = {
       code: parsed.code || "",
       warehouse: parsed.warehouse || "",
-      unit: "",
+      unit: parsed.unit || "",
       remark: parsed.remark || ""
     };
     const nameInp = document.getElementById("manualProcName");
@@ -6148,11 +6261,12 @@ async function handleProcScreenshotFile(file) {
     if (deptInp && parsed.dept) deptInp.value = parsed.dept;
 
     if (statusEl) {
+      const codeTip = parsed.code ? `（编码 ${parsed.code}${parsed.exactHit ? " · 已反查精确全称" : ""}）` : "";
       statusEl.textContent = (parsed.name || parsed.dept || parsed.qty)
-        ? "✅ 已自动识别填入，请填写「请购部门」后点添加"
-        : "⚠️ 截图文字较模糊，请手动补充物资名称与数量";
+        ? `✅ ERP 模板识别完成${codeTip}，填好「请购部门」点添加即可`
+        : "⚠️ 截图过小或裁切范围不同，请手动补充";
     }
-    showToast("✅ 截图识别完成！核对一下并填写「请购部门」即可点添加");
+    showToast(`✅ ERP 截图识别完成！${parsed.exactHit ? "已按编码精准补全完整规格，" : ""}请填「请购部门」点添加`);
     setTimeout(() => askInp?.focus(), 50);
   } catch (err) {
     console.error(err);
