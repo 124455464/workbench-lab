@@ -6398,8 +6398,17 @@ window.triggerQuickPickAndAudit = triggerQuickPickAndAudit;
 async function handlePageDroppedExcelFiles(files) {
   const excelFiles = Array.from(files || []).filter(f => /\.(xlsx|xls|xlsm|csv)$/i.test(f.name));
   if (!excelFiles.length) return false;
+  // 同步回填至顶部 <input type="file" id="fileInput">，让文件名正常显示而非“未选择文件”
+  try {
+    const fi = document.getElementById("fileInput");
+    if (fi && typeof DataTransfer !== "undefined") {
+      const dt = new DataTransfer();
+      excelFiles.forEach(f => dt.items.add(f));
+      fi.files = dt.files;
+    }
+  } catch (_) {}
   switchPage("work");
-  showToast(`📥 正在自动载入并核算 ${excelFiles.length} 份领料单...`);
+  showToast(`📥 正在自动载入并核算 ${excelFiles.length} 份领料单（${excelFiles.map(f => f.name).join("、")}）...`);
   await handleMainFileChange({ target: { files: excelFiles } });
   // 载入完成后立即自动执行一键核算
   if (wbBatchCache && wbBatchCache.length > 0) {
