@@ -1731,11 +1731,13 @@ function detectHeaderAndCols(matrix) {
         coreUsed.add(c);
       } else if (
         h.includes("备注") || h.includes("用途") || h.includes("位置") || h.includes("部位") ||
-        h.includes("地点") || h.includes("说明") || h.includes("原因") || h.includes("内容") ||
-        h.includes("设备") || h.includes("车号") || h.includes("车型") || h.includes("工程") ||
-        h.includes("特殊编码") || h.includes("去向") || h.includes("工号") || h.includes("位号") ||
-        h.includes("区域") || h.includes("炉号") || h.includes("窑号") || h.includes("项目名称") ||
-        /REMARK|NOTE|USAGE|PURPOSE|KETERANGAN|LOKASI|PEMAKAIAN/i.test(h)
+        h.includes("地点") || h.includes("说明") || h.includes("原因") || h.includes("理由") ||
+        h.includes("事由") || h.includes("内容") || h.includes("详情") || h.includes("描述") ||
+        h.includes("范围") || h.includes("设备") || h.includes("车号") || h.includes("车型") ||
+        h.includes("工程") || h.includes("特殊编码") || h.includes("去向") || h.includes("工号") ||
+        h.includes("位号") || h.includes("区域") || h.includes("炉号") || h.includes("窑号") ||
+        h.includes("项目名称") ||
+        /REMARK|NOTE|USAGE|PURPOSE|KETERANGAN|LOKASI|PEMAKAIAN|FUNGSI|DESKRIPSI|ALASAN/i.test(h)
       ) {
         temp.remarkCols.push(c);
         if (temp.remark < 0) temp.remark = c;
@@ -1762,7 +1764,7 @@ function detectHeaderAndCols(matrix) {
     if ((temp.code >= 0 && temp.name >= 0) || (score >= 6 && (temp.code >= 0 || temp.name >= 0))) {
       headerRowSpan = hasSubHeader ? 2 : 1;
       let maxColLen = maxLen;
-      for (let rr = r + headerRowSpan; rr < Math.min(matrix.length, r + 40); rr++) {
+      for (let rr = r + headerRowSpan; rr < matrix.length; rr++) {
         if ((matrix[rr] || []).length > maxColLen) maxColLen = matrix[rr].length;
       }
       for (let c = 0; c < maxColLen; c++) {
@@ -2671,10 +2673,17 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
     if (!s) return true;
     if (/^(无|没有|暂无|否|正常配送|配送|送货|\/|-+|—+|206|311|207|P3|GD1)$/i.test(s)) return true;
     if (/^\d{1,4}(\.\d+)?$/.test(s)) return true;
-    if (pDate(s)) return true;
+    // 仅跳过纯日期字符串，绝不误杀包含日期文字的长备注（如“2026-11-30 诊所使用”）
+    if (s.length <= 16 && pDate(s)) return true;
     if (s.length <= 1 && !/[\u4e00-\u9fa5]/.test(s)) return true;
     return false;
   };
+
+  // 严防遗漏：构造纯核心非备注列集合，数量列右侧任何非核心列中的有效文本（如诊所 J 列长备注）都必抓取
+  const strictCoreCols = new Set([
+    c.date, c.dept, c.person, c.warehouse, c.code, c.name, c.spec, c.unit,
+    lockedQtyCol, c.project, c.subitem, c.pickup, c.special
+  ].filter(x => typeof x === "number" && x >= 0));
 
   for (const ent of matchedEntries) {
     const { r, row, code, name, rawDeptCell, rowPerson, rowDeptCfg } = ent;
@@ -2700,14 +2709,6 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
     }
 
     let extractedUsageCode = "";
-    const remarkParts = [];
-    const tryAddRemarkPart = (val) => {
-      const s = kText(val);
-      if (!s || checkMaintCode(s) || isJunkFallbackRemark(s)) return;
-      if (remarkParts.some(p => p === s || p.includes(s))) return;
-      remarkParts.push(s);
-    };
-
     // 维修车间专用纯数字编码提取（仅限维修车间）
     const checkMaintCode = (val) => {
       const s = kText(val);
@@ -2716,6 +2717,14 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
         return true;
       }
       return false;
+    };
+
+    const remarkParts = [];
+    const tryAddRemarkPart = (val) => {
+      const s = kText(val);
+      if (!s || checkMaintCode(s) || isJunkFallbackRemark(s)) return;
+      if (remarkParts.some(p => p === s || p.includes(s))) return;
+      remarkParts.push(s);
     };
 
     // 1. 优先保留最长主备注列（排在最前）
@@ -2734,6 +2743,15 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
         tryAddRemarkPart(row[fc]);
       }
     }
+    // 3. 兜底扫数量列右侧所有非核心列（彻底解决诊所等表格 J/K 列无标准表头或被归类进状态/审批列时漏抓长备注的问题）
+    const startTrailCol = lockedQtyCol >= 0 ? lockedQtyCol + 1 : 0;
+    for (let ci = startTrailCol; ci < row.length; ci++) {
+      if (strictCoreCols.has(ci) || ci === primaryRemarkCol || rCols.includes(ci)) continue;
+      if (c.fallbackTextCols && c.fallbackTextCols.includes(ci)) continue;
+      const cellTxt = kText(row[ci]);
+      if (cellTxt && cellTxt.length >= 2) tryAddRemarkPart(cellTxt);
+    }
+
     if (remarkParts.length === 0 && rowDeptCfg._personMatched && rawDeptCell && !isPureNumericSpecialCode(rawDeptCell)) {
       if (rawDeptCell !== rowDeptCfg.std && !rowDeptCfg.keys?.some(k => k.toUpperCase() === rawDeptCell.toUpperCase())) {
         tryAddRemarkPart(rawDeptCell);
