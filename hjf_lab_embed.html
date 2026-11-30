@@ -3184,10 +3184,20 @@ function runAudit() {
     return setStatusBox("warn", `⚠️ 在 <b>${targetDate}</b> 下未筛选出有效领料行。${excludedSkipped > 0 ? `（已过滤非 HJF/王雷 记录 ${excludedSkipped} 条）` : ""}${foundDates.size > 0 ? `<br/>表内检测到的日期：${dateBtns}` : ""}`);
   }
 
-  workRows = sortAndInsertBlankRows(candidates);
+  // 防重开启时：工作台只展示本次新增加的行（过滤底表已有旧行）；防重关闭时：展示全部行
+  const displayCandidates = dedupEnabled
+    ? candidates.filter(it => !it._alreadyInMaster)
+    : candidates;
 
-  // 自动防重仅作用于「归档历史出库底表」，绝不从工作台界面隐藏正常行（避免重算时正常行消失）
-  const newRealRows = candidates
+  if (dedupEnabled && displayCandidates.length === 0) {
+    workRows = [];
+    renderWorkTable();
+    return setStatusBox("warn", `🛡️ 自动防重已开启：本次识别到的 <b>${candidates.length}</b> 条领料行均已在历史出库底表中，无新增行。如需重算全部，可点击「🛡️ 自动防重」关闭后重试。`);
+  }
+
+  workRows = sortAndInsertBlankRows(displayCandidates);
+
+  const newRealRows = displayCandidates
     .filter(it => {
       if (typeof isBlockedByProcApproval === "function" && isBlockedByProcApproval(it)) return false;
       if (dedupEnabled && it._alreadyInMaster) return false;
@@ -3208,7 +3218,7 @@ function runAudit() {
   renderMasterTable();
   if (typeof renderHjfStockBadge === "function") renderHjfStockBadge();
 
-  const pgHitCount = candidates.filter(x => x._pgHit).length;
+  const pgHitCount = displayCandidates.filter(x => x._pgHit).length;
   const modeNote = `${isBatchMode ? `（已批量连算 ${state.filesProcessed} 个车间文件）` : ""}${state.anyHeaderless ? "（含无表头智能识别）" : ""}`;
   let alertHtml = "";
   if (unknownPersons.size > 0) {
@@ -3220,7 +3230,10 @@ function runAudit() {
   const qtyLockHtml = (state.qtyLockNotes && state.qtyLockNotes.length)
     ? ` <span class="text-blue-700 font-semibold">[锁定数量列: ${escapeHtml(state.qtyLockNotes.slice(0, 4).join(" / "))}]</span>`
     : "";
-  setStatusBox("ok", `✅ 核算完成${modeNote}！工作台完整展示 <b>${candidates.length}</b> 条有效领料行（本次新入底表 ${newRealRows.length} 条${dupSkipped > 0 ? `，底表已有 ${dupSkipped} 条已防重不重复写入` : ""}）。${qtyLockHtml}${state.zeroQtySkipped > 0 ? ` 已过滤空/0数量模板行 ${state.zeroQtySkipped} 条。` : ""}${excludedSkipped > 0 ? ` 已过滤非 HJF/王雷 ${excludedSkipped} 条。` : ""}${pgHitCount > 0 ? ` 命中 P3/GD1 库存 ${pgHitCount} 条。` : ""}${alertHtml}`);
+  const dedupSummary = dedupEnabled
+    ? `工作台仅展示 <b>${displayCandidates.length}</b> 条新增领料行（本次新入底表 ${newRealRows.length} 条${dupSkipped > 0 ? `，已自动隐藏底表重复旧行 ${dupSkipped} 条` : ""}）`
+    : `工作台完整展示 <b>${displayCandidates.length}</b> 条有效领料行（防重已关闭，本次写入底表 ${newRealRows.length} 条）`;
+  setStatusBox("ok", `✅ 核算完成${modeNote}！${dedupSummary}。${qtyLockHtml}${state.zeroQtySkipped > 0 ? ` 已过滤空/0数量模板行 ${state.zeroQtySkipped} 条。` : ""}${excludedSkipped > 0 ? ` 已过滤非 HJF/王雷 ${excludedSkipped} 条。` : ""}${pgHitCount > 0 ? ` 命中 P3/GD1 库存 ${pgHitCount} 条。` : ""}${alertHtml}`);
 }
 
 // =========================================================================
