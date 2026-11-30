@@ -705,6 +705,19 @@
           <button class="btn btn-success" id="p-copy-missing" ${!missing.length ? 'disabled' : ''}>📋 复制缺单催办清单 (${missing.length})</button>
         </div>
         <div id="p-scan-log" style="font-size:12px;color:#0369a1;margin-top:2px;">${U.escHtml(state.scanLog)}</div>
+        ${state.pdfPages.length > 0 ? (() => {
+          const pdfFileList = Array.from(new Set(state.pdfPages.map(p => p.fileName).filter(Boolean)));
+          return `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:8px;padding:6px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:12px;">
+            <span style="color:#64748b;font-weight:600;">已载入 PDF（点 × 单独移除）：</span>
+            ${pdfFileList.map((fn, idx) => {
+              const cnt = state.pdfPages.filter(p => p.fileName === fn).length;
+              return `<span style="display:inline-flex;align-items:center;gap:4px;padding:2px 6px 2px 9px;border-radius:999px;border:1px solid #cbd5e1;background:#fff;color:#334155;">
+                <span>${U.escHtml(fn)} (${cnt}页)</span>
+                <button type="button" class="p-del-pdf-file" data-idx="${idx}" title="仅移除此 PDF：${U.escHtml(fn)}" style="border:none;background:transparent;color:#94a3b8;cursor:pointer;font-weight:700;padding:0 3px;line-height:1;font-size:13px;" onmouseover="this.style.color='#dc2626'" onmouseout="this.style.color='#94a3b8'">×</button>
+              </span>`;
+            }).join('')}
+          </div>`;
+        })() : ''}
       </div>
 
       <div class="split-grid">
@@ -837,6 +850,22 @@
     root.querySelector('#p-f-unmatched').onclick = () => { state.auditFilter = 'unmatched'; renderModule(root); };
     root.querySelector('#p-f-done').onclick = () => { state.auditFilter = 'done'; renderModule(root); };
     root.querySelector('#p-f-all').onclick = () => { state.auditFilter = 'all'; renderModule(root); };
+
+    const pdfFileNames = Array.from(new Set(state.pdfPages.map(p => p.fileName).filter(Boolean)));
+    root.querySelectorAll('.p-del-pdf-file').forEach(btn => {
+      btn.onclick = () => {
+        const fn = pdfFileNames[Number(btn.dataset.idx)];
+        if (!fn) return;
+        state.pdfPages = state.pdfPages.filter(p => p.fileName !== fn);
+        state.pdfPages.forEach((p, i) => { p.pageNum = i + 1; });
+        state.activePageIdx = 0;
+        state.tickets.forEach(t => { if (t.matchType === 'auto') { t.checked = false; t.matchType = ''; t.matchedPages = []; } });
+        if (state.pdfPages.length > 0) runAutoMatchScoped();
+        persistState();
+        renderModule(root);
+        U.toast(`已移除单个 PDF：${fn}`, 'info');
+      };
+    });
 
     root.querySelectorAll('.p-toggle-one').forEach(btn => {
       btn.onclick = e => {

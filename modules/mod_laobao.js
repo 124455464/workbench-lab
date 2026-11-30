@@ -978,6 +978,7 @@
     const files = Array.from(fileList || []);
     if (!files.length) return;
     let okCnt = 0;
+    let lastLoadedName = '';
     const errs = [];
 
     for (const f of files) {
@@ -988,20 +989,42 @@
         const idx = state.workshops.findIndex(w => w.fileName === res.fileName);
         if (idx >= 0) state.workshops[idx] = res;
         else state.workshops.push(res);
+        lastLoadedName = res.fileName;
         okCnt++;
       } catch (e) {
         errs.push(`${f.name}: ${e.message}`);
       }
     }
 
-    state.workshopFilter = 'ALL';
+    // 单份导入时自动锁定单看该文件；批量导入时若原本正在单看某文件且仍存在则保持，不再强制重置成「全部」
+    if (files.length === 1 && lastLoadedName) {
+      state.workshopFilter = lastLoadedName;
+    } else if (state.workshopFilter !== 'ALL' && !state.workshops.some(w => w.fileName === state.workshopFilter)) {
+      state.workshopFilter = 'ALL';
+    }
     state.page = 1;
     persistState();
     if (errs.length) {
-      U.toast(`批量导入完成：成功 ${okCnt} 份，失败 ${errs.length} 份（${errs[0]}）`, 'warn');
+      U.toast(`导入完成：成功 ${okCnt} 份，失败 ${errs.length} 份（${errs[0]}）`, 'warn');
+    } else if (files.length === 1 && lastLoadedName) {
+      U.toast(`已导入并切换单看：${lastLoadedName}（累计 ${state.workshops.length} 份）`, 'success');
     } else {
       U.toast(`批量导入成功：本次处理 ${okCnt} 份，累计已载入 ${state.workshops.length} 个车间劳保表`, 'success');
     }
+  }
+
+  function removeWorkshopFile(fileName, root) {
+    const idx = state.workshops.findIndex(w => w.fileName === fileName);
+    if (idx < 0) return;
+    state.workshops.splice(idx, 1);
+    sessionWorkbooks.delete(fileName);
+    if (state.workshopFilter === fileName) {
+      state.workshopFilter = state.workshops.length === 1 ? state.workshops[0].fileName : 'ALL';
+    }
+    state.page = 1;
+    persistState();
+    renderModule(root);
+    U.toast(`已移除单个车间表：${fileName}`, 'info');
   }
 
   function getAggregatedView() {
@@ -1089,17 +1112,32 @@
               <option value="ALL" ${state.workshopFilter === 'ALL' ? 'selected' : ''}>全部已导入车间汇总 (${state.workshops.length} 份)</option>
               ${state.workshops.map(w => `<option value="${U.escHtml(w.fileName)}" ${w.fileName === state.workshopFilter ? 'selected' : ''}>单看：${U.escHtml(w.fileName)}</option>`).join('')}
             </select>
+            ${state.workshopFilter !== 'ALL' ? `<button class="btn" id="l-del-cur-ws" style="color:#dc2626;border-color:#fca5a5;background:#fef2f2;" title="仅移除当前选中的这份车间表，保留其余文件">✕ 移除当前表</button>` : ''}
             ${canSwitchSheet ? `
               <select id="l-sheet-switch" title="手动切换该文件读取的工作表">
                 <option value="">自动识别 (${U.escHtml(activeSingleWs.sheetName)})</option>
                 ${activeSingleWs.availableSheets.map(sn => `<option value="${U.escHtml(sn)}" ${sn === activeSingleWs.sheetName ? 'selected' : ''}>切至工作表：${U.escHtml(sn)}</option>`).join('')}
               </select>
             ` : ''}
-            <button class="btn btn-danger" id="l-clear-ws">🗑️ 清空车间表</button>
+            <button class="btn btn-danger" id="l-clear-ws">🗑️ 全部清空</button>
           ` : ''}
           <span style="flex:1"></span>
           <button class="btn btn-success" id="l-exp" ${!state.workshops.length ? 'disabled' : ''}>💾 导出汇总+问题人员 (.xlsx)</button>
         </div>
+
+        ${state.workshops.length > 0 ? `
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:10px;padding:7px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:12px;">
+            <span style="color:#64748b;font-weight:600;">已载入文件（点名称单看 / 点 × 单独移除）：</span>
+            <button type="button" class="l-file-chip-all" style="padding:3px 9px;border-radius:999px;border:1px solid ${state.workshopFilter === 'ALL' ? '#2563eb' : '#cbd5e1'};background:${state.workshopFilter === 'ALL' ? '#eff6ff' : '#fff'};color:${state.workshopFilter === 'ALL' ? '#1d4ed8' : '#334155'};font-weight:${state.workshopFilter === 'ALL' ? '700' : '500'};cursor:pointer;font-size:12px;">全部汇总 (${state.workshops.length})</button>
+            ${state.workshops.map((w, idx) => {
+              const active = w.fileName === state.workshopFilter;
+              return `<span style="display:inline-flex;align-items:center;gap:4px;padding:2px 6px 2px 9px;border-radius:999px;border:1px solid ${active ? '#2563eb' : '#cbd5e1'};background:${active ? '#eff6ff' : '#fff'};color:${active ? '#1d4ed8' : '#334155'};font-weight:${active ? '700' : '500'};max-width:280px;">
+                <span class="l-file-chip-sel" data-idx="${idx}" title="点击单看：${U.escHtml(w.fileName)}" style="cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${U.escHtml(w.fileName)}</span>
+                <button type="button" class="l-file-chip-del" data-idx="${idx}" title="仅移除：${U.escHtml(w.fileName)}" style="border:none;background:transparent;color:#94a3b8;cursor:pointer;font-weight:700;padding:0 3px;line-height:1;font-size:13px;" onmouseover="this.style.color='#dc2626'" onmouseout="this.style.color='#94a3b8'">×</button>
+              </span>`;
+            }).join('')}
+          </div>
+        ` : ''}
 
         <div class="toolbar" style="margin-bottom:0;">
           <button class="btn ${state.viewMode === 'items' ? 'btn-primary' : ''}" id="l-v-items">📊 纯劳保物资汇总</button>
@@ -1151,8 +1189,33 @@
 
     const selWs = root.querySelector('#l-ws-filter');
     if (selWs) {
-      selWs.onchange = e => { state.workshopFilter = e.target.value; state.page = 1; renderModule(root); };
+      selWs.onchange = e => { state.workshopFilter = e.target.value; state.page = 1; persistState(); renderModule(root); };
     }
+    const btnDelCur = root.querySelector('#l-del-cur-ws');
+    if (btnDelCur && state.workshopFilter !== 'ALL') {
+      btnDelCur.onclick = () => removeWorkshopFile(state.workshopFilter, root);
+    }
+    const btnChipAll = root.querySelector('.l-file-chip-all');
+    if (btnChipAll) {
+      btnChipAll.onclick = () => { state.workshopFilter = 'ALL'; state.page = 1; persistState(); renderModule(root); };
+    }
+    root.querySelectorAll('.l-file-chip-sel').forEach(el => {
+      el.onclick = () => {
+        const w = state.workshops[Number(el.dataset.idx)];
+        if (!w) return;
+        state.workshopFilter = w.fileName;
+        state.page = 1;
+        persistState();
+        renderModule(root);
+      };
+    });
+    root.querySelectorAll('.l-file-chip-del').forEach(el => {
+      el.onclick = e => {
+        e.stopPropagation();
+        const w = state.workshops[Number(el.dataset.idx)];
+        if (w) removeWorkshopFile(w.fileName, root);
+      };
+    });
     const selSheet = root.querySelector('#l-sheet-switch');
     if (selSheet && activeSingleWs) {
       selSheet.onchange = e => {
@@ -1182,7 +1245,7 @@
         sessionWorkbooks.clear();
         persistState();
         renderModule(root);
-        U.toast('已清空已导入的车间劳保表（中/印人员名单保留）', 'info');
+        U.toast('已清空全部已导入的车间劳保表（中/印人员名单保留）', 'info');
       };
     }
 

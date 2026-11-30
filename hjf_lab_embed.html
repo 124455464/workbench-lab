@@ -150,6 +150,8 @@
         </div>
       </div>
 
+      <div id="hjfLoadedFileChips" class="hidden flex flex-wrap items-center gap-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5"></div>
+
       <!-- P3 / GD1 / HJF原始现存量 三独立上传 -->
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs pt-1 border-t border-slate-200/80">
         <div>
@@ -2708,11 +2710,74 @@ async function handleMainFileChange(e) {
       }
       showToast(`已批量加载 ${wbBatchCache.length} 个车间申报单文件，点击“▶ 一键核算”即可一次全部算完！`);
     }
+    renderHjfLoadedFileChips();
   } catch (err) {
     console.error(err);
     setStatusBox("error", "❌ 无法读取 Excel 文件，请确认文件未损坏且为 .xlsx / .xls 格式。");
   }
 }
+
+function renderHjfLoadedFileChips() {
+  const box = document.getElementById("hjfLoadedFileChips");
+  if (!box) return;
+  if (!wbBatchCache || !wbBatchCache.length) {
+    box.classList.add("hidden");
+    box.innerHTML = "";
+    return;
+  }
+  box.classList.remove("hidden");
+  box.innerHTML = `
+    <span class="text-slate-500 font-semibold">已载入申报单（${wbBatchCache.length} 份，点 × 单独移除）：</span>
+    ${wbBatchCache.map((item, idx) => `
+      <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white border border-slate-300 text-slate-700 font-medium max-w-[260px]">
+        <span class="truncate" title="${escapeHtml(item.fileName)}">${escapeHtml(item.fileName)}</span>
+        <button type="button" onclick="removeHjfLoadedFile(${idx})" title="仅移除此文件" class="text-slate-400 hover:text-rose-600 font-bold leading-none px-0.5">×</button>
+      </span>
+    `).join("")}
+  `;
+}
+
+function removeHjfLoadedFile(idx) {
+  if (!Array.isArray(wbBatchCache) || idx < 0 || idx >= wbBatchCache.length) return;
+  const removed = wbBatchCache.splice(idx, 1)[0];
+  const sel = document.getElementById("sheetSelect");
+  if (!wbBatchCache.length) {
+    wbCache = null;
+    fileNameCache = "";
+    if (sel) sel.innerHTML = `<option value="">-- 请先选择申报单文件 --</option>`;
+    const fi = document.getElementById("fileInput");
+    if (fi) fi.value = "";
+    renderHjfLoadedFileChips();
+    showToast(`已移除：${removed.fileName}`);
+    return;
+  }
+  const first = wbBatchCache[0];
+  wbCache = first.wb;
+  fileNameCache = first.fileName;
+  if (sel) {
+    sel.innerHTML = "";
+    if (wbBatchCache.length === 1) {
+      const visibleNames = getVisibleSheetNames(first.wb);
+      visibleNames.forEach(name => {
+        const opt = document.createElement("option");
+        opt.value = name;
+        opt.textContent = name;
+        sel.appendChild(opt);
+      });
+      sel.value = first.bestSheet;
+      autoInspectSheet(first.bestSheet);
+    } else {
+      const opt = document.createElement("option");
+      opt.value = "__BATCH_AUTO__";
+      opt.textContent = `📦 批量连算模式（已选 ${wbBatchCache.length} 个车间文件，自动识别各表部门与子表）`;
+      sel.appendChild(opt);
+      sel.value = "__BATCH_AUTO__";
+    }
+  }
+  renderHjfLoadedFileChips();
+  showToast(`已移除单个文件：${removed.fileName}（剩余 ${wbBatchCache.length} 份）`);
+}
+window.removeHjfLoadedFile = removeHjfLoadedFile;
 
 function quickSwitchDateAndRun(dateStr) {
   document.getElementById("dateInput").value = dateStr;
