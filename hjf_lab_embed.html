@@ -5533,15 +5533,17 @@ async function importSteelWeightExcel(evt) {
       let hRow = -1, cCode = -1, cName = -1, cSpec = -1, cWeight = -1;
       for (let r = 0; r < Math.min(mat.length, 15); r++) {
         const row = mat[r] || [];
-        let tc = -1, tn = -1, ts = -1, tw = -1;
+        let tc = -1, tn = -1, ts = -1, twPrio = -1, twFallback = -1;
         row.forEach((cell, ci) => {
           const s = kText(cell);
           if (!s) return;
           if (tc < 0 && /(物料编码|物资编码|存货编码|编码|代码)/.test(s)) tc = ci;
           else if (tn < 0 && /(物资名称|物料名称|存货名称|品名|名称)/.test(s)) tn = ci;
-          else if (ts < 0 && /(规格|型号)/.test(s)) ts = ci;
-          else if (tw < 0 && /(单根|每根|单重|理论重|重量|kg|千克)/i.test(s)) tw = ci;
+          else if (ts < 0 && /(长描述|规格|型号)/.test(s)) ts = ci;
+          else if (/(计算重量|每根重|单根重|单重|实际重)/.test(s)) twPrio = ci;
+          else if (/(理论重|重量|kg|千克)/i.test(s)) twFallback = ci;
         });
+        const tw = twPrio >= 0 ? twPrio : twFallback;
         if (tc >= 0 && tw >= 0) { hRow = r; cCode = tc; cName = tn; cSpec = ts; cWeight = tw; break; }
       }
       // 无表头兜底：自动找编码列与最后一列数字作为单重
