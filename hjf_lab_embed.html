@@ -108,7 +108,7 @@
       </button>
     </div>
     <div class="flex items-center gap-1.5 pb-1.5 text-xs">
-      <button onclick="openProcurementModal()" class="h-7 px-2.5 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-lg shadow-xs whitespace-nowrap" title="无需回滚到顶部，随时打开请购询问图">📸 请购询问图</button>
+      <button onclick="openSendSelectedToProcModal()" class="h-7 px-2.5 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-lg shadow-xs whitespace-nowrap" title="将工作台选中的行填写请购部门后转入第3页请购审批">📨 选中行询问请购</button>
       <button onclick="openHjfStockModal()" class="h-7 px-2.5 bg-white hover:bg-indigo-50 text-indigo-800 border border-indigo-200 font-semibold rounded-lg whitespace-nowrap" title="随时查看实时现存量">🔍 现存量</button>
     </div>
   </div>
@@ -165,18 +165,12 @@
         </div>
       </div>
 
-      <!-- 核心操作按钮组 -->
-      <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5 pt-1">
-        <button onclick="runAudit()" class="h-11 bg-blue-700 hover:bg-blue-800 active:scale-[0.99] text-white font-bold rounded-xl shadow-sm flex items-center justify-center gap-1.5 text-xs sm:text-sm">
+      <!-- 核心操作按钮组（精简面板） -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+        <button onclick="runAudit()" class="h-10 bg-blue-700 hover:bg-blue-800 active:scale-[0.99] text-white font-bold rounded-xl shadow-sm flex items-center justify-center gap-1.5 text-xs sm:text-sm">
           <span>▶ 一键核算</span>
         </button>
-        <button onclick="copyWorkTable()" class="h-11 bg-emerald-700 hover:bg-emerald-800 active:scale-[0.99] text-white font-bold rounded-xl shadow-sm flex items-center justify-center gap-1.5 text-xs sm:text-sm">
-          <span>📋 复制 14 列表格</span>
-        </button>
-        <button onclick="exportWorkXlsx()" class="h-11 bg-indigo-700 hover:bg-indigo-800 active:scale-[0.99] text-white font-bold rounded-xl shadow-sm flex items-center justify-center gap-1.5 text-xs sm:text-sm">
-          <span>📥 导出 .xlsx</span>
-        </button>
-        <button id="dedupToggleBtn" onclick="toggleDedupMode()" class="h-11 bg-teal-600 hover:bg-teal-700 active:scale-[0.99] text-white font-bold rounded-xl shadow-sm flex items-center justify-center gap-1.5 text-xs sm:text-sm">
+        <button id="dedupToggleBtn" onclick="toggleDedupMode()" class="h-10 bg-teal-600 hover:bg-teal-700 active:scale-[0.99] text-white font-bold rounded-xl shadow-sm flex items-center justify-center gap-1.5 text-xs sm:text-sm">
           <span>🛡️ 自动防重：已开启</span>
         </button>
       </div>
@@ -185,19 +179,21 @@
     <!-- 状态反馈横幅 -->
     <div id="statusBox" class="hidden border rounded-xl px-4 py-3 text-xs leading-relaxed"></div>
 
-    <!-- 工作台表格工具栏与批量编辑栏（吸顶固定，选行标记未开单/不开/请购无需上下翻滚） -->
+    <!-- 工作台表格工具栏与批量编辑栏（高频请购/未开单/不开按键集中左侧，选格模式靠最右侧防误触） -->
     <div class="sticky top-[43px] z-20 bg-white/95 backdrop-blur-xs py-2 -mx-4 px-4 sm:-mx-6 sm:px-6 border-b border-slate-200 shadow-2xs space-y-2">
       <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div class="flex flex-wrap items-center gap-1.5">
+          <button onclick="openSendSelectedToProcModal()" class="h-7 px-3 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-lg shadow-xs" title="将当前选中的行填写请购部门后转入第3页请购审批（暂不入底表不扣现存量）">📨 选中行询问请购</button>
+          <button onclick="markSelectedWorkRowsUnopened()" class="h-7 px-3 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg shadow-xs" title="将选中行记入第3页「未开单」，暂不入历史底表、不扣现存量，以后可再开">📌 标记未开单（之后开）</button>
+          <button onclick="cancelSelectedWorkRows()" class="h-7 px-2.5 bg-slate-700 hover:bg-slate-800 text-white font-semibold rounded-lg" title="选中行不开单直接去掉，不记录历史底表、不扣减现存量">🚫 不开/去掉</button>
+          <span class="text-slate-300 mx-0.5">|</span>
           <button onclick="addBlankWorkRow()" class="h-7 px-2.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg">+ 新增一行</button>
           <button onclick="deleteSelectedWorkRows()" class="h-7 px-2.5 bg-rose-100 hover:bg-rose-200 text-rose-800 font-semibold rounded-lg">- 删除选中行</button>
-          <button onclick="markSelectedWorkRowsUnopened()" class="h-7 px-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg shadow-xs" title="将选中行记入第3页「未开单」，暂不入历史底表、不扣现存量，以后可再开">📌 标记未开单（之后开）</button>
-          <button onclick="cancelSelectedWorkRows()" class="h-7 px-2.5 bg-slate-700 hover:bg-slate-800 text-white font-semibold rounded-lg" title="选中行不开单直接去掉，不记录历史底表、不扣减现存量">🚫 不开/去掉</button>
           <button onclick="selectAllGrid('work')" class="h-7 px-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg">全选表格</button>
-          <button onclick="togglePanMode()" class="pan-mode-btn h-7 px-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 font-semibold rounded-lg">🖱️ Excel 选格模式</button>
-          <button onclick="openProcurementModal()" class="h-7 px-2.5 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-lg shadow-xs">📸 综合/配件仓请购询问图</button>
         </div>
-        <div class="text-[11px] text-slate-500 hidden xl:block">左键拖动框选 · 单击行号/表头选整行整列 · Ctrl+C/V复制粘贴</div>
+        <div class="flex items-center gap-2 ml-auto">
+          <button onclick="togglePanMode()" class="pan-mode-btn h-7 px-2.5 bg-slate-50 hover:bg-slate-200 text-slate-500 border border-slate-200 font-medium rounded-lg text-[11px]" title="切换拖拽平移模式">🖱️ Excel 选格模式</button>
+        </div>
       </div>
 
       <div id="workBulkBar" class="hidden bg-blue-50 border border-blue-200 rounded-lg px-3 py-1.5 flex flex-wrap items-center gap-2 text-xs">
@@ -301,25 +297,25 @@
           <textarea id="steelPasteTextarea" rows="3" placeholder="示例（直接 Ctrl+V 粘贴）：&#10;05000045985&#9;[停用]H型钢&#9;1&#9;吨&#10;05000106981&#9;角钢\∠50×50×5mm&#9;12&#9;米" class="w-full p-2 border border-amber-300 rounded bg-white font-mono text-xs"></textarea>
         </div>
 
-        <!-- 换算明细表 -->
-        <div class="border border-slate-300 rounded-lg overflow-auto max-h-[38vh] bg-white">
-          <table class="w-full text-xs border-collapse">
+        <!-- 换算明细表（宽敞列宽，清晰看清全部编码/规格/单位/结果） -->
+        <div class="border border-slate-300 rounded-lg overflow-x-auto overflow-y-auto max-h-[46vh] bg-white">
+          <table class="w-full min-w-[1160px] text-[13px] border-collapse">
             <thead class="bg-slate-700 text-white sticky top-0 z-10">
               <tr>
-                <th class="px-2 py-2 text-center w-9">#</th>
-                <th class="px-2 py-2 text-left whitespace-nowrap w-32">物料编码</th>
-                <th class="px-2 py-2 text-left min-w-[180px]">物资名称及规格</th>
-                <th class="px-2 py-2 text-right whitespace-nowrap w-24" title="每根/每张重量(kg)，直接填写即自动记住到单重库">单根重(kg)</th>
-                <th class="px-2 py-2 text-center whitespace-nowrap w-28">申报单位</th>
-                <th class="px-2 py-2 text-right whitespace-nowrap w-20">申报数</th>
-                <th class="px-2 py-2 text-center whitespace-nowrap w-20">折合整根</th>
-                <th class="px-2 py-2 text-center whitespace-nowrap w-20">目标单位</th>
-                <th class="px-2 py-2 text-right whitespace-nowrap w-28">换算结果</th>
-                <th class="px-2 py-2 text-center whitespace-nowrap w-24">操作</th>
+                <th class="px-2.5 py-2.5 text-center w-10">#</th>
+                <th class="px-3 py-2.5 text-left whitespace-nowrap w-36">物料编码</th>
+                <th class="px-3 py-2.5 text-left min-w-[300px]">物资名称及规格（完整）</th>
+                <th class="px-3 py-2.5 text-right whitespace-nowrap w-28" title="每根/每张重量(kg)，直接填写即自动记住到单重库">单根重(kg)</th>
+                <th class="px-3 py-2.5 text-center whitespace-nowrap w-32">申报单位</th>
+                <th class="px-3 py-2.5 text-right whitespace-nowrap w-24">申报数</th>
+                <th class="px-3 py-2.5 text-center whitespace-nowrap w-24">折合整根</th>
+                <th class="px-3 py-2.5 text-center whitespace-nowrap w-24">目标单位</th>
+                <th class="px-3 py-2.5 text-right whitespace-nowrap w-32">换算结果</th>
+                <th class="px-3 py-2.5 text-center whitespace-nowrap w-28">操作</th>
               </tr>
             </thead>
             <tbody id="steelCalcTbody">
-              <tr><td colspan="10" class="text-center py-6 text-slate-400">支持自动识别 <b>根/个/kg/吨/米</b> 并统一折算为 <b>kg / 个 / m</b>（例：1 吨自动×1000转kg四舍五入整根；100kg÷9→11根→99kg；12米÷6→2根→对应kg或m）</td></tr>
+              <tr><td colspan="10" class="text-center py-8 text-slate-400 text-xs">支持自动识别 <b>根/个/kg/吨/米</b> 并统一折算为 <b>kg / 个 / m</b>（例：1 吨自动×1000转kg四舍五入整根；100kg÷9→11根→99kg；12米÷6→2根→对应kg或m）</td></tr>
             </tbody>
           </table>
         </div>
@@ -889,7 +885,9 @@ function startInlineEdit(grid, r, c, initChar = null) {
   const tbody = document.getElementById(grid === "work" ? "workTbody" : "masterTbody");
   if (!tbody) return;
   const td = tbody.querySelector(`td[data-r="${r}"][data-c="${c}"]`);
-  if (!td || td.querySelector("input")) return;
+  if (!td) return;
+  const existingInp = td.querySelector("input");
+  if (existingInp) { existingInp.focus(); return; }
   const rows = getGridRows(grid);
   const keys = getGridKeys(grid);
   const row = rows[r];
@@ -901,6 +899,11 @@ function startInlineEdit(grid, r, c, initChar = null) {
   inp.type = "text";
   inp.value = initChar !== null ? initChar : oldVal;
   inp.className = "w-full min-w-[90px] px-1.5 py-0.5 text-xs border-2 border-blue-600 rounded bg-white text-slate-900 outline-none";
+  // 防止在输入框内部点选光标时被外层表格 mousedown 抢焦点
+  inp.addEventListener("mousedown", ev => ev.stopPropagation());
+  inp.addEventListener("click", ev => ev.stopPropagation());
+  inp.addEventListener("dblclick", ev => ev.stopPropagation());
+
   td.innerHTML = "";
   td.appendChild(inp);
   inp.focus();
@@ -913,7 +916,10 @@ function startInlineEdit(grid, r, c, initChar = null) {
     const finalVal = restore ? oldVal : inp.value;
     row[key] = finalVal;
     if (!restore && !row._isBlank) syncMasterRowEdit(row);
-    if (!restore) persistAllState(true);
+    if (!restore) {
+      persistAllState(true);
+      if (key === "qty" || key === "code") renderHjfStockBadge();
+    }
     // 就地更新单元格 DOM，不重绘整表，避免滚动条跳动
     td.textContent = finalVal;
     if (moveDir) {
@@ -1027,6 +1033,10 @@ function setupGridInteractions(grid) {
 
   wrap.addEventListener("mousedown", e => {
     if (e.target.closest("input, textarea, button")) return;
+    // 若当前已有正在编辑的单元格，点击任意其他位置时先立即提交保存，避免 e.preventDefault() 吞掉 blur
+    const activeInp = wrap.querySelector("td input");
+    if (activeInp) activeInp.blur();
+
     activeGrid = grid;
     lastClientX = e.clientX;
     lastClientY = e.clientY;
@@ -1088,11 +1098,17 @@ function setupGridInteractions(grid) {
       return;
     }
 
-    // 5. 普通单元格点击/框选
+    // 5. 普通单元格点击/框选（双击 e.detail >= 2 直接进入编辑，无需点三次）
     if (td) {
       e.preventDefault();
       const r = Number(td.dataset.r);
       const c = Number(td.dataset.c);
+      if (e.detail >= 2 && !e.shiftKey) {
+        selState[grid] = { active: true, dragging: false, r0: r, c0: c, r1: r, c1: c };
+        applySelectionStyles(grid);
+        startInlineEdit(grid, r, c);
+        return;
+      }
       mode = "cell";
       if (e.shiftKey && selState[grid].active && selState[grid].r0 >= 0) {
         selState[grid].r1 = r;
@@ -4788,7 +4804,116 @@ function renderProcApprovalTable() {
   }).join("");
 }
 
-/* -------------------- 4. 综合/配件仓请购询问高清图（按需自由挑选 + 请购部门标签 + 全规格不截断） -------------------- */
+/* -------------------- 4A. 选中行快捷询问请购弹窗（填请购部门后直接转入请购审批面板，无截图负担） -------------------- */
+let _pendingSendProcRows = [];
+function ensureSendSelectedProcModalDom() {
+  if (document.getElementById("sendSelectedProcModal")) return;
+  const wrap = document.createElement("div");
+  wrap.id = "sendSelectedProcModal";
+  wrap.className = "hidden fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4";
+  const presetBtns = PROC_DEPT_PRESETS.map(d =>
+    `<button type="button" onclick="appendQuickProcDeptTag('${d}')" class="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-200 border border-amber-300 text-amber-950 font-bold text-xs">${d}</button>`
+  ).join("");
+  wrap.innerHTML = `
+    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden text-xs">
+      <div class="px-5 py-3.5 bg-amber-600 text-white flex items-center justify-between">
+        <div>
+          <h3 class="font-bold text-sm">📨 选中行询问请购 — 填写请购部门并转入请购审批面板</h3>
+          <p class="text-[11px] text-amber-100 mt-0.5">转入后自动归入「3. 请购审批 / 未开单」等待同意（同意前不入历史底表、不扣现存量）</p>
+        </div>
+        <button onclick="closeSendSelectedProcModal()" class="px-2.5 py-1 bg-white/20 hover:bg-white/30 rounded-lg font-bold">✕</button>
+      </div>
+      <div class="p-4 space-y-3 overflow-y-auto">
+        <div class="bg-amber-50/80 border border-amber-200 rounded-xl p-3 space-y-2">
+          <label class="block font-bold text-amber-950">请购部门 / 询问对象（可点击快捷标签，也支持自由输入多部门如「维修 设备」）：</label>
+          <div class="flex items-center gap-2">
+            <input type="text" id="quickProcDeptInput" list="procDeptPresetList" placeholder="输入请购部门，如：设备 / 电气 / 机修..."
+              onkeydown="if(event.key==='Enter'){event.preventDefault();confirmSendSelectedToProc();}"
+              class="h-9 flex-1 px-3 border-2 border-amber-400 rounded-lg bg-white text-slate-900 font-bold text-sm outline-none focus:border-amber-600" />
+            <button type="button" onclick="document.getElementById('quickProcDeptInput').value=''" class="h-9 px-2.5 bg-white border border-slate-300 rounded-lg text-slate-500 hover:text-slate-800">清空</button>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5 pt-0.5">${presetBtns}</div>
+        </div>
+        <div>
+          <div id="quickProcPreviewTitle" class="font-bold text-slate-700 mb-1.5">即将转入请购审批的物资（0 项）：</div>
+          <div class="border border-slate-200 rounded-lg overflow-auto max-h-[38vh]">
+            <table class="w-full text-xs border-collapse">
+              <thead class="bg-slate-100 text-slate-600 sticky top-0">
+                <tr>
+                  <th class="px-2.5 py-1.5 text-left">领用部门</th>
+                  <th class="px-2.5 py-1.5 text-left">仓库</th>
+                  <th class="px-2.5 py-1.5 text-left">物料编码</th>
+                  <th class="px-2.5 py-1.5 text-left">物资名称及规格</th>
+                  <th class="px-2.5 py-1.5 text-right">数量</th>
+                </tr>
+              </thead>
+              <tbody id="quickProcPreviewTbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      <div class="px-4 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+        <button type="button" onclick="closeSendSelectedProcModal()" class="h-9 px-4 bg-white border border-slate-300 text-slate-700 font-semibold rounded-lg">取消</button>
+        <button type="button" onclick="confirmSendSelectedToProc(false)" class="h-9 px-4 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg shadow-sm">✅ 确认转入请购面板</button>
+        <button type="button" onclick="confirmSendSelectedToProc(true)" class="h-9 px-4 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg shadow-sm">✅ 转入并立即查看第3页</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(wrap);
+}
+
+function appendQuickProcDeptTag(tag) {
+  const inp = document.getElementById("quickProcDeptInput");
+  if (!inp) return;
+  const cur = inp.value.trim();
+  if (!cur) inp.value = tag;
+  else if (!cur.split(/\s+/).includes(tag)) inp.value = `${cur} ${tag}`;
+  inp.focus();
+}
+window.appendQuickProcDeptTag = appendQuickProcDeptTag;
+
+function openSendSelectedToProcModal() {
+  const b = getSelBounds("work");
+  if (!b) return showToast("请先在工作台点击或框选要询问请购的 1 行或多行");
+  const realRows = workRows.slice(b.rMin, b.rMax + 1).filter(r => r && !r._isBlank && (r.name || r.code));
+  if (!realRows.length) return showToast("选中的范围里没有有效物资行");
+
+  ensureSendSelectedProcModalDom();
+  _pendingSendProcRows = realRows;
+  document.getElementById("quickProcPreviewTitle").textContent = `即将转入请购审批的物资（共 ${realRows.length} 项）：`;
+  document.getElementById("quickProcPreviewTbody").innerHTML = realRows.map(r => `
+    <tr class="border-b border-slate-100">
+      <td class="px-2.5 py-1.5 font-semibold whitespace-nowrap">${escapeHtml(r.dept || "")}</td>
+      <td class="px-2.5 py-1.5 text-blue-700 whitespace-nowrap">${escapeHtml(r.warehouse || "")}</td>
+      <td class="px-2.5 py-1.5 font-mono whitespace-nowrap">${escapeHtml(r.code || "")}</td>
+      <td class="px-2.5 py-1.5 break-words">${escapeHtml(r.name || "")}</td>
+      <td class="px-2.5 py-1.5 text-right font-mono font-bold text-rose-700 whitespace-nowrap">${escapeHtml(r.qty ?? "")}${escapeHtml(r.unit || "")}</td>
+    </tr>
+  `).join("");
+
+  document.getElementById("sendSelectedProcModal").classList.remove("hidden");
+  setTimeout(() => document.getElementById("quickProcDeptInput")?.focus(), 40);
+}
+window.openSendSelectedToProcModal = openSendSelectedToProcModal;
+
+function closeSendSelectedProcModal() {
+  document.getElementById("sendSelectedProcModal")?.classList.add("hidden");
+}
+window.closeSendSelectedProcModal = closeSendSelectedProcModal;
+
+async function confirmSendSelectedToProc(jumpToTab = false) {
+  if (!_pendingSendProcRows.length) return closeSendSelectedProcModal();
+  const procDept = String(document.getElementById("quickProcDeptInput")?.value || "").trim();
+  await submitRowsToProcApprovals(_pendingSendProcRows, false, procDept);
+  closeSendSelectedProcModal();
+  if (jumpToTab) {
+    setProcFilter("pending");
+    switchPage("proc");
+  }
+}
+window.confirmSendSelectedToProc = confirmSendSelectedToProc;
+
+/* -------------------- 4. 综合/配件仓请购询问高清图（保留底层函数兼容） -------------------- */
 function ensureProcurementModalDom() {
   if (document.getElementById("procInquiryModal")) return;
   const wrap = document.createElement("div");
@@ -5564,7 +5689,7 @@ function renderSteelCalcTable() {
   const tbody = document.getElementById("steelCalcTbody");
   if (!tbody) return;
   if (!steelCalcRows.length) {
-    tbody.innerHTML = `<tr><td colspan="10" class="text-center py-6 text-slate-400">支持自动识别 <b>根/个/kg/吨/米</b> 并统一折算为 <b>kg / 个 / m</b>（例：1 吨自动×1000转kg四舍五入整根；100kg÷9→11根→99kg；12米÷6→2根→对应kg或m）</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="10" class="text-center py-8 text-slate-400 text-xs">支持自动识别 <b>根/个/kg/吨/米</b> 并统一折算为 <b>kg / 个 / m</b>（例：1 吨自动×1000转kg四舍五入整根；100kg÷9→11根→99kg；12米÷6→2根→对应kg或m）</td></tr>`;
     return;
   }
 
@@ -5572,54 +5697,54 @@ function renderSteelCalcTable() {
     const calc = calcSteelRowValues(r);
     const hasLink = !!(r.workRowId || (r.code && (workRows || []).some(w => w && !w._isBlank && normalizeMaterialCode(w.code) === r.code)));
     return `
-      <tr class="border-b border-slate-200 hover:bg-blue-50/30">
-        <td class="px-2 py-1.5 text-center text-slate-400 font-mono">${idx + 1}</td>
-        <td class="px-2 py-1.5">
+      <tr class="border-b border-slate-200 hover:bg-blue-50/40">
+        <td class="px-2.5 py-2 text-center text-slate-400 font-mono">${idx + 1}</td>
+        <td class="px-3 py-2">
           <input type="text" value="${escapeHtml(r.code || "")}" placeholder="物料编码"
             onchange="onSteelRowFieldChange('${r.id}','code',this.value)"
-            class="h-7 w-full px-1.5 border border-slate-300 rounded font-mono font-bold text-blue-700 bg-white" />
+            class="h-8 w-full px-2 border border-slate-300 rounded-md font-mono font-bold text-blue-700 bg-white text-[13px]" />
         </td>
-        <td class="px-2 py-1.5">
-          <input type="text" value="${escapeHtml(r.name || "")}" placeholder="钢材名称/规格"
+        <td class="px-3 py-2">
+          <input type="text" value="${escapeHtml(r.name || "")}" placeholder="钢材名称及规格" title="${escapeHtml(r.name || "")}"
             onchange="onSteelRowFieldChange('${r.id}','name',this.value)"
-            class="h-7 w-full px-1.5 border border-slate-200 rounded bg-white text-slate-800" />
+            class="h-8 w-full px-2 border border-slate-200 rounded-md bg-white text-slate-900 text-[13px]" />
         </td>
-        <td class="px-2 py-1.5">
+        <td class="px-3 py-2">
           <input type="number" step="any" min="0" value="${escapeHtml(r.unitWeight ?? "")}" placeholder="如 9"
             onchange="onSteelRowFieldChange('${r.id}','unitWeight',this.value)"
-            class="h-7 w-full px-1.5 border ${parseFloat(r.unitWeight) > 0 ? "border-emerald-300 bg-emerald-50/40" : "border-amber-400 bg-amber-50"} rounded text-right font-mono font-bold text-slate-900" />
+            class="h-8 w-full px-2 border ${parseFloat(r.unitWeight) > 0 ? "border-emerald-300 bg-emerald-50/40" : "border-amber-400 bg-amber-50"} rounded-md text-right font-mono font-bold text-slate-900 text-[13px]" />
         </td>
-        <td class="px-2 py-1.5 text-center">
-          <select onchange="onSteelRowFieldChange('${r.id}','mode',this.value)" class="h-7 px-1 border border-slate-300 rounded bg-white text-slate-800 font-semibold w-full">
+        <td class="px-3 py-2 text-center">
+          <select onchange="onSteelRowFieldChange('${r.id}','mode',this.value)" class="h-8 px-2 border border-slate-300 rounded-md bg-white text-slate-800 font-semibold w-full text-xs">
             <option value="pcs" ${r.mode === "pcs" ? "selected" : ""}>根/个</option>
             <option value="kg" ${r.mode === "kg" || r.mode === "weight" ? "selected" : ""}>kg/千克</option>
             <option value="ton" ${r.mode === "ton" ? "selected" : ""}>吨(×1000)</option>
             <option value="m" ${r.mode === "m" ? "selected" : ""}>米(按${r.barLen || 6}m/根)</option>
           </select>
         </td>
-        <td class="px-2 py-1.5">
+        <td class="px-3 py-2">
           <input type="number" step="any" min="0" value="${escapeHtml(r.inputVal ?? "")}" placeholder="申报数"
             onchange="onSteelRowFieldChange('${r.id}','inputVal',this.value)"
-            class="h-7 w-full px-1.5 border border-slate-300 rounded text-right font-mono font-bold text-slate-900 bg-white" />
+            class="h-8 w-full px-2 border border-slate-300 rounded-md text-right font-mono font-bold text-slate-900 bg-white text-[13px]" />
         </td>
-        <td class="px-2 py-1.5 text-center font-mono font-bold text-indigo-700 whitespace-nowrap">
+        <td class="px-3 py-2 text-center font-mono font-bold text-indigo-700 whitespace-nowrap text-[13px]">
           ${calc.pieces !== null ? `${formatSteelNum(calc.pieces)} 根` : `<span class="text-slate-300">-</span>`}
         </td>
-        <td class="px-2 py-1.5 text-center">
-          <select onchange="onSteelRowFieldChange('${r.id}','outUnit',this.value)" class="h-7 px-1 border border-emerald-300 rounded bg-emerald-50/50 text-emerald-900 font-bold">
+        <td class="px-3 py-2 text-center">
+          <select onchange="onSteelRowFieldChange('${r.id}','outUnit',this.value)" class="h-8 px-2 border border-emerald-300 rounded-md bg-emerald-50/60 text-emerald-900 font-bold w-full text-xs">
             <option value="kg" ${(r.outUnit || "kg") === "kg" ? "selected" : ""}>kg</option>
             <option value="个" ${r.outUnit === "个" ? "selected" : ""}>个</option>
             <option value="m" ${r.outUnit === "m" ? "selected" : ""}>m</option>
           </select>
         </td>
-        <td class="px-2 py-1.5 text-right font-mono font-extrabold text-sm ${calc.outVal !== null ? "text-emerald-700" : "text-slate-300"} whitespace-nowrap">
+        <td class="px-3 py-2 text-right font-mono font-extrabold text-sm ${calc.outVal !== null ? "text-emerald-700" : "text-slate-300"} whitespace-nowrap">
           ${calc.outVal !== null ? `${formatSteelNum(calc.outVal)} ${escapeHtml(calc.outUnit)}` : "-"}
         </td>
-        <td class="px-2 py-1.5 text-center whitespace-nowrap">
+        <td class="px-3 py-2 text-center whitespace-nowrap">
           ${hasLink && calc.outVal !== null
-            ? `<button type="button" onclick="applySingleSteelRowToWorktable('${r.id}')" class="px-2 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-bold mr-1" title="替换上方工作台对应行">🔄 替换</button>`
+            ? `<button type="button" onclick="applySingleSteelRowToWorktable('${r.id}')" class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-md font-bold text-xs mr-1" title="替换上方工作台对应行">🔄 替换</button>`
             : ""}
-          <button type="button" onclick="removeSteelCalcRow('${r.id}')" class="px-1.5 py-1 bg-slate-100 hover:bg-rose-100 text-slate-500 hover:text-rose-700 rounded font-bold">✕</button>
+          <button type="button" onclick="removeSteelCalcRow('${r.id}')" class="px-2 py-1 bg-slate-100 hover:bg-rose-100 text-slate-500 hover:text-rose-700 rounded-md font-bold text-xs">✕</button>
         </td>
       </tr>
     `;
