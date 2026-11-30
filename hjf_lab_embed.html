@@ -6110,12 +6110,13 @@ function parseProcurementOcrText(headerLeftText, headerRightText, tableText) {
     || allFull.replace(/\s+/g, "").match(/(配件仓|综合仓|通用仓|辅料仓|五金仓|备件仓)/);
   if (whMatch) warehouse = whMatch[1];
 
-  // 2. 领用部门（左表头固定位置：业务归属部门 / 部门 右侧文字）
+  // 2. 领用部门（左表头固定位置：业务归属部门 / 部门 右侧文字，严格过滤表单标签噪声）
   let dept = "";
+  const isFormLabelJunk = s => /(出入库|业务归属|实际领用|合同分类|单据号|单据日期|领料员|承包商|总数量)/.test(s);
   for (const l of leftLines) {
     const cp = l.replace(/\s+/g, "");
     const m = cp.match(/(?:业务归属部门|归属部门|领用部门|领料部门|部门)[:：]?([\u4e00-\u9fa5A-Za-z0-9#\-]{2,18})/);
-    if (m && !/^(实际领用|领料员|承包商|单据号|分类|仓库)$/.test(m[1])) {
+    if (m && m[1] && !isFormLabelJunk(m[1]) && !/^(分类|仓库|部门)$/.test(m[1])) {
       dept = m[1];
       break;
     }
@@ -6126,19 +6127,31 @@ function parseProcurementOcrText(headerLeftText, headerRightText, tableText) {
     const m = l.match(/备\s*注\s*[:：]?\s*(.+)$/);
     if (m && m[1].trim().length >= 2) { remark = m[1].trim(); break; }
   }
-  if (!dept && typeof DEPT_CONFIGS !== "undefined") {
-    const probe = (leftCompact + " " + remark).toUpperCase();
-    for (const cfg of DEPT_CONFIGS) {
-      if (cfg.std && leftCompact.replace(/\s+/g, "").includes(cfg.std)) { dept = cfg.std; break; }
+  // 若左表头行内没直接抓到，优先用 DEPT_MAPS 匹配左表头（如 机修车间公共）或备注英文前缀/领料人（如 FABRIKASI / 席国梁 / WORKSHOP / POWERPLANT）
+  const leftCleaned = leftCompact.replace(/\s+/g, "").replace(/(合同分类|出入库类型|业务归属部门领料员|业务归属部门|归属部门|实际领用部门|实际领用人|总数量|承包商|综合仓|配件仓|通用仓|辅料仓|仓库)/g, " ");
+  if (!dept && typeof DEPT_MAPS !== "undefined") {
+    const probe = (leftCleaned + " " + remark + " " + rightLines.join(" ")).toUpperCase();
+    for (const cfg of DEPT_MAPS) {
+      if (cfg.std && leftCleaned.includes(cfg.std)) { dept = cfg.std; break; }
       if (cfg.keys) {
-        const hit = cfg.keys.find(k => k.length >= 2 && probe.includes(k.toUpperCase()));
+        const hit = cfg.keys.find(k => k.length >= 2 && k !== "仓库" && probe.includes(k.toUpperCase()));
         if (hit) { dept = cfg.std; break; }
+      }
+      if (cfg.prefix && cfg.prefix.length >= 3 && probe.includes(cfg.prefix.toUpperCase())) {
+        dept = cfg.std; break;
+      }
+    }
+    if (!dept) {
+      for (const cfg of DEPT_MAPS) {
+        if (cfg.persons && cfg.persons.some(p => p.length >= 2 && probe.includes(p.toUpperCase()))) {
+          dept = cfg.std; break;
+        }
       }
     }
   }
   if (!dept) {
-    const fb = leftCompact.replace(/\s+/g, "").match(/([\u4e00-\u9fa5]{2,10}(?:车间|维修科公共|维修科|部|科|站|队|厂|诊所|食堂|码头))/);
-    if (fb) dept = fb[1];
+    const fb = leftCleaned.match(/([\u4e00-\u9fa5]{2,10}(?:车间公共|车间|维修科公共|维修科|部|科|站|队|厂|诊所|食堂|码头))/);
+    if (fb && !isFormLabelJunk(fb[1])) dept = fb[1];
   }
 
   // 3. 物料编码（底部明细行固定位置：9~12位数字，常见 05000.../07000.../09000...；避免把行号“1 10”粘到编码上）
@@ -6178,7 +6191,7 @@ function parseProcurementOcrText(headerLeftText, headerRightText, tableText) {
     const dataLines = tblLines.filter(l => {
       const cp = l.replace(/\s+/g, "");
       if (!cp || cp.length < 2) return false;
-      if (/(行号|物料编码|物料名称|长描述|长指述|应发主数量|对应入库|实发主数|现存量|主单位)/.test(cp)) return false;
+      if (/(行号|物料编码|物料名称|长描述|长指述|应发主数量|对应入库|实发主数|现存量|主单位|业务实际项目)/.test(cp)) return false;
       return true;
     });
     const targetLine = (code && dataLines.find(l => l.replace(/\s+/g, "").includes(code))) || dataLines[0] || "";
@@ -6187,13 +6200,11 @@ function parseProcurementOcrText(headerLeftText, headerRightText, tableText) {
       if (code) {
         const idx = s.replace(/\s+/g, "").indexOf(code);
         if (idx >= 0) {
-          // 截取编码之后的内容
           const rx = new RegExp(code.split("").join("\\s*"));
           const mm = s.match(rx);
           if (mm) s = s.slice(mm.index + mm[0].length);
         }
       }
-      // 去掉末尾数量、入库单号(TRHF...)、单位等
       s = s
         .replace(/TRHF[A-Z0-9.\s]+.*$/i, "")
         .replace(/\b\d+\.\d{2,4}\b.*$/, "")
@@ -6225,11 +6236,11 @@ async function handleProcScreenshotFile(file) {
     const [Tesseract, img] = await Promise.all([ensureTesseractLoaded(), loadImageFromFile(file)]);
 
     // 按固定用友 NC ERP 出库单布局精准切分为 3 个高对比度 2.5x 区域：
-    // 1) 左表头（仓库 / 业务归属部门 / 总数量）：x=0..0.38, y=0.22..0.64
-    // 2) 右表头（单据日期 / 备注）：x=0.58..1.0, y=0.22..0.64
-    // 3) 底部明细行（物料编码 / 名称 / 长描述 / 数量）：x=0..1.0, y=0.74..1.0
-    const cLeft = preprocessErpCanvas(img, { x: 0.0, y: 0.20, w: 0.38, h: 0.46 }, 2.5);
-    const cRight = preprocessErpCanvas(img, { x: 0.56, y: 0.20, w: 0.44, h: 0.46 }, 2.5);
+    // 1) 左表头（仓库 / 业务归属部门 / 总数量）：严格限制在 x=0..0.30，绝不串入中间「出入库类型」列
+    // 2) 右表头（单据日期 / 备注）：x=0.60..1.0, y=0.16..0.64
+    // 3) 底部明细行（物料编码 / 名称 / 长描述 / 数量）：x=0..1.0, y=0.72..1.0
+    const cLeft = preprocessErpCanvas(img, { x: 0.0, y: 0.16, w: 0.30, h: 0.48 }, 2.5);
+    const cRight = preprocessErpCanvas(img, { x: 0.60, y: 0.16, w: 0.40, h: 0.48 }, 2.5);
     const cTable = preprocessErpCanvas(img, { x: 0.0, y: 0.72, w: 1.0, h: 0.28 }, 2.5);
 
     if (statusEl) statusEl.textContent = "⏳ 识别表头部门与数量 (1/3)...";
