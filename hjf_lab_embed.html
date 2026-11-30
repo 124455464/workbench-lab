@@ -2627,11 +2627,14 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
       if (c.unit - 1 >= 0 && !blockedCols.has(c.unit - 1)) candidateColSet.add(c.unit - 1);
       if (c.unit + 1 < maxCols && !blockedCols.has(c.unit + 1)) candidateColSet.add(c.unit + 1);
     }
-    for (let colIdx = 0; colIdx < maxCols; colIdx++) {
-      if (blockedCols.has(colIdx)) continue;
-      const hdr = (c.colHeaders || [])[colIdx] || "";
-      if (hdr && isQtyHeaderExcluded(hdr)) continue;
-      candidateColSet.add(colIdx);
+    // 仅当表头未匹配到任何有效数量列（或当前数量列命中率为 0）时，才放开扫描全部列，防止序号/编号等无关数字列抢占数量列
+    if (lockedQtyCol < 0 || lockedHits === 0) {
+      for (let colIdx = 0; colIdx < maxCols; colIdx++) {
+        if (blockedCols.has(colIdx)) continue;
+        const hdr = (c.colHeaders || [])[colIdx] || "";
+        if (hdr && isQtyHeaderExcluded(hdr)) continue;
+        candidateColSet.add(colIdx);
+      }
     }
 
     let bestCol = lockedQtyCol;
@@ -2797,9 +2800,9 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
     }, rowDeptCfg, targetDate, origOffset + r);
 
     const fp = `${item.date}|${item.dept}|${item.code}|${item.qty}|${item.name}|${item.remark || ""}`;
-    if (dedupEnabled && existingKeys.has(fp)) {
+    if (existingKeys.has(fp)) {
+      item._alreadyInMaster = true;
       state.dupSkipped++;
-      continue;
     }
     state.candidates.push(item);
   }
@@ -2853,9 +2856,6 @@ function runAudit() {
   const { candidates, foundDates, unknownPersons, dupSkipped, excludedSkipped } = state;
 
   if (candidates.length === 0) {
-    if (dupSkipped > 0) {
-      return setStatusBox("warn", `⚠️ 检测到 <b>${dupSkipped}</b> 条 ${targetDate} 的记录已存在于历史出库底表中，已自动防重拦截。如需强制重新核算，请先点击“自动防重”切换为关闭状态。`);
-    }
     const dateBtns = Array.from(foundDates).sort().reverse().slice(0, 6).map(d =>
       `<button onclick="quickSwitchDateAndRun('${d}')" class="ml-1.5 mt-1 px-2 py-0.5 bg-amber-600 hover:bg-amber-700 text-white rounded font-semibold">切换为 ${d}</button>`
     ).join("");
@@ -2864,10 +2864,21 @@ function runAudit() {
 
   workRows = sortAndInsertBlankRows(candidates);
 
+  // 自动防重仅作用于「归档历史出库底表」，绝不从工作台界面隐藏正常行（避免重算时正常行消失）
   const newRealRows = candidates
-    .filter(it => typeof isBlockedByProcApproval === "function" ? !isBlockedByProcApproval(it) : true)
-    .map(it => ({ ...it }));
-  masterRecords = mergeRecordsById(masterRecords, newRealRows);
+    .filter(it => {
+      if (typeof isBlockedByProcApproval === "function" && isBlockedByProcApproval(it)) return false;
+      if (dedupEnabled && it._alreadyInMaster) return false;
+      return true;
+    })
+    .map(it => {
+      const copy = { ...it };
+      delete copy._alreadyInMaster;
+      return copy;
+    });
+  if (newRealRows.length > 0) {
+    masterRecords = mergeRecordsById(masterRecords, newRealRows);
+  }
 
   persistAllState(true);
   refreshMasterDateOptions();
@@ -2887,7 +2898,7 @@ function runAudit() {
   const qtyLockHtml = (state.qtyLockNotes && state.qtyLockNotes.length)
     ? ` <span class="text-blue-700 font-semibold">[锁定数量列: ${escapeHtml(state.qtyLockNotes.slice(0, 4).join(" / "))}]</span>`
     : "";
-  setStatusBox("ok", `✅ 核算完成${modeNote}！本次放行 <b>${candidates.length}</b> 条有效领料行（含自动插入组间空行，共渲染 ${workRows.length} 行）并已实时归档至历史底表总账。${qtyLockHtml}${state.zeroQtySkipped > 0 ? ` 已过滤空/0数量模板行 ${state.zeroQtySkipped} 条。` : ""}${dupSkipped > 0 ? ` 已自动拦截重复 ${dupSkipped} 条。` : ""}${excludedSkipped > 0 ? ` 已过滤非 HJF/王雷 ${excludedSkipped} 条。` : ""}${pgHitCount > 0 ? ` 命中 P3/GD1 库存 ${pgHitCount} 条。` : ""}${alertHtml}`);
+  setStatusBox("ok", `✅ 核算完成${modeNote}！工作台完整展示 <b>${candidates.length}</b> 条有效领料行（本次新入底表 ${newRealRows.length} 条${dupSkipped > 0 ? `，底表已有 ${dupSkipped} 条已防重不重复写入` : ""}）。${qtyLockHtml}${state.zeroQtySkipped > 0 ? ` 已过滤空/0数量模板行 ${state.zeroQtySkipped} 条。` : ""}${excludedSkipped > 0 ? ` 已过滤非 HJF/王雷 ${excludedSkipped} 条。` : ""}${pgHitCount > 0 ? ` 命中 P3/GD1 库存 ${pgHitCount} 条。` : ""}${alertHtml}`);
 }
 
 // =========================================================================
