@@ -574,6 +574,24 @@
     return c;
   }
 
+  /** 精准裁剪指定区域并放大 + 灰度对比度拉伸（专治出库单左侧窄列「物料 Code」小字号漏识） */
+  function cropAndEnhanceCanvas(src, rect, scaleUp = 2.4) {
+    const sx = Math.max(0, Math.round(src.width * rect.x));
+    const sy = Math.max(0, Math.round(src.height * rect.y));
+    const sw = Math.max(20, Math.min(src.width - sx, Math.round(src.width * rect.w)));
+    const sh = Math.max(20, Math.min(src.height - sy, Math.round(src.height * rect.h)));
+    const tmp = document.createElement('canvas');
+    tmp.width = Math.round(sw * scaleUp);
+    tmp.height = Math.round(sh * scaleUp);
+    const tctx = tmp.getContext('2d');
+    tctx.fillStyle = '#ffffff';
+    tctx.fillRect(0, 0, tmp.width, tmp.height);
+    tctx.imageSmoothingEnabled = true;
+    tctx.imageSmoothingQuality = 'high';
+    tctx.drawImage(src, sx, sy, sw, sh, 0, 0, tmp.width, tmp.height);
+    return preprocessScanCanvas(tmp, 0);
+  }
+
   async function getOcrWorkerPool() {
     if (!window.Tesseract || typeof Tesseract.createWorker !== 'function') return null;
     if (ocrWorkers && ocrWorkers.length) return ocrWorkers;
@@ -693,7 +711,7 @@
         refreshIfVisible();
 
         if (ocrQueue.length > 0 && window.Tesseract) {
-          updateStatus(`启动高对比度多核 OCR 识别 ${ocrQueue.length} 页出库单（抓物料编码与日期）...`);
+          updateStatus(`启动左列编码放大 + 多核 OCR 识别 ${ocrQueue.length} 页出库单...`);
           const pool = await getOcrWorkerPool();
           let qIdx = 0;
 
@@ -702,25 +720,40 @@
               const job = ocrQueue[qIdx++];
               ocrPages++;
               const src = job.canvas;
+              const codeSet = new Set();
+              let combinedTxt = '';
 
-              // 1) 高对比度灰度增强整页 OCR（去黄底、锐化针打/激光数字）
-              const enhanced = preprocessScanCanvas(src, 0);
-              const rFull = worker ? await worker.recognize(enhanced) : await Tesseract.recognize(enhanced, 'eng');
-              let combinedTxt = rFull.data.text || '';
-              let codes = extractCodesFromText(combinedTxt);
+              // 1) 专扫左侧「物料 Code」列（x=3.5%~22%, y=28%~92%，2.4x 高清放大，彻底解决表格细框内小字号编码漏识）
+              const codeColCanvas = cropAndEnhanceCanvas(src, { x: 0.035, y: 0.28, w: 0.19, h: 0.64 }, 2.4);
+              const rCodeCol = worker ? await worker.recognize(codeColCanvas) : await Tesseract.recognize(codeColCanvas, 'eng');
+              const codeColTxt = rCodeCol.data.text || '';
+              combinedTxt += codeColTxt + '\n';
+              extractCodesFromText(codeColTxt).forEach(c => codeSet.add(c));
 
-              // 2) 若正向未抓到编码（如手机横拍/旋转90°的出库单），自动尝试顺时针90°旋转再扫一次
-              if (codes.length === 0) {
+              // 2) 专扫表头单据号与日期区（x=4%~96%, y=18%~44%，1.5x 放大）
+              const hdrCanvas = cropAndEnhanceCanvas(src, { x: 0.04, y: 0.18, w: 0.92, h: 0.26 }, 1.5);
+              const rHdr = worker ? await worker.recognize(hdrCanvas) : await Tesseract.recognize(hdrCanvas, 'eng');
+              const hdrTxt = rHdr.data.text || '';
+              combinedTxt += hdrTxt + '\n';
+              extractCodesFromText(hdrTxt).forEach(c => codeSet.add(c));
+
+              // 3) 若左列未抓到编码（非标准排版/手机歪拍/横拍），兜底跑整页 + 90°旋转 OCR
+              if (codeSet.size === 0) {
+                const enhanced = preprocessScanCanvas(src, 0);
+                const rFull = worker ? await worker.recognize(enhanced) : await Tesseract.recognize(enhanced, 'eng');
+                const fullTxt = rFull.data.text || '';
+                combinedTxt += fullTxt + '\n';
+                extractCodesFromText(fullTxt).forEach(c => codeSet.add(c));
+              }
+              if (codeSet.size === 0) {
                 const rot90 = preprocessScanCanvas(src, 90);
                 const rRot = worker ? await worker.recognize(rot90) : await Tesseract.recognize(rot90, 'eng');
                 const rotTxt = rRot.data.text || '';
-                const rotCodes = extractCodesFromText(rotTxt);
-                if (rotCodes.length > 0) {
-                  combinedTxt += '\n' + rotTxt;
-                  codes = rotCodes;
-                }
+                combinedTxt += rotTxt + '\n';
+                extractCodesFromText(rotTxt).forEach(c => codeSet.add(c));
               }
 
+              const codes = Array.from(codeSet);
               const docs = Array.from(new Set([...(job.pageEntry.docs || []), ...extractDocsFromText(combinedTxt)]));
               const dates = Array.from(new Set([...(job.pageEntry.dates || []), ...extractDatesFromPage(combinedTxt, docs)])).sort();
 
