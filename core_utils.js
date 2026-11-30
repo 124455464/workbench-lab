@@ -810,16 +810,140 @@
         document.body.removeChild(host);
       }
     },
-    /** 从用户上传的示例 .xlsx 表格自动吸取数据行每一列的独立格式（字体/字号/加粗/对齐/边框） */
+    /** 从用户上传的示例 .xlsx 表格真实解析 xl/styles.xml + sheet1.xml，精确吸取每一列独立字体/字号/加粗/颜色/对齐/边框 */
     async parseFromWorkbook(file) {
       const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+
+      // 1) 轻量原生 ZIP 解压读取 xl/styles.xml 与首个工作表 XML（绕过 SheetJS CE 读丢 font/alignment/border 的限制）
+      async function readZipTextMap(u8) {
+        const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+        const out = {};
+        // 查找 End of Central Directory (0x06054b50)
+        let eocd = -1;
+        for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) {
+          if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+        }
+        if (eocd < 0) return out;
+        const cdSize = dv.getUint32(eocd + 12, true);
+        const cdOff = dv.getUint32(eocd + 16, true);
+        const dec = new TextDecoder('utf-8');
+        let p = cdOff;
+        while (p < cdOff + cdSize && p + 46 <= u8.length) {
+          if (dv.getUint32(p, true) !== 0x02014b50) break;
+          const method = dv.getUint16(p + 10, true);
+          const compSize = dv.getUint32(p + 20, true);
+          const nameLen = dv.getUint16(p + 28, true);
+          const extraLen = dv.getUint16(p + 30, true);
+          const cmtLen = dv.getUint16(p + 32, true);
+          const lfhOff = dv.getUint32(p + 42, true);
+          const name = dec.decode(u8.subarray(p + 46, p + 46 + nameLen));
+          p += 46 + nameLen + extraLen + cmtLen;
+
+          if (!/^xl\/(styles\.xml|worksheets\/sheet1\.xml)$/i.test(name)) continue;
+          if (dv.getUint32(lfhOff, true) !== 0x04034b50) continue;
+          const lfNameLen = dv.getUint16(lfhOff + 26, true);
+          const lfExtraLen = dv.getUint16(lfhOff + 28, true);
+          const dataStart = lfhOff + 30 + lfNameLen + lfExtraLen;
+          const compData = u8.subarray(dataStart, dataStart + compSize);
+          if (method === 0) {
+            out[name.toLowerCase()] = dec.decode(compData);
+          } else if (method === 8 && typeof DecompressionStream !== 'undefined') {
+            const ds = new DecompressionStream('deflate-raw');
+            const w = ds.writable.getWriter();
+            w.write(compData);
+            w.close();
+            const rawBuf = await new Response(ds.readable).arrayBuffer();
+            out[name.toLowerCase()] = dec.decode(rawBuf);
+          }
+        }
+        return out;
+      }
+
+      const colLettersToIdx = (letters) => {
+        let n = 0;
+        for (let i = 0; i < letters.length; i++) n = n * 26 + (letters.charCodeAt(i) - 64);
+        return n - 1;
+      };
+
+      const zipMap = await readZipTextMap(bytes).catch(() => ({}));
+      const stylesXml = zipMap['xl/styles.xml'];
+      const sheetXml = zipMap['xl/worksheets/sheet1.xml'];
+
+      if (stylesXml && sheetXml && typeof DOMParser !== 'undefined') {
+        const parser = new DOMParser();
+        const sDoc = parser.parseFromString(stylesXml, 'application/xml');
+        const wsDoc = parser.parseFromString(sheetXml, 'application/xml');
+
+        const fonts = Array.from(sDoc.querySelectorAll('fonts > font')).map(f => {
+          const nameEl = f.querySelector('name');
+          const szEl = f.querySelector('sz');
+          const bEl = f.querySelector('b');
+          const colEl = f.querySelector('color');
+          const rgbRaw = colEl ? (colEl.getAttribute('rgb') || '') : '';
+          const rgb6 = rgbRaw.length >= 6 ? rgbRaw.slice(-6).toUpperCase() : '';
+          const color = (rgb6 && rgb6 !== '000000' && /^[0-9A-F]{6}$/.test(rgb6)) ? `#${rgb6}` : '';
+          return {
+            fontName: cleanFontName(nameEl ? nameEl.getAttribute('val') : '宋体'),
+            fontSize: szEl ? (parseFloat(szEl.getAttribute('val')) || 11) : 11,
+            bold: !!(bEl && bEl.getAttribute('val') !== '0' && bEl.getAttribute('val') !== 'false'),
+            color
+          };
+        });
+
+        const borders = Array.from(sDoc.querySelectorAll('borders > border')).map(bd => {
+          return ['left', 'right', 'top', 'bottom'].some(side => {
+            const el = bd.querySelector(side);
+            return !!(el && el.getAttribute('style') && el.getAttribute('style') !== 'none');
+          });
+        });
+
+        const xfs = Array.from(sDoc.querySelectorAll('cellXfs > xf')).map(xf => {
+          const fId = Number(xf.getAttribute('fontId') || 0);
+          const bId = Number(xf.getAttribute('borderId') || 0);
+          const alEl = xf.querySelector('alignment');
+          const h = (alEl ? (alEl.getAttribute('horizontal') || '') : '').toLowerCase();
+          const align = h.includes('center') ? 'center' : (h.includes('right') ? 'right' : 'left');
+          const font = fonts[fId] || { fontName: '宋体', fontSize: 11, bold: false, color: '' };
+          return { ...font, align, border: !!borders[bId], bgColor: '' };
+        });
+
+        // 选取首个有效数据行（优先第 2 行，若第 2 行空或只有 1 行则顺延找首个多列行）
+        const rowEls = Array.from(wsDoc.querySelectorAll('sheetData > row'));
+        const candidateRow = rowEls.find(r => Number(r.getAttribute('r')) >= 2 && r.querySelectorAll('c').length >= 2)
+          || rowEls[1] || rowEls[0];
+        if (candidateRow) {
+          const cellEls = Array.from(candidateRow.querySelectorAll('c'));
+          const colMap = new Map();
+          let maxC = -1;
+          cellEls.forEach(cEl => {
+            const ref = cEl.getAttribute('r') || '';
+            const m = ref.match(/^([A-Z]+)\d+$/i);
+            if (!m) return;
+            const cIdx = colLettersToIdx(m[1].toUpperCase());
+            if (cIdx > 40) return;
+            const sIdx = Number(cEl.getAttribute('s') || 0);
+            colMap.set(cIdx, xfs[sIdx] || { fontName: '宋体', fontSize: 11, bold: false, align: 'left', border: false, color: '', bgColor: '' });
+            if (cIdx > maxC) maxC = cIdx;
+          });
+          if (maxC >= 0) {
+            const defStyle = colMap.get(0) || { fontName: '宋体', fontSize: 11, bold: false, align: 'left', border: false, color: '', bgColor: '' };
+            const colStyles = [];
+            for (let c = 0; c <= maxC; c++) {
+              colStyles.push({ ...(colMap.get(c) || defStyle) });
+            }
+            return { enabled: true, ...colStyles[0], colStyles };
+          }
+        }
+      }
+
+      // 兜底：若为旧版 .xls 等非 ZIP 格式，则退回 SheetJS
       const wb = XLSX.read(buf, { type: 'array', cellStyles: true });
       const sn = wb.SheetNames[0];
       const ws = wb.Sheets[sn];
       if (!ws || !ws['!ref']) throw new Error('工作表为空');
       const range = XLSX.utils.decode_range(ws['!ref']);
       const maxC = Math.min(range.e.c, 40);
-      // 优先取第 2 行（数据行，r=range.s.r+1），若只有 1 行则取第 1 行
       const sampleR = range.e.r > range.s.r ? range.s.r + 1 : range.s.r;
       const colStyles = [];
       for (let c = range.s.c; c <= maxC; c++) {
@@ -834,15 +958,13 @@
         );
         const hAlign = String(al.horizontal || 'left').toLowerCase();
         const align = hAlign.includes('center') ? 'center' : (hAlign.includes('right') ? 'right' : 'left');
-        const rawRgb = font.color && font.color.rgb ? String(font.color.rgb).slice(-6).toUpperCase() : '';
-        const color = (rawRgb && rawRgb !== '000000' && /^[0-9A-F]{6}$/.test(rawRgb)) ? `#${rawRgb}` : '';
         colStyles.push({
           fontName: cleanFontName(font.name || '宋体'),
           fontSize: Number(font.sz) || 11,
           bold: !!font.bold,
           align,
           border: hasBorder,
-          color,
+          color: '',
           bgColor: ''
         });
       }

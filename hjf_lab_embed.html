@@ -3778,12 +3778,62 @@ function clearAllMasterConfirm() {
 // =========================================================================
 // 12. 复制、键盘快捷键与 Excel 双工作表总账导出/回导
 // =========================================================================
+function getHjfSavedFormatCfg() {
+  try {
+    const raw = localStorage.getItem("wb_lab_fmt_mod_hjf_embed");
+    if (!raw) return null;
+    const cfg = JSON.parse(raw);
+    return (cfg && cfg.enabled) ? cfg : null;
+  } catch { return null; }
+}
+
+async function copyMatrixWithHjfFormat(matrix, colOffset = 0) {
+  const plainText = matrix.map(row => row.map(v => String(v ?? "").replace(/[\t\r\n]+/g, " ")).join("\t")).join("\n");
+  const fmt = getHjfSavedFormatCfg();
+  if (fmt && typeof ClipboardItem !== "undefined" && navigator.clipboard && navigator.clipboard.write) {
+    try {
+      const buildStyle = (cFmt) => [
+        `font-family:'${cFmt.fontName || fmt.fontName || "宋体"}',sans-serif`,
+        `font-size:${Number(cFmt.fontSize) || Number(fmt.fontSize) || 11}pt`,
+        cFmt.bold ? "font-weight:bold" : "font-weight:normal",
+        `text-align:${cFmt.align || fmt.align || "left"}`,
+        "vertical-align:middle",
+        cFmt.color ? `color:${cFmt.color}` : "",
+        cFmt.bgColor ? `background-color:${cFmt.bgColor}` : "",
+        cFmt.border ? "border:0.5pt solid #8c8c8c" : "",
+        "padding:2px 4px"
+      ].filter(Boolean).join(";");
+
+      const hasCols = Array.isArray(fmt.colStyles) && fmt.colStyles.length > 0;
+      const defaultStyle = buildStyle(fmt);
+      const parts = ['<html><head><meta charset="utf-8"></head><body><table style="border-collapse:collapse;">'];
+      for (const row of matrix) {
+        parts.push("<tr>" + row.map((v, cIdx) => {
+          const s = String(v ?? "");
+          const cFmt = (hasCols && fmt.colStyles[cIdx + colOffset]) ? fmt.colStyles[cIdx + colOffset] : fmt;
+          const tdStyle = hasCols ? buildStyle(cFmt) : defaultStyle;
+          const forceText = (/^0\d{5,}$/.test(s) || /^\d{4}-\d{2}-\d{2}$/.test(s)) ? ';mso-number-format:"\\@"' : "";
+          return `<td style="${tdStyle}${forceText}">${escapeHtml(s)}</td>`;
+        }).join("") + "</tr>");
+      }
+      parts.push("</table></body></html>");
+      const htmlBlob = new Blob([parts.join("")], { type: "text/html" });
+      const textBlob = new Blob([plainText], { type: "text/plain" });
+      await navigator.clipboard.write([new ClipboardItem({ "text/html": htmlBlob, "text/plain": textBlob })]);
+      return;
+    } catch (e) {
+      console.warn("[HJF RichCopy fallback]", e);
+    }
+  }
+  copyTextToClipboard(plainText);
+}
+
 function copySelectedRange(grid) {
   const b = getSelBounds(grid);
   if (!b) return showToast("请先点击或框选要复制的单元格");
   const rows = getGridRows(grid);
   const keys = getGridKeys(grid);
-  const lines = [];
+  const matrix = [];
   for (let r = b.rMin; r <= b.rMax; r++) {
     const row = rows[r];
     if (!row) continue;
@@ -3791,23 +3841,23 @@ function copySelectedRange(grid) {
     for (let c = b.cMin; c <= b.cMax; c++) {
       cols.push(row[keys[c]] ?? "");
     }
-    lines.push(cols.join("\t"));
+    matrix.push(cols);
   }
-  copyTextToClipboard(lines.join("\n"));
+  copyMatrixWithHjfFormat(matrix, b.cMin);
   showToast(`已复制选中的 ${b.rMax - b.rMin + 1} 行 × ${b.cMax - b.cMin + 1} 列区域`);
 }
 
 function copyWorkTable() {
   if (!workRows.length) return showToast("当前工作台暂无数据可复制");
-  const lines = workRows.map(r => COLS_14.map(k => r[k] ?? "").join("\t"));
-  copyTextToClipboard(lines.join("\n"));
+  const matrix = workRows.map(r => COLS_14.map(k => r[k] ?? ""));
+  copyMatrixWithHjfFormat(matrix, 0);
   showToast(`已复制工作台全部 ${workRows.length} 行（14列格式，可直接粘贴至 Excel）`);
 }
 
 function copyMasterTable() {
   if (!masterViewRows.length) return showToast("当前底表暂无数据可复制");
-  const lines = masterViewRows.map(r => COLS_14.map(k => r[k] ?? "").join("\t"));
-  copyTextToClipboard(lines.join("\n"));
+  const matrix = masterViewRows.map(r => COLS_14.map(k => r[k] ?? ""));
+  copyMatrixWithHjfFormat(matrix, 0);
   showToast(`已复制当前底表 ${masterViewRows.length} 行（14列格式，可直接粘贴至 Excel）`);
 }
 
