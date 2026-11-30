@@ -2905,24 +2905,9 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
     const { r, row, code, name, rawDeptCell, rowPerson, rowDeptCfg } = ent;
     const qtyCellVal = lockedQtyCol >= 0 ? row[lockedQtyCol] : "";
     const qtyParsed = parseQtyValue(qtyCellVal);
-    const qtyRaw = qtyParsed !== null ? formatQtyNum(qtyParsed) : kText(qtyCellVal);
-    // 若已锁定有效数量列且目标日期存在正数行，自动过滤未申领（数量为空或 <= 0）的模板行
-    if (lockedQtyCol >= 0 && lockedHits > 0 && (qtyParsed === null || qtyParsed <= 0)) {
-      state.zeroQtySkipped = (state.zeroQtySkipped || 0) + 1;
-      continue;
-    }
-    if (!qtyRaw && !code) continue;
-
-    // 全列扫描「自取/自提/补单/补领/补开/已领取」
-    let pickupVal = c.pickup >= 0 ? kText(row[c.pickup]) : "";
-    if (!pickupVal) {
-      for (let ci = 0; ci < row.length; ci++) {
-        const cv = kText(row[ci]);
-        if (!cv) continue;
-        if (/(补单|补领|补开|已领取)/.test(cv)) { pickupVal = "补单"; break; }
-        if (/(自取|自提)/.test(cv)) { pickupVal = "自取"; break; }
-      }
-    }
+    let qtyRaw = qtyParsed !== null ? formatQtyNum(qtyParsed) : kText(qtyCellVal);
+    let unitVal = c.unit >= 0 ? kText(row[c.unit]) : "";
+    let specialVal = c.special >= 0 ? kText(row[c.special]) : "";
 
     let extractedUsageCode = "";
     // 维修车间专用纯数字编码提取（仅限维修车间）
@@ -2975,12 +2960,47 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
     }
     const finalRemark = remarkParts.join(" ");
 
+    // 若已锁定有效数量列且目标日期存在正数行，过滤未申领（数量为0或空）的模板行；
+    // 但若数量格为空而备注中明确写了申领数（如钢材未填kg而在备注写“（30根）/(16根)”）或本行亲手填了当日日期+用途备注，则自动救援保留！
+    if (lockedQtyCol >= 0 && lockedHits > 0 && (qtyParsed === null || qtyParsed <= 0)) {
+      if (qtyParsed !== null && qtyParsed <= 0) {
+        state.zeroQtySkipped = (state.zeroQtySkipped || 0) + 1;
+        continue;
+      }
+      const remQtyMatch = finalRemark.match(/(\d+(?:\.\d+)?)\s*(根|支|张|块|条|卷|箱|框|包|桶|套|把|副|双|只|个|台|米|m|kg|千克|吨)/i);
+      const hasOwnTargetDate = (c.date >= 0 && pDate(row[c.date]) === targetDate);
+      if (remQtyMatch) {
+        qtyRaw = remQtyMatch[1];
+        unitVal = remQtyMatch[2];
+        const rescueNote = `原数量空(备注:${remQtyMatch[1]}${remQtyMatch[2]})`;
+        specialVal = specialVal ? `${specialVal}；${rescueNote}` : rescueNote;
+      } else if (hasOwnTargetDate && finalRemark) {
+        const rescueNote = "⚠️数量为空待核实";
+        specialVal = specialVal ? `${specialVal}；${rescueNote}` : rescueNote;
+      } else {
+        state.zeroQtySkipped = (state.zeroQtySkipped || 0) + 1;
+        continue;
+      }
+    }
+    if (!qtyRaw && !code) continue;
+
+    // 全列扫描「自取/自提/补单/补领/补开/已领取」
+    let pickupVal = c.pickup >= 0 ? kText(row[c.pickup]) : "";
+    if (!pickupVal) {
+      for (let ci = 0; ci < row.length; ci++) {
+        const cv = kText(row[ci]);
+        if (!cv) continue;
+        if (/(补单|补领|补开|已领取)/.test(cv)) { pickupVal = "补单"; break; }
+        if (/(自取|自提)/.test(cv)) { pickupVal = "自取"; break; }
+      }
+    }
+
     const item = classifyRow({
       code,
       name,
       spec: c.spec >= 0 ? kText(row[c.spec]) : "",
       qty: qtyRaw,
-      unit: c.unit >= 0 ? kText(row[c.unit]) : "",
+      unit: unitVal,
       warehouse: c.warehouse >= 0 ? kText(row[c.warehouse]) : "",
       person: rowPerson,
       remark: finalRemark,
@@ -2988,7 +3008,7 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
       rawDept: rawDeptCell,
       project: c.project >= 0 ? kText(row[c.project]) : "",
       pickup: pickupVal,
-      special: c.special >= 0 ? kText(row[c.special]) : ""
+      special: specialVal
     }, rowDeptCfg, targetDate, origOffset + r);
 
     const fp = `${item.date}|${item.dept}|${item.code}|${item.qty}|${item.name}|${item.remark || ""}`;
