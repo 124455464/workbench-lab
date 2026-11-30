@@ -273,9 +273,9 @@
               <input type="checkbox" id="steelSyncUnitChk" checked class="accent-emerald-600" />
               <span>同步换算单位(kg/个/m)</span>
             </label>
-            <label class="inline-flex items-center gap-1 text-slate-700 cursor-pointer" title="回填上方工作台时在12.备注最前面加上如 10batang（例：维修车辆 → 10batang维修车辆）">
+            <label class="inline-flex items-center gap-1 text-slate-700 cursor-pointer" title="按物资自动在12.备注最前面加英文单位：钢卷→roll、钢板→PCS、方管/钢管/角钢等→batang">
               <input type="checkbox" id="steelAppendPcsRemarkChk" checked class="accent-emerald-600" />
-              <span>备注前加batang</span>
+              <span>备注前加单位(batang/PCS/roll)</span>
             </label>
             <button type="button" onclick="applySteelResultsToWorktable()" class="h-8 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg shadow-xs">🔄 一键替换上方工作台数据</button>
             <button type="button" onclick="copySteelCalcResults()" class="h-8 px-2.5 bg-slate-700 hover:bg-slate-800 text-white font-semibold rounded-lg">📋 复制换算结果</button>
@@ -5727,16 +5727,31 @@ function removeSteelCalcRow(id) {
 }
 window.removeSteelCalcRow = removeSteelCalcRow;
 
+function getSteelRemarkUnitEn(materialName, origUnit) {
+  const n = String(materialName || "");
+  const u = String(origUnit || "").trim();
+  // 1. 钢卷 / 卷材 / 卷板 → roll
+  if (/卷/.test(n) || /^卷$/i.test(u)) return "roll";
+  // 2. 钢板 / 花纹板 / 铁板 / 格栅板等板材 → PCS
+  if (/(?:钢板|铁板|花纹板|不锈钢板|耐磨板|耐候板|冷轧板|热轧板|中厚板|中板|薄板|铝板|铜板|板材|钢格板|格栅板|踏步板|网板|铁皮|板)/.test(n) || /^(?:张|片|块|板|pcs)$/i.test(u)) {
+    return "PCS";
+  }
+  // 3. 方管 / 钢管 / 角钢 / 槽钢 / 工字钢 / 圆钢 / 螺纹钢等型材管材 → batang
+  return "batang";
+}
+
 function writeSteelCalcBackToRow(target, calc, syncUnit, appendPcs) {
+  const origUnit = target.unit;
   target.qty = formatSteelNum(calc.outVal);
   if (syncUnit) target.unit = calc.outUnit; // kg / 个 / m
   if (appendPcs && calc.pieces !== null && calc.outUnit !== "个") {
+    const unitEn = getSteelRemarkUnitEn(target.name, origUnit);
     const cleanRem = String(target.remark || "")
-      .replace(/^\s*\d+(?:\.\d+)?\s*batang\s*/i, "")
-      .replace(/\s*[（(]\s*\d+(?:\.\d+)?\s*根\s*[）)]/g, "")
+      .replace(/^\s*\d+(?:\.\d+)?\s*(?:batang|pcs|roll)\s*/i, "")
+      .replace(/\s*[（(]\s*\d+(?:\.\d+)?\s*(?:根|张|片|块|板|卷)\s*[）)]/g, "")
       .trim();
-    const batangPrefix = `${formatSteelNum(calc.pieces)}batang`;
-    target.remark = cleanRem ? `${batangPrefix}${cleanRem}` : batangPrefix;
+    const prefix = `${formatSteelNum(calc.pieces)}${unitEn}`;
+    target.remark = cleanRem ? `${prefix}${cleanRem}` : prefix;
   }
   syncMasterRowEdit(target);
 }
