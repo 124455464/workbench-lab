@@ -402,18 +402,25 @@
             }
             if (fmt && fmt.enabled) {
               const isHeader = r === 0;
+              const cFmt = (!isHeader && Array.isArray(fmt.colStyles) && fmt.colStyles[c]) ? fmt.colStyles[c] : fmt;
+              const cBorder = cFmt.border ? {
+                top: { style: 'thin', color: { rgb: 'BFBFBF' } },
+                bottom: { style: 'thin', color: { rgb: 'BFBFBF' } },
+                left: { style: 'thin', color: { rgb: 'BFBFBF' } },
+                right: { style: 'thin', color: { rgb: 'BFBFBF' } }
+              } : borderObj;
               cell.s = {
                 font: {
-                  name: fmt.fontName || '宋体',
-                  sz: Number(fmt.fontSize) || 11,
-                  bold: isHeader ? true : !!fmt.bold,
-                  color: fmt.color ? { rgb: fmt.color.replace('#', '') } : undefined
+                  name: cFmt.fontName || fmt.fontName || '宋体',
+                  sz: Number(cFmt.fontSize) || Number(fmt.fontSize) || 11,
+                  bold: isHeader ? true : !!cFmt.bold,
+                  color: cFmt.color ? { rgb: cFmt.color.replace('#', '') } : undefined
                 },
                 alignment: {
-                  horizontal: isHeader ? 'center' : (fmt.align || 'left'),
+                  horizontal: isHeader ? 'center' : (cFmt.align || fmt.align || 'left'),
                   vertical: 'center'
                 },
-                border: borderObj
+                border: cBorder
               };
               if (isHeader) {
                 cell.s.fill = { fgColor: { rgb: 'F1F5F9' } };
@@ -447,7 +454,7 @@
       }
     },
 
-    async copyAsTSV(headers, rows, includeHeader = false) {
+    async copyAsTSV(headers, rows, includeHeader = false, colOffset = 0) {
       const lines = [];
       if (includeHeader && headers) {
         lines.push(headers.map(h => String(h ?? '').replace(/[\t\r\n]+/g, ' ')).join('\t'));
@@ -457,28 +464,34 @@
       }
       const plainText = lines.join('\n');
 
-      // 若当前板块吸取并启用了独立格式，则同时写入带完整样式的 HTML 表格剪贴板（Excel/WPS 直接带字体/字号/边框粘贴）
+      // 若当前板块吸取并启用了独立格式（支持整行逐列不同格式 colStyles），写入完整样式 HTML 表格剪贴板
       const fmt = Format.get(global.WB && global.WB.activeModId);
       if (fmt && fmt.enabled && typeof ClipboardItem !== 'undefined' && navigator.clipboard && navigator.clipboard.write) {
         try {
-          const tdStyle = [
-            `font-family:'${fmt.fontName || '宋体'}',sans-serif`,
-            `font-size:${Number(fmt.fontSize) || 11}pt`,
-            fmt.bold ? 'font-weight:bold' : 'font-weight:normal',
-            `text-align:${fmt.align || 'left'}`,
+          const buildStyle = (cFmt) => [
+            `font-family:'${cFmt.fontName || fmt.fontName || '宋体'}',sans-serif`,
+            `font-size:${Number(cFmt.fontSize) || Number(fmt.fontSize) || 11}pt`,
+            cFmt.bold ? 'font-weight:bold' : 'font-weight:normal',
+            `text-align:${cFmt.align || fmt.align || 'left'}`,
             'vertical-align:middle',
-            fmt.color ? `color:${fmt.color}` : '',
-            fmt.border ? 'border:0.5pt solid #8c8c8c' : '',
+            cFmt.color ? `color:${cFmt.color}` : '',
+            cFmt.bgColor ? `background-color:${cFmt.bgColor}` : '',
+            cFmt.border ? 'border:0.5pt solid #8c8c8c' : '',
             'padding:2px 4px'
           ].filter(Boolean).join(';');
 
+          const defaultTdStyle = buildStyle(fmt);
+          const hasCols = Array.isArray(fmt.colStyles) && fmt.colStyles.length > 0;
+
           const parts = ['<html><head><meta charset="utf-8"></head><body><table style="border-collapse:collapse;">'];
           if (includeHeader && headers) {
-            parts.push('<tr>' + headers.map(h => `<th style="${tdStyle};font-weight:bold;background:#f1f5f9;">${Utils.escHtml(h)}</th>`).join('') + '</tr>');
+            parts.push('<tr>' + headers.map(h => `<th style="${defaultTdStyle};font-weight:bold;background:#f1f5f9;">${Utils.escHtml(h)}</th>`).join('') + '</tr>');
           }
           for (const row of rows) {
-            parts.push('<tr>' + row.map(v => {
+            parts.push('<tr>' + row.map((v, cIdx) => {
               const s = String(v ?? '');
+              const cFmt = (hasCols && fmt.colStyles[cIdx + colOffset]) ? fmt.colStyles[cIdx + colOffset] : fmt;
+              const tdStyle = hasCols ? buildStyle(cFmt) : defaultTdStyle;
               // 强保前导 0（如 05000... / 日期）不被 Excel 吞掉
               const forceText = (/^0\d{5,}$/.test(s) || /^\d{4}-\d{2}-\d{2}$/.test(s)) ? ';mso-number-format:"\\@"' : '';
               return `<td style="${tdStyle}${forceText}">${Utils.escHtml(s)}</td>`;
@@ -600,7 +613,7 @@
             for (let c = b.cMin; c <= b.cMax; c++) outRow.push(row[c] ?? '');
             subRows.push(outRow);
           }
-          await Utils.copyAsTSV([], subRows, false);
+          await Utils.copyAsTSV([], subRows, false, b.cMin);
           Utils.toast(`已复制选中的 ${b.rMax - b.rMin + 1} 行 × ${b.cMax - b.cMin + 1} 列区域（可直接 Ctrl+V 粘贴到 Excel）`, 'success');
           return true;
         };
@@ -743,7 +756,7 @@
     clear(modId) {
       this.save(modId, null);
     },
-    /** 从 Excel/WPS/在线表格复制的 HTML 片段中自动吸取字体、字号、加粗、对齐、框线与颜色 */
+    /** 从 Excel/WPS/在线表格复制的 HTML 片段中自动吸取单格或整行各列独立格式 */
     parseFromHtml(html) {
       if (!html || !document.body) return null;
       const host = document.createElement('div');
@@ -751,34 +764,90 @@
       host.innerHTML = html;
       document.body.appendChild(host);
       try {
-        // 优先取首个非空 <td>，其次 <th>，最后任意元素
+        const readCell = (el) => {
+          const cs = getComputedStyle(el);
+          const fontName = cleanFontName(el.style.fontFamily || cs.fontFamily);
+          let fontSize = 11;
+          const rawSz = el.style.fontSize || cs.fontSize || '';
+          if (/pt$/i.test(rawSz)) {
+            fontSize = Math.round(parseFloat(rawSz) * 2) / 2;
+          } else if (/px$/i.test(rawSz)) {
+            fontSize = Math.round((parseFloat(rawSz) * 0.75) * 2) / 2;
+          }
+          if (!fontSize || fontSize < 6 || fontSize > 48) fontSize = 11;
+
+          const fw = el.style.fontWeight || cs.fontWeight || '';
+          const bold = fw === 'bold' || Number(fw) >= 600;
+          const ta = (el.style.textAlign || cs.textAlign || 'left').toLowerCase();
+          const align = ta.includes('center') ? 'center' : (ta.includes('right') ? 'right' : 'left');
+          const hasBorder = ['borderTopStyle', 'borderBottomStyle', 'borderLeftStyle', 'borderRightStyle']
+            .some(k => cs[k] && cs[k] !== 'none' && cs[k] !== 'hidden');
+          const color = rgbToHex(cs.color);
+          const bgRaw = cs.backgroundColor || '';
+          const bgHex = (bgRaw && !/rgba?\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\)|transparent|rgb\(255,\s*255,\s*255\)/i.test(bgRaw)) ? rgbToHex(bgRaw) : '';
+          return { fontName, fontSize, bold, align, border: hasBorder, color, bgColor: bgHex };
+        };
+
+        const trs = Array.from(host.querySelectorAll('tr')).filter(tr => tr.querySelectorAll('td,th').length > 0);
+        // 若粘贴了多行（如含表头+数据行），优先取最后一行/第2行数据行；否则取首行
+        const targetTr = trs.length >= 2 ? trs[1] : trs[0];
+        if (targetTr) {
+          const rowCells = Array.from(targetTr.querySelectorAll('td,th'));
+          const colStyles = rowCells.map(readCell);
+          if (colStyles.length >= 2) {
+            return { enabled: true, ...colStyles[0], colStyles };
+          }
+          if (colStyles.length === 1) {
+            return { enabled: true, ...colStyles[0], colStyles: [] };
+          }
+        }
+
         const cells = Array.from(host.querySelectorAll('td,th'));
         const target = cells.find(el => (el.textContent || '').trim() !== '') || cells[0] || host.firstElementChild;
         if (!target) return null;
-
-        const cs = getComputedStyle(target);
-        const fontName = cleanFontName(target.style.fontFamily || cs.fontFamily);
-        let fontSize = 11;
-        const rawSz = target.style.fontSize || cs.fontSize || '';
-        if (/pt$/i.test(rawSz)) {
-          fontSize = Math.round(parseFloat(rawSz) * 2) / 2;
-        } else if (/px$/i.test(rawSz)) {
-          fontSize = Math.round((parseFloat(rawSz) * 0.75) * 2) / 2;
-        }
-        if (!fontSize || fontSize < 6 || fontSize > 48) fontSize = 11;
-
-        const fw = target.style.fontWeight || cs.fontWeight || '';
-        const bold = fw === 'bold' || Number(fw) >= 600;
-        const ta = (target.style.textAlign || cs.textAlign || 'left').toLowerCase();
-        const align = ta.includes('center') ? 'center' : (ta.includes('right') ? 'right' : 'left');
-        const hasBorder = ['borderTopStyle', 'borderBottomStyle', 'borderLeftStyle', 'borderRightStyle']
-          .some(k => cs[k] && cs[k] !== 'none' && cs[k] !== 'hidden');
-        const color = rgbToHex(cs.color);
-
-        return { enabled: true, fontName, fontSize, bold, align, border: hasBorder, color };
+        return { enabled: true, ...readCell(target), colStyles: [] };
       } finally {
         document.body.removeChild(host);
       }
+    },
+    /** 从用户上传的示例 .xlsx 表格自动吸取数据行每一列的独立格式（字体/字号/加粗/对齐/边框） */
+    async parseFromWorkbook(file) {
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: 'array', cellStyles: true });
+      const sn = wb.SheetNames[0];
+      const ws = wb.Sheets[sn];
+      if (!ws || !ws['!ref']) throw new Error('工作表为空');
+      const range = XLSX.utils.decode_range(ws['!ref']);
+      const maxC = Math.min(range.e.c, 40);
+      // 优先取第 2 行（数据行，r=range.s.r+1），若只有 1 行则取第 1 行
+      const sampleR = range.e.r > range.s.r ? range.s.r + 1 : range.s.r;
+      const colStyles = [];
+      for (let c = range.s.c; c <= maxC; c++) {
+        const cell = ws[XLSX.utils.encode_cell({ r: sampleR, c })];
+        const s = (cell && cell.s) || {};
+        const font = s.font || {};
+        const al = s.alignment || {};
+        const bd = s.border || {};
+        const hasBorder = Boolean(
+          (bd.top && bd.top.style) || (bd.bottom && bd.bottom.style) ||
+          (bd.left && bd.left.style) || (bd.right && bd.right.style)
+        );
+        const hAlign = String(al.horizontal || 'left').toLowerCase();
+        const align = hAlign.includes('center') ? 'center' : (hAlign.includes('right') ? 'right' : 'left');
+        const rawRgb = font.color && font.color.rgb ? String(font.color.rgb).slice(-6).toUpperCase() : '';
+        const color = (rawRgb && rawRgb !== '000000' && /^[0-9A-F]{6}$/.test(rawRgb)) ? `#${rawRgb}` : '';
+        colStyles.push({
+          fontName: cleanFontName(font.name || '宋体'),
+          fontSize: Number(font.sz) || 11,
+          bold: !!font.bold,
+          align,
+          border: hasBorder,
+          color,
+          bgColor: ''
+        });
+      }
+      if (!colStyles.length) throw new Error('未能从示例表格提取列格式');
+      return { enabled: true, ...colStyles[0], colStyles };
     }
   };
 

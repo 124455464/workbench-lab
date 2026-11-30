@@ -283,15 +283,22 @@
     </div>
   </div>
 
-  <!-- 分板块独立格式刷弹窗（Ctrl+V 粘贴单元格自动吸取字体/字号/对齐/框线） -->
+  <!-- 分板块独立格式刷弹窗（支持整行多列逐列吸取 / 上传示例 Excel 吸取各列独立格式） -->
   <div id="fmt-modal" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:9998;align-items:center;justify-content:center;">
-    <div style="background:#fff;border-radius:12px;padding:18px 20px;width:92%;max-width:480px;box-shadow:0 12px 32px rgba(0,0,0,.25);">
-      <div style="font-weight:700;font-size:15px;margin-bottom:6px;">🖌️ 格式刷自动吸取（各板块完全独立，互不影响）</div>
-      <div id="fmt-mod-label" style="font-size:12px;color:#0369a1;margin-bottom:10px;font-weight:600;"></div>
-      <div id="fmt-paste-zone" contenteditable="true" style="border:2px dashed #3b82f6;background:#eff6ff;border-radius:8px;padding:16px 12px;text-align:center;color:#1d4ed8;font-size:13px;cursor:text;outline:none;margin-bottom:12px;min-height:66px;">
-        📋 在原 Excel / WPS 里随便复制 1 个单元格（Ctrl+C），点这里按 <b>Ctrl+V</b>，立刻自动识别字体/字号/对齐/边框！
+    <div style="background:#fff;border-radius:12px;padding:18px 20px;width:94%;max-width:560px;max-height:88vh;overflow-y:auto;box-shadow:0 12px 32px rgba(0,0,0,.25);">
+      <div style="font-weight:700;font-size:15px;margin-bottom:6px;">🖌️ 格式刷自动吸取（支持整行各列不同格式 · 各板块独立）</div>
+      <div id="fmt-mod-label" style="font-size:12px;color:#0369a1;margin-bottom:8px;font-weight:600;"></div>
+      <div id="fmt-paste-zone" contenteditable="true" style="border:2px dashed #3b82f6;background:#eff6ff;border-radius:8px;padding:13px 12px;text-align:center;color:#1d4ed8;font-size:12.5px;cursor:text;outline:none;margin-bottom:8px;min-height:58px;line-height:1.5;">
+        📋 在原 Excel / WPS 里选中<b>一整行多列</b>（如 A2:P2）按 Ctrl+C，点这里按 <b>Ctrl+V</b>，自动逐列吸取每列不同的字体/字号/对齐/框线！（也支持只粘贴 1 格）
       </div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px;font-size:12px;">
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
+        <button type="button" class="btn" id="fmt-btn-upload-xlsx" style="font-size:12px;padding:5px 10px;">📂 或直接上传示例 Excel 吸取各列格式</button>
+        <input id="fmt-file-xlsx" type="file" accept=".xlsx,.xls" class="hidden-input" />
+        <span style="font-size:11px;color:#64748b;">直接读取原表第 2 行各列的独立样式</span>
+      </div>
+      <div id="fmt-cols-preview" style="display:none;margin-bottom:10px;padding:8px 10px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;font-size:11.5px;"></div>
+      <div style="font-size:11.5px;font-weight:600;color:#475569;margin-bottom:4px;">全局兜底格式（当列数超出已吸取列或单格模式时生效）：</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;font-size:12px;">
         <label>字体名称：<input id="fmt-font" type="text" placeholder="如：宋体 / 微软雅黑" style="width:100%;margin-top:3px;" /></label>
         <label>字号 (pt)：<input id="fmt-size" type="text" placeholder="如：11" style="width:100%;margin-top:3px;" /></label>
         <label>对齐方式：
@@ -307,7 +314,7 @@
         </div>
       </div>
       <div style="font-size:11.5px;color:#64748b;margin-bottom:12px;">
-        提示：保存后仅对当前板块的【一键复制】和【导出 Excel】生效（11位编码前导 0 依然强保护），其他板块各自独立。
+        提示：保存后对当前板块的【一键复制】和【导出 Excel】逐列生效（11位编码前导 0 依然强保护）。若希望贴入目标表时完全沿用目标表原有样式，点左下角「恢复默认无格式」即可纯文本复制。
       </div>
       <div style="display:flex;gap:8px;justify-content:flex-end;align-items:center;">
         <button class="btn btn-danger" id="fmt-btn-clear" style="margin-right:auto;">🔄 恢复默认无格式</button>
@@ -348,7 +355,7 @@
   <div id="wb-toast-box"></div>
 
   <!-- 核心公共库 -->
-  <script src="./core_utils.js?v=20261129o"></script>
+  <script src="./core_utils.js?v=20261130g"></script>
   <!-- 7 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
   <script src="./modules/mod_hjf_embed.js?v=20261130d"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261130d"></script>
@@ -466,7 +473,11 @@
         if (fmt && fmt.enabled) {
           pill.style.background = '#7c3aed';
           pill.style.color = '#f5f3ff';
-          pill.textContent = `🖌️ 格式：${fmt.fontName} ${fmt.fontSize}pt${fmt.border ? ' 框' : ''}`;
+          if (Array.isArray(fmt.colStyles) && fmt.colStyles.length >= 2) {
+            pill.textContent = `🖌️ 逐列格式 (${fmt.colStyles.length}列)`;
+          } else {
+            pill.textContent = `🖌️ 格式：${fmt.fontName} ${fmt.fontSize}pt${fmt.border ? ' 框' : ''}`;
+          }
         } else {
           pill.style.background = '#334155';
           pill.style.color = '#e2e8f0';
@@ -694,10 +705,43 @@
         bgPill.onclick = () => switchTab(bgPill.dataset.targetMod || 'mod_yellow_slip');
       }
 
-      // 绑定分板块独立格式刷弹窗（支持直接 Ctrl+V 粘贴单元格自动识别格式）
+      // 绑定分板块独立格式刷弹窗（支持 Ctrl+V 粘贴整行多列或上传示例 Excel 逐列吸取格式）
       const fmtModal = document.getElementById('fmt-modal');
       const fmtPaste = document.getElementById('fmt-paste-zone');
+      const fmtColsPreview = document.getElementById('fmt-cols-preview');
+      const fmtFileXlsx = document.getElementById('fmt-file-xlsx');
       let pendingColor = '';
+      let pendingColStyles = [];
+
+      function renderFmtColsPreview() {
+        if (!fmtColsPreview) return;
+        if (!pendingColStyles || pendingColStyles.length < 2) {
+          fmtColsPreview.style.display = 'none';
+          fmtColsPreview.innerHTML = '';
+          return;
+        }
+        const alignMap = { left: '左', center: '中', right: '右' };
+        fmtColsPreview.style.display = 'block';
+        fmtColsPreview.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <b style="color:#4f46e5;">✨ 已吸取整行 ${pendingColStyles.length} 列独立格式（每列按原表各自生效）：</b>
+            <button type="button" id="fmt-clear-cols-btn" style="border:1px solid #cbd5e1;background:#fff;border-radius:4px;padding:1px 6px;font-size:11px;cursor:pointer;color:#64748b;">切换为全表统一格式</button>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:4px;max-height:110px;overflow-y:auto;">
+            ${pendingColStyles.map((c, idx) => `<span style="padding:2px 6px;border-radius:4px;background:#fff;border:1px solid #e2e8f0;color:#334155;font-size:11px;">
+              <b>第${idx + 1}列</b>: ${WB.Utils.escHtml(c.fontName)} ${c.fontSize}pt ${alignMap[c.align] || '左'}${c.bold ? ' 粗' : ''}${c.border ? ' 框' : ''}
+            </span>`).join('')}
+          </div>
+        `;
+        const clearBtn = document.getElementById('fmt-clear-cols-btn');
+        if (clearBtn) {
+          clearBtn.onclick = () => {
+            pendingColStyles = [];
+            renderFmtColsPreview();
+          };
+        }
+      }
+
       function fillFmtInputs(cfg) {
         document.getElementById('fmt-font').value = (cfg && cfg.fontName) || '宋体';
         document.getElementById('fmt-size').value = (cfg && cfg.fontSize) || '11';
@@ -705,31 +749,56 @@
         document.getElementById('fmt-bold').checked = !!(cfg && cfg.bold);
         document.getElementById('fmt-border').checked = !!(cfg && cfg.border);
         pendingColor = (cfg && cfg.color) || '';
+        pendingColStyles = (cfg && Array.isArray(cfg.colStyles)) ? cfg.colStyles.map(x => ({ ...x })) : [];
+        renderFmtColsPreview();
       }
+
       document.getElementById('wb-fmt-pill').onclick = () => {
         const mod = WB.modules[activeId];
         document.getElementById('fmt-mod-label').textContent = `当前正在配置板块：【${mod ? mod.title : activeId}】（独立保存，绝不影响其他板块）`;
         fillFmtInputs(WB.Format.get(activeId));
-        fmtPaste.innerHTML = '📋 在原 Excel / WPS 里随便复制 1 个单元格（Ctrl+C），点这里按 <b>Ctrl+V</b>，立刻自动识别字体/字号/对齐/边框！';
+        fmtPaste.innerHTML = '📋 在原 Excel / WPS 里选中<b>一整行多列</b>（如 A2:P2）按 Ctrl+C，点这里按 <b>Ctrl+V</b>，自动逐列吸取每列不同的字体/字号/对齐/框线！（也支持只粘贴 1 格）';
         fmtModal.style.display = 'flex';
         setTimeout(() => fmtPaste.focus(), 50);
       };
+
+      document.getElementById('fmt-btn-upload-xlsx').onclick = () => fmtFileXlsx.click();
+      fmtFileXlsx.onchange = async e => {
+        const f = e.target.files && e.target.files[0];
+        e.target.value = '';
+        if (!f) return;
+        try {
+          const detected = await WB.Format.parseFromWorkbook(f);
+          fillFmtInputs(detected);
+          fmtPaste.innerHTML = `✅ 已从示例表格 <b>${WB.Utils.escHtml(f.name)}</b> 吸取 <b>${detected.colStyles.length} 列</b>独立格式！（点下方「应用」即可生效）`;
+          WB.Utils.toast(`已从 Excel 吸取 ${detected.colStyles.length} 列独立格式`, 'success');
+        } catch (err) {
+          WB.Utils.toast('读取示例 Excel 格式失败：' + err.message, 'error');
+        }
+      };
+
       fmtPaste.addEventListener('paste', e => {
         e.preventDefault();
         const html = e.clipboardData && e.clipboardData.getData('text/html');
         if (!html) {
-          WB.Utils.toast('未检测到富文本样式，请直接从 Excel / WPS / 在线表格复制单元格后粘贴', 'warn');
+          WB.Utils.toast('未检测到富文本样式，请直接从 Excel / WPS / 在线表格复制整行或单元格后粘贴', 'warn');
           return;
         }
         const detected = WB.Format.parseFromHtml(html);
         if (!detected) {
-          WB.Utils.toast('未识别到单元格样式，请重新复制 1 个表格单元格粘贴', 'warn');
+          WB.Utils.toast('未识别到单元格样式，请重新复制整行或 1 个表格单元格粘贴', 'warn');
           return;
         }
         fillFmtInputs(detected);
-        fmtPaste.innerHTML = `✅ 已自动吸取样式：<b>${WB.Utils.escHtml(detected.fontName)} ${detected.fontSize}pt</b> ｜ 对齐：<b>${detected.align}</b> ｜ 框线：<b>${detected.border ? '有' : '无'}</b> ｜ 加粗：<b>${detected.bold ? '是' : '否'}</b>（点下方「应用」即可生效）`;
-        WB.Utils.toast(`已吸取样式：${detected.fontName} ${detected.fontSize}pt`, 'success');
+        if (detected.colStyles && detected.colStyles.length >= 2) {
+          fmtPaste.innerHTML = `✅ 已自动吸取整行 <b>${detected.colStyles.length} 列</b>各自独立的字体/字号/对齐/边框！（点下方「应用」即可按列生效）`;
+          WB.Utils.toast(`已吸取整行 ${detected.colStyles.length} 列独立格式`, 'success');
+        } else {
+          fmtPaste.innerHTML = `✅ 已自动吸取单格样式：<b>${WB.Utils.escHtml(detected.fontName)} ${detected.fontSize}pt</b> ｜ 对齐：<b>${detected.align}</b> ｜ 框线：<b>${detected.border ? '有' : '无'}</b> ｜ 加粗：<b>${detected.bold ? '是' : '否'}</b>（点下方「应用」即可生效）`;
+          WB.Utils.toast(`已吸取样式：${detected.fontName} ${detected.fontSize}pt`, 'success');
+        }
       });
+
       document.getElementById('fmt-btn-save').onclick = () => {
         const cfg = {
           enabled: true,
@@ -738,18 +807,23 @@
           align: document.getElementById('fmt-align').value || 'left',
           bold: document.getElementById('fmt-bold').checked,
           border: document.getElementById('fmt-border').checked,
-          color: pendingColor
+          color: pendingColor,
+          colStyles: pendingColStyles.length >= 2 ? pendingColStyles : []
         };
         WB.Format.save(activeId, cfg);
         updateFmtPill();
         fmtModal.style.display = 'none';
-        WB.Utils.toast(`已为当前板块启用格式：${cfg.fontName} ${cfg.fontSize}pt（一键复制与导出同步生效）`, 'success');
+        const label = cfg.colStyles.length >= 2
+          ? `逐列格式（${cfg.colStyles.length} 列独立）`
+          : `${cfg.fontName} ${cfg.fontSize}pt`;
+        WB.Utils.toast(`已为当前板块启用${label}（一键复制与导出同步生效）`, 'success');
       };
       document.getElementById('fmt-btn-clear').onclick = () => {
+        pendingColStyles = [];
         WB.Format.clear(activeId);
         updateFmtPill();
         fmtModal.style.display = 'none';
-        WB.Utils.toast('已恢复当前板块为默认无格式', 'info');
+        WB.Utils.toast('已恢复当前板块为默认无格式（纯文本复制）', 'info');
       };
       document.getElementById('fmt-btn-close').onclick = () => { fmtModal.style.display = 'none'; };
 
