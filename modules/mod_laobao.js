@@ -1279,10 +1279,10 @@
                 ${activeSingleWs.availableSheets.map(sn => `<option value="${U.escHtml(sn)}" ${sn === activeSingleWs.sheetName ? 'selected' : ''}>切至工作表：${U.escHtml(sn)}</option>`).join('')}
               </select>
             ` : ''}
-            <button class="btn btn-danger" id="l-clear-ws">🗑️ 全部清空</button>
           ` : ''}
           <span style="flex:1"></span>
           <button class="btn btn-success" id="l-exp" ${!state.workshops.length ? 'disabled' : ''}>💾 导出汇总+问题人员 (.xlsx)</button>
+          ${state.workshops.length > 0 ? `<button class="btn btn-danger" id="l-clear-ws" title="清空全部已导入车间表（中/印人员名单保留）">🗑️ 全部清空</button>` : ''}
         </div>
 
         ${state.workshops.length > 0 ? `

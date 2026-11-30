@@ -414,11 +414,11 @@
           <button class="btn" id="s-up-base">📂 ${hasSavedBase ? '更换 / 手动导入新底表' : '导入初始呆滞品底表 (.xlsx)'}</button>
           <input type="file" id="s-in-base" accept=".xlsx,.xls" class="hidden-input" />
           ${state.hasPendingRun ? `<button class="btn btn-warning" id="s-reset-base" title="放弃当前试算结果，还原到上方留存默认底表">↩️ 还原到留存底表</button>` : ''}
-          ${hasSavedBase ? `<button class="btn btn-danger" id="s-clear-base" title="清空当前留存底表，重新导入干净底表">🗑️ 清空底表</button>` : ''}
           <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:#0369a1;cursor:pointer;margin-left:6px;">
             <input type="checkbox" id="s-autosave-exp" ${state.autoSaveOnExport ? 'checked' : ''} />
             导出总表时，自动将本次导出结果留存为下一次默认底表
           </label>
+          ${hasSavedBase ? `<button class="btn btn-danger" id="s-clear-base" style="margin-left:auto;" title="清空当前留存底表，重新导入干净底表">🗑️ 清空底表</button>` : ''}
         </div>
       </div>
 

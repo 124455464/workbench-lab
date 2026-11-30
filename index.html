@@ -60,6 +60,11 @@
     }
     .nav-tab .dot { width: 7px; height: 7px; border-radius: 50%; background: #22c55e; }
     .nav-tab .dot.err { background: #ef4444; }
+    .nav-tab[draggable="true"] { cursor: grab; user-select: none; }
+    .nav-tab.dragging { opacity: 0.45; cursor: grabbing; }
+    .nav-tab.drag-over { box-shadow: inset 3px 0 0 #2563eb; background: #eff6ff; color: #1d4ed8; }
+    .mod-pane { display: none; }
+    .mod-pane.active { display: block; }
     .main-container { padding: 14px 18px 28px; max-width: 1680px; margin: 0 auto; }
     .panel {
       background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
@@ -271,8 +276,8 @@
         </label>
         <input id="wp-alpha-range" type="range" min="70" max="100" value="90" style="width:100%;" />
       </div>
-      <div style="display:flex;gap:8px;justify-content:flex-end;">
-        <button class="btn btn-danger" id="wp-btn-reset">🔄 恢复默认</button>
+      <div style="display:flex;gap:8px;justify-content:flex-end;align-items:center;">
+        <button class="btn btn-danger" id="wp-btn-reset" style="margin-right:auto;">🔄 恢复默认</button>
         <button class="btn" id="wp-btn-close">关闭</button>
       </div>
     </div>
@@ -304,10 +309,10 @@
       <div style="font-size:11.5px;color:#64748b;margin-bottom:12px;">
         提示：保存后仅对当前板块的【一键复制】和【导出 Excel】生效（11位编码前导 0 依然强保护），其他板块各自独立。
       </div>
-      <div style="display:flex;gap:8px;justify-content:flex-end;">
-        <button class="btn btn-danger" id="fmt-btn-clear">🔄 恢复默认无格式</button>
-        <button class="btn btn-primary" id="fmt-btn-save">💾 应用到当前板块</button>
+      <div style="display:flex;gap:8px;justify-content:flex-end;align-items:center;">
+        <button class="btn btn-danger" id="fmt-btn-clear" style="margin-right:auto;">🔄 恢复默认无格式</button>
         <button class="btn" id="fmt-btn-close">关闭</button>
+        <button class="btn btn-primary" id="fmt-btn-save">💾 应用到当前板块</button>
       </div>
     </div>
   </div>
@@ -329,11 +334,11 @@
         <label style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;">GitHub Token（仅在公司工作电脑需要填，个人电脑本机免填）：</label>
         <input id="sync-token" type="password" placeholder="ghp_...（仅保存在当前浏览器本地）" style="width:100%;" />
       </div>
-      <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
-        <button class="btn btn-danger" id="sync-btn-wipe" title="仅清空当前公司电脑浏览器缓存，云端与个人电脑硬盘数据 100% 保留">🧹 清空本机浏览器痕迹</button>
-        <button class="btn" id="sync-btn-pull">⬇️ 立即从云端拉取</button>
-        <button class="btn btn-primary" id="sync-btn-save">💾 保存配置</button>
+      <div style="display:flex;gap:8px;justify-content:flex-end;align-items:center;flex-wrap:wrap;">
+        <button class="btn btn-danger" id="sync-btn-wipe" style="margin-right:auto;" title="仅清空当前公司电脑浏览器缓存，云端与个人电脑硬盘数据 100% 保留">🧹 清空本机痕迹</button>
+        <button class="btn" id="sync-btn-pull">⬇️ 立即拉取</button>
         <button class="btn" id="sync-btn-close">关闭</button>
+        <button class="btn btn-primary" id="sync-btn-save">💾 保存配置</button>
       </div>
     </div>
   </div>
@@ -349,9 +354,9 @@
   <script src="./modules/mod_16col_yellow.js?v=20261130d"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261126e"></script>
   <script src="./modules/mod_photo_check.js?v=20261130d"></script>
-  <script src="./modules/mod_stagnant.js?v=20261126c"></script>
+  <script src="./modules/mod_stagnant.js?v=20261130f"></script>
   <script src="./modules/mod_ost.js?v=20261126k"></script>
-  <script src="./modules/mod_laobao.js?v=20261130e"></script>
+  <script src="./modules/mod_laobao.js?v=20261130f"></script>
 
   <script>
     (function () {
@@ -360,24 +365,99 @@
         pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
       }
 
-      const ORDER = ['mod_hjf_embed', 'mod_16col_yellow', 'mod_yellow_slip', 'mod_photo_check', 'mod_stagnant', 'mod_ost', 'mod_laobao'];
-      let activeId = ORDER[0];
-      try { activeId = localStorage.getItem('wb_lab_exp_active_tab') || ORDER[0]; } catch {}
+      const DEFAULT_ORDER = ['mod_hjf_embed', 'mod_16col_yellow', 'mod_yellow_slip', 'mod_photo_check', 'mod_stagnant', 'mod_ost', 'mod_laobao'];
+      const TAB_ORDER_KEY = 'wb_lab_tab_order_v1';
+      let tabOrder = [...DEFAULT_ORDER];
+      try {
+        const savedOrder = JSON.parse(localStorage.getItem(TAB_ORDER_KEY) || 'null');
+        if (Array.isArray(savedOrder) && savedOrder.length) {
+          const valid = savedOrder.filter(id => DEFAULT_ORDER.includes(id));
+          DEFAULT_ORDER.forEach(id => { if (!valid.includes(id)) valid.push(id); });
+          tabOrder = valid;
+        }
+      } catch {}
+
+      let activeId = tabOrder[0];
+      try {
+        const savedTab = localStorage.getItem('wb_lab_exp_active_tab');
+        if (savedTab && DEFAULT_ORDER.includes(savedTab)) activeId = savedTab;
+      } catch {}
       const modErrors = {};
+      const mountedPanes = {}; // modId -> div.mod-pane（切页零重载，HJF iframe 与所有已加载状态常驻内存）
+      const tabScrollY = {};
+      let draggingTabId = null;
+
+      function saveTabOrder() {
+        try { localStorage.setItem(TAB_ORDER_KEY, JSON.stringify(tabOrder)); } catch {}
+      }
 
       function renderTabs() {
         const nav = document.getElementById('nav-tabs');
         nav.innerHTML = '';
-        ORDER.forEach(id => {
+        tabOrder.forEach(id => {
           const mod = WB.modules[id];
           if (!mod) return;
           const btn = document.createElement('button');
           btn.className = `nav-tab ${id === activeId ? 'active' : ''}`;
+          btn.draggable = true;
+          btn.dataset.modId = id;
+          btn.title = '点击切换板块｜按住左右拖拽可自由调整顺序';
           btn.innerHTML = `<span class="dot ${modErrors[id] ? 'err' : ''}"></span><span>${mod.icon} ${mod.title}</span>`;
           btn.onclick = () => switchTab(id);
+
+          btn.ondragstart = e => {
+            draggingTabId = id;
+            btn.classList.add('dragging');
+            try { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', id); } catch {}
+          };
+          btn.ondragend = () => {
+            draggingTabId = null;
+            nav.querySelectorAll('.nav-tab').forEach(el => el.classList.remove('dragging', 'drag-over'));
+          };
+          btn.ondragover = e => {
+            if (!draggingTabId || draggingTabId === id) return;
+            e.preventDefault();
+            try { e.dataTransfer.dropEffect = 'move'; } catch {}
+            nav.querySelectorAll('.nav-tab.drag-over').forEach(el => { if (el !== btn) el.classList.remove('drag-over'); });
+            btn.classList.add('drag-over');
+          };
+          btn.ondragleave = () => btn.classList.remove('drag-over');
+          btn.ondrop = e => {
+            if (!draggingTabId || draggingTabId === id) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const fromIdx = tabOrder.indexOf(draggingTabId);
+            const toIdx = tabOrder.indexOf(id);
+            if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
+              const [moved] = tabOrder.splice(fromIdx, 1);
+              tabOrder.splice(toIdx, 0, moved);
+              saveTabOrder();
+              renderTabs();
+              if (WB.Utils && WB.Utils.toast) WB.Utils.toast('已调整板块顺序（自动记住）', 'info');
+            }
+          };
+
           nav.appendChild(btn);
         });
       }
+
+      // 弹窗支持点击遮罩或按 Esc 立即关闭
+      ['wp-modal', 'fmt-modal', 'sync-modal'].forEach(mid => {
+        const el = document.getElementById(mid);
+        if (el) {
+          el.addEventListener('click', e => {
+            if (e.target === el) el.style.display = 'none';
+          });
+        }
+      });
+      document.addEventListener('keydown', e => {
+        if (e.key === 'Escape') {
+          ['wp-modal', 'fmt-modal', 'sync-modal'].forEach(mid => {
+            const el = document.getElementById(mid);
+            if (el && el.style.display !== 'none') el.style.display = 'none';
+          });
+        }
+      });
 
       function updateFmtPill() {
         const pill = document.getElementById('wb-fmt-pill');
@@ -396,27 +476,51 @@
 
       async function switchTab(id, autoFiles = null) {
         if (!WB.modules[id]) return;
+        if (activeId && activeId !== id) {
+          tabScrollY[activeId] = window.scrollY || 0;
+        }
         activeId = id;
         WB.activeModId = id;
         try { localStorage.setItem('wb_lab_exp_active_tab', id); } catch {}
         renderTabs();
         updateFmtPill();
+
         const main = document.getElementById('main-container');
-        main.innerHTML = '';
-        try {
-          await WB.modules[id].mount(main);
-          delete modErrors[id];
-          if (autoFiles && autoFiles.length && typeof WB.modules[id].handleIncomingFiles === 'function') {
-            await WB.modules[id].handleIncomingFiles(autoFiles);
+        Object.entries(mountedPanes).forEach(([mid, p]) => {
+          p.classList.toggle('active', mid === id);
+        });
+
+        let pane = mountedPanes[id];
+        if (!pane) {
+          pane = document.createElement('div');
+          pane.className = 'mod-pane active';
+          pane.dataset.modId = id;
+          main.appendChild(pane);
+          mountedPanes[id] = pane;
+          try {
+            await WB.modules[id].mount(pane);
+            delete modErrors[id];
+          } catch (err) {
+            modErrors[id] = err.message;
+            renderTabs();
+            pane.innerHTML = `<div class="error-banner">
+              <b>⚠️ 当前模块 [${WB.modules[id].title}] 发生局部异常，已自动沙箱隔离（其余模块不受影响）：</b>
+              <pre style="margin:6px 0 0;font-size:12px;white-space:pre-wrap;">${WB.Utils.escHtml(err.stack || err.message)}</pre>
+            </div>`;
+            return;
           }
-        } catch (err) {
-          modErrors[id] = err.message;
-          renderTabs();
-          main.innerHTML = `<div class="error-banner">
-            <b>⚠️ 当前模块 [${WB.modules[id].title}] 发生局部异常，已自动沙箱隔离（其余模块不受影响）：</b>
-            <pre style="margin:6px 0 0;font-size:12px;white-space:pre-wrap;">${WB.Utils.escHtml(err.stack || err.message)}</pre>
-          </div>`;
         }
+
+        if (autoFiles && autoFiles.length && typeof WB.modules[id].handleIncomingFiles === 'function') {
+          try {
+            await WB.modules[id].handleIncomingFiles(autoFiles);
+          } catch (err) {
+            if (WB.Utils && WB.Utils.toast) WB.Utils.toast(`文件导入失败：${err.message}`, 'error');
+          }
+        }
+
+        const targetY = tabScrollY[id] || 0;
+        requestAnimationFrame(() => window.scrollTo({ top: targetY, behavior: 'instant' }));
       }
 
       /** 全局智能文件路由器：根据文件名/后缀/表头自动分配到对应模块 */
