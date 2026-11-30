@@ -4933,10 +4933,18 @@ function closeSendSelectedProcModal() {
 window.closeSendSelectedProcModal = closeSendSelectedProcModal;
 
 async function confirmSendSelectedToProc(jumpToTab = false) {
-  if (!_pendingSendProcRows.length) return closeSendSelectedProcModal();
+  const rowsToSend = [...(_pendingSendProcRows || [])];
   const procDept = String(document.getElementById("quickProcDeptInput")?.value || "").trim();
-  await submitRowsToProcApprovals(_pendingSendProcRows, false, procDept);
+  _pendingSendProcRows = [];
+  // 点击后第一时间立刻关闭弹窗，绝不卡住不消失
   closeSendSelectedProcModal();
+  if (!rowsToSend.length) return;
+  try {
+    await submitRowsToProcApprovals(rowsToSend, false, procDept);
+  } catch (err) {
+    console.error(err);
+    showToast("转入请购审批时保存出错：" + err.message);
+  }
   if (jumpToTab) {
     setProcFilter("pending");
     switchPage("proc");
@@ -6090,7 +6098,10 @@ function parseProcurementOcrText(rawText) {
     if (specLine) {
       name = specLine.replace(/^\d+\s+/, "").replace(/TRHF[A-Z0-9]+.*$/i, "").replace(/\b\d+\.\d{2,4}\b.*$/, "").trim();
     } else {
-      const cand = lines.filter(l => /[\u4e00-\u9fa5]{2,}/.test(l) && !/(PT\.|HALMAHERA|单据号|单据日期|出入库类型|业务归属|承包商|应发主数量|实发主数量|行号)/.test(l));
+      const cand = lines.filter(l => {
+        const compact = l.replace(/\s+/g, "");
+        return /[\u4e00-\u9fa5]{2,}/.test(compact) && !/(PT\.|HALMAHERA|单据号|单据日期|出入库类型|业务归属|承包商|应发主数量|实发主数|行号|物料编码|物料名称|长描述|长指述|对应入库|现存量)/.test(compact);
+      });
       if (cand.length) name = cand.sort((a, b) => b.length - a.length)[0].slice(0, 80);
     }
   }
