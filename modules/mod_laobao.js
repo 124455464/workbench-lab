@@ -34,6 +34,10 @@
     idRosterOstCount: 0,
     idRosterFileName: '',
     idByNik: {},
+    idResignCount: 0,
+    idResignFileName: '',
+    idResignByNik: {},
+    idResignByName: {},
     workshops: [],           // [{ fileName, sheetName, availableSheets, expectedCompany, activePeople, cnActive, idActive, leaveSkipped, groupCount, itemMap, people, issues, details }]
     workshopFilter: 'ALL',
     page: 1
@@ -66,7 +70,11 @@
           idRosterCount: state.idRosterCount,
           idRosterHjfCount: state.idRosterHjfCount,
           idRosterOstCount: state.idRosterOstCount,
-          idRosterFileName: state.idRosterFileName
+          idRosterFileName: state.idRosterFileName,
+          idResignByNik: state.idResignByNik,
+          idResignByName: state.idResignByName,
+          idResignCount: state.idResignCount,
+          idResignFileName: state.idResignFileName
         }, ROSTER_IDB_KEY);
         tx.oncomplete = resolve;
         tx.onerror = () => reject(tx.error);
@@ -96,6 +104,8 @@
       idRosterHjfCount: state.idRosterHjfCount,
       idRosterOstCount: state.idRosterOstCount,
       idRosterFileName: state.idRosterFileName,
+      idResignCount: state.idResignCount,
+      idResignFileName: state.idResignFileName,
       workshops: state.workshops,
       workshopFilter: state.workshopFilter
     });
@@ -126,10 +136,16 @@
       state.idRosterHjfCount = state.idRosterCount ? (rosters.idRosterHjfCount || 0) : 0;
       state.idRosterOstCount = state.idRosterCount ? (rosters.idRosterOstCount || 0) : 0;
       state.idRosterFileName = state.idRosterCount ? (rosters.idRosterFileName || '') : '';
+
+      state.idResignByNik = rosters.idResignByNik || {};
+      state.idResignByName = rosters.idResignByName || {};
+      state.idResignCount = (Object.keys(state.idResignByNik).length || Object.keys(state.idResignByName).length) ? (rosters.idResignCount || 0) : 0;
+      state.idResignFileName = state.idResignCount ? (rosters.idResignFileName || '') : '';
     } else {
       state.cnRosterCount = (Object.keys(state.cnById).length || Object.keys(state.cnByName).length) ? state.cnRosterCount : 0;
       state.idRosterCount = Object.keys(state.idByNik).length ? state.idRosterCount : 0;
       if (!state.idRosterCount) { state.idRosterHjfCount = 0; state.idRosterOstCount = 0; }
+      state.idResignCount = (Object.keys(state.idResignByNik).length || Object.keys(state.idResignByName).length) ? state.idResignCount : 0;
     }
   }
 
@@ -415,16 +431,45 @@
     }
   }
 
-  /* ==================== 中/印双花名册核对 ==================== */
+  function normResignNameKey(name) {
+    return String(name || '').replace(/[\u4e00-\u9fa5]/g, '').replace(/[^A-Za-z0-9]+/g, ' ').trim().toUpperCase();
+  }
+
+  function formatIdResignDesc(rec, byNameOnly = false) {
+    const parts = [];
+    if (byNameOnly && rec.nik) parts.push(`原NIK: ${rec.nik}`);
+    if (rec.leftDate) parts.push(`离职日期: ${rec.leftDate}`);
+    if (rec.dept) parts.push(rec.dept);
+    if (rec.reason) parts.push(rec.reason);
+    const detail = parts.length ? `（${parts.join('，')}）` : '';
+    return byNameOnly ? `按姓名命中印方离职名单${detail}` : `在印方人员离职名单中${detail}`;
+  }
+
+  /* ==================== 中/印双花名册 + 印方离职名单核对 ==================== */
   function auditSinglePerson(p, fileName, expectedCompany) {
     const hasCnRoster = Object.keys(state.cnById).length > 0 || Object.keys(state.cnByName).length > 0;
     const hasIdRoster = Object.keys(state.idByNik).length > 0;
+    const hasIdResignRoster = Object.keys(state.idResignByNik).length > 0 || Object.keys(state.idResignByName).length > 0;
     const { seq, dept, name, idRaw, rem } = p;
     const isCn = isChineseName(name);
 
     let issueType = '';
     let issueDesc = '';
+
+    // 优先核对「印方人员离职名单」：凡在离职名单中的人员（按 NIK 精确命中，或无在职匹配时按印方姓名命中）直接判为「印方已离职」
+    if (hasIdResignRoster && idRaw && state.idResignByNik[idRaw]) {
+      const rHit = state.idResignByNik[idRaw];
+      return [fileName, seq, dept, name, idRaw, isCn ? '中方' : '印方', '印方已离职', formatIdResignDesc(rHit, false)];
+    }
+
     if (!idRaw) {
+      if (!isCn && hasIdResignRoster) {
+        const nk = normResignNameKey(name);
+        const rNameHits = nk ? state.idResignByName[nk] : null;
+        if (rNameHits && rNameHits.length) {
+          return [fileName, seq, dept, name, idRaw, '印方', '印方已离职', formatIdResignDesc(rNameHits[0], true)];
+        }
+      }
       const fuzzy = isCn ? findFuzzyCnMatches(name, '') : findFuzzyIdMatches(name, '');
       if (fuzzy.length) {
         issueType = '近似人员(缺ID)';
@@ -502,14 +547,30 @@
             if (nm) { issueType = nm.type; issueDesc = nm.desc; }
           }
         } else {
-          const fuzzy = findFuzzyIdMatches(name, idRaw);
-          if (fuzzy.length) {
-            issueType = '近似人员';
-            issueDesc = `NIK未匹配，疑似花名册：${formatCandidateList(fuzzy)}`;
+          // 未在在职名单命中时，再按印方姓名核查是否已在离职名单
+          const nk = hasIdResignRoster ? normResignNameKey(name) : '';
+          const rNameHits = nk ? state.idResignByName[nk] : null;
+          if (rNameHits && rNameHits.length) {
+            issueType = '印方已离职';
+            issueDesc = formatIdResignDesc(rNameHits[0], true);
           } else {
-            issueType = '印方名单查无此ID';
-            issueDesc = '在 MP HJF / MP OST 中均未匹配到该 NIK 或近似姓名（可能离职/工号错误）';
+            const fuzzy = findFuzzyIdMatches(name, idRaw);
+            if (fuzzy.length) {
+              issueType = '近似人员';
+              issueDesc = `NIK未匹配，疑似花名册：${formatCandidateList(fuzzy)}`;
+            } else {
+              issueType = '印方名单查无此ID';
+              issueDesc = '在 MP HJF / MP OST 中均未匹配到该 NIK 或近似姓名（可能离职/工号错误）';
+            }
           }
+        }
+      } else if (hasIdResignRoster) {
+        // 即使未导入在职花名册，也可单独按印方离职名单筛出离职人员
+        const nk = normResignNameKey(name);
+        const rNameHits = nk ? state.idResignByName[nk] : null;
+        if (rNameHits && rNameHits.length) {
+          issueType = '印方已离职';
+          issueDesc = formatIdResignDesc(rNameHits[0], true);
         }
       }
     }
@@ -642,6 +703,100 @@
     persistState();
     const extra = state.workshops.length ? `（已自动重核 ${state.workshops.length} 个车间，检出问题人员 ${reCnt} 人）` : '';
     U.toast(`印方人员名单载入成功：HJF ${hjfCnt} 人 / OST ${ostCnt} 人（共 ${total} 人索引）${extra}`, 'success');
+  }
+
+  async function loadIdResignRosterFile(file) {
+    const parsed = await U.readSpreadsheet(file);
+    const byNik = {};
+    const byName = {};
+    let count = 0;
+
+    const addRec = (nik, oldNik, nama, dept, company, leftDate, reason) => {
+      if (!nik && !oldNik && !nama) return;
+      const rec = { nik: nik || oldNik || '', name: nama, dept, company, leftDate, reason };
+      if (nik) byNik[nik] = rec;
+      if (oldNik && !byNik[oldNik]) byNik[oldNik] = rec;
+      const nk = normResignNameKey(nama);
+      if (nk) {
+        if (!byName[nk]) byName[nk] = [];
+        byName[nk].push(rec);
+      }
+      count++;
+    };
+
+    parsed.sheetNames.forEach(sn => {
+      const aoa = parsed.sheets[sn] || [];
+      if (aoa.length < 2) return;
+      let hdrIdx = -1;
+      for (let i = 0; i < Math.min(12, aoa.length); i++) {
+        const line = (aoa[i] || []).map(v => U.cleanStr(v)).join(' ');
+        if (/(?:\bNIK\b|ID卡号|ID号|工号|卡号)/i.test(line) || (/Nama|Name|姓名/i.test(line) && /Dept|Department|部门|Resign|离职|Status|状态|Tanggal|Tgl/i.test(line))) {
+          hdrIdx = i;
+          break;
+        }
+      }
+
+      if (hdrIdx >= 0) {
+        const h = (aoa[hdrIdx] || []).map(v => U.cleanStr(v));
+        const iNik = h.findIndex(x => /^(NIK|ID卡号|ID号|工号|卡号|No\.?\s*ID)$/i.test(x) || /\bNIK\b/i.test(x));
+        const iOldNik = h.findIndex(x => /NIK\s*Sebelumnya|旧ID|原工号/i.test(x));
+        const iNama = h.findIndex(x => /^(Nama|Name|姓名|印方姓名|员工姓名)$/i.test(x) || /Nama|姓名/i.test(x));
+        const iDept = h.findIndex(x => /Department|Dept|Divisi|Bagian|部门|车间/i.test(x));
+        const iComp = h.findIndex(x => /Perusahaan|Company|公司/i.test(x));
+        const iLeft = h.findIndex(x => /Tgl\s*(?:Resign|Keluar|Out|Non\s*Aktif)|Tanggal\s*(?:Resign|Keluar|Out)|离职日期|离职时间|Resign\s*Date/i.test(x));
+        const iReason = h.findIndex(x => /Alasan|Keterangan|Ket|Status|离职原因|原因|备注|状态/i.test(x));
+
+        for (let i = hdrIdx + 1; i < aoa.length; i++) {
+          const r = aoa[i] || [];
+          const nik = iNik >= 0 ? normId(r[iNik]) : '';
+          const oldNik = iOldNik >= 0 ? normId(r[iOldNik]) : '';
+          const nama = iNama >= 0 ? U.cleanStr(r[iNama]) : '';
+          if (!nik && !oldNik && !nama) continue;
+          if (/^(合计|总计|小计|total|jumlah)$/i.test(nama)) continue;
+          const dept = iDept >= 0 ? U.cleanStr(r[iDept]) : '';
+          const comp = iComp >= 0 ? detectCompanyFromText(U.cleanStr(r[iComp]), '') : '';
+          const leftDate = iLeft >= 0 ? U.cleanStr(r[iLeft]) : '';
+          const reason = iReason >= 0 ? U.cleanStr(r[iReason]) : '';
+          addRec(nik, oldNik, nama, dept, comp, leftDate, reason);
+        }
+      } else {
+        // 无表头或非常规表头兜底：直接按工号特征扫描
+        const groups = detectPersonGroupsByData(aoa);
+        groups.forEach(g => {
+          for (let rIdx = g.firstRow; rIdx < aoa.length; rIdx++) {
+            const row = aoa[rIdx] || [];
+            if (!isEmployeeIdLike(row[g.iId])) continue;
+            const nik = normId(row[g.iId]);
+            const nama = g.iName >= 0 ? U.cleanStr(row[g.iName]) : '';
+            const dept = g.iDept >= 0 ? U.cleanStr(row[g.iDept]) : '';
+            addRec(nik, '', nama, dept, '', '', '');
+          }
+        });
+      }
+    });
+
+    if (count === 0) throw new Error('未在印方离职名单中识别到有效人员（NIK / ID / Nama）');
+    state.idResignByNik = byNik;
+    state.idResignByName = byName;
+    state.idResignCount = count;
+    state.idResignFileName = file.name;
+    const reCnt = state.workshops.length ? reAuditAllWorkshops() : 0;
+    await saveLocalRosters();
+    persistState();
+    const extra = state.workshops.length ? `（已自动重核 ${state.workshops.length} 个车间，检出问题人员 ${reCnt} 人）` : '';
+    U.toast(`印方离职名单载入成功：共 ${count} 人（表中人员将直接判为「印方已离职」）${extra}`, 'success');
+  }
+
+  async function clearIdResignRoster(root) {
+    state.idResignByNik = {};
+    state.idResignByName = {};
+    state.idResignCount = 0;
+    state.idResignFileName = '';
+    if (state.workshops.length) reAuditAllWorkshops();
+    await saveLocalRosters();
+    persistState();
+    if (root) renderModule(root);
+    U.toast('已清空印方离职名单', 'info');
   }
 
   /* ==================== 核心引擎：按工号/ID特征全表直扫（免模板） ==================== */
@@ -1102,10 +1257,15 @@
           <span class="pill ${state.idRosterCount ? 'pill-green' : 'pill-orange'}">
             ${state.idRosterCount ? `印方已载入：HJF ${state.idRosterHjfCount} / OST ${state.idRosterOstCount}` : '未导入印方名单'}
           </span>
+          <button class="btn" id="l-up-id-resign" style="border-color:#fca5a5;color:#b91c1c;background:#fff5f5;">📕 3. 导入印方离职名单 (.xlsx)</button>
+          <input type="file" id="l-in-id-resign" accept=".xlsx,.xls,.csv" class="hidden-input" />
+          <span class="pill ${state.idResignCount ? 'pill-red' : ''}" style="${state.idResignCount ? '' : 'background:#f1f5f9;color:#64748b;'}display:inline-flex;align-items:center;gap:4px;">
+            ${state.idResignCount ? `印方离职：${state.idResignCount} 人 <button type="button" id="l-clear-id-resign" title="清空印方离职名单" style="border:none;background:transparent;color:inherit;cursor:pointer;font-weight:700;padding:0 2px;line-height:1;">×</button>` : '未导入印方离职名单'}
+          </span>
         </div>
 
         <div class="toolbar">
-          <button class="btn btn-primary" id="l-up-ws">📂 3. 批量导入车间劳保表 (可一次多选/多拖)</button>
+          <button class="btn btn-primary" id="l-up-ws">📂 4. 批量导入车间劳保表 (可一次多选/多拖)</button>
           <input type="file" id="l-in-ws" accept=".xlsx,.xls,.csv" multiple class="hidden-input" />
           ${state.workshops.length > 0 ? `
             <select id="l-ws-filter">
@@ -1176,6 +1336,20 @@
       }
       e.target.value = '';
     };
+
+    const inIdResign = root.querySelector('#l-in-id-resign');
+    root.querySelector('#l-up-id-resign').onclick = () => inIdResign.click();
+    inIdResign.onchange = async e => {
+      if (e.target.files[0]) {
+        try { await loadIdResignRosterFile(e.target.files[0]); renderModule(root); }
+        catch (err) { U.toast('印方离职名单导入失败：' + err.message, 'error'); }
+      }
+      e.target.value = '';
+    };
+    const btnClearResign = root.querySelector('#l-clear-id-resign');
+    if (btnClearResign) {
+      btnClearResign.onclick = () => clearIdResignRoster(root);
+    }
 
     const inWs = root.querySelector('#l-in-ws');
     root.querySelector('#l-up-ws').onclick = () => inWs.click();
@@ -1318,6 +1492,8 @@
       for (const f of files) {
         if (/ID卡信息|中方人员|中方名单/i.test(f.name)) {
           await loadCnRosterFile(f);
+        } else if (/离职|resign|keluar/i.test(f.name) && !/劳保/.test(f.name)) {
+          await loadIdResignRosterFile(f);
         } else if (/印方|花名册|manpower/i.test(f.name) && !/劳保/.test(f.name)) {
           await loadIdRosterFile(f);
         } else {
