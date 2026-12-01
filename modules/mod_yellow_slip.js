@@ -518,18 +518,57 @@
     });
     if (resolvedAny || docMap.size === 0) return { newlyRecovered, newlyAmbiguous };
 
-    // Tier 2: 单据后 5 位尾号 + 物料编码联合筛选
-    for (const t5 of (tail5s || [])) {
-      const candDocs = tail5Map.get(t5);
-      if (!candDocs || !candDocs.length) continue;
+    // Tier 1.5: 完整单据号 1~2 位 OCR 容错匹配（如 CCHF2026112900014856 -> ...14855）
+    for (const d of (fullDocs || [])) {
+      const up = d.toUpperCase();
+      const fuzzyHits = [];
+      docMap.forEach((rec, docKey) => {
+        if (Math.abs(docKey.length - up.length) > 1) return;
+        if (docKey.slice(0, 2) !== up.slice(0, 2)) return;
+        const minL = Math.min(docKey.length, up.length);
+        let diff = Math.abs(docKey.length - up.length);
+        for (let i = 0; i < minL; i++) {
+          if (docKey[i] !== up[i]) { diff++; if (diff > 2) break; }
+        }
+        if (diff <= 2) {
+          let codeHits = 0;
+          rec.codes.forEach(c => { if (codeMatchScore(c, pageCodes) > 0) codeHits++; });
+          fuzzyHits.push({ rec, diff, codeHits });
+        }
+      });
+      if (fuzzyHits.length === 1 && (fuzzyHits[0].diff <= 1 || fuzzyHits[0].codeHits >= 1)) {
+        addRecovered(fuzzyHits[0].rec.doc);
+      } else if (fuzzyHits.length >= 2) {
+        const confirmed = fuzzyHits.filter(x => x.codeHits >= 1).sort((a, b) => b.codeHits - a.codeHits || a.diff - b.diff);
+        if (confirmed.length === 1) addRecovered(confirmed[0].rec.doc);
+      }
+    }
+    if (resolvedAny) return { newlyRecovered, newlyAmbiguous };
 
-      if (candDocs.length === 1) {
+    // Tier 2: 单据后 5 位尾号 + 物料编码联合筛选（无编码时只要尾号唯一也直接回收）
+    for (const t5 of (tail5s || [])) {
+      let candDocs = tail5Map.get(t5) || [];
+      // 若精确 5 位未命中，尝试 1 位尾号容错（如 14856 -> 14855）且必须有物料编码交叉确认
+      let fuzzyTail = false;
+      if (!candDocs.length && pageCodes && pageCodes.length > 0) {
+        const near = [];
+        tail5Map.forEach((docs, k5) => {
+          let df = 0;
+          for (let i = 0; i < 5; i++) if (k5[i] !== t5[i]) df++;
+          if (df === 1) docs.forEach(doc => near.push(doc));
+        });
+        candDocs = near;
+        fuzzyTail = true;
+      }
+      if (!candDocs.length) continue;
+
+      if (candDocs.length === 1 && !fuzzyTail) {
         const rec = docMap.get(candDocs[0]);
         if (state.recoveredSet.has(rec.doc)) { resolvedAny = true; continue; }
         let hits = 0;
         rec.codes.forEach(c => { if (codeMatchScore(c, pageCodes) > 0) hits++; });
-        // 尾号唯一且至少命中 1 个物料编码（或表内该单无编码）-> 直接整单回收
-        if (hits >= 1 || rec.codes.size === 0) {
+        // 尾号在台账中唯一：只要命中≥1个编码，或者该页没扫出任何编码（仅扫出尾号）也直接回收
+        if (hits >= 1 || rec.codes.size === 0 || !pageCodes || pageCodes.length === 0) {
           addRecovered(rec.doc);
         }
       } else {
@@ -547,16 +586,20 @@
           // 扫到的物资只属于其中 1 张单据 -> 该单据整单自动标记已回收！
           addRecovered(scored[0].rec.doc);
         } else if (scored.length >= 2) {
-          // 扫到的物资同时出现在 ≥2 张同尾号单据中 -> 标注「需要人工确认」
-          const allHitCodes = scored.flatMap(x => x.hitCodes);
-          addAmbiguous(t5, allHitCodes, scored);
-          resolvedAny = true;
+          if (scored[0].hitCount >= scored[1].hitCount + 2) {
+            addRecovered(scored[0].rec.doc);
+          } else {
+            // 扫到的物资同时出现在 ≥2 张同尾号单据中 -> 标注「需要人工确认」
+            const allHitCodes = scored.flatMap(x => x.hitCodes);
+            addAmbiguous(t5, allHitCodes, scored);
+            resolvedAny = true;
+          }
         }
       }
     }
 
-    // Tier 3: 单据号完全褶皱未识出，但页内 ≥2 个物料编码唯一命中台账中某一张未回收单据
-    if (!resolvedAny && pageCodes && pageCodes.length >= 2) {
+    // Tier 3: 单据号完全褶皱未识出，但页内物料编码唯一命中台账中某一张未回收单据
+    if (!resolvedAny && pageCodes && pageCodes.length >= 1) {
       const codeScored = [];
       docMap.forEach(rec => {
         if (state.recoveredSet.has(rec.doc)) return;
@@ -564,14 +607,14 @@
         rec.codes.forEach(c => {
           if (codeMatchScore(c, pageCodes) > 0) hitCodes.push(c);
         });
-        if (hitCodes.length >= 2) {
+        if (hitCodes.length >= 2 || (hitCodes.length === 1 && rec.codes.size === 1)) {
           codeScored.push({ rec, hitCount: hitCodes.length, hitCodes });
         }
       });
       codeScored.sort((a, b) => b.hitCount - a.hitCount);
       if (codeScored.length === 1) {
         addRecovered(codeScored[0].rec.doc);
-      } else if (codeScored.length >= 2 && codeScored[0].hitCount === codeScored[1].hitCount) {
+      } else if (codeScored.length >= 2 && codeScored[0].hitCount >= 2 && codeScored[0].hitCount === codeScored[1].hitCount) {
         addAmbiguous('', codeScored.flatMap(x => x.hitCodes), codeScored.slice(0, 3));
       } else if (codeScored.length >= 2 && codeScored[0].hitCount >= codeScored[1].hitCount + 2) {
         addRecovered(codeScored[0].rec.doc);
@@ -763,8 +806,8 @@
               canvas.height = viewport.height;
               await job.page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
 
-              // 1) 专裁左上表头单据号区（2.2x 放大，抓 CCHF 单号及褶皱残缺后 5 位尾号）
-              const docCanvas = cropAndEnhanceCanvas(canvas, { x: 0.03, y: 0.14, w: 0.48, h: 0.28 }, 2.2);
+              // 1) 专裁左上表头单据号区（放大裁剪范围兼容倾斜拍照，2.2x 放大抓 CCHF/CK 单号及褶皱残缺后 5 位尾号）
+              const docCanvas = cropAndEnhanceCanvas(canvas, { x: 0.02, y: 0.08, w: 0.56, h: 0.36 }, 2.2);
               const rDoc = worker ? await worker.recognize(docCanvas) : await Tesseract.recognize(docCanvas, 'eng');
               const docTxt = rDoc.data.text || '';
               let fullDocs = extractFullDocsFromText(docTxt);
@@ -772,10 +815,11 @@
               let ckDocs = extractCkBorrowDocs(docTxt);
               let headerTxtAll = docTxt;
 
-              // 2) 若未抓到完整 CCHF 单号：同时扫描右上表头（不在帐日期Date / CK单号）+ 左侧编码列
+              // 2) 只要表头未直接精确命中台账单据（包括单号有1~2位OCR误差或完全褶皱），就必须扫描左侧编码列用于交叉核对与消歧！
+              const exactDocHit = docIndex.docMap.size > 0 && fullDocs.some(d => docIndex.docMap.has(d.toUpperCase()));
               let pageCodes = [];
               let offCodes = [];
-              if (fullDocs.length === 0) {
+              if (!exactDocHit) {
                 const rightHdrCanvas = cropAndEnhanceCanvas(canvas, { x: 0.54, y: 0.06, w: 0.44, h: 0.24 }, 2.0);
                 const rRight = worker ? await worker.recognize(rightHdrCanvas) : await Tesseract.recognize(rightHdrCanvas, 'eng');
                 const rightTxt = rRight.data.text || '';
