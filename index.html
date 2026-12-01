@@ -4,8 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>HJF / OST 仓储可视化工作台</title>
-  <!-- 核心表格库：本地同源延迟加载；PDF.js/Tesseract.js 改为首屏渲染后按需懒加载，彻底杜绝白屏 -->
-  <script defer src="./vendor/xlsx.bundle.js"></script>
+  <!-- 核心表格库与 PDF/OCR 库改为首屏模块渲染后异步加载，避免抢占带宽导致白屏 -->
   <script>
     window.addEventListener('load', function () {
       setTimeout(function () {
@@ -503,7 +502,9 @@
   </div>
 
   <nav id="nav-tabs" class="nav-tabs"></nav>
-  <main id="main-container" class="main-container"></main>
+  <main id="main-container" class="main-container">
+    <div id="wb-boot-loading" style="padding:28px;text-align:center;color:#64748b;font-size:13px;">⏳ 正在加载工作台模块，请稍候…</div>
+  </main>
   <div id="wb-toast-box"></div>
 
   <!-- 核心公共库 -->
@@ -520,7 +521,7 @@
   <script>
     window.addEventListener('error', function (ev) {
       const mainEl = document.getElementById('main-container');
-      if (mainEl && !mainEl.children.length) {
+      if (mainEl && !mainEl.querySelector('.mod-pane')) {
         mainEl.innerHTML = `<div class="error-banner"><b>⚠️ 页面脚本加载或运行异常：</b><pre style="margin:6px 0 0;font-size:12px;white-space:pre-wrap;">${(ev && (ev.message || (ev.error && ev.error.stack))) || 'Unknown error'}</pre></div>`;
       }
     });
@@ -662,6 +663,8 @@
         updateFmtPill();
 
         const main = document.getElementById('main-container');
+        const bootLoading = document.getElementById('wb-boot-loading');
+        if (bootLoading) bootLoading.remove();
         Object.entries(mountedPanes).forEach(([mid, p]) => {
           p.classList.toggle('active', mid === id);
         });
@@ -1464,6 +1467,13 @@
         if (mainEl) {
           mainEl.innerHTML = `<div class="error-banner"><b>⚠️ 工作台启动异常：</b><pre style="margin:6px 0 0;font-size:12px;white-space:pre-wrap;">${(bootErr && (bootErr.stack || bootErr.message)) || bootErr}</pre></div>`;
         }
+      }
+
+      if (typeof window.XLSX === 'undefined') {
+        const sx = document.createElement('script');
+        sx.src = './vendor/xlsx.bundle.js';
+        sx.async = true;
+        document.head.appendChild(sx);
       }
     })();
   </script>
