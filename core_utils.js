@@ -502,6 +502,7 @@
             cFmt.bold ? 'font-weight:bold' : 'font-weight:normal',
             `text-align:${cFmt.align || fmt.align || 'left'}`,
             'vertical-align:middle',
+            cFmt.wrapText === true ? 'white-space:normal' : (cFmt.wrapText === false ? 'white-space:nowrap' : ''),
             cFmt.color ? `color:${cFmt.color}` : '',
             cFmt.bgColor ? `background-color:${cFmt.bgColor}` : '',
             cFmt.border ? 'border:0.5pt solid #8c8c8c' : '',
@@ -510,14 +511,17 @@
 
           const defaultTdStyle = useFmt ? buildStyle(fmt) : '';
           const hasCols = useFmt && Array.isArray(fmt.colStyles) && fmt.colStyles.length > 0;
+          const rowHtPt = useFmt && Number(fmt.rowHeight) > 0 ? Number(fmt.rowHeight) : 0;
+          const trStyle = rowHtPt ? ` style="height:${rowHtPt}pt;mso-height-source:userset"` : '';
+          const trAttr = rowHtPt ? `${trStyle} height="${Math.round(rowHtPt * 96 / 72)}"` : '';
 
           const parts = ['<html><head><meta charset="utf-8"></head><body><table style="border-collapse:collapse;">'];
           if (includeHeader && headers) {
             const thBase = useFmt ? `${defaultTdStyle};font-weight:bold;background:#f1f5f9` : 'font-weight:bold;background:#f1f5f9';
-            parts.push('<tr>' + headers.map(h => `<th style="${thBase}">${Utils.escHtml(h)}</th>`).join('') + '</tr>');
+            parts.push(`<tr${trAttr}>` + headers.map(h => `<th style="${thBase}">${Utils.escHtml(h)}</th>`).join('') + '</tr>');
           }
           for (const row of rows) {
-            parts.push('<tr>' + row.map((v, cIdx) => {
+            parts.push(`<tr${trAttr}>` + row.map((v, cIdx) => {
               const s = String(v ?? '');
               const cFmt = (hasCols && fmt.colStyles[cIdx + colOffset]) ? fmt.colStyles[cIdx + colOffset] : fmt;
               const tdStyle = useFmt ? (hasCols ? buildStyle(cFmt) : defaultTdStyle) : '';
@@ -814,20 +818,32 @@
           const color = rgbToHex(cs.color);
           const bgRaw = cs.backgroundColor || '';
           const bgHex = (bgRaw && !/rgba?\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\)|transparent|rgb\(255,\s*255,\s*255\)/i.test(bgRaw)) ? rgbToHex(bgRaw) : '';
-          return { fontName, fontSize, bold, align, border: hasBorder, color, bgColor: bgHex };
+          const ws = (el.style.whiteSpace || cs.whiteSpace || '').toLowerCase();
+          const wrapText = ws === 'nowrap' ? false : (ws === 'normal' || ws === 'pre-wrap' ? true : undefined);
+          return { fontName, fontSize, bold, align, border: hasBorder, color, bgColor: bgHex, wrapText };
+        };
+
+        const readTrHeightPt = (tr) => {
+          if (!tr) return 0;
+          const rawH = tr.style.height || tr.getAttribute('height') || '';
+          if (/pt$/i.test(rawH)) return Math.round(parseFloat(rawH) * 2) / 2;
+          if (/px$/i.test(rawH) || /^\d+(\.\d+)?$/.test(rawH)) return Math.round(parseFloat(rawH) * 0.75 * 2) / 2;
+          const px = tr.getBoundingClientRect ? tr.getBoundingClientRect().height : 0;
+          return px > 4 ? Math.round(px * 0.75 * 2) / 2 : 0;
         };
 
         const trs = Array.from(host.querySelectorAll('tr')).filter(tr => tr.querySelectorAll('td,th').length > 0);
         // 若粘贴了多行（如含表头+数据行），优先取最后一行/第2行数据行；否则取首行
         const targetTr = trs.length >= 2 ? trs[1] : trs[0];
         if (targetTr) {
+          const rowHeight = readTrHeightPt(targetTr);
           const rowCells = Array.from(targetTr.querySelectorAll('td,th'));
           const colStyles = rowCells.map(readCell);
           if (colStyles.length >= 2) {
-            return { enabled: true, ...colStyles[0], colStyles };
+            return { enabled: true, rowHeight, ...colStyles[0], colStyles };
           }
           if (colStyles.length === 1) {
-            return { enabled: true, ...colStyles[0], colStyles: [] };
+            return { enabled: true, rowHeight, ...colStyles[0], colStyles: [] };
           }
         }
 
@@ -933,15 +949,21 @@
           const alEl = xf.querySelector('alignment');
           const h = (alEl ? (alEl.getAttribute('horizontal') || '') : '').toLowerCase();
           const align = h.includes('center') ? 'center' : (h.includes('right') ? 'right' : 'left');
+          const wt = alEl ? alEl.getAttribute('wrapText') : null;
+          const wrapText = wt === '1' || wt === 'true';
           const font = fonts[fId] || { fontName: '宋体', fontSize: 11, bold: false, color: '' };
-          return { ...font, align, border: !!borders[bId], bgColor: '' };
+          return { ...font, align, border: !!borders[bId], color: font.color || '', bgColor: '', wrapText };
         });
+
+        const fmtPr = wsDoc.querySelector('sheetFormatPr');
+        const defRowHt = fmtPr ? (parseFloat(fmtPr.getAttribute('defaultRowHeight') || '0') || 0) : 0;
 
         // 选取首个有效数据行（优先第 2 行，若第 2 行空或只有 1 行则顺延找首个多列行）
         const rowEls = Array.from(wsDoc.querySelectorAll('sheetData > row'));
         const candidateRow = rowEls.find(r => Number(r.getAttribute('r')) >= 2 && r.querySelectorAll('c').length >= 2)
           || rowEls[1] || rowEls[0];
         if (candidateRow) {
+          const rowHt = parseFloat(candidateRow.getAttribute('ht') || '0') || defRowHt || 0;
           const cellEls = Array.from(candidateRow.querySelectorAll('c'));
           const colMap = new Map();
           let maxC = -1;
@@ -952,16 +974,16 @@
             const cIdx = colLettersToIdx(m[1].toUpperCase());
             if (cIdx > 40) return;
             const sIdx = Number(cEl.getAttribute('s') || 0);
-            colMap.set(cIdx, xfs[sIdx] || { fontName: '宋体', fontSize: 11, bold: false, align: 'left', border: false, color: '', bgColor: '' });
+            colMap.set(cIdx, xfs[sIdx] || { fontName: '宋体', fontSize: 11, bold: false, align: 'left', border: false, color: '', bgColor: '', wrapText: false });
             if (cIdx > maxC) maxC = cIdx;
           });
           if (maxC >= 0) {
-            const defStyle = colMap.get(0) || { fontName: '宋体', fontSize: 11, bold: false, align: 'left', border: false, color: '', bgColor: '' };
+            const defStyle = colMap.get(0) || { fontName: '宋体', fontSize: 11, bold: false, align: 'left', border: false, color: '', bgColor: '', wrapText: false };
             const colStyles = [];
             for (let c = 0; c <= maxC; c++) {
               colStyles.push({ ...(colMap.get(c) || defStyle) });
             }
-            return { enabled: true, ...colStyles[0], colStyles };
+            return { enabled: true, rowHeight: rowHt, ...colStyles[0], colStyles };
           }
         }
       }

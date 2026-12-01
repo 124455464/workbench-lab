@@ -3841,6 +3841,7 @@ async function copyMatrixWithHjfFormat(matrix, colOffset = 0) {
         cFmt.bold ? "font-weight:bold" : "font-weight:normal",
         `text-align:${cFmt.align || fmt.align || "left"}`,
         "vertical-align:middle",
+        cFmt.wrapText === true ? "white-space:normal" : (cFmt.wrapText === false ? "white-space:nowrap" : ""),
         cFmt.color ? `color:${cFmt.color}` : "",
         cFmt.bgColor ? `background-color:${cFmt.bgColor}` : "",
         cFmt.border ? "border:0.5pt solid #8c8c8c" : "",
@@ -3849,9 +3850,11 @@ async function copyMatrixWithHjfFormat(matrix, colOffset = 0) {
 
       const hasCols = useFmt && Array.isArray(fmt.colStyles) && fmt.colStyles.length > 0;
       const defaultStyle = useFmt ? buildStyle(fmt) : "";
+      const rowHtPt = useFmt && Number(fmt.rowHeight) > 0 ? Number(fmt.rowHeight) : 0;
+      const trAttr = rowHtPt ? ` style="height:${rowHtPt}pt;mso-height-source:userset" height="${Math.round(rowHtPt * 96 / 72)}"` : "";
       const parts = ['<html><head><meta charset="utf-8"></head><body><table style="border-collapse:collapse;">'];
       for (const row of matrix) {
-        parts.push("<tr>" + row.map((v, cIdx) => {
+        parts.push(`<tr${trAttr}>` + row.map((v, cIdx) => {
           const s = String(v ?? "");
           const cFmt = (hasCols && fmt.colStyles[cIdx + colOffset]) ? fmt.colStyles[cIdx + colOffset] : fmt;
           const tdStyle = useFmt ? (hasCols ? buildStyle(cFmt) : defaultStyle) : "";
