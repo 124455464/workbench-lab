@@ -4,11 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>HJF 物资申报出库一键核算前端工具 v3.4（隐藏表过滤 + 智能数量列校准 + 多文件批量连算）</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js"></script>
+  <script src="./vendor/tailwind.min.js"></script>
+  <script src="./vendor/xlsx.bundle.js"></script>
   <style>
-    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
-    body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Microsoft YaHei", sans-serif; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif; }
     .excel-grid { border-collapse: separate; border-spacing: 0; }
     .excel-grid th, .excel-grid td { border-right: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; white-space: nowrap; }
     .excel-grid th:first-child, .excel-grid td:first-child { position: sticky; left: 0; z-index: 15; border-right: 1px solid #94a3b8; }
