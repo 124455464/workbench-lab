@@ -213,8 +213,6 @@
     }
     body.has-wallpaper .nav-tabs {
       background: rgba(255, 255, 255, var(--wp-alpha, 0.72));
-      backdrop-filter: blur(8px);
-      -webkit-backdrop-filter: blur(8px);
     }
     body.has-wallpaper .nav-tab.active {
       background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.72) + 0.14));
@@ -222,8 +220,6 @@
     body.has-wallpaper .panel,
     body.has-wallpaper .unrec-box {
       background: rgba(255, 255, 255, var(--wp-alpha, 0.72));
-      backdrop-filter: blur(8px);
-      -webkit-backdrop-filter: blur(8px);
     }
     body.has-wallpaper .kpi-card,
     body.has-wallpaper .unrec-item,
@@ -232,7 +228,7 @@
       background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.72) * 0.85));
     }
     body.has-wallpaper .data-table th {
-      background: rgba(248, 250, 252, calc(var(--wp-alpha, 0.72) + 0.12));
+      background: rgba(248, 250, 252, calc(var(--wp-alpha, 0.72) + 0.14));
     }
     body.has-wallpaper .data-table td,
     body.has-wallpaper .data-table tbody tr {
@@ -295,7 +291,7 @@
           <span>卡片毛玻璃不透明度（越低壁纸越清晰，越高文字对比越强）</span>
           <span id="wp-alpha-val">72%</span>
         </label>
-        <input id="wp-alpha-range" type="range" min="35" max="95" value="72" style="width:100%;" />
+        <input id="wp-alpha-range" type="range" min="20" max="95" value="72" style="width:100%;" />
       </div>
       <div style="display:flex;gap:8px;justify-content:flex-end;align-items:center;">
         <button class="btn btn-danger" id="wp-btn-reset" style="margin-right:auto;">🔄 恢复默认</button>
@@ -378,7 +374,7 @@
   <!-- 核心公共库 -->
   <script src="./core_utils.js?v=20261130h"></script>
   <!-- 7 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
-  <script src="./modules/mod_hjf_embed.js?v=20261130j"></script>
+  <script src="./modules/mod_hjf_embed.js?v=20261130n"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261130d"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261130m"></script>
   <script src="./modules/mod_photo_check.js?v=20261130l"></script>
@@ -926,7 +922,7 @@
         };
         const applyWp = (cfg) => {
           curCfg = cfg || { mode: 'default', value: '', alpha: 72 };
-          const a = Math.min(95, Math.max(35, Number(curCfg.alpha || 72)));
+          const a = Math.min(95, Math.max(20, Number(curCfg.alpha || 72)));
           document.documentElement.style.setProperty('--wp-alpha', (a / 100).toFixed(2));
           if (alphaRange) alphaRange.value = String(a);
           if (alphaVal) alphaVal.textContent = `${a}%`;
