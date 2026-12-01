@@ -551,6 +551,21 @@
       return Utils.copyText(plainText);
     },
 
+    resetColOrder(modId) {
+      const COL_ORDER_KEY = 'wb_lab_col_order_v1';
+      try {
+        if (!modId) {
+          localStorage.removeItem(COL_ORDER_KEY);
+          return;
+        }
+        const allOrders = JSON.parse(localStorage.getItem(COL_ORDER_KEY) || '{}');
+        Object.keys(allOrders).forEach(k => {
+          if (k.startsWith(`${modId}::`)) delete allOrders[k];
+        });
+        localStorage.setItem(COL_ORDER_KEY, JSON.stringify(allOrders));
+      } catch (_) {}
+    },
+
     renderPagedTable(container, { headers, rows, page = 1, pageSize = 100, rowClassFn, cellRenderFn, onPageChange }) {
       const total = rows.length;
       const totalPages = Math.max(1, Math.ceil(total / pageSize));
@@ -558,8 +573,25 @@
       const start = (curPage - 1) * pageSize;
       const slice = rows.slice(start, start + pageSize);
 
+      const COL_ORDER_KEY = 'wb_lab_col_order_v1';
+      const modPane = container.closest && container.closest('.mod-pane[data-mod-id]');
+      const modKey = (modPane && modPane.dataset.modId) ? modPane.dataset.modId : 'global';
+      const tblKey = `${modKey}::${container.id || ''}::${headers.join('|')}`;
+      let colOrder = headers.map((_, i) => i);
+      try {
+        const allOrders = JSON.parse(localStorage.getItem(COL_ORDER_KEY) || '{}');
+        const saved = allOrders[tblKey];
+        if (Array.isArray(saved) && saved.length === headers.length) {
+          const valid = saved.every(i => Number.isInteger(i) && i >= 0 && i < headers.length) && new Set(saved).size === headers.length;
+          if (valid) colOrder = saved;
+        }
+      } catch (_) {}
+
       let html = `<div class="table-wrap"><table class="data-table"><thead><tr><th class="col-idx" title="点击全选当前页">#</th>`;
-      headers.forEach((h, cIdx) => { html += `<th class="col-hdr" data-c="${cIdx}" title="单击选中整列，可直接 Ctrl+C 复制">${Utils.escHtml(h)}</th>`; });
+      colOrder.forEach((origCIdx, dispIdx) => {
+        const h = headers[origCIdx];
+        html += `<th class="col-hdr" data-c="${dispIdx}" data-orig-c="${origCIdx}" title="单击选中整列（调整模式下可左右拖动换列）">${Utils.escHtml(h)}</th>`;
+      });
       html += `</tr></thead><tbody>`;
 
       if (slice.length === 0) {
@@ -569,10 +601,10 @@
           const absIdx = start + i;
           const cls = rowClassFn ? rowClassFn(row, absIdx) : '';
           html += `<tr class="${cls}"><td class="col-idx" data-r="${i}" title="单击选中整行">${absIdx + 1}</td>`;
-          headers.forEach((_, cIdx) => {
-            const val = row[cIdx] ?? '';
-            const rendered = cellRenderFn ? cellRenderFn(val, row, absIdx, cIdx) : Utils.escHtml(val);
-            html += `<td data-r="${i}" data-c="${cIdx}">${rendered}</td>`;
+          colOrder.forEach((origCIdx, dispIdx) => {
+            const val = row[origCIdx] ?? '';
+            const rendered = cellRenderFn ? cellRenderFn(val, row, absIdx, origCIdx) : Utils.escHtml(val);
+            html += `<td data-r="${i}" data-c="${dispIdx}">${rendered}</td>`;
           });
           html += `</tr>`;
         });
@@ -652,10 +684,13 @@
           for (let r = b.rMin; r <= b.rMax; r++) {
             const row = slice[r] || [];
             const outRow = [];
-            for (let c = b.cMin; c <= b.cMax; c++) outRow.push(row[c] ?? '');
+            for (let c = b.cMin; c <= b.cMax; c++) {
+              const origC = colOrder[c] !== undefined ? colOrder[c] : c;
+              outRow.push(row[origC] ?? '');
+            }
             subRows.push(outRow);
           }
-          await Utils.copyAsTSV([], subRows, false, b.cMin);
+          await Utils.copyAsTSV([], subRows, false, colOrder[b.cMin] ?? b.cMin);
           Utils.toast(`已复制选中的 ${b.rMax - b.rMin + 1} 行 × ${b.cMax - b.cMin + 1} 列区域（可直接 Ctrl+V 粘贴到 Excel）`, 'success');
           return true;
         };
@@ -665,6 +700,59 @@
         const registerActiveTable = () => {
           global._wbActiveTableCopy = () => (container.isConnected && sel ? copySelection() : false);
         };
+
+        let dragFromDispIdx = null;
+        tbl.addEventListener('mouseover', e => {
+          const th = e.target.closest('th.col-hdr[data-c]');
+          if (th) th.draggable = document.body.classList.contains('wb-edit-mode');
+        });
+        tbl.addEventListener('dragstart', e => {
+          if (!document.body.classList.contains('wb-edit-mode')) return;
+          const th = e.target.closest('th.col-hdr[data-c]');
+          if (!th) return;
+          dragFromDispIdx = Number(th.dataset.c);
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', String(dragFromDispIdx));
+          th.classList.add('wb-th-dragging');
+        });
+        tbl.addEventListener('dragover', e => {
+          if (!document.body.classList.contains('wb-edit-mode') || dragFromDispIdx === null) return;
+          const th = e.target.closest('th.col-hdr[data-c]');
+          if (!th) return;
+          e.preventDefault();
+          tbl.querySelectorAll('th.wb-th-over').forEach(el => { if (el !== th) el.classList.remove('wb-th-over'); });
+          th.classList.add('wb-th-over');
+        });
+        tbl.addEventListener('dragleave', e => {
+          const th = e.target.closest('th.col-hdr[data-c]');
+          if (th) th.classList.remove('wb-th-over');
+        });
+        tbl.addEventListener('drop', e => {
+          if (!document.body.classList.contains('wb-edit-mode') || dragFromDispIdx === null) return;
+          const th = e.target.closest('th.col-hdr[data-c]');
+          if (!th) return;
+          e.preventDefault();
+          const toDispIdx = Number(th.dataset.c);
+          const fromIdx = dragFromDispIdx;
+          dragFromDispIdx = null;
+          tbl.querySelectorAll('th.wb-th-dragging, th.wb-th-over').forEach(el => el.classList.remove('wb-th-dragging', 'wb-th-over'));
+          if (Number.isInteger(fromIdx) && Number.isInteger(toDispIdx) && fromIdx !== toDispIdx) {
+            const nextOrder = [...colOrder];
+            const [moved] = nextOrder.splice(fromIdx, 1);
+            nextOrder.splice(toDispIdx, 0, moved);
+            try {
+              const allOrders = JSON.parse(localStorage.getItem(COL_ORDER_KEY) || '{}');
+              allOrders[tblKey] = nextOrder;
+              localStorage.setItem(COL_ORDER_KEY, JSON.stringify(allOrders));
+            } catch (_) {}
+            Utils.renderPagedTable(container, { headers, rows, page: curPage, pageSize, rowClassFn, cellRenderFn, onPageChange });
+            Utils.toast('已调整表格列顺序', 'success');
+          }
+        });
+        tbl.addEventListener('dragend', () => {
+          dragFromDispIdx = null;
+          tbl.querySelectorAll('th.wb-th-dragging, th.wb-th-over').forEach(el => el.classList.remove('wb-th-dragging', 'wb-th-over'));
+        });
 
         tbl.addEventListener('mousedown', e => {
           if (e.button !== 0) return;
@@ -679,6 +767,7 @@
           }
           const th = e.target.closest('th.col-hdr[data-c]');
           if (th) {
+            if (document.body.classList.contains('wb-edit-mode')) return;
             const c = Number(th.dataset.c);
             sel = e.shiftKey && sel
               ? { r1: 0, c1: sel.c1, r2: slice.length - 1, c2: c }

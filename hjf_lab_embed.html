@@ -103,25 +103,22 @@
 <body class="bg-slate-100 text-slate-800 min-h-screen">
 
 <div class="max-w-7xl mx-auto bg-white shadow-md sm:my-4 sm:rounded-xl overflow-x-clip border border-slate-200">
-  <!-- 顶部标题与状态指示灯 -->
-  <div class="bg-gradient-to-r from-blue-800 to-blue-600 text-white px-4 py-3.5 sm:px-6 sm:rounded-t-xl flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-    <div>
-      <h1 class="text-base sm:text-lg font-bold tracking-wide">HJF 物资申报出库一键核算前端工具</h1>
-      <p class="text-xs text-blue-100 mt-0.5">云端数据库实时同步 · 14列标准自动输出 · 历史底表总账实时联动</p>
+  <!-- 顶部标题与状态 -->
+  <div class="bg-gradient-to-r from-blue-800 to-blue-600 text-white px-4 py-2.5 sm:px-6 sm:rounded-t-xl flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+    <div class="flex items-center gap-3">
+      <h1 class="text-base sm:text-lg font-bold tracking-wide">HJF 物资出库前端</h1>
     </div>
     <div class="flex flex-wrap items-center gap-2 text-xs">
-      <span id="engineHealthBadge" class="bg-amber-500/30 border border-amber-200/50 px-3 py-1 rounded-full font-medium">⏳ 脚本初始化中...</span>
-      <span id="cloudStatusBadge" class="bg-white/20 px-3 py-1 rounded-full font-medium">⚪ 云端检测中...</span>
-      <span id="pgBadge" class="bg-white/20 px-3 py-1 rounded-full font-medium">P3/GD1库存: 0 条</span>
+      <span id="engineHealthBadge" class="hidden"></span>
+      <span id="cloudStatusBadge" class="bg-white/20 px-2.5 py-0.5 rounded-full font-medium">⚪ 云端检测中...</span>
+      <span id="pgBadge" class="bg-white/20 px-2.5 py-0.5 rounded-full font-medium">P3/GD1: 0</span>
     </div>
   </div>
 
-  <!-- 云端实时同步与工作簿导出续接栏 -->
-  <div class="bg-blue-50/90 border-b border-blue-200 px-4 sm:px-6 py-2.5 space-y-2 text-xs">
+  <!-- 快捷功能栏（已统一 Gist 配置，去掉多余配置按钮与文字） -->
+  <div class="bg-blue-50/90 border-b border-blue-200 px-4 sm:px-6 py-2 text-xs">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex flex-wrap items-center gap-2">
-        <span class="font-bold text-blue-900">☁️ 云端数据库与私有 Gist 备份（改代码不丢数据）：</span>
-        <button onclick="toggleGistConfig()" class="h-7 px-2.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded">⚙️ 配置 Gist 云库</button>
         <button onclick="syncGistNow(true)" class="h-7 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded">🔄 立即同步</button>
         <button onclick="openDeptModal()" class="h-7 px-2.5 bg-amber-600 hover:bg-amber-700 text-white font-semibold rounded">👥 维护车间/领料人</button>
       </div>
@@ -133,23 +130,9 @@
         </label>
       </div>
     </div>
-    <!-- 折叠式 GitHub Gist 配置面板 -->
-    <div id="gistConfigPanel" class="hidden bg-white border border-blue-200 rounded-lg p-3 space-y-2">
-      <div class="text-slate-600 leading-relaxed">
-        <b>GitHub Gist 私有云库（可选双保险）：</b>数据可同步写入你自己的私有 Gist（<code class="bg-slate-100 px-1 rounded">hjf_ledger_db.json</code>），永久免费且与前端代码解耦。填入仅勾选 <code class="bg-slate-100 px-1 rounded">gist</code> 权限的 Token，Gist ID 留空可自动新建。
-      </div>
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-        <input type="password" id="gistTokenInput" placeholder="GitHub Personal Access Token (ghp_...)" class="h-8 px-2.5 border border-slate-300 rounded bg-slate-50 font-mono text-xs" />
-        <input type="text" id="gistIdInput" placeholder="Gist ID（首次使用可留空，自动创建）" class="h-8 px-2.5 border border-slate-300 rounded bg-slate-50 font-mono text-xs" />
-        <div class="flex gap-1.5">
-          <button onclick="saveAndConnectGist()" class="flex-1 h-8 px-3 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded">保存并连接</button>
-          <button onclick="disconnectGist()" class="h-8 px-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded">断开</button>
-        </div>
-      </div>
-    </div>
   </div>
 
-  <!-- 顶部三页面导航页签（滚动吸顶，随时一键切换请购审批/未开单，无需来回翻页） -->
+  <!-- 顶部三页面导航页签 -->
   <div id="hjfStickyTabBar" class="sticky top-0 z-30 bg-slate-100/95 backdrop-blur-xs border-b border-slate-300 shadow-xs px-3 sm:px-5 pt-1.5 flex flex-wrap items-center justify-between gap-2">
     <div class="flex items-center gap-1.5 flex-wrap">
       <button id="tabBtnWork" onclick="switchPage('work')" class="px-3 py-1.5 text-xs sm:text-sm font-bold rounded-t-lg border-t border-l border-r border-slate-200 bg-white text-blue-700 whitespace-nowrap">
@@ -165,9 +148,9 @@
       </button>
     </div>
     <div class="flex items-center gap-1.5 pb-1 text-xs">
-      <button onclick="triggerQuickPickAndAudit()" class="h-7 px-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg shadow-xs whitespace-nowrap" title="无需回滚到顶部，选完领料单自动一键核算">📂 选单自动核算</button>
-      <button onclick="openSendSelectedToProcModal()" class="h-7 px-2.5 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-lg shadow-xs whitespace-nowrap" title="将工作台选中的行填写请购部门后转入第3页请购审批">📨 选中行询问请购</button>
-      <button onclick="openHjfStockModal()" class="h-7 px-2.5 bg-white hover:bg-indigo-50 text-indigo-800 border border-indigo-200 font-semibold rounded-lg whitespace-nowrap" title="随时查看实时现存量">🔍 现存量</button>
+      <button onclick="triggerQuickPickAndAudit()" class="h-7 px-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg shadow-xs whitespace-nowrap">📂 选单自动核算</button>
+      <button onclick="openSendSelectedToProcModal()" class="h-7 px-2.5 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-lg shadow-xs whitespace-nowrap">📨 选中行询问请购</button>
+      <button onclick="openHjfStockModal()" class="h-7 px-2.5 bg-white hover:bg-indigo-50 text-indigo-800 border border-indigo-200 font-semibold rounded-lg whitespace-nowrap">🔍 现存量</button>
     </div>
   </div>
 
@@ -185,25 +168,25 @@
 
       <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
         <div>
-          <label class="block font-semibold text-slate-700 mb-1">车间领料申报单 (.xlsx/.xls，支持框选多文件批量连算)</label>
+          <label class="block font-semibold text-slate-700 mb-1">车间领料申报单</label>
           <input type="file" id="fileInput" multiple accept=".xlsx,.xls" class="w-full h-10 px-2 py-1.5 border border-slate-300 rounded-lg bg-white text-slate-700 file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:text-xs file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100" />
         </div>
 
         <div>
-          <label class="block font-semibold text-slate-700 mb-1">工作表 (Sheet，多标签表格选目标子表)</label>
+          <label class="block font-semibold text-slate-700 mb-1">工作表 (Sheet)</label>
           <select id="sheetSelect" class="w-full h-10 px-3 border border-slate-300 rounded-lg bg-white text-slate-800">
             <option value="">-- 请先选择申报单文件 --</option>
           </select>
         </div>
 
         <div>
-          <label class="block font-semibold text-slate-700 mb-1">目标业务日期（防跨日误差必填）</label>
+          <label class="block font-semibold text-slate-700 mb-1">目标业务日期</label>
           <input type="date" id="dateInput" class="w-full h-10 px-3 border border-slate-300 rounded-lg bg-white text-slate-800" />
         </div>
 
         <div>
-          <label class="block font-semibold text-slate-700 mb-1">申报部门（留空自动识别，支持简称/大部门）</label>
-          <input type="text" id="deptInput" placeholder="自动识别，或手动填写如：电炉二车间" class="w-full h-10 px-3 border border-slate-300 rounded-lg bg-white text-slate-800" />
+          <label class="block font-semibold text-slate-700 mb-1">申报部门</label>
+          <input type="text" id="deptInput" placeholder="留空自动识别" class="w-full h-10 px-3 border border-slate-300 rounded-lg bg-white text-slate-800" />
         </div>
       </div>
 
@@ -212,15 +195,15 @@
       <!-- P3 / GD1 / HJF原始现存量 三独立上传 -->
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs pt-1 border-t border-slate-200/80">
         <div>
-          <label class="block font-semibold text-slate-700 mb-1">P3 现存量表（可选，独立导入不覆盖 GD1）</label>
+          <label class="block font-semibold text-slate-700 mb-1">P3 现存量表</label>
           <input type="file" id="p3FileInput" accept=".xlsx,.xls" class="w-full h-9 px-2 py-1 border border-slate-300 rounded-lg bg-white text-slate-700 file:mr-2 file:py-0.5 file:px-2 file:rounded file:border-0 file:text-xs file:font-semibold file:bg-emerald-50 file:text-emerald-700 hover:file:bg-emerald-100" />
         </div>
         <div>
-          <label class="block font-semibold text-slate-700 mb-1">GD1 现存量表（可选，独立导入不覆盖 P3）</label>
+          <label class="block font-semibold text-slate-700 mb-1">GD1 现存量表</label>
           <input type="file" id="gd1FileInput" accept=".xlsx,.xls" class="w-full h-9 px-2 py-1 border border-slate-300 rounded-lg bg-white text-slate-700 file:mr-2 file:py-0.5 file:px-2 file:rounded file:border-0 file:text-xs file:font-semibold file:bg-emerald-50 file:text-emerald-700 hover:file:bg-emerald-100" />
         </div>
         <div>
-          <label class="block font-semibold text-indigo-800 mb-1">📦 HJF 原始现存量表（实时扣减出库，不在账不管）</label>
+          <label class="block font-semibold text-indigo-800 mb-1">📦 HJF 原始现存量表</label>
           <input type="file" id="hjfStockFileInput" accept=".xlsx,.xls,.csv" class="w-full h-9 px-2 py-1 border border-indigo-300 rounded-lg bg-white text-slate-700 file:mr-2 file:py-0.5 file:px-2 file:rounded file:border-0 file:text-xs file:font-semibold file:bg-indigo-50 file:text-indigo-700 hover:file:bg-indigo-100" />
         </div>
       </div>
@@ -820,44 +803,27 @@ function copyTextToClipboard(text) {
 // 2. GitHub Gist 私有云库配置与双保险同步
 // =========================================================================
 function toggleGistConfig() {
-  const panel = document.getElementById("gistConfigPanel");
-  if (!panel) return;
-  panel.classList.toggle("hidden");
-  if (!panel.classList.contains("hidden")) {
-    const tEl = document.getElementById("gistTokenInput");
-    const iEl = document.getElementById("gistIdInput");
-    if (tEl) tEl.value = localStorage.getItem(STORAGE_KEYS.GIST_TOKEN) || "";
-    if (iEl) iEl.value = localStorage.getItem(STORAGE_KEYS.GIST_ID) || "";
-  }
+  showToast("请点右上角「☁️ 实时运输已就绪」配置云端同步");
 }
 
-async function saveAndConnectGist() {
-  const token = (document.getElementById("gistTokenInput")?.value || "").trim();
-  const gistId = (document.getElementById("gistIdInput")?.value || "").trim();
-  if (!token) return showToast("请先填写 GitHub Personal Access Token");
-  localStorage.setItem(STORAGE_KEYS.GIST_TOKEN, token);
-  if (gistId) localStorage.setItem(STORAGE_KEYS.GIST_ID, gistId);
-  await syncGistNow(true);
-}
+async function saveAndConnectGist() {}
 
-function disconnectGist() {
-  localStorage.removeItem(STORAGE_KEYS.GIST_TOKEN);
-  localStorage.removeItem(STORAGE_KEYS.GIST_ID);
-  const tEl = document.getElementById("gistTokenInput");
-  const iEl = document.getElementById("gistIdInput");
-  if (tEl) tEl.value = "";
-  if (iEl) iEl.value = "";
-  if (typeof window.__setCloudBadge === "function") {
-    window.__setCloudBadge("⚪ 已断开 Gist（本地缓存中）", "bg-amber-500/30 border border-amber-200/50");
-  }
-  showToast("已断开 GitHub Gist 连接");
-}
+function disconnectGist() {}
 
 async function syncGistNow(manual = false) {
-  const token = (localStorage.getItem(STORAGE_KEYS.GIST_TOKEN) || "").trim();
+  let token = (localStorage.getItem(STORAGE_KEYS.GIST_TOKEN) || "").trim();
   let gistId = (localStorage.getItem(STORAGE_KEYS.GIST_ID) || "").trim();
   if (!token) {
-    if (manual) toggleGistConfig();
+    try {
+      const outerCfg = JSON.parse(localStorage.getItem("wb_lab_exp_cloud_cfg") || "null");
+      if (outerCfg && outerCfg.token) {
+        token = String(outerCfg.token).trim();
+        if (!gistId && outerCfg.gistId) gistId = String(outerCfg.gistId).trim();
+      }
+    } catch (_) {}
+  }
+  if (!token) {
+    if (manual) showToast("请点右上角「☁️ 实时运输已就绪」填入一次 GitHub Token");
     return;
   }
   try {
