@@ -1269,9 +1269,18 @@
               if (!handle) {
                 handle = document.createElement('div');
                 handle.className = 'wb-panel-handle';
+                handle.innerHTML = `<span>⋮⋮</span><button type="button" class="wb-ph-up" title="上移">⬆️</button><button type="button" class="wb-ph-dn" title="下移">⬇️</button><button type="button" class="wb-ph-sm" title="缩小此块">🔍-</button><span class="wb-ph-scale" style="min-width:34px;text-align:center;">${curScale}%</span><button type="button" class="wb-ph-lg" title="放大此块">🔍+</button><button type="button" class="wb-ph-hide" title="${st.hidden ? '显示此块' : '隐藏此块'}">${st.hidden ? '显示' : '👁️'}</button>`;
                 el.appendChild(handle);
+              } else {
+                const scEl = handle.querySelector('.wb-ph-scale');
+                if (scEl && scEl.textContent !== `${curScale}%`) scEl.textContent = `${curScale}%`;
+                const hdBtn = handle.querySelector('.wb-ph-hide');
+                const nextTxt = st.hidden ? '显示' : '👁️';
+                if (hdBtn && hdBtn.textContent !== nextTxt) {
+                  hdBtn.textContent = nextTxt;
+                  hdBtn.title = st.hidden ? '显示此块' : '隐藏此块';
+                }
               }
-              handle.innerHTML = `<span>⋮⋮</span><button type="button" class="wb-ph-up" title="上移">⬆️</button><button type="button" class="wb-ph-dn" title="下移">⬇️</button><button type="button" class="wb-ph-sm" title="缩小此块">🔍-</button><span class="wb-ph-scale" style="min-width:34px;text-align:center;">${curScale}%</span><button type="button" class="wb-ph-lg" title="放大此块">🔍+</button><button type="button" class="wb-ph-hide" title="${st.hidden ? '显示此块' : '隐藏此块'}">${st.hidden ? '显示' : '👁️'}</button>`;
               el.draggable = editMode;
 
               const updateStyle = (patch) => {
@@ -1382,10 +1391,17 @@
 
         const mainEl = document.getElementById('main-container');
         if (mainEl && typeof MutationObserver !== 'undefined') {
-          new MutationObserver(() => {
+          const mo = new MutationObserver(() => {
             const activePane = mainEl.querySelector('.mod-pane.active');
-            if (activePane) decoratePanePanels(activePane);
-          }).observe(mainEl, { childList: true, subtree: true });
+            if (!activePane) return;
+            mo.disconnect();
+            try {
+              decoratePanePanels(activePane);
+            } finally {
+              mo.observe(mainEl, { childList: true, subtree: true });
+            }
+          });
+          mo.observe(mainEl, { childList: true, subtree: true });
         }
 
         document.getElementById('wb-layout-pill').onclick = () => {
