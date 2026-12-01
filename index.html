@@ -497,8 +497,21 @@
   <script src="./modules/mod_laobao.js?v=20261130f"></script>
 
   <script>
+    window.addEventListener('error', function (ev) {
+      const mainEl = document.getElementById('main-container');
+      if (mainEl && !mainEl.children.length) {
+        mainEl.innerHTML = `<div class="error-banner"><b>⚠️ 页面脚本加载或运行异常：</b><pre style="margin:6px 0 0;font-size:12px;white-space:pre-wrap;">${(ev && (ev.message || (ev.error && ev.error.stack))) || 'Unknown error'}</pre></div>`;
+      }
+    });
     (function () {
       'use strict';
+      if (typeof window.WB === 'undefined' || !window.WB || !window.WB.modules) {
+        const mainEl = document.getElementById('main-container');
+        if (mainEl) {
+          mainEl.innerHTML = '<div class="error-banner"><b>⚠️ 核心脚本 core_utils.js 未能成功加载，请按 Ctrl + Shift + R 强制刷新。</b></div>';
+        }
+        return;
+      }
       if (window.pdfjsLib) {
         pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
       }
@@ -1102,6 +1115,7 @@
       })();
 
       // 🎛️ 调整模式：页面大小、位置、字体大小、页面顺序、页面内功能块顺序/大小/显隐、表格列顺序
+      try {
       (function initLayoutMode() {
         const LAYOUT_KEY = 'wb_lab_layout_v1';
         const PANEL_ORDER_KEY = 'wb_lab_panel_order_v1';
@@ -1410,10 +1424,26 @@
           WB.Utils.toast('已恢复默认大小、位置、字体与顺序', 'info');
         };
 
-        applyLayout();
+        try {
+          applyLayout();
+        } catch (err) {
+          console.error('[initLayoutMode]', err);
+        }
       })();
+      } catch (layoutErr) {
+        console.error('[LayoutModeInitError]', layoutErr);
+      }
 
-      switchTab(activeId);
+      try {
+        renderTabs();
+        switchTab(activeId);
+      } catch (bootErr) {
+        console.error('[WorkbenchBootError]', bootErr);
+        const mainEl = document.getElementById('main-container');
+        if (mainEl) {
+          mainEl.innerHTML = `<div class="error-banner"><b>⚠️ 工作台启动异常：</b><pre style="margin:6px 0 0;font-size:12px;white-space:pre-wrap;">${(bootErr && (bootErr.stack || bootErr.message)) || bootErr}</pre></div>`;
+        }
+      }
     })();
   </script>
 </body>
