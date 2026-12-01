@@ -1,5 +1,5 @@
 /**
- * 独立模块：黄单回收核对（专攻无表头/有表头 16 列黄单追踪表 + 扫描 PDF/单号提取 + N 列原位回填）
+ * 独立模块：黄单回收核对（三路隔离：HJF CCHF / OST CK / 不在帐领用单 + 双台账支持 + Bradley局部二值化 + PaddleOCR ONNX 混合补刀 + 未识别页缩略图抽屉）
  * 与【16列精简与自取】100% 物理隔离、独立存储，互不覆盖。
  */
 (function () {
@@ -13,11 +13,31 @@
   ];
   const COL_WIDTHS = [24, 22, 12, 10, 26, 18, 14, 22, 8, 12, 26, 32, 10, 14, 12, 18];
   const QUICK_REASONS = ['物资已领取', '自取延迟', '配送延迟', '开单延迟'];
-  const DOC_REGEX = /(?:CCHF|CK)\d{10,22}/gi;
+  const DOC_REGEX = /(?:CCHF|CK)\d{10,22}(?![\-A-Z0-9])/gi;
+  const PADDLE_MODE_KEY = 'wb_ys_paddle_mode_v1';
 
   let activeRoot = null;
   let ocrWorkers = null;
   let ocrIdleTimer = null;
+  let paddleService = null;
+  let paddleLoadingPromise = null;
+  let paddleFailedReason = '';
+  let paddleIdleTimer = null;
+
+  // 内存态未识别页高清预览图缓存（不写入 IndexedDB，防止存储膨胀）
+  const unrecPreviewCache = new Map(); // id -> { thumbUrl, fullCanvasDataUrl }
+
+  function loadSavedPaddleMode() {
+    try {
+      const v = localStorage.getItem(PADDLE_MODE_KEY);
+      if (v === 'auto' || v === 'off' || v === 'always') return v;
+    } catch {}
+    return 'auto';
+  }
+
+  function savePaddleMode(mode) {
+    try { localStorage.setItem(PADDLE_MODE_KEY, mode); } catch {}
+  }
 
   function scheduleOcrWorkerCleanup() {
     clearTimeout(ocrIdleTimer);
@@ -28,23 +48,40 @@
       for (const w of toKill) {
         try { await w.terminate(); } catch (_) {}
       }
-    }, 90000); // 识别全部结束空闲 90 秒后自动释放 ~400MB WASM 内存
+    }, 90000);
+  }
+
+  function schedulePaddleCleanup() {
+    clearTimeout(paddleIdleTimer);
+    paddleIdleTimer = setTimeout(async () => {
+      if (state.scanning || !paddleService) return;
+      const svc = paddleService;
+      paddleService = null;
+      try { if (typeof svc.destroy === 'function') await svc.destroy(); } catch (_) {}
+    }, 90000);
   }
 
   let state = {
-    rows: [],           // 16列黄单追踪表（原行序100%锁死）
+    rows: [],              // HJF / 主 16列黄单追踪表（原行序 100% 锁死）
     hasHeaderInSource: false,
+    sourceName: '',
+    ostRows: [],           // OST 16列黄单追踪表（独立原行序 100% 锁死）
+    ostHasHeader: false,
+    ostSourceName: '',
+    activeLedger: 'hjf',   // 'hjf' | 'ost'
     recoveredSet: new Set(),
-    manualConfirmList: [], // [{ id, pageLabel, tail5, matchedCodes, candidates: [{ doc, dept, wh, date, hitCount, totalItems, samples }] }]
-    offLedgerList: [],     // 不在帐黄单回收记录 [{ id, doc, date, dept, codes, pageLabel, note, source }]
-    pdfDateInfo: { start: '', end: '', dates: [] }, // 本次扫描 PDF 识别出的日期范围
-    tailSearch: '',        // 尾号/编码快速筛选关键词（如后5位 14855）
-    unrecReasons: {},   // { docNo: reasonText }
-    filterMode: 'all',  // 'all' | 'delivery' | 'unrec' | 'rec'
+    ostRecoveredList: [],  // 分离出的全部 OST (CK纯数字) 单据 [{ doc, date, pageLabel, codes }]
+    manualConfirmList: [], // 需人工确认消歧队列
+    offLedgerList: [],     // 不在帐黄单回收记录（CK20xxxxxx-XXXX 借用单 & 无单号短编码）
+    unrecognizedPages: [], // 未识别页清单 [{ id, pageLabel, snippet, dateHint }]
+    pdfDateInfo: { start: '', end: '', dates: [] },
+    paddleMode: loadSavedPaddleMode(), // 'auto' | 'off' | 'always'
+    tailSearch: '',
+    unrecReasons: {},      // { docNo: reasonText }
+    filterMode: 'all',     // 'all' | 'delivery' | 'unrec' | 'rec'
     page: 1,
     pdfLog: '',
     scanning: false,
-    sourceName: '',
     _hydrated: false
   };
 
@@ -69,30 +106,41 @@
     WB.Store.save('mod_yellow_slip', {
       rows: state.rows,
       hasHeaderInSource: state.hasHeaderInSource,
+      sourceName: state.sourceName,
+      ostRows: state.ostRows,
+      ostHasHeader: state.ostHasHeader,
+      ostSourceName: state.ostSourceName,
+      activeLedger: state.activeLedger,
       recoveredList: Array.from(state.recoveredSet),
+      ostRecoveredList: state.ostRecoveredList,
       manualConfirmList: state.manualConfirmList,
       offLedgerList: state.offLedgerList,
+      unrecognizedPages: state.unrecognizedPages.slice(0, 150),
       pdfDateInfo: state.pdfDateInfo,
       unrecReasons: state.unrecReasons,
-      pdfLog: state.pdfLog,
-      sourceName: state.sourceName
+      pdfLog: state.pdfLog
     });
   }
 
   async function hydrateState() {
-    // 后台扫描运行中或已完成内存水合时，绝不用旧缓存覆写当前内存进度
     if (state.scanning || state._hydrated) return;
     const saved = await WB.Store.load('mod_yellow_slip');
     if (saved && !state.scanning) {
       state.rows = saved.rows || [];
       state.hasHeaderInSource = !!saved.hasHeaderInSource;
+      state.sourceName = saved.sourceName || '';
+      state.ostRows = saved.ostRows || [];
+      state.ostHasHeader = !!saved.ostHasHeader;
+      state.ostSourceName = saved.ostSourceName || '';
+      state.activeLedger = (saved.activeLedger === 'ost' && state.ostRows.length > 0) ? 'ost' : 'hjf';
       state.recoveredSet = new Set(saved.recoveredList || []);
+      state.ostRecoveredList = Array.isArray(saved.ostRecoveredList) ? saved.ostRecoveredList : [];
       state.manualConfirmList = Array.isArray(saved.manualConfirmList) ? saved.manualConfirmList : [];
       state.offLedgerList = Array.isArray(saved.offLedgerList) ? saved.offLedgerList : [];
+      state.unrecognizedPages = Array.isArray(saved.unrecognizedPages) ? saved.unrecognizedPages : [];
       state.pdfDateInfo = saved.pdfDateInfo || { start: '', end: '', dates: [] };
       state.unrecReasons = saved.unrecReasons || {};
       state.pdfLog = saved.pdfLog || '';
-      state.sourceName = saved.sourceName || '';
     }
     state._hydrated = true;
   }
@@ -109,14 +157,7 @@
     return -1;
   }
 
-  /** 支持《黄单.xlsx》无表头 16 列切片，也兼容带表头的 16 列台账 */
-  async function loadYellowTable(file) {
-    const parsed = await U.readSpreadsheet(file);
-    const sn = parsed.sheetNames[0];
-    const aoa = parsed.sheets[sn] || [];
-    if (aoa.length === 0) throw new Error('黄单追踪表为空');
-
-    // 判断前 5 行是否有表头行，还是 R1 直接是数据行（如 CCHF... 单据号）
+  function parseRows16FromAoa(aoa) {
     let hdrIdx = -1;
     for (let i = 0; i < Math.min(5, aoa.length); i++) {
       const line = aoa[i].map(v => U.cleanStr(v)).join(' ');
@@ -180,7 +221,6 @@
         ]);
       }
     } else {
-      // 无表头 16 列黄单追踪表（如 黄单.xlsx）：按列 0~15 严格原位映射，绝不吞第 1 行
       for (const r of dataRows) {
         if (r.every(v => !U.cleanStr(v))) continue;
         rows16.push([
@@ -196,28 +236,62 @@
           U.parseNum(r[9]),
           U.cleanStr(r[10]),
           U.cleanStr(r[11]),
-          U.cleanStr(r[12]), // M列：是否配送（原样保留）
-          U.cleanStr(r[13]), // N列：黄单是否回收（原样保留）
-          U.cleanStr(r[14]), // O列：欠请购单（原样保留）
-          U.cleanStr(r[15])  // P列：货位编码
+          U.cleanStr(r[12]),
+          U.cleanStr(r[13]),
+          U.cleanStr(r[14]),
+          U.cleanStr(r[15])
         ]);
       }
     }
-
-    state.rows = rows16;
-    state.hasHeaderInSource = hdrIdx >= 0;
-    state.sourceName = file.name;
-    state.page = 1;
-    // 同步当前表内已经标为“是”的单号
-    applyYellowAndReasons();
-    persistState();
-    U.toast(`黄单追踪表载入成功：共 ${rows16.length} 行（${hdrIdx >= 0 ? '带表头' : '无表头直读，零吞行'}）`, 'success');
+    return { rows16, hasHeader: hdrIdx >= 0 };
   }
 
-  /** 仅回填 N 列（索引 13「黄单是否回收」），严禁改动 M 列（是否配送）或 O 列（欠请购单） */
-  function applyYellowAndReasons() {
-    for (let i = 0; i < state.rows.length; i++) {
-      const row = state.rows[i];
+  /** 判断一张 16 列黄单表是 HJF(CCHF) 还是 OST(CK) */
+  function detectTableSystem(rows16, fileName) {
+    let cchfCnt = 0;
+    let ckCnt = 0;
+    for (let i = 0; i < Math.min(rows16.length, 80); i++) {
+      const doc = U.cleanStr(rows16[i][1]).toUpperCase();
+      if (doc.startsWith('CCHF')) cchfCnt++;
+      else if (doc.startsWith('CK')) ckCnt++;
+    }
+    if (ckCnt > cchfCnt) return 'ost';
+    if (cchfCnt > ckCnt) return 'hjf';
+    if (/OST/i.test(fileName || '')) return 'ost';
+    return 'hjf';
+  }
+
+  /** 支持同时或分别导入 HJF / OST 两份 16 列黄单追踪表，各自保持 1:1 原始行序 */
+  async function loadYellowTable(file, forcedTarget = 'auto') {
+    const parsed = await U.readSpreadsheet(file);
+    const sn = parsed.sheetNames[0];
+    const aoa = parsed.sheets[sn] || [];
+    if (aoa.length === 0) throw new Error('黄单追踪表为空');
+
+    const { rows16, hasHeader } = parseRows16FromAoa(aoa);
+    const detected = forcedTarget === 'auto' ? detectTableSystem(rows16, file.name) : forcedTarget;
+
+    if (detected === 'ost') {
+      state.ostRows = rows16;
+      state.ostHasHeader = hasHeader;
+      state.ostSourceName = file.name;
+      if (!state.rows.length) state.activeLedger = 'ost';
+    } else {
+      state.rows = rows16;
+      state.hasHeaderInSource = hasHeader;
+      state.sourceName = file.name;
+      state.activeLedger = 'hjf';
+    }
+    state.page = 1;
+    applyYellowAndReasons();
+    persistState();
+    const label = detected === 'ost' ? 'OST 黄单表 (CK)' : 'HJF 主黄单表 (CCHF)';
+    U.toast(`${label} 载入成功：共 ${rows16.length} 行（${hasHeader ? '带表头' : '无表头直读，零吞行'}）`, 'success');
+  }
+
+  function applyYellowToRowList(rowList) {
+    for (let i = 0; i < rowList.length; i++) {
+      const row = rowList[i];
       const doc = U.cleanStr(row[1]).toUpperCase();
       if (!doc) continue;
       if (state.recoveredSet.has(doc)) {
@@ -228,6 +302,12 @@
     }
   }
 
+  /** 仅回填 N 列（索引 13「黄单是否回收」），同时同步 HJF 与 OST 两份台账 */
+  function applyYellowAndReasons() {
+    applyYellowToRowList(state.rows);
+    applyYellowToRowList(state.ostRows);
+  }
+
   function normOcrDigits(s) {
     return String(s || '')
       .replace(/[OQD]/gi, '0')
@@ -235,7 +315,7 @@
       .replace(/S/gi, '5')
       .replace(/B/g, '8')
       .replace(/G/g, '6')
-      .replace(/Z/gi, '2');
+      .replace(/Z/g, '2');
   }
 
   function extractFullDocsFromText(rawText) {
@@ -243,21 +323,34 @@
     const fixYear = d => d.replace(/^(CCHF|CK)(2006|2016)/, '$12026');
     const compact = String(rawText || '').replace(/[\r\n\t ]+/g, '');
     (compact.match(DOC_REGEX) || []).forEach(m => out.add(fixYear(m.toUpperCase())));
-    const fuzzy = String(rawText || '').match(/(?:[CGOQ0]{2}[HN][FEP]|C[KH])\s*[0-9OIL]{10,22}/gi) || [];
+
+    // 兼容表头褶皱导致前缀字符误识或中间断开（如 CCNF 20261130 00014855 / CK 20261130 00001234）
+    const fuzzy = String(rawText || '').match(/(?:[CGOQ0]{2}[HNM][FEP]|C[KHX])\s*[0-9OILQD]{4,10}\s*[0-9OILQD]{4,14}/gi) || [];
     fuzzy.forEach(m => {
       const s = m.replace(/\s+/g, '').toUpperCase();
-      if (s.length >= 14 && /^[CGOQ0]{2}[HN][FEP]/.test(s)) {
-        const digits = s.slice(4).replace(/[OQ]/g, '0').replace(/[IL]/g, '1');
+      if (s.length >= 14 && /^[CGOQ0]{2}[HNM][FEP]/.test(s)) {
+        const digits = s.slice(4).replace(/[OQD]/g, '0').replace(/[IL]/g, '1');
         if (/^\d{10,22}$/.test(digits)) out.add(fixYear('CCHF' + digits));
-      } else if (s.length >= 12 && /^CK/.test(s)) {
-        const digits = s.slice(2).replace(/[OQ]/g, '0').replace(/[IL]/g, '1');
+      } else if (s.length >= 12 && /^C[KHX]/.test(s)) {
+        const digits = s.slice(2).replace(/[OQD]/g, '0').replace(/[IL]/g, '1');
         if (/^\d{10,22}$/.test(digits)) out.add(fixYear('CK' + digits));
       }
     });
     return Array.from(out);
   }
 
-  /** 校验并规范化日期（只保留 2025~2027 真实合法日历日期；自动修正 OCR 把 2026 误读为 2006/2016 的情况，彻底杜绝 2026-26-29 等非法月份） */
+  function splitDocsBySystem(docs) {
+    const hjfDocs = [];
+    const ostDocs = [];
+    for (const d of (docs || [])) {
+      const up = String(d || '').trim().toUpperCase();
+      if (/^CCHF\d{10,22}$/.test(up)) hjfDocs.push(up);
+      else if (/^CK\d{10,22}$/.test(up)) ostDocs.push(up);
+    }
+    return { hjfDocs, ostDocs };
+  }
+
+  /** 校验并规范化日期（只保留 2025~2027 真实合法日历日期；自动修正 OCR 把 2026 误读为 2006/2016） */
   function normalizeValidYearDate(yStr, mStr, dStr) {
     let y = Number(yStr);
     const m = Number(mStr);
@@ -271,7 +364,6 @@
     return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
   }
 
-  /** 提取页面内所有合法日期（CCHF/CK单号内日期 + 2026-12-01 / 2026.12.01 / 2026/12/01） */
   function extractDatesFromTextAndDocs(rawText, docs) {
     const out = new Set();
     (docs || []).forEach(doc => {
@@ -292,7 +384,6 @@
     return Array.from(out).sort();
   }
 
-  /** 从 PDF 文件名提取日期范围兜底（如 11.28-12.01.pdf / 12.01.pdf / 2026-11-30.pdf） */
   function extractDatesFromPdfFileNames(fileNames) {
     const out = new Set();
     const curYear = String(new Date().getFullYear());
@@ -327,11 +418,11 @@
     return Array.from(out).sort();
   }
 
-  /** 仅提取不在帐《物资领用单》借用单号（带连字符后缀如 CK20261201-E983BD01），绝不误抓 OST 正式出库单 CK2026... */
+  /** 仅提取不在帐《物资领用单》借用单号（带连字符后缀如 CK20261201-E983BD01），绝不误抓 OST 正式出库单 */
   function extractCkBorrowDocs(rawText) {
     const out = new Set();
     const compact = String(rawText || '').replace(/\s+/g, '').toUpperCase();
-    (compact.match(/CK20\d{6}-[A-Z0-9]{4,12}/g) || []).forEach(m => out.add(m));
+    (compact.match(/CK20\d{6}-[A-Z0-9]{4,12}/g) || []).forEach(m => out.add(m.replace(/^CK(2006|2016)/, 'CK2026')));
     return Array.from(out);
   }
 
@@ -342,16 +433,40 @@
     return Array.from(out);
   }
 
+  function recordOstSlip({ doc, date = '', pageLabel = '', codes = [] }) {
+    const cleanDoc = String(doc || '').trim().toUpperCase();
+    if (!/^CK\d{10,22}$/.test(cleanDoc)) return false;
+    state.recoveredSet.add(cleanDoc);
+    const existing = state.ostRecoveredList.find(x => x.doc === cleanDoc);
+    if (existing) {
+      if (!existing.date && date) existing.date = date;
+      if (codes && codes.length) existing.codes = Array.from(new Set([...(existing.codes || []), ...codes]));
+      return false;
+    }
+    state.ostRecoveredList.unshift({
+      doc: cleanDoc,
+      date: date || '',
+      pageLabel: pageLabel || '',
+      codes: Array.from(new Set(codes || []))
+    });
+    return true;
+  }
+
+  /**
+   * 登记不在帐黄单回收：
+   * 修复截断折叠 Bug：仅当 cleanDoc 是完整带连字符借用单号（CK20xxxxxx-XXXX）时按单号去重；
+   * 若单号缺失或被褶皱截断，只按 pageLabel 去重，绝不把同一天多张不在帐领用单折叠成 1 张！
+   */
   function recordOffLedgerSlip({ doc = '', date = '', dept = '', codes = [], pageLabel = '', note = '', source = 'pdf' }) {
     const cleanDoc = String(doc || '').trim().toUpperCase();
     const cleanDate = String(date || '').trim();
     const cleanCodes = Array.from(new Set((codes || []).map(c => String(c).trim().toUpperCase()).filter(Boolean)));
     if (!cleanDoc && !cleanCodes.length && source === 'pdf') return false;
 
+    const isFullBorrowDoc = /^CK20\d{6}-[A-Z0-9]{4,12}$/.test(cleanDoc);
     const dup = state.offLedgerList.find(x =>
-      (cleanDoc && x.doc === cleanDoc) ||
-      (!cleanDoc && cleanDate && cleanCodes.length && x.date === cleanDate && x.codes.join(',') === cleanCodes.join(',')) ||
-      (pageLabel && x.pageLabel === pageLabel)
+      (isFullBorrowDoc && x.doc === cleanDoc) ||
+      (pageLabel && source === 'pdf' && x.pageLabel === pageLabel)
     );
     if (dup) return false;
 
@@ -368,17 +483,28 @@
     return true;
   }
 
-  /** 从表头区提取褶皱残缺单据号的后 5 位数字候选（如 CCHF2026...14855 -> 14855） */
+  function recordUnrecognizedPage(pageLabel, snippet, dateHint, thumbUrl, fullUrl) {
+    if (state.unrecognizedPages.some(x => x.pageLabel === pageLabel)) return;
+    const id = 'unrec_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+    state.unrecognizedPages.push({
+      id,
+      pageLabel,
+      snippet: String(snippet || '').replace(/\s+/g, ' ').trim().slice(0, 140),
+      dateHint: dateHint || ''
+    });
+    if (thumbUrl && unrecPreviewCache.size < 160) {
+      unrecPreviewCache.set(id, { thumbUrl, fullUrl: fullUrl || thumbUrl });
+    }
+  }
+
   function extractTail5FromHeaderText(rawText) {
     const out = new Set();
     const lines = String(rawText || '').split(/[\r\n]+/);
     for (const line of lines) {
-      // 去掉明显是 10~11 位物料编码（05000.../07000...）的片段，避免误当成单据尾号
       const cleaned = line.replace(/(?<!\d)0[1-9]\d{8,9}(?!\d)/g, ' ');
       const toks = cleaned.match(/[0-9OQDIlLSBGZ|]{5,22}/g) || [];
       for (const tok of toks) {
         const n = normOcrDigits(tok);
-        // 排除日期 20261130 等 8 位纯日期，以及 11 位物料编码
         if (/^20\d{6}$/.test(n) || /^0[1-9]\d{8,9}$/.test(n)) continue;
         if (n.length >= 5) out.add(n.slice(-5));
       }
@@ -386,7 +512,6 @@
     return Array.from(out);
   }
 
-  /** 抗噪 10~11 位物料编码提取（与出库 PDF 核对同款，不粘连右侧数量） */
   function extractCodesFromText(rawText) {
     const out = new Set();
     const text = String(rawText || '');
@@ -428,68 +553,74 @@
     return 0;
   }
 
-  /** 为当前 16 列黄单台账建立「完整单据号 + 后5位尾号 + 单内全部物料编码」高速索引 */
+  /** 为当前已导入的全部台账（HJF + OST）建立统一的高速索引 */
   function buildYellowDocIndex() {
     const docMap = new Map();
     const tail5Map = new Map();
-    state.rows.forEach(row => {
-      const doc = U.cleanStr(row[1]).toUpperCase();
-      if (!doc) return;
-      if (!docMap.has(doc)) {
-        const tail5 = doc.length >= 5 ? doc.slice(-5) : doc;
-        docMap.set(doc, {
-          doc,
-          tail5,
-          date: U.cleanStr(row[2]),
-          wh: U.cleanStr(row[3]) || '未知仓',
-          dept: U.cleanStr(row[5]) || '未知车间',
-          codes: new Set(),
-          samples: [],
-          rowCount: 0
-        });
-        if (tail5.length === 5) {
-          if (!tail5Map.has(tail5)) tail5Map.set(tail5, []);
-          tail5Map.get(tail5).push(doc);
+    const indexRowList = (rowList, sys) => {
+      rowList.forEach(row => {
+        const doc = U.cleanStr(row[1]).toUpperCase();
+        if (!doc) return;
+        if (!docMap.has(doc)) {
+          const tail5 = doc.length >= 5 ? doc.slice(-5) : doc;
+          docMap.set(doc, {
+            doc,
+            sys,
+            tail5,
+            date: U.cleanStr(row[2]),
+            wh: U.cleanStr(row[3]) || '未知仓',
+            dept: U.cleanStr(row[5]) || '未知车间',
+            codes: new Set(),
+            samples: [],
+            rowCount: 0
+          });
+          if (tail5.length === 5) {
+            if (!tail5Map.has(tail5)) tail5Map.set(tail5, []);
+            tail5Map.get(tail5).push(doc);
+          }
         }
-      }
-      const rec = docMap.get(doc);
-      rec.rowCount++;
-      const code = U.formatCode(row[6]);
-      if (/^0[1-9]\d{8,10}$/.test(code)) rec.codes.add(code);
-      if (rec.samples.length < 4) rec.samples.push(`${row[7]}(${row[9]}${row[8]})`);
-    });
+        const rec = docMap.get(doc);
+        rec.rowCount++;
+        const code = U.formatCode(row[6]);
+        if (/^0[1-9]\d{8,10}$/.test(code)) rec.codes.add(code);
+        if (rec.samples.length < 4) rec.samples.push(`${row[7]}(${row[9]}${row[8]})`);
+      });
+    };
+    indexRowList(state.rows, 'hjf');
+    indexRowList(state.ostRows, 'ost');
     return { docMap, tail5Map };
   }
 
   /**
-   * 褶皱黄单三级精准裁决引擎：
-   * 1) 完整单据号直接命中 -> 整单已回收；
-   * 2) 仅识别到后 5 位尾号 -> 取出该尾号对应的 1~2 张候选单据，再用页内扫出的物料编码交叉验证：
-   *    - 仅 1 张候选单据命中物资（哪怕 10 项里只扫到 1~2 项） -> 该单据整单自动标记已回收；
-   *    - 若扫到的物资同时出现在 ≥2 张同尾号候选单据中 -> 绝不误判，写入 manualConfirmList 标注「需人工确认」；
-   * 3) 若单据号因严重褶皱完全没扫出，但 ≥2 个物料编码唯一命中 1 张单据 -> 整单自动标记已回收（命中多单则标注需人工确认）。
+   * 褶皱黄单三路分离 + 三级精准裁决引擎：
+   * 返回 { newlyRecovered, newlyOst, newlyAmbiguous, matchedAny }
    */
-  function resolveYellowPageMatch(pageLabel, fullDocs, tail5s, pageCodes, docIndex) {
+  function resolveYellowPageMatch(pageLabel, fullDocs, tail5s, pageCodes, docIndex, pageDate = '') {
     const { docMap, tail5Map } = docIndex;
     let newlyRecovered = 0;
+    let newlyOst = 0;
     let newlyAmbiguous = 0;
-    let resolvedAny = false;
+    let matchedAny = false;
 
     const addRecovered = (doc) => {
-      if (!state.recoveredSet.has(doc)) {
-        state.recoveredSet.add(doc);
+      const up = String(doc || '').toUpperCase();
+      if (!up) return;
+      if (up.startsWith('CK') && /^CK\d{10,22}$/.test(up)) {
+        if (recordOstSlip({ doc: up, date: pageDate, pageLabel, codes: pageCodes })) newlyOst++;
+      }
+      if (!state.recoveredSet.has(up)) {
+        state.recoveredSet.add(up);
         newlyRecovered++;
       }
-      // 一旦确认回收，从人工确认队列移除该单
       state.manualConfirmList = state.manualConfirmList.filter(item =>
-        !item.candidates.some(c => c.doc === doc)
+        !item.candidates.some(c => c.doc === up)
       );
-      resolvedAny = true;
+      matchedAny = true;
     };
 
     const addAmbiguous = (tail5, matchedCodes, scoredCandidates) => {
-      const sig = `${tail5 || 'CODE'}||${scoredCandidates.map(c => c.doc).sort().join(',')}`;
-      if (state.manualConfirmList.some(x => x.sig === sig)) return;
+      const sig = `${tail5 || 'CODE'}||${scoredCandidates.map(c => c.rec.doc).sort().join(',')}`;
+      if (state.manualConfirmList.some(x => x.sig === sig)) { matchedAny = true; return; }
       state.manualConfirmList.push({
         id: 'amb_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
         sig,
@@ -507,18 +638,30 @@
         }))
       });
       newlyAmbiguous++;
+      matchedAny = true;
     };
 
-    // Tier 1: 完整单据号直接命中
-    (fullDocs || []).forEach(d => {
-      const up = d.toUpperCase();
-      if (docMap.size === 0 || docMap.has(up)) {
-        addRecovered(up);
+    const { hjfDocs, ostDocs } = splitDocsBySystem(fullDocs);
+
+    // 无论是否上传 OST 台账，只要扫出正规 OST 单号（CK+纯数字）都立即分离归档到 OST 独立池！
+    ostDocs.forEach(d => {
+      const wasNew = recordOstSlip({ doc: d, date: pageDate, pageLabel, codes: pageCodes });
+      if (wasNew) newlyOst++;
+      if (docMap.size === 0 || docMap.has(d)) {
+        if (wasNew) newlyRecovered++;
+      }
+      matchedAny = true;
+    });
+
+    // Tier 1: HJF 完整单据号直接命中
+    hjfDocs.forEach(d => {
+      if (docMap.size === 0 || docMap.has(d)) {
+        addRecovered(d);
       }
     });
-    if (resolvedAny || docMap.size === 0) return { newlyRecovered, newlyAmbiguous };
+    if (matchedAny || docMap.size === 0) return { newlyRecovered, newlyOst, newlyAmbiguous, matchedAny };
 
-    // Tier 1.5: 完整单据号 1~2 位 OCR 容错匹配（如 CCHF2026112900014856 -> ...14855）
+    // Tier 1.5: 完整单据号 1~2 位 OCR 容错匹配
     for (const d of (fullDocs || [])) {
       const up = d.toUpperCase();
       const fuzzyHits = [];
@@ -543,12 +686,11 @@
         if (confirmed.length === 1) addRecovered(confirmed[0].rec.doc);
       }
     }
-    if (resolvedAny) return { newlyRecovered, newlyAmbiguous };
+    if (matchedAny) return { newlyRecovered, newlyOst, newlyAmbiguous, matchedAny };
 
-    // Tier 2: 单据后 5 位尾号 + 物料编码联合筛选（无编码时只要尾号唯一也直接回收）
+    // Tier 2: 单据后 5 位尾号 + 物料编码联合消歧
     for (const t5 of (tail5s || [])) {
       let candDocs = tail5Map.get(t5) || [];
-      // 若精确 5 位未命中，尝试 1 位尾号容错（如 14856 -> 14855）且必须有物料编码交叉确认
       let fuzzyTail = false;
       if (!candDocs.length && pageCodes && pageCodes.length > 0) {
         const near = [];
@@ -564,49 +706,39 @@
 
       if (candDocs.length === 1 && !fuzzyTail) {
         const rec = docMap.get(candDocs[0]);
-        if (state.recoveredSet.has(rec.doc)) { resolvedAny = true; continue; }
+        if (state.recoveredSet.has(rec.doc)) { matchedAny = true; continue; }
         let hits = 0;
         rec.codes.forEach(c => { if (codeMatchScore(c, pageCodes) > 0) hits++; });
-        // 尾号在台账中唯一：只要命中≥1个编码，或者该页没扫出任何编码（仅扫出尾号）也直接回收
         if (hits >= 1 || rec.codes.size === 0 || !pageCodes || pageCodes.length === 0) {
           addRecovered(rec.doc);
         }
       } else {
-        // 同后 5 位存在 ≥2 张单据（如两张各 10 项共 20 个物资）-> 按页内扫到的物料编码消歧
         const scored = candDocs.map(doc => {
           const rec = docMap.get(doc);
           const hitCodes = [];
-          rec.codes.forEach(c => {
-            if (codeMatchScore(c, pageCodes) > 0) hitCodes.push(c);
-          });
+          rec.codes.forEach(c => { if (codeMatchScore(c, pageCodes) > 0) hitCodes.push(c); });
           return { rec, hitCount: hitCodes.length, hitCodes };
         }).filter(x => x.hitCount > 0).sort((a, b) => b.hitCount - a.hitCount);
 
         if (scored.length === 1) {
-          // 扫到的物资只属于其中 1 张单据 -> 该单据整单自动标记已回收！
           addRecovered(scored[0].rec.doc);
         } else if (scored.length >= 2) {
           if (scored[0].hitCount >= scored[1].hitCount + 2) {
             addRecovered(scored[0].rec.doc);
           } else {
-            // 扫到的物资同时出现在 ≥2 张同尾号单据中 -> 标注「需要人工确认」
-            const allHitCodes = scored.flatMap(x => x.hitCodes);
-            addAmbiguous(t5, allHitCodes, scored);
-            resolvedAny = true;
+            addAmbiguous(t5, scored.flatMap(x => x.hitCodes), scored);
           }
         }
       }
     }
 
     // Tier 3: 单据号完全褶皱未识出，但页内物料编码唯一命中台账中某一张未回收单据
-    if (!resolvedAny && pageCodes && pageCodes.length >= 1) {
+    if (!matchedAny && pageCodes && pageCodes.length >= 1) {
       const codeScored = [];
       docMap.forEach(rec => {
         if (state.recoveredSet.has(rec.doc)) return;
         const hitCodes = [];
-        rec.codes.forEach(c => {
-          if (codeMatchScore(c, pageCodes) > 0) hitCodes.push(c);
-        });
+        rec.codes.forEach(c => { if (codeMatchScore(c, pageCodes) > 0) hitCodes.push(c); });
         if (hitCodes.length >= 2 || (hitCodes.length === 1 && rec.codes.size === 1)) {
           codeScored.push({ rec, hitCount: hitCodes.length, hitCodes });
         }
@@ -621,9 +753,13 @@
       }
     }
 
-    return { newlyRecovered, newlyAmbiguous };
+    return { newlyRecovered, newlyOst, newlyAmbiguous, matchedAny };
   }
 
+  /**
+   * Bradley 积分图局部自适应二值化（O(W*H)）：
+   * 彻底消除褶皱黄纸上的明暗折痕阴影，把淡墨水字迹清晰抠白底黑字！
+   */
   function preprocessScanCanvas(src, rotateDeg = 0) {
     const c = document.createElement('canvas');
     if (rotateDeg === 90 || rotateDeg === 270) { c.width = src.height; c.height = src.width; }
@@ -635,29 +771,60 @@
     else if (rotateDeg === 270) { ctx.translate(0, c.height); ctx.rotate(-Math.PI / 2); }
     ctx.drawImage(src, 0, 0);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
+
     try {
-      const imgData = ctx.getImageData(0, 0, c.width, c.height);
+      const w = c.width;
+      const h = c.height;
+      const imgData = ctx.getImageData(0, 0, w, h);
       const d = imgData.data;
-      const hist = new Uint32Array(256);
-      for (let i = 0; i < d.length; i += 16) hist[(d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8]++;
-      const totalSamples = (d.length >> 4) || 1;
-      let acc = 0, lo = 0, hi = 255;
-      for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= totalSamples * 0.04) { lo = v; break; } }
-      acc = 0;
-      for (let v = 255; v >= 0; v--) { acc += hist[v]; if (acc >= totalSamples * 0.06) { hi = v; break; } }
-      const scale = 255 / Math.max(32, hi - lo);
-      for (let i = 0; i < d.length; i += 4) {
-        let v = (((d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8) - lo) * scale;
-        v = v < 155 ? v * 0.78 : Math.min(255, v * 1.12);
-        const out = v < 0 ? 0 : (v > 255 ? 255 : v);
-        d[i] = d[i + 1] = d[i + 2] = out;
+      const n = w * h;
+      const gray = new Uint8Array(n);
+      const integral = new Float64Array(n);
+
+      for (let y = 0; y < h; y++) {
+        let rowSum = 0;
+        const rowOff = y * w;
+        for (let x = 0; x < w; x++) {
+          const idx = rowOff + x;
+          const p = idx << 2;
+          // 黄纸在蓝色通道里与墨水对比最弱，用 R+G 偏重权重压制黄底噪点
+          const g = (d[p] * 90 + d[p + 1] * 140 + d[p + 2] * 26) >> 8;
+          gray[idx] = g;
+          rowSum += g;
+          integral[idx] = rowSum + (y > 0 ? integral[idx - w] : 0);
+        }
+      }
+
+      const radius = Math.max(12, Math.min(34, Math.round(Math.min(w, h) / 26)));
+      const tFactor = 0.89; // 局部均值 89% 以下判为墨水
+      const minDiff = 11;   // 防止空白纯色区被放大成噪点
+
+      for (let y = 0; y < h; y++) {
+        const y1 = Math.max(0, y - radius);
+        const y2 = Math.min(h - 1, y + radius);
+        const rowOff = y * w;
+        for (let x = 0; x < w; x++) {
+          const x1 = Math.max(0, x - radius);
+          const x2 = Math.min(w - 1, x + radius);
+          const count = (x2 - x1 + 1) * (y2 - y1 + 1);
+          const sum = integral[y2 * w + x2]
+            - (y1 > 0 ? integral[(y1 - 1) * w + x2] : 0)
+            - (x1 > 0 ? integral[y2 * w + (x1 - 1)] : 0)
+            + (y1 > 0 && x1 > 0 ? integral[(y1 - 1) * w + (x1 - 1)] : 0);
+          const localMean = sum / count;
+          const g = gray[rowOff + x];
+          const isInk = (g < localMean * tFactor) && ((localMean - g) >= minDiff);
+          const out = isInk ? 0 : 255;
+          const p = (rowOff + x) << 2;
+          d[p] = d[p + 1] = d[p + 2] = out;
+        }
       }
       ctx.putImageData(imgData, 0, 0);
     } catch { /* ignore */ }
     return c;
   }
 
-  function cropAndEnhanceCanvas(src, rect, scaleUp = 2.4) {
+  function cropRawCanvas(src, rect, scaleUp = 2.0) {
     const sx = Math.max(0, Math.round(src.width * rect.x));
     const sy = Math.max(0, Math.round(src.height * rect.y));
     const sw = Math.max(20, Math.min(src.width - sx, Math.round(src.width * rect.w)));
@@ -671,7 +838,25 @@
     tctx.imageSmoothingEnabled = true;
     tctx.imageSmoothingQuality = 'high';
     tctx.drawImage(src, sx, sy, sw, sh, 0, 0, tmp.width, tmp.height);
-    return preprocessScanCanvas(tmp, 0);
+    return tmp;
+  }
+
+  function cropAndEnhanceCanvas(src, rect, scaleUp = 2.4) {
+    const raw = cropRawCanvas(src, rect, scaleUp);
+    return preprocessScanCanvas(raw, 0);
+  }
+
+  function makeThumbDataUrl(srcCanvas, maxW = 360, quality = 0.48) {
+    try {
+      const ratio = Math.min(1, maxW / Math.max(1, srcCanvas.width));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(srcCanvas.width * ratio));
+      c.height = Math.max(1, Math.round(srcCanvas.height * ratio));
+      c.getContext('2d').drawImage(srcCanvas, 0, 0, c.width, c.height);
+      return c.toDataURL('image/jpeg', quality);
+    } catch {
+      return '';
+    }
   }
 
   async function getOcrWorkerPool() {
@@ -681,14 +866,86 @@
     const concurrency = Math.min(3, (navigator.hardwareConcurrency || 4) >= 4 ? 3 : 2);
     for (let i = 0; i < concurrency; i++) {
       const w = await Tesseract.createWorker('eng');
-      await w.setParameters({ tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-./: ' });
+      await w.setParameters({
+        tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-./: ',
+        tessedit_pageseg_mode: '11'
+      });
       pool.push(w);
     }
     ocrWorkers = pool;
     return pool;
   }
 
-  /** 后台常驻扫描 PDF：专裁放大「单据号区 + 左侧物料编码列 + 右上不在帐单据日期区」，自动提示几号到几号 */
+  /**
+   * 懒加载浏览器端 PaddleOCR ONNX（ppu-paddle-ocr/web，PP-OCRv6 tiny ~6MB 自动本地缓存）
+   * 任何网络/WASM异常都会安全捕获并自动退回 Tesseract+Bradley，绝不阻断流程。
+   */
+  async function getPaddleOcrService(onStatus) {
+    if (paddleService) return paddleService;
+    if (paddleFailedReason) return null;
+    if (paddleLoadingPromise) return paddleLoadingPromise;
+
+    paddleLoadingPromise = (async () => {
+      const urls = [
+        'https://esm.sh/ppu-paddle-ocr@6/web',
+        'https://cdn.jsdelivr.net/npm/ppu-paddle-ocr@6/web/+esm'
+      ];
+      let lastErr = null;
+      for (const url of urls) {
+        try {
+          if (onStatus) onStatus(`正在加载深度补刀引擎 PaddleOCR ONNX（首次约 6MB，后续本地缓存）...`);
+          const mod = await Promise.race([
+            import(url),
+            new Promise((_, rej) => setTimeout(() => rej(new Error('加载超时(30s)')), 30000))
+          ]);
+          const ServiceClass = mod && (mod.PaddleOcrService || mod.default?.PaddleOcrService);
+          if (!ServiceClass) throw new Error('未找到 PaddleOcrService 导出');
+          const svc = new ServiceClass({ debugging: { debug: false, verbose: false } });
+          await Promise.race([
+            svc.initialize(),
+            new Promise((_, rej) => setTimeout(() => rej(new Error('模型初始化超时(45s)')), 45000))
+          ]);
+          paddleService = svc;
+          return svc;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      paddleFailedReason = lastErr ? lastErr.message : 'CDN/WASM 不可用';
+      return null;
+    })();
+
+    try {
+      return await paddleLoadingPromise;
+    } finally {
+      paddleLoadingPromise = null;
+    }
+  }
+
+  async function runPaddleOnCanvas(svc, canvas) {
+    if (!svc || !canvas) return '';
+    try {
+      // 深度学习模型在自然 RGB 图像上（长边 <= 1400px）效果最好
+      let target = canvas;
+      const maxSide = Math.max(canvas.width, canvas.height);
+      if (maxSide > 1400) {
+        const ratio = 1400 / maxSide;
+        target = document.createElement('canvas');
+        target.width = Math.round(canvas.width * ratio);
+        target.height = Math.round(canvas.height * ratio);
+        target.getContext('2d').drawImage(canvas, 0, 0, target.width, target.height);
+      }
+      const res = await svc.recognize(target);
+      if (!res) return '';
+      if (typeof res.text === 'string') return res.text;
+      if (Array.isArray(res.lines)) return res.lines.map(l => l.text || '').join('\n');
+      return '';
+    } catch {
+      return '';
+    }
+  }
+
+  /** 后台常驻扫描 PDF：一级极速（Bradley局部二值化 + Tesseract PSM11）+ 二级深度学习补刀（PaddleOCR ONNX） */
   function startBackgroundPdfScan(pdfFiles) {
     const files = Array.from(pdfFiles || []);
     if (!files.length) return;
@@ -698,18 +955,22 @@
     }
 
     state.scanning = true;
-    state.pdfLog = `⏳ 后台已启动：正在解析 ${files.length} 个 PDF（识别单据号、日期范围与不在帐黄单）...`;
+    paddleFailedReason = '';
+    const modeLabel = state.paddleMode === 'off' ? '极速本地' : (state.paddleMode === 'always' ? '全程深度精扫' : '极速+失败页深度补刀');
+    state.pdfLog = `⏳ 后台已启动（${modeLabel}）：正在解析 ${files.length} 个 PDF...`;
     setGlobalBgPill(`⏳ 黄单PDF后台识别启动中...`, true, false);
     refreshIfVisible();
-    U.toast('黄单 PDF 已转入后台放大识别（自动提示几号到几号 + 支持不在帐黄单）！', 'info');
+    U.toast(`黄单 PDF 已转入后台识别（${modeLabel} · 三路自动分离 HJF/OST/不在帐）！`, 'info');
 
     (async () => {
       let totalPages = 0;
       let donePages = 0;
       let ocrPages = 0;
       let newlyFound = 0;
+      let newlyOst = 0;
       let newlyAmbiguous = 0;
       let newlyOffLedger = 0;
+      let paddleRescued = 0;
       const docIndex = buildYellowDocIndex();
       const pdfDatesSet = new Set(extractDatesFromPdfFileNames(files.map(f => f.name)));
 
@@ -731,7 +992,7 @@
       const updateProgress = (msg) => {
         const dTxt = formatDateRangeLabel();
         state.pdfLog = `⏳ ${msg}${dTxt ? ` ｜ 📅 PDF日期：${dTxt}` : ''}（可自由切换其他标签页）`;
-        setGlobalBgPill(`⏳ 黄单PDF ${donePages}/${totalPages || '?'}页 · 累计 ${state.recoveredSet.size} 单`, true, false);
+        setGlobalBgPill(`⏳ 黄单 ${donePages}/${totalPages || '?'}页 · HJF+OST ${state.recoveredSet.size}单`, true, false);
         const stEl = activeRoot && activeRoot.isConnected ? activeRoot.querySelector('#y-pdf-status') : null;
         if (stEl) stEl.textContent = state.pdfLog;
       };
@@ -746,6 +1007,8 @@
         }
 
         const ocrQueue = [];
+        const paddleRetryQueue = []; // 第一级未命中的褶皱页 -> 送二级 PaddleOCR 深度补刀
+
         for (const item of loadedPdfs) {
           for (let p = 1; p <= item.pdf.numPages; p++) {
             const page = await item.pdf.getPage(p);
@@ -756,17 +1019,17 @@
             const pageCodes = extractCodesFromText(pageText);
             const offCodes = extractOffLedgerBinCodes(pageText);
             const tail5s = extractTail5FromHeaderText(pageText);
-            extractDatesFromTextAndDocs(pageText, [...fullDocs, ...ckDocs]).forEach(d => pdfDatesSet.add(d));
+            const pDates = extractDatesFromTextAndDocs(pageText, [...fullDocs, ...ckDocs]);
+            pDates.forEach(d => pdfDatesSet.add(d));
             updateDateInfo();
 
             if (fullDocs.length > 0 || pageCodes.length > 0 || ckDocs.length > 0 || offCodes.length > 0) {
               const pageLabel = `${item.name} 第${p}页`;
-              const res = resolveYellowPageMatch(pageLabel, fullDocs, tail5s, pageCodes, docIndex);
+              const res = resolveYellowPageMatch(pageLabel, fullDocs, tail5s, pageCodes, docIndex, pDates[0] || '');
               newlyFound += res.newlyRecovered;
+              newlyOst += res.newlyOst;
               newlyAmbiguous += res.newlyAmbiguous;
-              // 无 ERP CCHF 单据命中时，若识别到不在帐 CK 单号或货位短编码（如 A030401），自动记入不在帐回收
-              if (res.newlyRecovered === 0 && res.newlyAmbiguous === 0 && (ckDocs.length > 0 || (offCodes.length > 0 && fullDocs.length === 0))) {
-                const pDates = extractDatesFromTextAndDocs(pageText, ckDocs);
+              if (!res.matchedAny && (ckDocs.length > 0 || (offCodes.length > 0 && fullDocs.length === 0))) {
                 if (recordOffLedgerSlip({
                   doc: ckDocs[0] || '',
                   date: pDates[0] || state.pdfDateInfo.start || '',
@@ -779,7 +1042,7 @@
                 }
               }
               donePages++;
-              if (res.newlyRecovered > 0 || res.newlyAmbiguous > 0 || newlyOffLedger > 0) {
+              if (res.newlyRecovered > 0 || res.newlyOst > 0 || res.newlyAmbiguous > 0 || newlyOffLedger > 0) {
                 applyYellowAndReasons();
                 persistState();
                 refreshIfVisible();
@@ -791,8 +1054,9 @@
           }
         }
 
-        if (ocrQueue.length > 0 && window.Tesseract) {
-          updateProgress(`文本层完成，正在启动「单据号+编码列+不在帐区放大」多核 OCR 处理 ${ocrQueue.length} 页黄单...`);
+        // ====== 第一级：Bradley 局部自适应二值化 + Tesseract PSM 11 并发扫 ======
+        if (ocrQueue.length > 0 && window.Tesseract && state.paddleMode !== 'always') {
+          updateProgress(`文本层完成，正在启动「Bradley去褶皱阴影 + PSM11」多核 OCR 处理 ${ocrQueue.length} 页黄单...`);
           const pool = await getOcrWorkerPool();
           let qIdx = 0;
 
@@ -800,14 +1064,13 @@
             while (qIdx < ocrQueue.length) {
               const job = ocrQueue[qIdx++];
               ocrPages++;
-              const viewport = job.page.getViewport({ scale: 2.1 });
+              const viewport = job.page.getViewport({ scale: 2.0 });
               const canvas = document.createElement('canvas');
               canvas.width = viewport.width;
               canvas.height = viewport.height;
               await job.page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
 
-              // 1) 专裁左上表头单据号区（放大裁剪范围兼容倾斜拍照，2.2x 放大抓 CCHF/CK 单号及褶皱残缺后 5 位尾号）
-              const docCanvas = cropAndEnhanceCanvas(canvas, { x: 0.02, y: 0.08, w: 0.56, h: 0.36 }, 2.2);
+              const docCanvas = cropAndEnhanceCanvas(canvas, { x: 0.02, y: 0.06, w: 0.58, h: 0.36 }, 2.1);
               const rDoc = worker ? await worker.recognize(docCanvas) : await Tesseract.recognize(docCanvas, 'eng');
               const docTxt = rDoc.data.text || '';
               let fullDocs = extractFullDocsFromText(docTxt);
@@ -815,25 +1078,26 @@
               let ckDocs = extractCkBorrowDocs(docTxt);
               let headerTxtAll = docTxt;
 
-              // 2) 只要表头未直接精确命中台账单据（包括单号有1~2位OCR误差或完全褶皱），就必须扫描左侧编码列用于交叉核对与消歧！
-              const exactDocHit = docIndex.docMap.size > 0 && fullDocs.some(d => docIndex.docMap.has(d.toUpperCase()));
+              const exactDocHit = (docIndex.docMap.size > 0 && fullDocs.some(d => docIndex.docMap.has(d.toUpperCase())))
+                || fullDocs.some(d => /^CK\d{10,22}$/.test(d.toUpperCase()));
               let pageCodes = [];
               let offCodes = [];
               if (!exactDocHit) {
-                const rightHdrCanvas = cropAndEnhanceCanvas(canvas, { x: 0.54, y: 0.06, w: 0.44, h: 0.24 }, 2.0);
+                const rightHdrCanvas = cropAndEnhanceCanvas(canvas, { x: 0.50, y: 0.05, w: 0.48, h: 0.26 }, 2.0);
                 const rRight = worker ? await worker.recognize(rightHdrCanvas) : await Tesseract.recognize(rightHdrCanvas, 'eng');
                 const rightTxt = rRight.data.text || '';
                 headerTxtAll += '\n' + rightTxt;
+                fullDocs = Array.from(new Set([...fullDocs, ...extractFullDocsFromText(rightTxt)]));
+                tail5s = Array.from(new Set([...tail5s, ...extractTail5FromHeaderText(rightTxt)]));
                 ckDocs = Array.from(new Set([...ckDocs, ...extractCkBorrowDocs(rightTxt)]));
 
-                const codeCanvas = cropAndEnhanceCanvas(canvas, { x: 0.035, y: 0.22, w: 0.24, h: 0.68 }, 2.3);
+                const codeCanvas = cropAndEnhanceCanvas(canvas, { x: 0.03, y: 0.22, w: 0.26, h: 0.68 }, 2.2);
                 const rCode = worker ? await worker.recognize(codeCanvas) : await Tesseract.recognize(codeCanvas, 'eng');
                 const codeTxt = rCode.data.text || '';
                 pageCodes = extractCodesFromText(codeTxt);
                 offCodes = extractOffLedgerBinCodes(codeTxt);
               }
 
-              // 3) 兜底：若正向未抓到任何有效线索，跑整页 + 90°旋转
               if (fullDocs.length === 0 && tail5s.length === 0 && pageCodes.length === 0 && ckDocs.length === 0 && offCodes.length === 0) {
                 const enh = preprocessScanCanvas(canvas, 0);
                 const rFull = worker ? await worker.recognize(enh) : await Tesseract.recognize(enh, 'eng');
@@ -862,11 +1126,13 @@
               updateDateInfo();
 
               const pageLabel = `${job.name} 第${job.p}页`;
-              const res = resolveYellowPageMatch(pageLabel, fullDocs, tail5s, pageCodes, docIndex);
+              const res = resolveYellowPageMatch(pageLabel, fullDocs, tail5s, pageCodes, docIndex, pageDates[0] || '');
               newlyFound += res.newlyRecovered;
+              newlyOst += res.newlyOst;
               newlyAmbiguous += res.newlyAmbiguous;
 
-              if (res.newlyRecovered === 0 && res.newlyAmbiguous === 0 && (ckDocs.length > 0 || (offCodes.length > 0 && fullDocs.length === 0))) {
+              let pageHandled = res.matchedAny;
+              if (!pageHandled && (ckDocs.length > 0 || (offCodes.length > 0 && fullDocs.length === 0))) {
                 if (recordOffLedgerSlip({
                   doc: ckDocs[0] || '',
                   date: pageDates[0] || state.pdfDateInfo.start || '',
@@ -877,31 +1143,130 @@
                 })) {
                   newlyOffLedger++;
                 }
+                pageHandled = true;
               }
 
+              if (!pageHandled) {
+                const thumbUrl = makeThumbDataUrl(canvas, 340, 0.45);
+                const fullUrl = makeThumbDataUrl(canvas, 1100, 0.72);
+                if (state.paddleMode === 'auto') {
+                  paddleRetryQueue.push({ job, pageLabel, snippet: headerTxtAll, dateHint: pageDates[0] || '', thumbUrl, fullUrl });
+                } else {
+                  recordUnrecognizedPage(pageLabel, headerTxtAll, pageDates[0] || '', thumbUrl, fullUrl);
+                }
+              }
+
+              // 立即释放画布显存
+              canvas.width = 0; canvas.height = 0;
+
               donePages++;
-              if (res.newlyRecovered > 0 || res.newlyAmbiguous > 0 || newlyOffLedger > 0) {
+              if (res.newlyRecovered > 0 || res.newlyOst > 0 || res.newlyAmbiguous > 0 || newlyOffLedger > 0) {
                 applyYellowAndReasons();
                 persistState();
                 refreshIfVisible();
               }
-              updateProgress(`后台放大 OCR 核对中 ${donePages}/${totalPages} 页（在帐 +${newlyFound} · 不在帐 +${newlyOffLedger}${newlyAmbiguous ? ` · 人工确认 ${newlyAmbiguous}` : ''}）`);
+              updateProgress(`一级扫描 ${donePages}/${totalPages} 页（在帐+${newlyFound} · OST+${newlyOst} · 不在帐+${newlyOffLedger}${paddleRetryQueue.length ? ` · 待深度补刀 ${paddleRetryQueue.length}页` : ''}）`);
             }
           }
 
           if (pool && pool.length) await Promise.all(pool.map(w => runWorker(w)));
           else await runWorker(null);
+        } else if (ocrQueue.length > 0 && state.paddleMode === 'always') {
+          for (const job of ocrQueue) {
+            paddleRetryQueue.push({ job, pageLabel: `${job.name} 第${job.p}页`, snippet: '', dateHint: '', thumbUrl: '', fullUrl: '' });
+          }
+        }
+
+        // ====== 第二级：PaddleOCR ONNX 深度学习精准补刀（仅对未命中褶皱页或全程模式） ======
+        if (paddleRetryQueue.length > 0 && state.paddleMode !== 'off') {
+          const svc = await getPaddleOcrService(msg => updateProgress(msg));
+          if (!svc) {
+            updateProgress(`⚠️ 深度学习引擎暂不可用（${paddleFailedReason || '网络受限'}），已保留一级结果并归入未识别页清单`);
+            for (const item of paddleRetryQueue) {
+              recordUnrecognizedPage(item.pageLabel, item.snippet, item.dateHint, item.thumbUrl, item.fullUrl);
+            }
+          } else {
+            let pDone = 0;
+            for (const item of paddleRetryQueue) {
+              pDone++;
+              updateProgress(`🧠 PaddleOCR 深度补刀 ${pDone}/${paddleRetryQueue.length} 页（已救回 +${paddleRescued} 页）...`);
+              const viewport = item.job.page.getViewport({ scale: 1.8 });
+              const canvas = document.createElement('canvas');
+              canvas.width = viewport.width;
+              canvas.height = viewport.height;
+              await item.job.page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+
+              const hdrRaw = cropRawCanvas(canvas, { x: 0.0, y: 0.02, w: 1.0, h: 0.36 }, 1.2);
+              const tHdr = await runPaddleOnCanvas(svc, hdrRaw);
+              let tAll = tHdr + '\n' + (item.snippet || '');
+              let fullDocs = extractFullDocsFromText(tAll);
+              let tail5s = extractTail5FromHeaderText(tAll);
+              let ckDocs = extractCkBorrowDocs(tAll);
+              let pageCodes = extractCodesFromText(tAll);
+              let offCodes = extractOffLedgerBinCodes(tAll);
+
+              if (fullDocs.length === 0 && ckDocs.length === 0) {
+                const tFull = await runPaddleOnCanvas(svc, canvas);
+                tAll += '\n' + tFull;
+                fullDocs = extractFullDocsFromText(tAll);
+                tail5s = extractTail5FromHeaderText(tAll);
+                ckDocs = extractCkBorrowDocs(tAll);
+                pageCodes = extractCodesFromText(tAll);
+                offCodes = extractOffLedgerBinCodes(tAll);
+              }
+
+              const pageDates = extractDatesFromTextAndDocs(tAll, [...fullDocs, ...ckDocs]);
+              pageDates.forEach(d => pdfDatesSet.add(d));
+              updateDateInfo();
+
+              const res = resolveYellowPageMatch(item.pageLabel, fullDocs, tail5s, pageCodes, docIndex, pageDates[0] || item.dateHint);
+              newlyFound += res.newlyRecovered;
+              newlyOst += res.newlyOst;
+              newlyAmbiguous += res.newlyAmbiguous;
+
+              let handled = res.matchedAny;
+              if (!handled && (ckDocs.length > 0 || (offCodes.length > 0 && fullDocs.length === 0))) {
+                if (recordOffLedgerSlip({
+                  doc: ckDocs[0] || '',
+                  date: pageDates[0] || item.dateHint || state.pdfDateInfo.start || '',
+                  codes: offCodes,
+                  pageLabel: item.pageLabel,
+                  note: offCodes.length ? `编码: ${offCodes.join(', ')}` : '不在帐领用单(深度识别)',
+                  source: 'pdf'
+                })) {
+                  newlyOffLedger++;
+                }
+                handled = true;
+              }
+
+              if (handled) {
+                paddleRescued++;
+                applyYellowAndReasons();
+                persistState();
+                refreshIfVisible();
+              } else {
+                const thumbUrl = item.thumbUrl || makeThumbDataUrl(canvas, 340, 0.45);
+                const fullUrl = item.fullUrl || makeThumbDataUrl(canvas, 1100, 0.72);
+                recordUnrecognizedPage(item.pageLabel, tAll, pageDates[0] || item.dateHint, thumbUrl, fullUrl);
+              }
+
+              if (state.paddleMode === 'always') donePages++;
+              canvas.width = 0; canvas.height = 0;
+              hdrRaw.width = 0; hdrRaw.height = 0;
+            }
+          }
         }
 
         applyYellowAndReasons();
         updateDateInfo();
         const dRangeTxt = formatDateRangeLabel();
-        const dateNote = dRangeTxt ? `📅 PDF日期范围：${dRangeTxt}（共 ${state.pdfDateInfo.dates.length} 天）｜ ` : '';
-        state.pdfLog = `✅ 后台识别完成：${dateNote}共扫描 ${files.length} 个 PDF（${totalPages} 页，其中 OCR ${ocrPages} 页），本次新增在帐回收 ${newlyFound} 单、不在帐回收 ${newlyOffLedger} 单${newlyAmbiguous ? `，另有 ${newlyAmbiguous} 处需人工确认` : ''}，累计在帐已回收 ${state.recoveredSet.size} 单。`;
+        const dateNote = dRangeTxt ? `📅 PDF日期：${dRangeTxt}（${state.pdfDateInfo.dates.length}天）｜ ` : '';
+        const paddleNote = paddleRescued > 0 ? ` · 🧠 深度补刀救回 ${paddleRescued} 页` : (paddleFailedReason ? ` · ⚠️ 深度引擎未连通(${paddleFailedReason})` : '');
+        state.pdfLog = `✅ 扫描完成：${dateNote}共 ${files.length} 个 PDF（${totalPages} 页），本次新增 HJF/台账 +${newlyFound} 单 · OST(CK) +${newlyOst} 单 · 不在帐 +${newlyOffLedger} 单${paddleNote}${newlyAmbiguous ? ` · 人工确认 ${newlyAmbiguous} 处` : ''}${state.unrecognizedPages.length ? ` · 未识别页 ${state.unrecognizedPages.length} 页` : ''}。`;
         persistState();
-        setGlobalBgPill(`✅ 黄单PDF已完成 (+${newlyFound}单)`, true, true);
+        setGlobalBgPill(`✅ 黄单已完成 (在帐+${newlyFound} / OST+${newlyOst})`, true, true);
         setTimeout(() => { if (!state.scanning) setGlobalBgPill('', false); }, 10000);
-        U.toast(`黄单 PDF 完成！${dRangeTxt ? `日期 ${dRangeTxt} · ` : ''}在帐 +${newlyFound} 单 · 不在帐 +${newlyOffLedger} 单`, 'success');
+        U.toast(`黄单 PDF 完成！HJF/台账 +${newlyFound} · OST(CK) +${newlyOst} · 不在帐 +${newlyOffLedger}${paddleRescued ? ` · 深度救回 ${paddleRescued}页` : ''}`, 'success');
       } catch (err) {
         state.pdfLog = `❌ PDF 识别异常：${err.message}`;
         setGlobalBgPill('', false);
@@ -909,16 +1274,20 @@
       } finally {
         state.scanning = false;
         scheduleOcrWorkerCleanup();
+        schedulePaddleCleanup();
         refreshIfVisible();
       }
     })();
   }
 
-  /** 统计未回收配送单据，并交叉核对「同一天 + 同一车间」其他仓库是否已回收 */
-  function getUnrecoveredGroups() {
-    // 1. 先按「日期||车间」统计每个仓库的回收情况
-    const dayDeptWh = new Map(); // "date||dept" -> Map(wh -> { hasRec, hasUnrec })
-    state.rows.forEach(row => {
+  function getActiveRows() {
+    return state.activeLedger === 'ost' ? state.ostRows : state.rows;
+  }
+
+  /** 统计当前视图台账的未回收配送单据 */
+  function getUnrecoveredGroups(rows) {
+    const dayDeptWh = new Map();
+    rows.forEach(row => {
       const date = U.cleanStr(row[2]);
       const dept = U.cleanStr(row[5]) || '未知车间';
       const wh = U.cleanStr(row[3]) || '未知仓';
@@ -937,9 +1306,8 @@
       else if (isDeliv) st.hasUnrec = true;
     });
 
-    // 2. 按未回收单据号聚合
     const map = new Map();
-    state.rows.forEach((row, idx) => {
+    rows.forEach((row, idx) => {
       const doc = U.cleanStr(row[1]).toUpperCase();
       const isDeliv = U.cleanStr(row[12]) === '是';
       const isRec = state.recoveredSet.has(doc) || U.cleanStr(row[13]) === '是';
@@ -960,7 +1328,6 @@
       if (g.samples.length < 4) g.samples.push(`${row[7]}(${row[9]}${row[8]})`);
     });
 
-    // 3. 附加上同日同车间各仓库的交叉核对结论
     const list = Array.from(map.values());
     list.forEach(g => {
       const whMap = dayDeptWh.get(`${g.date}||${g.dept}`) || new Map();
@@ -990,23 +1357,51 @@
     return list;
   }
 
-  function renderModule(root) {
-    const rows = state.rows;
-    const delivRows = rows.filter(r => r[12] === '是');
-    const recRows = rows.filter(r => r[13] === '是');
-    const unrecGroups = getUnrecoveredGroups();
-    const pendingExplain = unrecGroups.filter(g => !U.cleanStr(state.unrecReasons[g.doc]) && !U.cleanStr(rows[g.rowIndices[0] - 1][13])).length;
+  function showImageModal(title, imgUrl) {
+    const old = document.getElementById('y-img-modal');
+    if (old) old.remove();
+    const wrap = document.createElement('div');
+    wrap.id = 'y-img-modal';
+    wrap.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.75);z-index:10050;display:flex;align-items:center;justify-content:center;padding:16px;';
+    wrap.innerHTML = `
+      <div style="background:#fff;border-radius:12px;max-width:92vw;max-height:92vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 20px 50px rgba(0,0,0,.35);">
+        <div style="padding:10px 14px;background:#0f172a;color:#fff;display:flex;justify-content:space-between;align-items:center;gap:12px;">
+          <b>🖼️ ${U.escHtml(title)}</b>
+          <button id="y-img-close" class="btn-sm" style="background:#334155;color:#fff;border-color:#475569;">✕ 关闭 (ESC)</button>
+        </div>
+        <div style="overflow:auto;padding:12px;background:#f8fafc;text-align:center;">
+          <img src="${imgUrl}" style="max-width:100%;max-height:80vh;border-radius:6px;border:1px solid #cbd5e1;" />
+        </div>
+      </div>
+    `;
+    const close = () => { wrap.remove(); document.removeEventListener('keydown', onEsc); };
+    const onEsc = e => { if (e.key === 'Escape') close(); };
+    wrap.onclick = e => { if (e.target === wrap) close(); };
+    wrap.querySelector('#y-img-close').onclick = close;
+    document.addEventListener('keydown', onEsc);
+    document.body.appendChild(wrap);
+  }
 
-    let displayRows = rows;
-    if (state.filterMode === 'delivery') displayRows = rows.filter(r => r[12] === '是');
-    else if (state.filterMode === 'rec') displayRows = rows.filter(r => r[13] === '是');
-    else if (state.filterMode === 'unrec') displayRows = rows.filter(r => r[12] === '是' && r[13] !== '是');
+  function renderModule(root) {
+    const activeRows = getActiveRows();
+    const allRowsForSearch = [...state.rows, ...state.ostRows];
+    const delivRows = activeRows.filter(r => r[12] === '是');
+    const recRows = activeRows.filter(r => r[13] === '是');
+    const unrecGroups = getUnrecoveredGroups(activeRows);
+    const pendingExplain = unrecGroups.filter(g => !U.cleanStr(state.unrecReasons[g.doc]) && !U.cleanStr(activeRows[g.rowIndices[0] - 1][13])).length;
+
+    const ostDocSetInTable = new Set(state.ostRows.map(r => U.cleanStr(r[1]).toUpperCase()).filter(Boolean));
+
+    let displayRows = activeRows;
+    if (state.filterMode === 'delivery') displayRows = activeRows.filter(r => r[12] === '是');
+    else if (state.filterMode === 'rec') displayRows = activeRows.filter(r => r[13] === '是');
+    else if (state.filterMode === 'unrec') displayRows = activeRows.filter(r => r[12] === '是' && r[13] !== '是');
 
     const kw = String(state.tailSearch || '').trim().toUpperCase();
     const quickSearchHits = (() => {
-      if (!kw || !rows.length) return [];
+      if (!kw || !allRowsForSearch.length) return [];
       const docMap = new Map();
-      rows.forEach(r => {
+      allRowsForSearch.forEach(r => {
         const doc = U.cleanStr(r[1]).toUpperCase();
         if (!doc) return;
         if (!docMap.has(doc)) {
@@ -1034,31 +1429,42 @@
     root.innerHTML = `
       <div class="panel">
         <div class="panel-title">
-          <span>📄 黄单回收追踪核对（独立模块 · 褶皱残缺后5位尾号+物料编码联合消歧 · 仅回填 N 列）</span>
-          <span class="pill pill-blue">${state.sourceName ? '当前黄单表：' + U.escHtml(state.sourceName) : '等待上传黄单追踪表 (.xlsx)'}</span>
+          <span>📄 黄单回收追踪核对（三路分离：HJF CCHF / OST CK / 不在帐 · 混合深度学习补刀）</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="pill pill-blue">${state.sourceName ? 'HJF表：' + U.escHtml(state.sourceName) + ` (${state.rows.length}行)` : '未导 HJF 表'}</span>
+            <span class="pill" style="background:#e0f2fe;color:#0369a1;">${state.ostSourceName ? 'OST表：' + U.escHtml(state.ostSourceName) + ` (${state.ostRows.length}行)` : '未导 OST 表（可选）'}</span>
+          </div>
         </div>
         <div class="kpi-grid">
-          <div class="kpi-card blue"><div class="kpi-label">黄单表总行数（100%对齐）</div><div class="kpi-val">${rows.length}</div></div>
-          <div class="kpi-card"><div class="kpi-label">需配送行数 (M列=是)</div><div class="kpi-val">${delivRows.length}</div></div>
-          <div class="kpi-card green"><div class="kpi-label">已回收行数 (N列=是)</div><div class="kpi-val">${recRows.length}</div></div>
-          <div class="kpi-card ${state.manualConfirmList.length ? 'red' : (unrecGroups.length ? 'orange' : 'green')}"><div class="kpi-label">未回收单据 / 需人工确认</div><div class="kpi-val">${unrecGroups.length} / ${state.manualConfirmList.length}</div></div>
+          <div class="kpi-card blue"><div class="kpi-label">${state.activeLedger === 'ost' ? 'OST' : 'HJF'} 台账总行数（100%对齐）</div><div class="kpi-val">${activeRows.length}</div></div>
+          <div class="kpi-card green"><div class="kpi-label">已回收行数 (N列=是)</div><div class="kpi-val">${recRows.length} / ${delivRows.length}</div></div>
+          <div class="kpi-card" style="border-color:#7dd3fc;"><div class="kpi-label">分离出 OST (CK单号) / 不在帐</div><div class="kpi-val" style="color:#0369a1;">${state.ostRecoveredList.length} / ${state.offLedgerList.length}</div></div>
+          <div class="kpi-card ${state.unrecognizedPages.length || state.manualConfirmList.length ? 'red' : (unrecGroups.length ? 'orange' : 'green')}"><div class="kpi-label">未回收单 / 人工确认 / 未识别页</div><div class="kpi-val">${unrecGroups.length} / ${state.manualConfirmList.length} / ${state.unrecognizedPages.length}</div></div>
         </div>
         <div class="toolbar">
-          <button class="btn btn-primary" id="y-up-xlsx">📂 1. 上传黄单追踪表 (.xlsx)</button>
+          <button class="btn btn-primary" id="y-up-xlsx">📂 1A. 上传 HJF 黄单表 (.xlsx)</button>
           <input type="file" id="y-in-xlsx" accept=".xlsx,.xls,.csv" class="hidden-input" />
-          <button class="btn btn-warning" id="y-up-pdf">📄 2. 导入手机扫描黄单 PDF</button>
+          <button class="btn" id="y-up-ost-xlsx" style="border-color:#0284c7;color:#0369a1;background:#f0f9ff;">📂 1B. 上传 OST 黄单表 (.xlsx)</button>
+          <input type="file" id="y-in-ost-xlsx" accept=".xlsx,.xls,.csv" class="hidden-input" />
+          <button class="btn btn-warning" id="y-up-pdf">📄 2. 导入扫描黄单 PDF</button>
           <input type="file" id="y-in-pdf" accept=".pdf" multiple class="hidden-input" />
-          <button class="btn" id="y-paste-docs">📋 手动粘贴已回收单号</button>
+          <select id="y-paddle-mode" title="选择皱纸黄单识别引擎策略">
+            <option value="auto" ${state.paddleMode === 'auto' ? 'selected' : ''}>🧠 混合引擎：极速 + 失败页深度补刀（推荐）</option>
+            <option value="off" ${state.paddleMode === 'off' ? 'selected' : ''}>⚡ 极速纯本地（仅 Bradley + Tesseract）</option>
+            <option value="always" ${state.paddleMode === 'always' ? 'selected' : ''}>🔥 全程深度学习精扫（PaddleOCR ONNX）</option>
+          </select>
+          <button class="btn" id="y-paste-docs">📋 手动粘贴单号</button>
           <span style="flex:1"></span>
-          <button class="btn" id="y-copy-col" ${!rows.length ? 'disabled' : ''} title="仅复制 N 列（黄单是否回收），按原行序 1:1 贴回原表，绝不动 M/O 列">📋 仅复制 N 列</button>
-          <button class="btn btn-success" id="y-copy-all" ${!rows.length ? 'disabled' : ''}>📋 复制整表（无表头原序）</button>
-          <button class="btn" id="y-exp" ${!rows.length ? 'disabled' : ''}>💾 导出黄单核对结果 (.xlsx)</button>
+          <button class="btn" id="y-copy-col" ${!activeRows.length ? 'disabled' : ''} title="仅复制当前台账的 N 列（黄单是否回收），按原行序 1:1 贴回原表">📋 仅复制 N 列</button>
+          <button class="btn btn-success" id="y-copy-all" ${!activeRows.length ? 'disabled' : ''}>📋 复制整表（无表头原序）</button>
+          <button class="btn" id="y-exp" ${(!state.rows.length && !state.ostRows.length && !state.ostRecoveredList.length && !state.offLedgerList.length) ? 'disabled' : ''}>💾 导出核对结果 (.xlsx)</button>
         </div>
-        ${rows.length > 0 ? `
+
+        ${allRowsForSearch.length > 0 ? `
         <div class="toolbar" style="margin-bottom:6px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:7px 10px;">
-          <span style="font-weight:700;color:#1e40af;font-size:12.5px;">🔍 残缺单号后5位 / 编码 / 物资快查：</span>
-          <input type="text" id="y-tail-search" value="${U.escHtml(state.tailSearch)}" placeholder="输入单据号最后5位（如 14855）或物料编码/名称，立刻定位 1~2 张单据..." style="width:320px;max-width:100%;" />
-          ${kw ? `<button class="btn-sm" id="y-tail-clear">清空</button><span style="font-size:12px;color:#475569;">命中 <b>${quickSearchHits.length}</b> 张单据</span>` : '<span style="font-size:11.5px;color:#64748b;">黄单褶皱看不清全单号时，敲最后 5 位即可核对物资并一键标已回收</span>'}
+          <span style="font-weight:700;color:#1e40af;font-size:12.5px;">🔍 残缺单号后5位 / 编码 / 物资快查（跨 HJF+OST 双表）：</span>
+          <input type="text" id="y-tail-search" value="${U.escHtml(state.tailSearch)}" placeholder="输入单据号最后5位（如 14855）或物料编码/名称..." style="width:320px;max-width:100%;" />
+          ${kw ? `<button class="btn-sm" id="y-tail-clear">清空</button><span style="font-size:12px;color:#475569;">命中 <b>${quickSearchHits.length}</b> 张单据</span>` : '<span style="font-size:11.5px;color:#64748b;">敲最后 5 位即可跨 HJF/OST 定位 1~2 张单据并一键标已回收</span>'}
         </div>
         ${kw ? `
           <div style="margin-bottom:8px;display:flex;flex-direction:column;gap:6px;">
@@ -1081,6 +1487,7 @@
           </div>
         ` : ''}
         ` : ''}
+
         <div id="y-pdf-status" style="font-size:12px;color:#0369a1;margin-bottom:4px;">${U.escHtml(state.pdfLog)}</div>
         ${state.pdfDateInfo && state.pdfDateInfo.start ? `
           <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:6px;padding:7px 10px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;font-size:12px;color:#1e3a8a;">
@@ -1091,12 +1498,41 @@
         ` : ''}
       </div>
 
-      <!-- 📦 不在帐黄单回收（无 ERP 单据号，如 诊所/辅料仓 CK 单 / A030401 等） -->
+      <!-- 🟦 独立分离池：OST 出库黄单（CK 开头纯数字正规出库单，绝不与不在帐混在一起） -->
+      <div class="panel" style="border-color:#7dd3fc;background:#f0f9ff;">
+        <div class="panel-title" style="margin-bottom:8px;">
+          <span style="color:#0369a1;">🟦 OST 出库黄单分离池（共 <b>${state.ostRecoveredList.length}</b> 单 · 自动分离全部 <code>CK</code> 纯数字正规单号）</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn-sm" id="y-copy-ost-docs" ${!state.ostRecoveredList.length ? 'disabled' : ''}>📋 一键复制全部 OST 单号</button>
+            <button class="btn-sm" id="y-clear-ost-docs" ${!state.ostRecoveredList.length ? 'disabled' : ''}>🗑️ 清空 OST 分离池</button>
+          </div>
+        </div>
+        ${state.ostRecoveredList.length === 0
+          ? `<div style="font-size:12px;color:#64748b;">上传 PDF 后，所有 <code>CK2026...</code> 开头的 OST 正规出库单会自动独立分离到这里；如同时导入「1B. OST 黄单表」，还会自动回填 OST 表 N 列。</div>`
+          : `<div style="display:flex;flex-direction:column;gap:5px;max-height:200px;overflow-y:auto;">
+              ${state.ostRecoveredList.map(o => {
+                const inOstTable = ostDocSetInTable.has(o.doc);
+                return `
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 10px;border-radius:7px;background:#fff;border:1px solid #bae6fd;font-size:12px;">
+                    <div>
+                      <b style="color:#0c4a6e;">${U.escHtml(o.doc)}</b>
+                      ${o.date ? `<span class="pill pill-blue">${U.escHtml(o.date)}</span>` : ''}
+                      ${inOstTable ? `<span class="pill pill-green">✅ 已回填 OST 表 N 列</span>` : (state.ostRows.length ? `<span class="pill pill-orange">不在当前 OST 表</span>` : `<span class="pill" style="background:#e0f2fe;color:#0369a1;">已分离</span>`)}
+                      ${o.pageLabel ? `<span style="color:#64748b;font-size:11px;"> (${U.escHtml(o.pageLabel)})</span>` : ''}
+                    </div>
+                    <button class="btn-sm y-del-ost" data-doc="${U.escHtml(o.doc)}" title="移除">×</button>
+                  </div>
+                `;
+              }).join('')}
+            </div>`}
+      </div>
+
+      <!-- 📦 独立分离池：不在帐黄单回收（CK20xxxxxx-XXXX 借用单 / A030401 等无单号领用单） -->
       <div class="panel" style="border-color:#c4b5fd;background:#faf5ff;">
         <div class="panel-title" style="margin-bottom:8px;">
-          <span style="color:#5b21b6;">📦 不在帐黄单回收（共 <b>${state.offLedgerList.length}</b> 张 · 无 ERP 单据号，如 <code>CK...</code> 借用单 / <code>A030401</code> 诊所领用单）</span>
+          <span style="color:#5b21b6;">📦 不在帐黄单回收（共 <b>${state.offLedgerList.length}</b> 张 · 仅 <code>CK...-XXXX</code> 借用单 / 无单号短编码，按页独立记账绝不折叠）</span>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <button class="btn-sm" id="y-copy-off" ${!state.offLedgerList.length ? 'disabled' : ''}>📋 复制不在帐回收清单</button>
+            <button class="btn-sm" id="y-copy-off" ${!state.offLedgerList.length ? 'disabled' : ''}>📋 复制不在帐清单</button>
             <button class="btn-sm" id="y-clear-off" ${!state.offLedgerList.length ? 'disabled' : ''}>🗑️ 清空不在帐</button>
           </div>
         </div>
@@ -1119,17 +1555,47 @@
                   ${o.note && (!o.codes || !o.note.startsWith('编码:')) ? `<span style="color:#475569;"> · ${U.escHtml(o.note)}</span>` : ''}
                   ${o.pageLabel ? `<span style="color:#64748b;font-size:11px;"> (${U.escHtml(o.pageLabel)})</span>` : ''}
                 </div>
-                <button class="btn-sm y-del-off" data-id="${U.escHtml(o.id)}" title="移除此条不在帐记录">×</button>
+                <button class="btn-sm y-del-off" data-id="${U.escHtml(o.id)}" title="移除">×</button>
               </div>
             `).join('')}
           </div>
         ` : ''}
       </div>
 
+      <!-- ⚠️ 未识别页清单（带缩略图预览 + 一键归类/查单） -->
+      ${state.unrecognizedPages.length > 0 ? `
+      <div class="panel" style="border-color:#fca5a5;background:#fef2f2;">
+        <div class="panel-title" style="margin-bottom:8px;">
+          <span style="color:#991b1b;">🔍 未识别页清单（共 <b>${state.unrecognizedPages.length}</b> 页 · 褶皱极重/手写/空白页集中于此，点图放大核对）</span>
+          <button class="btn-sm" id="y-clear-unrec-pages">🗑️ 清空未识别页清单</button>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px;max-height:360px;overflow-y:auto;padding-right:4px;">
+          ${state.unrecognizedPages.map(u => {
+            const cache = unrecPreviewCache.get(u.id);
+            return `
+              <div style="background:#fff;border:1px solid #fecaca;border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:6px;font-size:12px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
+                  <b style="color:#7f1d1d;">${U.escHtml(u.pageLabel)}</b>
+                  <button class="btn-sm y-dismiss-unrec-page" data-id="${U.escHtml(u.id)}" title="忽略此页">✕</button>
+                </div>
+                ${cache && cache.thumbUrl
+                  ? `<img src="${cache.thumbUrl}" class="y-unrec-thumb" data-id="${U.escHtml(u.id)}" data-title="${U.escHtml(u.pageLabel)}" style="width:100%;height:120px;object-fit:cover;border-radius:6px;border:1px solid #e2e8f0;cursor:zoom-in;" title="点击放大查看原图" />`
+                  : `<div style="height:56px;display:flex;align-items:center;justify-content:center;background:#f8fafc;border-radius:6px;color:#94a3b8;font-size:11px;">刷新后缩略图已释放（重新扫可恢复）</div>`}
+                ${u.snippet ? `<div style="color:#64748b;font-size:11px;max-height:32px;overflow:hidden;text-overflow:ellipsis;">OCR片段：${U.escHtml(u.snippet)}</div>` : ''}
+                <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                  <button class="btn-sm y-unrec-to-doc" data-id="${U.escHtml(u.id)}" style="background:#eff6ff;border-color:#93c5fd;color:#1d4ed8;">✍️ 补录单号</button>
+                  <button class="btn-sm y-unrec-to-off" data-id="${U.escHtml(u.id)}" style="background:#f5f3ff;border-color:#c4b5fd;color:#5b21b6;">📦 归不在帐</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>` : ''}
+
       ${state.manualConfirmList.length > 0 ? `
       <div class="panel" style="border-color:#f59e0b;background:#fffbeb;">
         <div class="panel-title" style="margin-bottom:8px;">
-          <span style="color:#92400e;">⚠️ 需人工确认（${state.manualConfirmList.length} 处）：扫描到的尾号与物资同时出现在多张候选单据中，请人工点选确认已回收</span>
+          <span style="color:#92400e;">⚠️ 需人工确认（${state.manualConfirmList.length} 处）：扫描到的尾号与物资同时出现在多张候选单据中</span>
           <button class="btn-sm" id="y-clear-amb">清空待确认提醒</button>
         </div>
         <div style="display:flex;flex-direction:column;gap:8px;">
@@ -1165,12 +1631,12 @@
       ${unrecGroups.length > 0 ? `
       <div class="unrec-box">
         <div class="panel-title" style="margin-bottom:4px;">
-          <span>⚠️ 未回收快填栏：共 <b>${unrecGroups.length}</b> 张配送单（M=是）尚未回收黄单（填一次自动同步 N 列，原顺序 100% 锁定）</span>
+          <span>⚠️ 未回收快填栏（${state.activeLedger === 'ost' ? 'OST' : 'HJF'}）：共 <b>${unrecGroups.length}</b> 张配送单（M=是）尚未回收黄单</span>
           <span class="pill pill-orange">剩余 ${pendingExplain} 张未填说明</span>
         </div>
         <div class="unrec-list">
           ${unrecGroups.map((g, idx) => {
-            const curVal = state.unrecReasons[g.doc] ?? (rows[g.rowIndices[0] - 1][13] || '');
+            const curVal = state.unrecReasons[g.doc] ?? (activeRows[g.rowIndices[0] - 1][13] || '');
             const rowSpan = g.rowIndices.length === 1
               ? `第 ${g.rowIndices[0]} 行`
               : `第 ${g.rowIndices[0]}~${g.rowIndices[g.rowIndices.length - 1]} 行（共 ${g.rowIndices.length} 行）`;
@@ -1196,19 +1662,40 @@
 
       <div class="panel">
         <div class="toolbar" style="justify-content:space-between;">
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            ${(state.rows.length > 0 || state.ostRows.length > 0) ? `
+              <button class="btn-sm ${state.activeLedger === 'hjf' ? 'btn-primary' : ''}" id="y-tab-hjf" style="${state.activeLedger === 'hjf' ? 'background:#2563eb;color:#fff;border-color:#2563eb;' : ''}">HJF 台账 (${state.rows.length}行)</button>
+              <button class="btn-sm ${state.activeLedger === 'ost' ? 'btn-primary' : ''}" id="y-tab-ost" style="${state.activeLedger === 'ost' ? 'background:#0284c7;color:#fff;border-color:#0284c7;' : ''}">OST 台账 (${state.ostRows.length}行)</button>
+            ` : ''}
             <select id="y-filter">
-              <option value="all" ${state.filterMode === 'all' ? 'selected' : ''}>显示：全部行 (${rows.length})</option>
+              <option value="all" ${state.filterMode === 'all' ? 'selected' : ''}>显示：全部行 (${activeRows.length})</option>
               <option value="unrec" ${state.filterMode === 'unrec' ? 'selected' : ''}>仅看：未回收配送单 (M=是 且 N≠是)</option>
               <option value="rec" ${state.filterMode === 'rec' ? 'selected' : ''}>仅看：已回收 (N=是)</option>
               <option value="delivery" ${state.filterMode === 'delivery' ? 'selected' : ''}>仅看：需配送 (M=是)</option>
             </select>
           </div>
-          <span style="font-size:11.5px;color:#64748b;">铁律：仅回填 N 列（第14列「黄单是否回收」），严禁改动 M 列（是否配送）与 O 列（欠请购单）</span>
+          <span style="font-size:11.5px;color:#64748b;">铁律：HJF / OST 两表各自 1:1 锁定原行序，仅回填 N 列（黄单是否回收）</span>
         </div>
         <div id="y-table-box"></div>
       </div>
     `;
+
+    // 绑定事件
+    const paddleSel = root.querySelector('#y-paddle-mode');
+    if (paddleSel) {
+      paddleSel.onchange = e => {
+        state.paddleMode = e.target.value;
+        savePaddleMode(state.paddleMode);
+        const msg = state.paddleMode === 'auto' ? '已切换：混合引擎（极速 + 失败页 PaddleOCR 深度补刀）'
+          : (state.paddleMode === 'always' ? '已切换：全程深度学习精扫（高召回，耗时稍长）' : '已切换：极速纯本地模式（不加载深度学习模型）');
+        U.toast(msg, 'info');
+      };
+    }
+
+    const tabHjf = root.querySelector('#y-tab-hjf');
+    if (tabHjf) tabHjf.onclick = () => { state.activeLedger = 'hjf'; state.page = 1; persistState(); renderModule(root); };
+    const tabOst = root.querySelector('#y-tab-ost');
+    if (tabOst) tabOst.onclick = () => { state.activeLedger = 'ost'; state.page = 1; persistState(); renderModule(root); };
 
     const tailInp = root.querySelector('#y-tail-search');
     if (tailInp) {
@@ -1221,14 +1708,14 @@
       };
     }
     const tailClr = root.querySelector('#y-tail-clear');
-    if (tailClr) {
-      tailClr.onclick = () => { state.tailSearch = ''; renderModule(root); };
-    }
+    if (tailClr) tailClr.onclick = () => { state.tailSearch = ''; renderModule(root); };
+
     root.querySelectorAll('.y-mark-rec-btn').forEach(btn => {
       btn.onclick = () => {
         const doc = String(btn.dataset.doc || '').toUpperCase();
         if (!doc) return;
         state.recoveredSet.add(doc);
+        if (/^CK\d{10,22}$/.test(doc)) recordOstSlip({ doc, pageLabel: '人工标记' });
         state.manualConfirmList = state.manualConfirmList.filter(it => !it.candidates.some(c => c.doc === doc));
         applyYellowAndReasons();
         persistState();
@@ -1236,11 +1723,15 @@
         U.toast(`✅ 已整单标记回收并回填 N 列：${doc}`, 'success');
       };
     });
+
     root.querySelectorAll('.y-confirm-amb').forEach(btn => {
       btn.onclick = () => {
         const id = btn.dataset.id;
         const doc = String(btn.dataset.doc || '').toUpperCase();
-        if (doc) state.recoveredSet.add(doc);
+        if (doc) {
+          state.recoveredSet.add(doc);
+          if (/^CK\d{10,22}$/.test(doc)) recordOstSlip({ doc, pageLabel: '人工确认' });
+        }
         state.manualConfirmList = state.manualConfirmList.filter(it => it.id !== id);
         applyYellowAndReasons();
         persistState();
@@ -1256,24 +1747,28 @@
       };
     });
     const btnClrAmb = root.querySelector('#y-clear-amb');
-    if (btnClrAmb) {
-      btnClrAmb.onclick = () => {
-        state.manualConfirmList = [];
-        persistState();
-        renderModule(root);
-      };
-    }
+    if (btnClrAmb) btnClrAmb.onclick = () => { state.manualConfirmList = []; persistState(); renderModule(root); };
 
+    // 上传 HJF / OST 台账
     const inXlsx = root.querySelector('#y-in-xlsx');
     root.querySelector('#y-up-xlsx').onclick = () => inXlsx.click();
     inXlsx.onchange = async e => {
       if (!e.target.files[0]) return;
       try {
-        await loadYellowTable(e.target.files[0]);
+        await loadYellowTable(e.target.files[0], 'hjf');
         renderModule(root);
-      } catch (err) {
-        U.toast('黄单表解析失败：' + err.message, 'error');
-      }
+      } catch (err) { U.toast('HJF 黄单表解析失败：' + err.message, 'error'); }
+      e.target.value = '';
+    };
+
+    const inOstXlsx = root.querySelector('#y-in-ost-xlsx');
+    root.querySelector('#y-up-ost-xlsx').onclick = () => inOstXlsx.click();
+    inOstXlsx.onchange = async e => {
+      if (!e.target.files[0]) return;
+      try {
+        await loadYellowTable(e.target.files[0], 'ost');
+        renderModule(root);
+      } catch (err) { U.toast('OST 黄单表解析失败：' + err.message, 'error'); }
       e.target.value = '';
     };
 
@@ -1287,22 +1782,48 @@
     };
 
     root.querySelector('#y-paste-docs').onclick = () => {
-      const raw = prompt('请粘贴已回收黄单的单据号（任意文本均可，自动提取 CCHF/CK 单号）：');
+      const raw = prompt('请粘贴已回收黄单的单据号（任意文本均可，自动分离 HJF CCHF 与 OST CK 单号）：');
       if (!raw) return;
-      const matches = raw.match(DOC_REGEX) || [];
-      if (!matches.length) {
-        U.toast('未检测到有效的 CCHF/CK 单据号', 'warn');
-        return;
-      }
-      const uniqueDocs = Array.from(new Set(matches.map(m => m.toUpperCase())));
-      uniqueDocs.forEach(m => state.recoveredSet.add(m));
+      const matches = extractFullDocsFromText(raw);
+      if (!matches.length) return U.toast('未检测到有效的 CCHF/CK 单据号', 'warn');
+      const { hjfDocs, ostDocs } = splitDocsBySystem(matches);
+      hjfDocs.forEach(m => state.recoveredSet.add(m));
+      ostDocs.forEach(m => recordOstSlip({ doc: m, pageLabel: '手动粘贴' }));
       applyYellowAndReasons();
-      state.pdfLog = `✅ 手动导入 ${uniqueDocs.length} 个去重已回收单号，累计 ${state.recoveredSet.size} 个。`;
+      state.pdfLog = `✅ 手动导入 ${matches.length} 个去重单号（HJF ${hjfDocs.length} · OST ${ostDocs.length}）。`;
       persistState();
-      U.toast(`已回填 ${uniqueDocs.length} 个已回收单号到 N 列`, 'success');
+      U.toast(`已回填 ${matches.length} 个单号（HJF ${hjfDocs.length} / OST ${ostDocs.length}）`, 'success');
       renderModule(root);
     };
 
+    // OST 分离池操作
+    const btnCopyOst = root.querySelector('#y-copy-ost-docs');
+    if (btnCopyOst) {
+      btnCopyOst.onclick = async () => {
+        const text = state.ostRecoveredList.map(o => o.doc).join('\n');
+        const ok = await U.copyText(text);
+        U.toast(ok ? `✅ 已复制全部 ${state.ostRecoveredList.length} 个 OST (CK) 单据号` : '复制失败', ok ? 'success' : 'error');
+      };
+    }
+    const btnClearOst = root.querySelector('#y-clear-ost-docs');
+    if (btnClearOst) {
+      btnClearOst.onclick = () => {
+        state.ostRecoveredList = [];
+        persistState();
+        renderModule(root);
+        U.toast('已清空 OST 分离池', 'info');
+      };
+    }
+    root.querySelectorAll('.y-del-ost').forEach(btn => {
+      btn.onclick = () => {
+        const doc = btn.dataset.doc;
+        state.ostRecoveredList = state.ostRecoveredList.filter(o => o.doc !== doc);
+        persistState();
+        renderModule(root);
+      };
+    });
+
+    // 不在帐操作
     const btnOffAdd = root.querySelector('#y-off-add');
     if (btnOffAdd) {
       btnOffAdd.onclick = () => {
@@ -1310,9 +1831,7 @@
         const dept = (root.querySelector('#y-off-dept')?.value || '').trim();
         const codesRaw = (root.querySelector('#y-off-codes')?.value || '').trim();
         const docRaw = (root.querySelector('#y-off-doc')?.value || '').trim();
-        if (!dept && !codesRaw && !docRaw) {
-          return U.toast('请至少填写领料部门、编码/物资或单号中的一项', 'warn');
-        }
+        if (!dept && !codesRaw && !docRaw) return U.toast('请至少填写领料部门、编码/物资或单号中的一项', 'warn');
         const codes = extractOffLedgerBinCodes(codesRaw);
         recordOffLedgerSlip({
           doc: docRaw,
@@ -1336,30 +1855,92 @@
       };
     });
     const btnClearOff = root.querySelector('#y-clear-off');
-    if (btnClearOff) {
-      btnClearOff.onclick = () => {
-        state.offLedgerList = [];
-        persistState();
-        renderModule(root);
-        U.toast('已清空不在帐回收记录', 'info');
-      };
-    }
+    if (btnClearOff) btnClearOff.onclick = () => { state.offLedgerList = []; persistState(); renderModule(root); U.toast('已清空不在帐记录', 'info'); };
     const btnCopyOff = root.querySelector('#y-copy-off');
     if (btnCopyOff) {
       btnCopyOff.onclick = async () => {
         const headers = ['单号/标记', '日期', '领料部门', '编码/物资', '来源页/备注'];
         const offRows = state.offLedgerList.map(o => [
-          o.doc || '无单据号(不在帐)',
-          o.date || '',
-          o.dept || '',
-          (o.codes || []).join(', '),
-          [o.note, o.pageLabel].filter(Boolean).join(' · ')
+          o.doc || '无单据号(不在帐)', o.date || '', o.dept || '',
+          (o.codes || []).join(', '), [o.note, o.pageLabel].filter(Boolean).join(' · ')
         ]);
         const ok = await U.copyAsTSV(headers, offRows, true);
-        U.toast(ok ? `✅ 已复制 ${offRows.length} 条不在帐黄单回收记录` : '复制失败', ok ? 'success' : 'error');
+        U.toast(ok ? `✅ 已复制 ${offRows.length} 条不在帐黄单记录` : '复制失败', ok ? 'success' : 'error');
       };
     }
 
+    // 未识别页抽屉操作
+    const btnClrUnrecPages = root.querySelector('#y-clear-unrec-pages');
+    if (btnClrUnrecPages) {
+      btnClrUnrecPages.onclick = () => {
+        state.unrecognizedPages = [];
+        unrecPreviewCache.clear();
+        persistState();
+        renderModule(root);
+      };
+    }
+    root.querySelectorAll('.y-dismiss-unrec-page').forEach(btn => {
+      btn.onclick = () => {
+        state.unrecognizedPages = state.unrecognizedPages.filter(u => u.id !== btn.dataset.id);
+        unrecPreviewCache.delete(btn.dataset.id);
+        persistState();
+        renderModule(root);
+      };
+    });
+    root.querySelectorAll('.y-unrec-thumb').forEach(img => {
+      img.onclick = () => {
+        const c = unrecPreviewCache.get(img.dataset.id);
+        if (c) showImageModal(img.dataset.title || '黄单原图', c.fullUrl || c.thumbUrl);
+      };
+    });
+    root.querySelectorAll('.y-unrec-to-off').forEach(btn => {
+      btn.onclick = () => {
+        const item = state.unrecognizedPages.find(u => u.id === btn.dataset.id);
+        if (!item) return;
+        recordOffLedgerSlip({
+          doc: '',
+          date: item.dateHint || state.pdfDateInfo?.start || '',
+          dept: '不在帐领用(人工归类)',
+          codes: [],
+          pageLabel: item.pageLabel,
+          note: item.snippet ? item.snippet.slice(0, 40) : '未识别页转不在帐',
+          source: 'manual'
+        });
+        state.unrecognizedPages = state.unrecognizedPages.filter(u => u.id !== btn.dataset.id);
+        unrecPreviewCache.delete(btn.dataset.id);
+        persistState();
+        renderModule(root);
+        U.toast(`✅ 已将 ${item.pageLabel} 归入不在帐回收`, 'success');
+      };
+    });
+    root.querySelectorAll('.y-unrec-to-doc').forEach(btn => {
+      btn.onclick = () => {
+        const item = state.unrecognizedPages.find(u => u.id === btn.dataset.id);
+        if (!item) return;
+        const val = prompt(`请输入 ${item.pageLabel} 的完整单号（CCHF.../CK...）或后 5 位尾号进行定位：`);
+        if (!val || !val.trim()) return;
+        const clean = val.trim().toUpperCase();
+        const fulls = extractFullDocsFromText(clean);
+        if (fulls.length) {
+          fulls.forEach(d => {
+            state.recoveredSet.add(d);
+            if (/^CK\d{10,22}$/.test(d)) recordOstSlip({ doc: d, date: item.dateHint, pageLabel: item.pageLabel });
+          });
+          state.unrecognizedPages = state.unrecognizedPages.filter(u => u.id !== btn.dataset.id);
+          unrecPreviewCache.delete(btn.dataset.id);
+          applyYellowAndReasons();
+          persistState();
+          renderModule(root);
+          U.toast(`✅ 已补录并标记回收：${fulls.join(', ')}`, 'success');
+        } else {
+          state.tailSearch = clean;
+          renderModule(root);
+          U.toast(`已把「${clean}」填入上方快查栏，请确认目标单据`, 'info');
+        }
+      };
+    });
+
+    // 未回收原因快填
     root.querySelectorAll('.chip-btn[data-reason]').forEach(btn => {
       btn.onclick = () => {
         const doc = btn.dataset.doc;
@@ -1382,36 +1963,46 @@
     });
 
     root.querySelector('#y-copy-col').onclick = async () => {
-      const lines = state.rows.map(r => String(r[13] ?? '').replace(/[\t\r\n]+/g, ' '));
+      const lines = activeRows.map(r => String(r[13] ?? '').replace(/[\t\r\n]+/g, ' '));
       const ok = await U.copyText(lines.join('\n'));
-      U.toast(ok ? `✅ 已复制 N 列（共 ${lines.length} 行，1:1 对齐原行序，可直接贴回原黄单表 N 列）` : '复制失败', ok ? 'success' : 'error');
+      U.toast(ok ? `✅ 已复制 ${state.activeLedger === 'ost' ? 'OST' : 'HJF'} 表 N 列（共 ${lines.length} 行，1:1 对齐原行序）` : '复制失败', ok ? 'success' : 'error');
     };
 
     root.querySelector('#y-copy-all').onclick = async () => {
-      const ok = await U.copyAsTSV(HEADERS_16, state.rows, false);
-      U.toast(ok ? `✅ 已复制 ${state.rows.length} 行完整原顺序黄单数据` : '复制失败', ok ? 'success' : 'error');
+      const ok = await U.copyAsTSV(HEADERS_16, activeRows, false);
+      U.toast(ok ? `✅ 已复制 ${activeRows.length} 行完整原顺序数据` : '复制失败', ok ? 'success' : 'error');
     };
 
     root.querySelector('#y-exp').onclick = () => {
-      const sheets = [
-        { name: '黄单核对结果', headers: HEADERS_16, rows: state.rows, textCols: [1, 2, 6, 15], numCols: [9], colWidths: COL_WIDTHS }
-      ];
+      const sheets = [];
+      if (state.rows.length) {
+        sheets.push({ name: 'HJF黄单核对结果', headers: HEADERS_16, rows: state.rows, textCols: [1, 2, 6, 15], numCols: [9], colWidths: COL_WIDTHS });
+      }
+      if (state.ostRows.length) {
+        sheets.push({ name: 'OST黄单核对结果', headers: HEADERS_16, rows: state.ostRows, textCols: [1, 2, 6, 15], numCols: [9], colWidths: COL_WIDTHS });
+      }
+      if (state.ostRecoveredList.length) {
+        sheets.push({
+          name: 'OST_CK分离单号',
+          headers: ['OST单据号(CK)', '识别日期', '来源页', '状态'],
+          rows: state.ostRecoveredList.map(o => [o.doc, o.date || '', o.pageLabel || '', '已回收']),
+          textCols: [0, 1],
+          colWidths: [24, 14, 28, 12]
+        });
+      }
       if (state.offLedgerList.length) {
         sheets.push({
           name: '不在帐回收',
           headers: ['单号/标记', '日期', '领料部门', '编码/物资', '来源页/备注', '状态'],
           rows: state.offLedgerList.map(o => [
-            o.doc || '无单据号(不在帐)',
-            o.date || '',
-            o.dept || '',
-            (o.codes || []).join(', '),
-            [o.note, o.pageLabel].filter(Boolean).join(' · '),
-            '不在帐已回收'
+            o.doc || '无单据号(不在帐)', o.date || '', o.dept || '',
+            (o.codes || []).join(', '), [o.note, o.pageLabel].filter(Boolean).join(' · '), '不在帐已回收'
           ]),
           textCols: [0, 1, 3],
           colWidths: [24, 14, 16, 28, 32, 14]
         });
       }
+      if (!sheets.length) return;
       U.exportWorkbook(sheets, '黄单回收核对结果.xlsx');
       U.toast('已导出：黄单回收核对结果.xlsx', 'success');
     };
@@ -1458,7 +2049,9 @@
     async handleIncomingFiles(files) {
       const excels = files.filter(f => /\.(xlsx?|csv)$/i.test(f.name));
       const pdfs = files.filter(f => /\.pdf$/i.test(f.name));
-      if (excels.length) await loadYellowTable(excels[0]);
+      for (const f of excels) {
+        await loadYellowTable(f, 'auto');
+      }
       if (pdfs.length) startBackgroundPdfScan(pdfs);
       refreshIfVisible();
     }
