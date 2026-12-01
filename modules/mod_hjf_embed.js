@@ -11,17 +11,16 @@
     title: 'HJF 出库核算',
     mount(container) {
       container.innerHTML = `
-        <div class="panel" style="padding:8px 12px;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+        <div class="panel wb-intro-bar" style="padding:6px 12px;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
           <div style="display:flex;align-items:center;gap:8px;">
-            <b>🏭 HJF 物资出库 14 列核算（v3.5 · 实时现存量扣减 + 请购全规格图 + 请购审批记录）</b>
-            <span class="pill pill-green">iframe 物理沙箱隔离</span>
+            <b style="font-size:13px;">🏭 HJF 物资出库 14 列核算</b>
           </div>
           <div style="display:flex;gap:8px;">
-            <a href="./hjf_lab_embed.html?v=20261201b" target="_blank" class="btn-sm" style="text-decoration:none;">↗ 单独新标签全屏打开</a>
+            <a href="./hjf_lab_embed.html?v=20261201c" target="_blank" class="btn-sm" style="text-decoration:none;">↗ 单独新标签全屏打开</a>
           </div>
         </div>
-        <div class="hjf-iframe-shell" style="background:transparent;border:1px solid rgba(203,213,225,0.75);border-radius:10px;overflow:hidden;height:calc(100vh - 185px);min-height:680px;">
-          <iframe src="./hjf_lab_embed.html?v=20261201b" allowtransparency="true" style="width:100%;height:100%;border:none;display:block;background:transparent;" title="HJF出库核算实验副本"></iframe>
+        <div class="hjf-iframe-shell" style="background:transparent;border:1px solid rgba(203,213,225,0.55);border-radius:10px;overflow:hidden;height:calc(100vh - 175px);min-height:680px;">
+          <iframe src="./hjf_lab_embed.html?v=20261201c" allowtransparency="true" style="width:100%;height:100%;border:none;display:block;background:transparent;" title="HJF 物资出库 14 列核算"></iframe>
         </div>
       `;
     }

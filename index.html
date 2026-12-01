@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>HJF / OST 仓储可视化工作台 v1.0（模块化隔离架构）</title>
+  <title>HJF / OST 仓储可视化工作台</title>
   <!-- 外部库：xlsx-js-style（支持样式导出） + PDF.js/Tesseract.js(defer异步加载不阻塞首屏渲染) -->
   <script src="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js"></script>
   <script defer src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
@@ -212,23 +212,30 @@
       background-repeat: no-repeat !important;
     }
     body.has-wallpaper .nav-tabs {
-      background: rgba(255, 255, 255, var(--wp-alpha, 0.72));
+      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.72) * 0.62));
     }
     body.has-wallpaper .nav-tab.active {
-      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.72) + 0.14));
+      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.72) + 0.08));
+    }
+    body.has-wallpaper .wb-intro-bar {
+      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.72) * 0.55)) !important;
     }
     body.has-wallpaper .panel,
     body.has-wallpaper .unrec-box {
-      background: rgba(255, 255, 255, var(--wp-alpha, 0.72));
+      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.72) * 0.82));
     }
     body.has-wallpaper .kpi-card,
-    body.has-wallpaper .unrec-item,
-    body.has-wallpaper .table-wrap,
     body.has-wallpaper .dropzone {
-      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.72) * 0.85));
+      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.72) * 0.78));
+    }
+    /* 工作内容区（表格/快填卡片/照片核对卡）适当加深但不过度，保证文字清晰好读 */
+    body.has-wallpaper .table-wrap,
+    body.has-wallpaper .unrec-item,
+    body.has-wallpaper .photo-card {
+      background: rgba(255, 255, 255, calc(min(0.92, var(--wp-alpha, 0.72) + 0.16)));
     }
     body.has-wallpaper .data-table th {
-      background: rgba(248, 250, 252, calc(var(--wp-alpha, 0.72) + 0.14));
+      background: rgba(248, 250, 252, calc(min(0.95, var(--wp-alpha, 0.72) + 0.20)));
     }
     body.has-wallpaper .data-table td,
     body.has-wallpaper .data-table tbody tr {
@@ -249,7 +256,6 @@
   <header class="topbar">
     <div class="brand">
       <span>🏭 HJF / OST 仓储可视化工作台</span>
-      <span class="badge" style="background:#b45309;color:#fef3c7;">🧪 实验隔离版 · 不影响正式项目</span>
     </div>
     <div id="global-drop" class="global-drop" title="支持自动识别文件类型并跳转对应模块，也可点击下方标签手动操作">
       ⚡ <b>全局智能拖入区</b>：把任意 Excel / 扫描PDF / 照片拖到这里（自动识别业务）｜或手动切换下方标签
@@ -257,13 +263,13 @@
     </div>
     <div style="display:flex;align-items:center;gap:8px;">
       <span id="wb-bg-pill" title="点击跳转查看后台识别结果" style="display:none;cursor:pointer;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;background:#1d4ed8;color:#dbeafe;"></span>
-      <span id="wb-wp-pill" title="自定义网页壁纸 / 护眼主题与毛玻璃透明度" style="cursor:pointer;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;background:#475569;color:#f8fafc;">
+      <span id="wb-wp-pill" title="自定义网页壁纸 / 护眼主题与透明度" style="cursor:pointer;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;background:#475569;color:#f8fafc;">
         🖼️ 换壁纸
       </span>
       <span id="wb-fmt-pill" title="粘贴原表格1个单元格即可自动吸取本板块专属格式（复制与导出同步生效，各板块互不影响）" style="cursor:pointer;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;background:#334155;color:#e2e8f0;">
         🖌️ 格式刷：默认
       </span>
-      <span id="wb-sync-pill" title="点击配置跨电脑实时云运输（私有独立实验 Gist）" style="cursor:pointer;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;background:#166534;color:#dcfce7;">
+      <span id="wb-sync-pill" title="点击配置跨电脑实时云同步（私有 GitHub Gist）" style="cursor:pointer;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;background:#166534;color:#dcfce7;">
         ☁️ 实时运输已就绪
       </span>
     </div>
@@ -341,17 +347,16 @@
     </div>
   </div>
 
-  <!-- 独立云端实时运输设置弹窗 -->
+  <!-- 云端实时同步设置弹窗 -->
   <div id="sync-modal" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:9998;align-items:center;justify-content:center;">
     <div style="background:#fff;border-radius:12px;padding:18px 20px;width:92%;max-width:480px;box-shadow:0 12px 32px rgba(0,0,0,.25);">
-      <div style="font-weight:700;font-size:15px;margin-bottom:8px;">☁️ 跨电脑实时数据运输配置（实验隔离专用）</div>
+      <div style="font-weight:700;font-size:15px;margin-bottom:8px;">☁️ 跨电脑实时数据传输配置</div>
       <div style="font-size:12px;color:#475569;line-height:1.5;margin-bottom:12px;">
-        • <b>工作电脑</b>：填一次下方 Token，每次操作自动实时推到私有实验 Gist；<br/>
-        • <b>你自己的个人电脑</b>：后台守护进程每 30 秒自动拉回并永久保存在 <code>local_only/workbench_lab/lab_data/</code> 硬盘里！<br/>
-        • 与正式 HJF Gist <b>100% 物理隔离</b>，5 个模块分文件独立存储。
+        • <b>工作电脑</b>：填一次下方 Token（或直接复用 HJF 已保存的 Token），每次操作自动实时推到私有 Gist；<br/>
+        • <b>你自己的个人电脑</b>：可随时拉回同步；与 HJF 共享同一私有 Gist，各模块分文件独立存储，互不覆盖。
       </div>
       <div style="margin-bottom:10px;">
-        <label style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;">私有实验 Gist ID（已自动预填）：</label>
+        <label style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;">私有 Gist ID（已与 HJF 统一）：</label>
         <input id="sync-gist-id" type="text" style="width:100%;" />
       </div>
       <div style="margin-bottom:14px;">
@@ -374,7 +379,7 @@
   <!-- 核心公共库 -->
   <script src="./core_utils.js?v=20261201c"></script>
   <!-- 7 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
-  <script src="./modules/mod_hjf_embed.js?v=20261201b"></script>
+  <script src="./modules/mod_hjf_embed.js?v=20261201c"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261130d"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261130w"></script>
   <script src="./modules/mod_photo_check.js?v=20261130l"></script>

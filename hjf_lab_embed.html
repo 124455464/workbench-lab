@@ -53,12 +53,19 @@
       box-shadow: none !important;
     }
     body.has-wallpaper #hjfStickyTabBar {
-      background-color: rgba(241, 245, 249, calc(var(--wp-alpha, 0.72) + 0.12)) !important;
+      background-color: rgba(241, 245, 249, calc(var(--wp-alpha, 0.72) * 0.68)) !important;
     }
     body.has-wallpaper .bg-white,
     body.has-wallpaper .bg-slate-50,
     body.has-wallpaper .bg-slate-100\/95 {
-      background-color: rgba(255, 255, 255, var(--wp-alpha, 0.72)) !important;
+      background-color: rgba(255, 255, 255, calc(var(--wp-alpha, 0.72) * 0.80)) !important;
+    }
+    /* 工作表区域适当加深但不过度，保证方管/规格等文字清晰好读 */
+    body.has-wallpaper .grid-scroll,
+    body.has-wallpaper #workTable,
+    body.has-wallpaper #masterTable,
+    body.has-wallpaper #procTable {
+      background-color: rgba(255, 255, 255, calc(min(0.92, var(--wp-alpha, 0.72) + 0.16))) !important;
     }
     body.has-wallpaper #workTable td,
     body.has-wallpaper #masterTable td {
