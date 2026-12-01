@@ -595,17 +595,17 @@
     root.innerHTML = `
       <div class="panel">
         <div class="panel-title">
-          <span>⚡ OST 电厂物资工作台（每日物资筛选输出 & P9 现存量核对）</span>
+          <span>⚡ OST 物资工作台</span>
           <div style="display:flex;gap:6px;">
-            <button class="btn ${state.subTab === 'daily' ? 'btn-primary' : ''}" id="ost-sub-daily">📅 OST 每日物资筛选输出</button>
-            <button class="btn ${state.subTab === 'p9' ? 'btn-primary' : ''}" id="ost-sub-p9">🔍 OST P9 领料核对</button>
+            <button class="btn ${state.subTab === 'daily' ? 'btn-primary' : ''}" id="ost-sub-daily">📅 OST 每日物资筛选</button>
+            <button class="btn ${state.subTab === 'p9' ? 'btn-primary' : ''}" id="ost-sub-p9">🔍 OST P9 核对</button>
           </div>
         </div>
         <div class="toolbar" style="margin-bottom:0;">
-          <button class="btn" id="o-up-stock">📚 导入/更新 OST 现存量表 (.xls/.xlsx)</button>
+          <button class="btn" id="o-up-stock">📚 导入现存量表 (.xls/.xlsx)</button>
           <input type="file" id="o-in-stock" accept=".xls,.xlsx,.csv" class="hidden-input" />
           <span class="pill ${state.stockMap.size ? 'pill-green' : 'pill-orange'}">
-            ${state.stockMap.size ? `已载入现存量：${state.stockCount} 条 / ${state.stockMap.size} 唯一编码` : '尚未导入现存量（P9 核对必选，每日筛选可选自动补货位）'}
+            ${state.stockMap.size ? `现存量：${state.stockCount} 条 / ${state.stockMap.size} 编码` : '未导入现存量'}
           </span>
         </div>
       </div>
@@ -613,47 +613,47 @@
       ${state.subTab === 'daily' ? `
         <div class="panel">
           <div class="panel-title">
-            <span>📅 OST 每日物资筛选输出（标准 13 列：货位编码/名称 · 项目大类 00 · 使用位置 SC015/SC016/SC013 · 综合仓置顶 / P系沉底）</span>
-            <span class="pill pill-blue">${state.dailyFileName || '待导入 OST 领料申报表'}</span>
+            <span>📅 OST 每日物资筛选</span>
+            <span class="pill pill-blue">${state.dailyFileName || '待导入申报单'}</span>
           </div>
           <div class="toolbar">
             <button class="btn btn-primary" id="o-up-daily">📂 导入 OST 申报单 (.xlsx)</button>
             <input type="file" id="o-in-daily" accept=".xls,.xlsx,.csv" class="hidden-input" />
             ${state.dailySheetNames.length > 1 ? `
-              <select id="o-daily-sheet" title="切换工作表/月份">
+              <select id="o-daily-sheet" title="切换工作表">
                 ${state.dailySheetNames.map(sn => `<option value="${U.escHtml(sn)}" ${sn === state.dailyActiveSheet ? 'selected' : ''}>工作表：${U.escHtml(sn)}</option>`).join('')}
               </select>
             ` : ''}
             <select id="o-daily-date">
-              <option value="">全部自然日 (${state.dailyRawRows.length} 行)</option>
-              ${state.dailyAvailDates.map(d => `<option value="${d}" ${d === state.dailyTargetDate ? 'selected' : ''}>仅筛选：${d}</option>`).join('')}
+              <option value="">全部日期 (${state.dailyRawRows.length} 行)</option>
+              ${state.dailyAvailDates.map(d => `<option value="${d}" ${d === state.dailyTargetDate ? 'selected' : ''}>${d}</option>`).join('')}
             </select>
             <span style="flex:1"></span>
-            <button class="btn btn-success" id="o-daily-copy" ${!state.dailyFilteredRows.length ? 'disabled' : ''}>📋 一键复制筛选结果</button>
-            <button class="btn" id="o-daily-exp" ${!state.dailyFilteredRows.length ? 'disabled' : ''}>💾 导出 OST 每日输出 (.xlsx)</button>
+            <button class="btn btn-success" id="o-daily-copy" ${!state.dailyFilteredRows.length ? 'disabled' : ''}>📋 复制结果</button>
+            <button class="btn" id="o-daily-exp" ${!state.dailyFilteredRows.length ? 'disabled' : ''}>💾 导出 (.xlsx)</button>
           </div>
           <div id="o-daily-table"></div>
         </div>
       ` : `
         <div class="panel">
           <div class="panel-title">
-            <span>🔍 OST P9 箱件清单核对（规则：有编码在账写「有」· 无写「未入库开手工单」· 无编码跳过 · 备注严禁改动）</span>
-            <span class="pill pill-blue">${state.p9FileName || '待导入箱件清单 / P9 领料单'}</span>
+            <span>🔍 OST P9 核对</span>
+            <span class="pill pill-blue">${state.p9FileName || '待导入清单'}</span>
           </div>
           <div class="kpi-grid">
-            <div class="kpi-card blue"><div class="kpi-label">现存量记录数</div><div class="kpi-val">${state.stockCount}</div></div>
-            <div class="kpi-card green"><div class="kpi-label">在账（写「有」）</div><div class="kpi-val">${st.hasAcc}</div></div>
+            <div class="kpi-card blue"><div class="kpi-label">现存量</div><div class="kpi-val">${state.stockCount}</div></div>
+            <div class="kpi-card green"><div class="kpi-label">在账</div><div class="kpi-val">${st.hasAcc}</div></div>
             <div class="kpi-card ${st.manual ? 'red' : 'green'}"><div class="kpi-label">未入库开手工单</div><div class="kpi-val">${st.manual}</div></div>
-            <div class="kpi-card orange"><div class="kpi-label">无编码（已跳过）</div><div class="kpi-val">${st.skipped}</div></div>
+            <div class="kpi-card orange"><div class="kpi-label">无编码</div><div class="kpi-val">${st.skipped}</div></div>
           </div>
           <div class="toolbar">
-            <button class="btn btn-warning" id="o-up-req">📋 导入 P9 箱件清单 / 领料单</button>
+            <button class="btn btn-warning" id="o-up-req">📋 导入 P9 清单</button>
             <input type="file" id="o-in-req" accept=".xls,.xlsx" class="hidden-input" />
-            <button class="btn ${state.p9ViewMode === 'backfill' ? 'btn-primary' : ''}" id="o-p9-v-backfill">📄 原表回填视图（含备注）</button>
-            <button class="btn ${state.p9ViewMode === 'audit' ? 'btn-primary' : ''}" id="o-p9-v-audit">🔍 10列现存量详单</button>
+            <button class="btn ${state.p9ViewMode === 'backfill' ? 'btn-primary' : ''}" id="o-p9-v-backfill">📄 原表回填</button>
+            <button class="btn ${state.p9ViewMode === 'audit' ? 'btn-primary' : ''}" id="o-p9-v-audit">🔍 10列详单</button>
             <span style="flex:1"></span>
-            <button class="btn" id="o-p9-copy-col" ${!state.p9BackfillRows.length ? 'disabled' : ''} title="仅复制「是否在账」单列，按原行序 1:1 直接贴回原 Excel，0 破坏原表格式与备注">📋 仅复制「是否在账」列</button>
-            <button class="btn btn-success" id="o-exp" ${!state.p9BackfillRows.length && !state.auditRows.length ? 'disabled' : ''}>💾 导出回填+核对双表 (.xlsx)</button>
+            <button class="btn" id="o-p9-copy-col" ${!state.p9BackfillRows.length ? 'disabled' : ''}>📋 复制「是否在账」列</button>
+            <button class="btn btn-success" id="o-exp" ${!state.p9BackfillRows.length && !state.auditRows.length ? 'disabled' : ''}>💾 导出双表 (.xlsx)</button>
           </div>
           <div id="o-p9-table"></div>
         </div>

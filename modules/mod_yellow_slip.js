@@ -2213,14 +2213,14 @@
         ${isOst ? `
           <div class="panel" style="border-color:#7dd3fc;background:#f0f9ff;">
             <div class="panel-title" style="margin-bottom:6px;">
-              <span style="color:#0369a1;">🟦 PDF 分离出的 OST (CK) 单号（共 <b>${state.ostRecoveredList.length}</b> 单）</span>
+              <span style="color:#0369a1;">🟦 OST (CK) 单号（共 <b>${state.ostRecoveredList.length}</b> 单）</span>
               <div style="display:flex;gap:6px;">
                 <button class="btn-sm" id="y-copy-ost-docs" ${!state.ostRecoveredList.length ? 'disabled' : ''}>📋 复制全部 CK 单号</button>
-                <button class="btn-sm" id="y-clear-ost-docs" ${!state.ostRecoveredList.length ? 'disabled' : ''}>🗑️ 清空分离池</button>
+                <button class="btn-sm" id="y-clear-ost-docs" ${!state.ostRecoveredList.length ? 'disabled' : ''}>🗑️ 清空</button>
               </div>
             </div>
             ${state.ostRecoveredList.length === 0
-              ? `<div style="font-size:12px;color:#64748b;">导入 PDF 后，所有 <code>CK</code> 开头正规单号会自动分离到这里；导入 OST 黄单表后自动回填 N 列「是」。</div>`
+              ? `<div style="font-size:12px;color:#64748b;">暂无 OST 单号</div>`
               : `<div style="display:flex;flex-wrap:wrap;gap:6px;max-height:150px;overflow-y:auto;">
                   ${state.ostRecoveredList.map(o => {
                     const hit = ostDocSetInTable.has(o.doc);
@@ -2263,10 +2263,10 @@
       tabBodyHtml = `
         <div class="panel" style="border-color:#c4b5fd;background:#faf5ff;">
           <div class="panel-title" style="margin-bottom:6px;">
-            <span style="color:#5b21b6;">🟪 PDF 扫出的不在帐黄单（共 <b>${state.offLedgerList.length}</b> 张 · 按「物资编码 / 物资名称 / 车间部门」自动回填「是」，不靠单号）</span>
+            <span style="color:#5b21b6;">🟪 不在帐黄单（共 <b>${state.offLedgerList.length}</b> 张）</span>
             <div style="display:flex;gap:6px;">
-              <button class="btn-sm" id="y-copy-off" ${!state.offLedgerList.length ? 'disabled' : ''}>📋 复制扫出清单</button>
-              <button class="btn-sm" id="y-clear-off" ${!state.offLedgerList.length ? 'disabled' : ''}>🗑️ 清空扫出清单</button>
+              <button class="btn-sm" id="y-copy-off" ${!state.offLedgerList.length ? 'disabled' : ''}>📋 复制清单</button>
+              <button class="btn-sm" id="y-clear-off" ${!state.offLedgerList.length ? 'disabled' : ''}>🗑️ 清空</button>
             </div>
           </div>
           <div class="toolbar" style="margin-bottom:${state.offLedgerList.length ? '8px' : '0'};">
@@ -2353,7 +2353,7 @@
         ${state.manualConfirmList.length > 0 ? `
         <div class="panel" style="border-color:#f59e0b;background:#fffbeb;">
           <div class="panel-title" style="margin-bottom:8px;">
-            <span style="color:#92400e;">⚠️ 需人工确认（${state.manualConfirmList.length} 处）：同尾号存在多张候选单据</span>
+            <span style="color:#92400e;">⚠️ 需人工确认（${state.manualConfirmList.length} 处）</span>
             <button class="btn-sm" id="y-clear-amb">清空待确认</button>
           </div>
           <div style="display:flex;flex-direction:column;gap:8px;">
@@ -2378,11 +2378,11 @@
 
         <div class="panel" style="border-color:#fca5a5;background:#fef2f2;">
           <div class="panel-title" style="margin-bottom:8px;">
-            <span style="color:#991b1b;">🔍 未识别页清单（共 <b>${state.unrecognizedPages.length}</b> 页 · 点缩略图放大核对）</span>
-            <button class="btn-sm" id="y-clear-unrec-pages" ${!state.unrecognizedPages.length ? 'disabled' : ''}>🗑️ 清空未识别页</button>
+            <span style="color:#991b1b;">🔍 未识别页（共 <b>${state.unrecognizedPages.length}</b> 页）</span>
+            <button class="btn-sm" id="y-clear-unrec-pages" ${!state.unrecognizedPages.length ? 'disabled' : ''}>🗑️ 清空</button>
           </div>
           ${state.unrecognizedPages.length === 0
-            ? `<div style="font-size:12px;color:#166534;">✅ 当前没有未识别页，全部扫描页均已成功归类。</div>`
+            ? `<div style="font-size:12px;color:#166534;">✅ 无未识别页</div>`
             : `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px;max-height:460px;overflow-y:auto;">
                 ${state.unrecognizedPages.map(u => {
                   const cache = unrecPreviewCache.get(u.id);
@@ -2413,7 +2413,7 @@
     root.innerHTML = `
       <div class="panel" style="margin-bottom:10px;">
         <div class="panel-title" style="margin-bottom:8px;">
-          <span>📄 黄单回收核对（HJF / OST / 不在帐 三表统一回填「是」）</span>
+          <span>📄 黄单回收核对</span>
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
             ${state.rows.length ? `<span class="pill pill-blue" style="display:inline-flex;align-items:center;gap:4px;">HJF：${U.escHtml(state.sourceName)} (${state.rows.length}行) <button id="y-clr-hjf" style="border:none;background:none;color:#1d4ed8;cursor:pointer;font-weight:700;padding:0 2px;" title="清空 HJF 表">×</button></span>` : ''}
             ${state.ostRows.length ? `<span class="pill" style="background:#e0f2fe;color:#0369a1;display:inline-flex;align-items:center;gap:4px;">OST：${U.escHtml(state.ostSourceName)} (${state.ostRows.length}行) <button id="y-clr-ost" style="border:none;background:none;color:#0369a1;cursor:pointer;font-weight:700;padding:0 2px;" title="清空 OST 表">×</button></span>` : ''}

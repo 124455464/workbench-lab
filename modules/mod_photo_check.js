@@ -845,49 +845,48 @@
     root.innerHTML = `
       <div class="panel">
         <div class="panel-title">
-          <span>📑 HJF 出库扫描 PDF 自动核对（直连 HJF 历史出库底表 · 按日期区间精准核对 · 自动剔除气体）</span>
-          <span class="pill ${missing.length ? 'pill-red' : 'pill-green'}">日期：${U.escHtml(rangeLabel)} ｜ 待人工核对：${missing.length} / ${total}</span>
+          <span>📑 HJF 出库 PDF 核对</span>
+          <span class="pill ${missing.length ? 'pill-red' : 'pill-green'}">${U.escHtml(rangeLabel)} ｜ 待核对：${missing.length} / ${total}</span>
         </div>
         <div class="kpi-grid">
-          <div class="kpi-card blue" id="p-kpi-all" style="cursor:pointer;" title="点击查看全部单据"><div class="kpi-label">区间内 HJF 独立单据数</div><div class="kpi-val">${total}</div></div>
-          <div class="kpi-card green" id="p-kpi-auto" style="cursor:pointer;" title="点击只看平台自动核销"><div class="kpi-label">🤖 平台自动核销</div><div class="kpi-val">${autoDone}</div></div>
-          <div class="kpi-card" id="p-kpi-manual" style="cursor:pointer;border-color:#c4b5fd;" title="点击只看人工确认已核"><div class="kpi-label">👤 人工确认已核</div><div class="kpi-val" style="color:#6d28d9;">${manualDone}</div></div>
-          <div class="kpi-card" id="p-kpi-notissued" style="cursor:pointer;border-color:#cbd5e1;" title="点击只看已标不开"><div class="kpi-label">🚫 已标注不开</div><div class="kpi-val" style="color:#475569;">${notIssuedDone}</div></div>
-          <div class="kpi-card ${missing.length ? 'red' : 'green'}" id="p-kpi-unmatched" style="cursor:pointer;" title="点击只看未检索到"><div class="kpi-label">🔴 未检索到（待核对）</div><div class="kpi-val">${missing.length}</div></div>
+          <div class="kpi-card blue" id="p-kpi-all" style="cursor:pointer;"><div class="kpi-label">独立单据</div><div class="kpi-val">${total}</div></div>
+          <div class="kpi-card green" id="p-kpi-auto" style="cursor:pointer;"><div class="kpi-label">🤖 自动核销</div><div class="kpi-val">${autoDone}</div></div>
+          <div class="kpi-card" id="p-kpi-manual" style="cursor:pointer;border-color:#c4b5fd;"><div class="kpi-label">👤 人工已核</div><div class="kpi-val" style="color:#6d28d9;">${manualDone}</div></div>
+          <div class="kpi-card" id="p-kpi-notissued" style="cursor:pointer;border-color:#cbd5e1;"><div class="kpi-label">🚫 已标不开</div><div class="kpi-val" style="color:#475569;">${notIssuedDone}</div></div>
+          <div class="kpi-card ${missing.length ? 'red' : 'green'}" id="p-kpi-unmatched" style="cursor:pointer;"><div class="kpi-label">🔴 待核对</div><div class="kpi-val">${missing.length}</div></div>
         </div>
         <div class="toolbar">
-          <button class="btn btn-primary" id="p-sync-hjf">🔄 1. 同步 HJF 历史出库底表</button>
-          <button class="btn" id="p-up-csv" title="若在另一台电脑，也可手动导入 HJF物资出库总账.xlsx">📂 或手动导入 HJF 总账 (.xlsx)</button>
+          <button class="btn btn-primary" id="p-sync-hjf">🔄 1. 同步 HJF 底表</button>
+          <button class="btn" id="p-up-csv">📂 导入 HJF 总账 (.xlsx)</button>
           <input type="file" id="p-in-csv" accept=".csv,.xlsx,.xls" class="hidden-input" />
-          <button class="btn btn-warning" id="p-up-pdf">📄 2. 拖入/导入对应日期出库 PDF</button>
+          <button class="btn btn-warning" id="p-up-pdf">📄 2. 导入出库 PDF</button>
           <input type="file" id="p-in-pdf" accept=".pdf" multiple class="hidden-input" />
-          <span class="pill pill-blue">${U.escHtml(state.sourceLabel || '等待同步 HJF 历史出库底表')}</span>
+          <span class="pill pill-blue">${U.escHtml(state.sourceLabel || '待同步底表')}</span>
         </div>
         <div class="toolbar" style="margin-bottom:4px;">
-          <span style="font-weight:600;color:#334155;">📅 核对日期区间：</span>
-          <select id="p-date-start" title="起始业务日期">
+          <span style="font-weight:600;color:#334155;">📅 日期：</span>
+          <select id="p-date-start" title="起始日期">
             <option value="">全部开始</option>
             ${state.availDates.map(d => `<option value="${d}" ${d === state.startDate ? 'selected' : ''}>${d}</option>`).join('')}
           </select>
           <span style="color:#64748b;">至</span>
-          <select id="p-date-end" title="结束业务日期">
+          <select id="p-date-end" title="结束日期">
             <option value="">全部结束</option>
             ${state.availDates.map(d => `<option value="${d}" ${d === state.endDate ? 'selected' : ''}>${d}</option>`).join('')}
           </select>
-          <span style="font-size:11.5px;color:#64748b;">（单日选同一天，多日如 27~28 号选起止日即可，拖入带日期的 PDF 也会自动锁定）</span>
           <span style="flex:1"></span>
-          <button class="btn btn-success" id="p-copy-missing" ${!missing.length ? 'disabled' : ''}>📋 复制缺单催办清单 (${missing.length})</button>
+          <button class="btn btn-success" id="p-copy-missing" ${!missing.length ? 'disabled' : ''}>📋 复制缺单 (${missing.length})</button>
         </div>
         <div id="p-scan-log" style="font-size:12px;color:#0369a1;margin-top:2px;">${U.escHtml(state.scanLog)}</div>
         ${state.pdfPages.length > 0 ? (() => {
           const pdfFileList = Array.from(new Set(state.pdfPages.map(p => p.fileName).filter(Boolean)));
           return `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:8px;padding:6px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:12px;">
-            <span style="color:#64748b;font-weight:600;">已载入 PDF（点 × 单独移除）：</span>
+            <span style="color:#64748b;font-weight:600;">已载入 PDF：</span>
             ${pdfFileList.map((fn, idx) => {
               const cnt = state.pdfPages.filter(p => p.fileName === fn).length;
               return `<span style="display:inline-flex;align-items:center;gap:4px;padding:2px 6px 2px 9px;border-radius:999px;border:1px solid #cbd5e1;background:#fff;color:#334155;">
                 <span>${U.escHtml(fn)} (${cnt}页)</span>
-                <button type="button" class="p-del-pdf-file" data-idx="${idx}" title="仅移除此 PDF：${U.escHtml(fn)}" style="border:none;background:transparent;color:#94a3b8;cursor:pointer;font-weight:700;padding:0 3px;line-height:1;font-size:13px;" onmouseover="this.style.color='#dc2626'" onmouseout="this.style.color='#94a3b8'">×</button>
+                <button type="button" class="p-del-pdf-file" data-idx="${idx}" title="移除" style="border:none;background:transparent;color:#94a3b8;cursor:pointer;font-weight:700;padding:0 3px;line-height:1;font-size:13px;" onmouseover="this.style.color='#dc2626'" onmouseout="this.style.color='#94a3b8'">×</button>
               </span>`;
             }).join('')}
           </div>`;
@@ -897,7 +896,7 @@
       <div class="split-grid">
         <div class="panel">
           <div class="panel-title">
-            <span>📄 左侧：出库扫描 PDF (${visiblePages.length ? `${state.activePageIdx + 1}/${visiblePages.length}` : '0'}页)</span>
+            <span>📄 出库扫描 PDF (${visiblePages.length ? `${state.activePageIdx + 1}/${visiblePages.length}` : '0'}页)</span>
             <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
               <label style="font-size:11.5px;font-weight:500;cursor:pointer;display:flex;align-items:center;gap:3px;">
                 <input type="checkbox" id="p-only-unmatched-pdf" ${state.onlyUnmatchedPages ? 'checked' : ''} /> 仅看未匹配页
@@ -917,17 +916,17 @@
             <div style="max-height:580px;overflow:auto;text-align:center;background:#0f172a;border-radius:8px;padding:6px;">
               <img src="${curPage.url}" style="max-width:100%;border-radius:4px;" />
             </div>
-          ` : `<div class="dropzone" id="p-media-drop">把对应日期（如 27 号或 27-28 号）的出库扫描 PDF 拖到这里，平台自动按 HJF 历史底表核对</div>`}
+          ` : `<div class="dropzone" id="p-media-drop">拖入出库扫描 PDF</div>`}
         </div>
 
         <div class="panel">
           <div class="panel-title">
-            <span>📑 右侧：HJF 单据核对区（仅显示 [${U.escHtml(rangeLabel)}]）</span>
+            <span>📑 HJF 单据核对 (${U.escHtml(rangeLabel)})</span>
             <div style="display:flex;gap:4px;flex-wrap:wrap;">
-              <button class="btn-sm ${state.auditFilter === 'unmatched' ? 'btn-primary' : ''}" id="p-f-unmatched">🔴 未检索到 (${missing.length})</button>
-              <button class="btn-sm ${state.auditFilter === 'auto' ? 'btn-primary' : ''}" id="p-f-auto">🤖 平台已核 (${autoDone})</button>
-              <button class="btn-sm ${state.auditFilter === 'manual' ? 'btn-primary' : ''}" id="p-f-manual">👤 人工已核 (${manualDone})</button>
-              <button class="btn-sm ${state.auditFilter === 'not_issued' ? 'btn-primary' : ''}" id="p-f-notissued">🚫 已标不开 (${notIssuedDone})</button>
+              <button class="btn-sm ${state.auditFilter === 'unmatched' ? 'btn-primary' : ''}" id="p-f-unmatched">🔴 未检出 (${missing.length})</button>
+              <button class="btn-sm ${state.auditFilter === 'auto' ? 'btn-primary' : ''}" id="p-f-auto">🤖 自动 (${autoDone})</button>
+              <button class="btn-sm ${state.auditFilter === 'manual' ? 'btn-primary' : ''}" id="p-f-manual">👤 人工 (${manualDone})</button>
+              <button class="btn-sm ${state.auditFilter === 'not_issued' ? 'btn-primary' : ''}" id="p-f-notissued">🚫 不开 (${notIssuedDone})</button>
               <button class="btn-sm ${state.auditFilter === 'all' ? 'btn-primary' : ''}" id="p-f-all">全部 (${total})</button>
             </div>
           </div>

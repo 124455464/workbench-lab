@@ -405,41 +405,41 @@
     root.innerHTML = `
       <div class="panel" style="background:#f0f9ff;border-color:#7dd3fc;">
         <div class="panel-title" style="margin-bottom:6px;">
-          <span>📌 上次留存默认底表（下一次只需直接拖入【材料出库单】即可自动筛选下一轮）</span>
+          <span>📌 留存底表</span>
           <span class="pill ${hasSavedBase ? 'pill-green' : 'pill-orange'}">
-            ${hasSavedBase ? `当前默认底表：${U.escHtml(state.savedBaseLabel || '已留存底表')}` : '尚未留存底表（请先导入一次初始底表）'}
+            ${hasSavedBase ? `${U.escHtml(state.savedBaseLabel || '已留存底表')}` : '未留存底表'}
           </span>
         </div>
         <div class="toolbar" style="margin-bottom:0;">
-          <button class="btn" id="s-up-base">📂 ${hasSavedBase ? '更换 / 手动导入新底表' : '导入初始呆滞品底表 (.xlsx)'}</button>
+          <button class="btn" id="s-up-base">📂 ${hasSavedBase ? '更换底表' : '导入初始底表 (.xlsx)'}</button>
           <input type="file" id="s-in-base" accept=".xlsx,.xls" class="hidden-input" />
-          ${state.hasPendingRun ? `<button class="btn btn-warning" id="s-reset-base" title="放弃当前试算结果，还原到上方留存默认底表">↩️ 还原到留存底表</button>` : ''}
+          ${state.hasPendingRun ? `<button class="btn btn-warning" id="s-reset-base">↩️ 还原底表</button>` : ''}
           <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:#0369a1;cursor:pointer;margin-left:6px;">
             <input type="checkbox" id="s-autosave-exp" ${state.autoSaveOnExport ? 'checked' : ''} />
-            导出总表时，自动将本次导出结果留存为下一次默认底表
+            导出时自动更新底表
           </label>
-          ${hasSavedBase ? `<button class="btn btn-danger" id="s-clear-base" style="margin-left:auto;" title="清空当前留存底表，重新导入干净底表">🗑️ 清空底表</button>` : ''}
+          ${hasSavedBase ? `<button class="btn btn-danger" id="s-clear-base" style="margin-left:auto;">🗑️ 清空底表</button>` : ''}
         </div>
       </div>
 
       <div class="panel">
         <div class="panel-title">
-          <span>🧱 呆滞品出库核扣（可重复多次导入出库单试跑，绝不破坏留存底表 · 公司固定HJF · 退库写负数）</span>
-          <span class="pill pill-blue">${state.hasPendingRun ? `当前试算流水：${U.escHtml(state.flowFileName)}` : (hasSavedBase ? '就绪：直接拖入材料出库单即可筛选' : '待导入底表')}</span>
+          <span>🧱 呆滞品出库核扣</span>
+          <span class="pill pill-blue">${state.hasPendingRun ? `${U.escHtml(state.flowFileName)}` : (hasSavedBase ? '就绪' : '待导入底表')}</span>
         </div>
         <div class="kpi-grid">
-          <div class="kpi-card blue"><div class="kpi-label">当前工作表行数</div><div class="kpi-val">${cur ? cur.rows.length : 0}</div></div>
-          <div class="kpi-card"><div class="kpi-label">本期导入流水笔数</div><div class="kpi-val">${state.flowCount}</div></div>
-          <div class="kpi-card green"><div class="kpi-label">命中核扣编码数</div><div class="kpi-val">${state.matchedCount}</div></div>
-          <div class="kpi-card orange"><div class="kpi-label">本期消耗量统计条数</div><div class="kpi-val">${state.consumeLog.length}</div></div>
+          <div class="kpi-card blue"><div class="kpi-label">当前表行数</div><div class="kpi-val">${cur ? cur.rows.length : 0}</div></div>
+          <div class="kpi-card"><div class="kpi-label">导入流水</div><div class="kpi-val">${state.flowCount}</div></div>
+          <div class="kpi-card green"><div class="kpi-label">命中核扣</div><div class="kpi-val">${state.matchedCount}</div></div>
+          <div class="kpi-card orange"><div class="kpi-label">本期消耗量</div><div class="kpi-val">${state.consumeLog.length}</div></div>
         </div>
         <div class="toolbar">
-          <input type="text" id="s-period" value="${U.escHtml(state.periodLabel)}" placeholder="自动顺延轮次，如：第十一次出库数量" style="width:220px;" />
-          <button class="btn btn-primary" id="s-up-flow">📥 导入材料出库单筛选（可重复拖入重算）</button>
+          <input type="text" id="s-period" value="${U.escHtml(state.periodLabel)}" placeholder="轮次名称" style="width:200px;" />
+          <button class="btn btn-primary" id="s-up-flow">📥 导入材料出库单</button>
           <input type="file" id="s-in-flow" accept=".xlsx,.xls,.csv" class="hidden-input" />
           <span style="flex:1"></span>
-          <button class="btn" id="s-copy-consume" ${!state.consumeLog.length ? 'disabled' : ''}>📋 一键复制本期消耗量 (9列)</button>
-          <button class="btn btn-success" id="s-exp" ${!state.sheetNames.length ? 'disabled' : ''}>💾 导出核扣后总表 (.xlsx)</button>
+          <button class="btn" id="s-copy-consume" ${!state.consumeLog.length ? 'disabled' : ''}>📋 复制本期消耗量 (9列)</button>
+          <button class="btn btn-success" id="s-exp" ${!state.sheetNames.length ? 'disabled' : ''}>💾 导出核扣总表 (.xlsx)</button>
         </div>
       </div>
 

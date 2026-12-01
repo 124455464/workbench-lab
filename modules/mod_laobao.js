@@ -1236,58 +1236,58 @@
     root.innerHTML = `
       <div class="panel">
         <div class="panel-title">
-          <span>🦺 劳保物资汇总 & 中/印双花名册核对（工号特征直扫免模板 · 跳过休假/红底 · 自动剔除纸巾）</span>
-          <span class="pill pill-blue">已载入 ${state.workshops.length} 个车间劳保表</span>
+          <span>🦺 劳保发放统计</span>
+          <span class="pill pill-blue">${state.workshops.length} 份车间表</span>
         </div>
         <div class="kpi-grid">
-          <div class="kpi-card blue"><div class="kpi-label">未休假在岗人数 (中方/印方)</div><div class="kpi-val">${agg.activePeople} (${agg.cnActive}/${agg.idActive})</div></div>
-          <div class="kpi-card"><div class="kpi-label">已跳过休假人数（含红底标休）</div><div class="kpi-val">${agg.leaveSkipped}</div></div>
-          <div class="kpi-card ${agg.allIssues.length ? 'red' : 'green'}"><div class="kpi-label">未休假问题人员数</div><div class="kpi-val">${agg.allIssues.length}</div></div>
-          <div class="kpi-card green"><div class="kpi-label">纯劳保物资种类</div><div class="kpi-val">${agg.itemRows.length}</div></div>
+          <div class="kpi-card blue"><div class="kpi-label">在岗人数 (中/印)</div><div class="kpi-val">${agg.activePeople} (${agg.cnActive}/${agg.idActive})</div></div>
+          <div class="kpi-card"><div class="kpi-label">休假人数</div><div class="kpi-val">${agg.leaveSkipped}</div></div>
+          <div class="kpi-card ${agg.allIssues.length ? 'red' : 'green'}"><div class="kpi-label">问题人员</div><div class="kpi-val">${agg.allIssues.length}</div></div>
+          <div class="kpi-card green"><div class="kpi-label">劳保种类</div><div class="kpi-val">${agg.itemRows.length}</div></div>
         </div>
 
         <div class="toolbar">
-          <button class="btn" id="l-up-cn">📚 1. 导入中方人员名单 (.xlsx)</button>
+          <button class="btn" id="l-up-cn">📚 1. 导入中方名单 (.xlsx)</button>
           <input type="file" id="l-in-cn" accept=".xlsx,.xls" class="hidden-input" />
           <span class="pill ${state.cnRosterCount ? 'pill-green' : 'pill-orange'}">
-            ${state.cnRosterCount ? `中方已载入：${state.cnRosterCount} 人` : '未导入中方名单'}
+            ${state.cnRosterCount ? `中方：${state.cnRosterCount} 人` : '未导入中方名单'}
           </span>
-          <button class="btn" id="l-up-id">📚 2. 导入印方人员名单 (.xlsx)</button>
+          <button class="btn" id="l-up-id">📚 2. 导入印方名单 (.xlsx)</button>
           <input type="file" id="l-in-id" accept=".xlsx,.xls" class="hidden-input" />
           <span class="pill ${state.idRosterCount ? 'pill-green' : 'pill-orange'}">
-            ${state.idRosterCount ? `印方已载入：HJF ${state.idRosterHjfCount} / OST ${state.idRosterOstCount}` : '未导入印方名单'}
+            ${state.idRosterCount ? `印方：HJF ${state.idRosterHjfCount} / OST ${state.idRosterOstCount}` : '未导入印方名单'}
           </span>
           <button class="btn" id="l-up-id-resign" style="border-color:#fca5a5;color:#b91c1c;background:#fff5f5;">📕 3. 导入印方离职名单 (.xlsx)</button>
           <input type="file" id="l-in-id-resign" accept=".xlsx,.xls,.csv" class="hidden-input" />
           <span class="pill ${state.idResignCount ? 'pill-red' : ''}" style="${state.idResignCount ? '' : 'background:#f1f5f9;color:#64748b;'}display:inline-flex;align-items:center;gap:4px;">
-            ${state.idResignCount ? `印方离职：${state.idResignCount} 人 <button type="button" id="l-clear-id-resign" title="清空印方离职名单" style="border:none;background:transparent;color:inherit;cursor:pointer;font-weight:700;padding:0 2px;line-height:1;">×</button>` : '未导入印方离职名单'}
+            ${state.idResignCount ? `印方离职：${state.idResignCount} 人 <button type="button" id="l-clear-id-resign" title="清空" style="border:none;background:transparent;color:inherit;cursor:pointer;font-weight:700;padding:0 2px;line-height:1;">×</button>` : '未导入印方离职名单'}
           </span>
         </div>
 
         <div class="toolbar">
-          <button class="btn btn-primary" id="l-up-ws">📂 4. 批量导入车间劳保表 (可一次多选/多拖)</button>
+          <button class="btn btn-primary" id="l-up-ws">📂 4. 导入车间劳保表</button>
           <input type="file" id="l-in-ws" accept=".xlsx,.xls,.csv" multiple class="hidden-input" />
           ${state.workshops.length > 0 ? `
             <select id="l-ws-filter">
-              <option value="ALL" ${state.workshopFilter === 'ALL' ? 'selected' : ''}>全部已导入车间汇总 (${state.workshops.length} 份)</option>
-              ${state.workshops.map(w => `<option value="${U.escHtml(w.fileName)}" ${w.fileName === state.workshopFilter ? 'selected' : ''}>单看：${U.escHtml(w.fileName)}</option>`).join('')}
+              <option value="ALL" ${state.workshopFilter === 'ALL' ? 'selected' : ''}>全部汇总 (${state.workshops.length} 份)</option>
+              ${state.workshops.map(w => `<option value="${U.escHtml(w.fileName)}" ${w.fileName === state.workshopFilter ? 'selected' : ''}>${U.escHtml(w.fileName)}</option>`).join('')}
             </select>
-            ${state.workshopFilter !== 'ALL' ? `<button class="btn" id="l-del-cur-ws" style="color:#dc2626;border-color:#fca5a5;background:#fef2f2;" title="仅移除当前选中的这份车间表，保留其余文件">✕ 移除当前表</button>` : ''}
+            ${state.workshopFilter !== 'ALL' ? `<button class="btn" id="l-del-cur-ws" style="color:#dc2626;border-color:#fca5a5;background:#fef2f2;">✕ 移除当前表</button>` : ''}
             ${canSwitchSheet ? `
-              <select id="l-sheet-switch" title="手动切换该文件读取的工作表">
-                <option value="">自动识别 (${U.escHtml(activeSingleWs.sheetName)})</option>
-                ${activeSingleWs.availableSheets.map(sn => `<option value="${U.escHtml(sn)}" ${sn === activeSingleWs.sheetName ? 'selected' : ''}>切至工作表：${U.escHtml(sn)}</option>`).join('')}
+              <select id="l-sheet-switch" title="切换工作表">
+                <option value="">自动 (${U.escHtml(activeSingleWs.sheetName)})</option>
+                ${activeSingleWs.availableSheets.map(sn => `<option value="${U.escHtml(sn)}" ${sn === activeSingleWs.sheetName ? 'selected' : ''}>${U.escHtml(sn)}</option>`).join('')}
               </select>
             ` : ''}
           ` : ''}
           <span style="flex:1"></span>
-          <button class="btn btn-success" id="l-exp" ${!state.workshops.length ? 'disabled' : ''}>💾 导出汇总+问题人员 (.xlsx)</button>
-          ${state.workshops.length > 0 ? `<button class="btn btn-danger" id="l-clear-ws" title="清空全部已导入车间表（中/印人员名单保留）">🗑️ 全部清空</button>` : ''}
+          <button class="btn btn-success" id="l-exp" ${!state.workshops.length ? 'disabled' : ''}>💾 导出汇总 (.xlsx)</button>
+          ${state.workshops.length > 0 ? `<button class="btn btn-danger" id="l-clear-ws">🗑️ 全部清空</button>` : ''}
         </div>
 
         ${state.workshops.length > 0 ? `
           <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:10px;padding:7px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:12px;">
-            <span style="color:#64748b;font-weight:600;">已载入文件（点名称单看 / 点 × 单独移除）：</span>
+            <span style="color:#64748b;font-weight:600;">已载入文件：</span>
             <button type="button" class="l-file-chip-all" style="padding:3px 9px;border-radius:999px;border:1px solid ${state.workshopFilter === 'ALL' ? '#2563eb' : '#cbd5e1'};background:${state.workshopFilter === 'ALL' ? '#eff6ff' : '#fff'};color:${state.workshopFilter === 'ALL' ? '#1d4ed8' : '#334155'};font-weight:${state.workshopFilter === 'ALL' ? '700' : '500'};cursor:pointer;font-size:12px;">全部汇总 (${state.workshops.length})</button>
             ${state.workshops.map((w, idx) => {
               const active = w.fileName === state.workshopFilter;

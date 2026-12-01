@@ -157,19 +157,19 @@
     root.innerHTML = `
       <div class="panel">
         <div class="panel-title">
-          <span>📦 材料出库单 74 列 → 16 列精简与自取物资转换</span>
-          <span class="pill pill-blue">${state.sourceName ? '当前底表：' + U.escHtml(state.sourceName) : '等待上传 ERP 74 列材料出库单'}</span>
+          <span>📦 16 列精简与自取</span>
+          <span class="pill pill-blue">${state.sourceName ? U.escHtml(state.sourceName) : '待上传 74 列材料出库单'}</span>
         </div>
         <div class="kpi-grid">
-          <div class="kpi-card blue"><div class="kpi-label">总记录行数（源表100%对齐）</div><div class="kpi-val">${mainRows.length}</div></div>
-          <div class="kpi-card"><div class="kpi-label">需配送行数 (M列=是)</div><div class="kpi-val">${delivRows.length}</div></div>
-          <div class="kpi-card green"><div class="kpi-label">自取物资筛选行数</div><div class="kpi-val">${state.selfRows.length}</div></div>
+          <div class="kpi-card blue"><div class="kpi-label">总行数</div><div class="kpi-val">${mainRows.length}</div></div>
+          <div class="kpi-card"><div class="kpi-label">需配送</div><div class="kpi-val">${delivRows.length}</div></div>
+          <div class="kpi-card green"><div class="kpi-label">自取物资</div><div class="kpi-val">${state.selfRows.length}</div></div>
         </div>
         <div class="toolbar">
           <button class="btn btn-primary" id="btn-up-xlsx">📂 上传 74 列材料出库单 (.xlsx)</button>
           <input type="file" id="in-up-xlsx" accept=".xlsx,.xls,.csv" class="hidden-input" />
           <span style="flex:1"></span>
-          <button class="btn btn-success" id="btn-copy-tsv" ${!mainRows.length ? 'disabled' : ''}>📋 一键复制当前表（无表头原序，直接贴入总表）</button>
+          <button class="btn btn-success" id="btn-copy-tsv" ${!mainRows.length ? 'disabled' : ''}>📋 复制当前表</button>
           <button class="btn" id="btn-exp-xlsx" ${!mainRows.length ? 'disabled' : ''}>💾 导出 16 列双表 (.xlsx)</button>
         </div>
       </div>
@@ -180,7 +180,6 @@
             <button class="btn ${state.activeView === 'main' ? 'btn-primary' : ''}" id="tab-main">材料出库单列表 (${mainRows.length})</button>
             <button class="btn ${state.activeView === 'self' ? 'btn-primary' : ''}" id="tab-self">自取物资 (${state.selfRows.length})</button>
           </div>
-          <span style="font-size:11.5px;color:#64748b;">纯 16 列精简与自取转换，与【黄单回收核对】完全独立</span>
         </div>
         <div id="m1-table-box"></div>
       </div>
