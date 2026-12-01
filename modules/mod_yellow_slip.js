@@ -240,33 +240,54 @@
 
   function extractFullDocsFromText(rawText) {
     const out = new Set();
+    const fixYear = d => d.replace(/^(CCHF|CK)(2006|2016)/, '$12026');
     const compact = String(rawText || '').replace(/[\r\n\t ]+/g, '');
-    (compact.match(DOC_REGEX) || []).forEach(m => out.add(m.toUpperCase()));
+    (compact.match(DOC_REGEX) || []).forEach(m => out.add(fixYear(m.toUpperCase())));
     const fuzzy = String(rawText || '').match(/(?:[CGOQ0]{2}[HN][FEP]|C[KH])\s*[0-9OIL]{10,22}/gi) || [];
     fuzzy.forEach(m => {
       const s = m.replace(/\s+/g, '').toUpperCase();
       if (s.length >= 14 && /^[CGOQ0]{2}[HN][FEP]/.test(s)) {
         const digits = s.slice(4).replace(/[OQ]/g, '0').replace(/[IL]/g, '1');
-        if (/^\d{10,22}$/.test(digits)) out.add('CCHF' + digits);
+        if (/^\d{10,22}$/.test(digits)) out.add(fixYear('CCHF' + digits));
       } else if (s.length >= 12 && /^CK/.test(s)) {
         const digits = s.slice(2).replace(/[OQ]/g, '0').replace(/[IL]/g, '1');
-        if (/^\d{10,22}$/.test(digits)) out.add('CK' + digits);
+        if (/^\d{10,22}$/.test(digits)) out.add(fixYear('CK' + digits));
       }
     });
     return Array.from(out);
   }
 
-  /** 提取页面内所有日期（CCHF/CK单号内日期 + 2026-12-01 / 2026.12.01 / 2026/12/01） */
+  /** 校验并规范化日期（只保留 2025~2027 真实合法日历日期；自动修正 OCR 把 2026 误读为 2006/2016 的情况，彻底杜绝 2026-26-29 等非法月份） */
+  function normalizeValidYearDate(yStr, mStr, dStr) {
+    let y = Number(yStr);
+    const m = Number(mStr);
+    const d = Number(dStr);
+    if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) return '';
+    if (m < 1 || m > 12 || d < 1 || d > 31) return '';
+    if (y === 2006 || y === 2016) y = 2026;
+    if (y < 2025 || y > 2027) return '';
+    const dt = new Date(y, m - 1, d);
+    if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) return '';
+    return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  }
+
+  /** 提取页面内所有合法日期（CCHF/CK单号内日期 + 2026-12-01 / 2026.12.01 / 2026/12/01） */
   function extractDatesFromTextAndDocs(rawText, docs) {
     const out = new Set();
-    (docs || []).forEach(d => {
-      const m = String(d || '').match(/(?:CCHF|CK)(20\d{2})(\d{2})(\d{2})/);
-      if (m) out.add(`${m[1]}-${m[2]}-${m[3]}`);
+    (docs || []).forEach(doc => {
+      const m = String(doc || '').match(/(?:CCHF|CK)(20\d{2})(\d{2})(\d{2})/);
+      if (m) {
+        const valid = normalizeValidYearDate(m[1], m[2], m[3]);
+        if (valid) out.add(valid);
+      }
     });
-    const textMatches = String(rawText || '').match(/20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}/g) || [];
+    const textMatches = String(rawText || '').match(/(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})/g) || [];
     textMatches.forEach(s => {
-      const norm = U.formatDate(s);
-      if (/^20\d{2}-\d{2}-\d{2}$/.test(norm)) out.add(norm);
+      const m = s.match(/(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})/);
+      if (m) {
+        const valid = normalizeValidYearDate(m[1], m[2], m[3]);
+        if (valid) out.add(valid);
+      }
     });
     return Array.from(out).sort();
   }
@@ -276,33 +297,41 @@
     const out = new Set();
     const curYear = String(new Date().getFullYear());
     for (const fn of (fileNames || [])) {
-      (String(fn).match(/20\d{2}[.\-_]\d{1,2}[.\-_]\d{1,2}/g) || []).forEach(s => {
-        const d = U.formatDate(s);
-        if (/^20\d{2}-\d{2}-\d{2}$/.test(d)) out.add(d);
+      (String(fn).match(/(20\d{2})[.\-_](\d{1,2})[.\-_](\d{1,2})/g) || []).forEach(s => {
+        const m = s.match(/(20\d{2})[.\-_](\d{1,2})[.\-_](\d{1,2})/);
+        const d = m ? normalizeValidYearDate(m[1], m[2], m[3]) : '';
+        if (d) out.add(d);
       });
       const mdRange = String(fn).match(/(\d{1,2})[.\-_月](\d{1,2})\s*[-~至到]\s*(\d{1,2})[.\-_月](\d{1,2})/);
       if (mdRange) {
-        out.add(`${curYear}-${mdRange[1].padStart(2, '0')}-${mdRange[2].padStart(2, '0')}`);
-        out.add(`${curYear}-${mdRange[3].padStart(2, '0')}-${mdRange[4].padStart(2, '0')}`);
+        const d1 = normalizeValidYearDate(curYear, mdRange[1], mdRange[2]);
+        const d2 = normalizeValidYearDate(curYear, mdRange[3], mdRange[4]);
+        if (d1) out.add(d1);
+        if (d2) out.add(d2);
       } else {
         const sameMRange = String(fn).match(/(\d{1,2})[.\-_月](\d{1,2})\s*[-~至到]\s*(\d{1,2})(?=[日号\D]|$)/);
         if (sameMRange) {
-          out.add(`${curYear}-${sameMRange[1].padStart(2, '0')}-${sameMRange[2].padStart(2, '0')}`);
-          out.add(`${curYear}-${sameMRange[1].padStart(2, '0')}-${sameMRange[3].padStart(2, '0')}`);
+          const d1 = normalizeValidYearDate(curYear, sameMRange[1], sameMRange[2]);
+          const d2 = normalizeValidYearDate(curYear, sameMRange[1], sameMRange[3]);
+          if (d1) out.add(d1);
+          if (d2) out.add(d2);
         } else {
           const singleMd = String(fn).match(/(?:^|[^\d])(\d{1,2})[.\-_月](\d{1,2})(?=[日号\D]|$)/);
-          if (singleMd) out.add(`${curYear}-${singleMd[1].padStart(2, '0')}-${singleMd[2].padStart(2, '0')}`);
+          if (singleMd) {
+            const d1 = normalizeValidYearDate(curYear, singleMd[1], singleMd[2]);
+            if (d1) out.add(d1);
+          }
         }
       }
     }
-    return Array.from(out).filter(d => /^20\d{2}-\d{2}-\d{2}$/.test(d)).sort();
+    return Array.from(out).sort();
   }
 
-  /** 提取不在帐领用单单号（如 CK20261201-E983BD01）与不在帐短编码（如 A030401 / D020303 / D020305） */
+  /** 仅提取不在帐《物资领用单》借用单号（带连字符后缀如 CK20261201-E983BD01），绝不误抓 OST 正式出库单 CK2026... */
   function extractCkBorrowDocs(rawText) {
     const out = new Set();
     const compact = String(rawText || '').replace(/\s+/g, '').toUpperCase();
-    (compact.match(/CK20\d{6}(?:-[A-Z0-9]{4,12})?/g) || []).forEach(m => out.add(m));
+    (compact.match(/CK20\d{6}-[A-Z0-9]{4,12}/g) || []).forEach(m => out.add(m));
     return Array.from(out);
   }
 
