@@ -36,6 +36,8 @@
     hasHeaderInSource: false,
     recoveredSet: new Set(),
     manualConfirmList: [], // [{ id, pageLabel, tail5, matchedCodes, candidates: [{ doc, dept, wh, date, hitCount, totalItems, samples }] }]
+    offLedgerList: [],     // 不在帐黄单回收记录 [{ id, doc, date, dept, codes, pageLabel, note, source }]
+    pdfDateInfo: { start: '', end: '', dates: [] }, // 本次扫描 PDF 识别出的日期范围
     tailSearch: '',        // 尾号/编码快速筛选关键词（如后5位 14855）
     unrecReasons: {},   // { docNo: reasonText }
     filterMode: 'all',  // 'all' | 'delivery' | 'unrec' | 'rec'
@@ -69,6 +71,8 @@
       hasHeaderInSource: state.hasHeaderInSource,
       recoveredList: Array.from(state.recoveredSet),
       manualConfirmList: state.manualConfirmList,
+      offLedgerList: state.offLedgerList,
+      pdfDateInfo: state.pdfDateInfo,
       unrecReasons: state.unrecReasons,
       pdfLog: state.pdfLog,
       sourceName: state.sourceName
@@ -84,6 +88,8 @@
       state.hasHeaderInSource = !!saved.hasHeaderInSource;
       state.recoveredSet = new Set(saved.recoveredList || []);
       state.manualConfirmList = Array.isArray(saved.manualConfirmList) ? saved.manualConfirmList : [];
+      state.offLedgerList = Array.isArray(saved.offLedgerList) ? saved.offLedgerList : [];
+      state.pdfDateInfo = saved.pdfDateInfo || { start: '', end: '', dates: [] };
       state.unrecReasons = saved.unrecReasons || {};
       state.pdfLog = saved.pdfLog || '';
       state.sourceName = saved.sourceName || '';
@@ -248,6 +254,89 @@
       }
     });
     return Array.from(out);
+  }
+
+  /** 提取页面内所有日期（CCHF/CK单号内日期 + 2026-12-01 / 2026.12.01 / 2026/12/01） */
+  function extractDatesFromTextAndDocs(rawText, docs) {
+    const out = new Set();
+    (docs || []).forEach(d => {
+      const m = String(d || '').match(/(?:CCHF|CK)(20\d{2})(\d{2})(\d{2})/);
+      if (m) out.add(`${m[1]}-${m[2]}-${m[3]}`);
+    });
+    const textMatches = String(rawText || '').match(/20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}/g) || [];
+    textMatches.forEach(s => {
+      const norm = U.formatDate(s);
+      if (/^20\d{2}-\d{2}-\d{2}$/.test(norm)) out.add(norm);
+    });
+    return Array.from(out).sort();
+  }
+
+  /** 从 PDF 文件名提取日期范围兜底（如 11.28-12.01.pdf / 12.01.pdf / 2026-11-30.pdf） */
+  function extractDatesFromPdfFileNames(fileNames) {
+    const out = new Set();
+    const curYear = String(new Date().getFullYear());
+    for (const fn of (fileNames || [])) {
+      (String(fn).match(/20\d{2}[.\-_]\d{1,2}[.\-_]\d{1,2}/g) || []).forEach(s => {
+        const d = U.formatDate(s);
+        if (/^20\d{2}-\d{2}-\d{2}$/.test(d)) out.add(d);
+      });
+      const mdRange = String(fn).match(/(\d{1,2})[.\-_月](\d{1,2})\s*[-~至到]\s*(\d{1,2})[.\-_月](\d{1,2})/);
+      if (mdRange) {
+        out.add(`${curYear}-${mdRange[1].padStart(2, '0')}-${mdRange[2].padStart(2, '0')}`);
+        out.add(`${curYear}-${mdRange[3].padStart(2, '0')}-${mdRange[4].padStart(2, '0')}`);
+      } else {
+        const sameMRange = String(fn).match(/(\d{1,2})[.\-_月](\d{1,2})\s*[-~至到]\s*(\d{1,2})(?=[日号\D]|$)/);
+        if (sameMRange) {
+          out.add(`${curYear}-${sameMRange[1].padStart(2, '0')}-${sameMRange[2].padStart(2, '0')}`);
+          out.add(`${curYear}-${sameMRange[1].padStart(2, '0')}-${sameMRange[3].padStart(2, '0')}`);
+        } else {
+          const singleMd = String(fn).match(/(?:^|[^\d])(\d{1,2})[.\-_月](\d{1,2})(?=[日号\D]|$)/);
+          if (singleMd) out.add(`${curYear}-${singleMd[1].padStart(2, '0')}-${singleMd[2].padStart(2, '0')}`);
+        }
+      }
+    }
+    return Array.from(out).filter(d => /^20\d{2}-\d{2}-\d{2}$/.test(d)).sort();
+  }
+
+  /** 提取不在帐领用单单号（如 CK20261201-E983BD01）与不在帐短编码（如 A030401 / D020303 / D020305） */
+  function extractCkBorrowDocs(rawText) {
+    const out = new Set();
+    const compact = String(rawText || '').replace(/\s+/g, '').toUpperCase();
+    (compact.match(/CK20\d{6}(?:-[A-Z0-9]{4,12})?/g) || []).forEach(m => out.add(m));
+    return Array.from(out);
+  }
+
+  function extractOffLedgerBinCodes(rawText) {
+    const out = new Set();
+    const matches = String(rawText || '').toUpperCase().match(/(?<![A-Z0-9])[A-Z]\d{5,6}(?![A-Z0-9])/g) || [];
+    matches.forEach(c => out.add(c));
+    return Array.from(out);
+  }
+
+  function recordOffLedgerSlip({ doc = '', date = '', dept = '', codes = [], pageLabel = '', note = '', source = 'pdf' }) {
+    const cleanDoc = String(doc || '').trim().toUpperCase();
+    const cleanDate = String(date || '').trim();
+    const cleanCodes = Array.from(new Set((codes || []).map(c => String(c).trim().toUpperCase()).filter(Boolean)));
+    if (!cleanDoc && !cleanCodes.length && source === 'pdf') return false;
+
+    const dup = state.offLedgerList.find(x =>
+      (cleanDoc && x.doc === cleanDoc) ||
+      (!cleanDoc && cleanDate && cleanCodes.length && x.date === cleanDate && x.codes.join(',') === cleanCodes.join(',')) ||
+      (pageLabel && x.pageLabel === pageLabel)
+    );
+    if (dup) return false;
+
+    state.offLedgerList.unshift({
+      id: 'off_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+      doc: cleanDoc || '无单据号(不在帐)',
+      date: cleanDate,
+      dept: String(dept || '').trim() || (source === 'pdf' ? '不在帐领用单' : ''),
+      codes: cleanCodes,
+      pageLabel,
+      note: String(note || '').trim(),
+      source
+    });
+    return true;
   }
 
   /** 从表头区提取褶皱残缺单据号的后 5 位数字候选（如 CCHF2026...14855 -> 14855） */
@@ -520,14 +609,14 @@
     const concurrency = Math.min(3, (navigator.hardwareConcurrency || 4) >= 4 ? 3 : 2);
     for (let i = 0; i < concurrency; i++) {
       const w = await Tesseract.createWorker('eng');
-      await w.setParameters({ tessedit_char_whitelist: 'CCHFKGOQILSBZ0123456789-./ ' });
+      await w.setParameters({ tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-./: ' });
       pool.push(w);
     }
     ocrWorkers = pool;
     return pool;
   }
 
-  /** 后台常驻扫描 PDF：专裁放大「单据号区 + 左侧物料编码列」，支持后5位尾号+物料编码联合消歧 */
+  /** 后台常驻扫描 PDF：专裁放大「单据号区 + 左侧物料编码列 + 右上不在帐单据日期区」，自动提示几号到几号 */
   function startBackgroundPdfScan(pdfFiles) {
     const files = Array.from(pdfFiles || []);
     if (!files.length) return;
@@ -537,10 +626,10 @@
     }
 
     state.scanning = true;
-    state.pdfLog = `⏳ 后台已启动：正在解析 ${files.length} 个 PDF（支持褶皱残缺尾号+编码联合核对）...`;
+    state.pdfLog = `⏳ 后台已启动：正在解析 ${files.length} 个 PDF（识别单据号、日期范围与不在帐黄单）...`;
     setGlobalBgPill(`⏳ 黄单PDF后台识别启动中...`, true, false);
     refreshIfVisible();
-    U.toast('黄单 PDF 已转入后台放大识别（支持后5位尾号+物料编码交叉核对）！', 'info');
+    U.toast('黄单 PDF 已转入后台放大识别（自动提示几号到几号 + 支持不在帐黄单）！', 'info');
 
     (async () => {
       let totalPages = 0;
@@ -548,10 +637,28 @@
       let ocrPages = 0;
       let newlyFound = 0;
       let newlyAmbiguous = 0;
+      let newlyOffLedger = 0;
       const docIndex = buildYellowDocIndex();
+      const pdfDatesSet = new Set(extractDatesFromPdfFileNames(files.map(f => f.name)));
+
+      const updateDateInfo = () => {
+        const sorted = Array.from(pdfDatesSet).filter(d => /^20\d{2}-\d{2}-\d{2}$/.test(d)).sort();
+        state.pdfDateInfo = sorted.length
+          ? { start: sorted[0], end: sorted[sorted.length - 1], dates: sorted }
+          : { start: '', end: '', dates: [] };
+      };
+      updateDateInfo();
+
+      const formatDateRangeLabel = () => {
+        if (!state.pdfDateInfo.start) return '';
+        return state.pdfDateInfo.start === state.pdfDateInfo.end
+          ? state.pdfDateInfo.start
+          : `${state.pdfDateInfo.start} 至 ${state.pdfDateInfo.end}`;
+      };
 
       const updateProgress = (msg) => {
-        state.pdfLog = `⏳ ${msg}（可自由切换其他标签页）`;
+        const dTxt = formatDateRangeLabel();
+        state.pdfLog = `⏳ ${msg}${dTxt ? ` ｜ 📅 PDF日期：${dTxt}` : ''}（可自由切换其他标签页）`;
         setGlobalBgPill(`⏳ 黄单PDF ${donePages}/${totalPages || '?'}页 · 累计 ${state.recoveredSet.size} 单`, true, false);
         const stEl = activeRoot && activeRoot.isConnected ? activeRoot.querySelector('#y-pdf-status') : null;
         if (stEl) stEl.textContent = state.pdfLog;
@@ -573,14 +680,34 @@
             const textContent = await page.getTextContent();
             const pageText = textContent.items.map(it => it.str).join(' ');
             const fullDocs = extractFullDocsFromText(pageText);
+            const ckDocs = extractCkBorrowDocs(pageText);
             const pageCodes = extractCodesFromText(pageText);
+            const offCodes = extractOffLedgerBinCodes(pageText);
             const tail5s = extractTail5FromHeaderText(pageText);
-            if (fullDocs.length > 0 || pageCodes.length > 0) {
-              const res = resolveYellowPageMatch(`${item.name} 第${p}页`, fullDocs, tail5s, pageCodes, docIndex);
+            extractDatesFromTextAndDocs(pageText, [...fullDocs, ...ckDocs]).forEach(d => pdfDatesSet.add(d));
+            updateDateInfo();
+
+            if (fullDocs.length > 0 || pageCodes.length > 0 || ckDocs.length > 0 || offCodes.length > 0) {
+              const pageLabel = `${item.name} 第${p}页`;
+              const res = resolveYellowPageMatch(pageLabel, fullDocs, tail5s, pageCodes, docIndex);
               newlyFound += res.newlyRecovered;
               newlyAmbiguous += res.newlyAmbiguous;
+              // 无 ERP CCHF 单据命中时，若识别到不在帐 CK 单号或货位短编码（如 A030401），自动记入不在帐回收
+              if (res.newlyRecovered === 0 && res.newlyAmbiguous === 0 && (ckDocs.length > 0 || (offCodes.length > 0 && fullDocs.length === 0))) {
+                const pDates = extractDatesFromTextAndDocs(pageText, ckDocs);
+                if (recordOffLedgerSlip({
+                  doc: ckDocs[0] || '',
+                  date: pDates[0] || state.pdfDateInfo.start || '',
+                  codes: offCodes,
+                  pageLabel,
+                  note: offCodes.length ? `编码: ${offCodes.join(', ')}` : '不在帐领用单',
+                  source: 'pdf'
+                })) {
+                  newlyOffLedger++;
+                }
+              }
               donePages++;
-              if (res.newlyRecovered > 0 || res.newlyAmbiguous > 0) {
+              if (res.newlyRecovered > 0 || res.newlyAmbiguous > 0 || newlyOffLedger > 0) {
                 applyYellowAndReasons();
                 persistState();
                 refreshIfVisible();
@@ -593,7 +720,7 @@
         }
 
         if (ocrQueue.length > 0 && window.Tesseract) {
-          updateProgress(`文本层完成，正在启动「单据号+编码列放大」多核 OCR 处理 ${ocrQueue.length} 页黄单...`);
+          updateProgress(`文本层完成，正在启动「单据号+编码列+不在帐区放大」多核 OCR 处理 ${ocrQueue.length} 页黄单...`);
           const pool = await getOcrWorkerPool();
           let qIdx = 0;
 
@@ -607,49 +734,85 @@
               canvas.height = viewport.height;
               await job.page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
 
-              // 1) 专裁左上表头单据号区（2.2x 放大去黄底，抓完整单号及褶皱残缺后 5 位尾号）
+              // 1) 专裁左上表头单据号区（2.2x 放大，抓 CCHF 单号及褶皱残缺后 5 位尾号）
               const docCanvas = cropAndEnhanceCanvas(canvas, { x: 0.03, y: 0.14, w: 0.48, h: 0.28 }, 2.2);
               const rDoc = worker ? await worker.recognize(docCanvas) : await Tesseract.recognize(docCanvas, 'eng');
               const docTxt = rDoc.data.text || '';
               let fullDocs = extractFullDocsFromText(docTxt);
               let tail5s = extractTail5FromHeaderText(docTxt);
+              let ckDocs = extractCkBorrowDocs(docTxt);
+              let headerTxtAll = docTxt;
 
-              // 2) 若未抓到完整单号（或需按尾号+编码交叉验证），专裁左侧「物料 Code」列（2.4x 高清放大）
+              // 2) 若未抓到完整 CCHF 单号：同时扫描右上表头（不在帐日期Date / CK单号）+ 左侧编码列
               let pageCodes = [];
+              let offCodes = [];
               if (fullDocs.length === 0) {
-                const codeCanvas = cropAndEnhanceCanvas(canvas, { x: 0.035, y: 0.28, w: 0.19, h: 0.64 }, 2.4);
+                const rightHdrCanvas = cropAndEnhanceCanvas(canvas, { x: 0.54, y: 0.06, w: 0.44, h: 0.24 }, 2.0);
+                const rRight = worker ? await worker.recognize(rightHdrCanvas) : await Tesseract.recognize(rightHdrCanvas, 'eng');
+                const rightTxt = rRight.data.text || '';
+                headerTxtAll += '\n' + rightTxt;
+                ckDocs = Array.from(new Set([...ckDocs, ...extractCkBorrowDocs(rightTxt)]));
+
+                const codeCanvas = cropAndEnhanceCanvas(canvas, { x: 0.035, y: 0.22, w: 0.24, h: 0.68 }, 2.3);
                 const rCode = worker ? await worker.recognize(codeCanvas) : await Tesseract.recognize(codeCanvas, 'eng');
-                pageCodes = extractCodesFromText(rCode.data.text || '');
+                const codeTxt = rCode.data.text || '';
+                pageCodes = extractCodesFromText(codeTxt);
+                offCodes = extractOffLedgerBinCodes(codeTxt);
               }
 
-              // 3) 兜底：若正向表头与左列都没抓到，跑整页 + 90°旋转（兼容横拍/倒拍褶皱黄单）
-              if (fullDocs.length === 0 && tail5s.length === 0 && pageCodes.length === 0) {
+              // 3) 兜底：若正向未抓到任何有效线索，跑整页 + 90°旋转
+              if (fullDocs.length === 0 && tail5s.length === 0 && pageCodes.length === 0 && ckDocs.length === 0 && offCodes.length === 0) {
                 const enh = preprocessScanCanvas(canvas, 0);
                 const rFull = worker ? await worker.recognize(enh) : await Tesseract.recognize(enh, 'eng');
                 const tFull = rFull.data.text || '';
+                headerTxtAll += '\n' + tFull;
                 fullDocs = extractFullDocsFromText(tFull);
                 tail5s = extractTail5FromHeaderText(tFull);
+                ckDocs = extractCkBorrowDocs(tFull);
                 pageCodes = extractCodesFromText(tFull);
+                offCodes = extractOffLedgerBinCodes(tFull);
               }
-              if (fullDocs.length === 0 && tail5s.length === 0 && pageCodes.length === 0) {
+              if (fullDocs.length === 0 && tail5s.length === 0 && pageCodes.length === 0 && ckDocs.length === 0 && offCodes.length === 0) {
                 const rot90 = preprocessScanCanvas(canvas, 90);
                 const rRot = worker ? await worker.recognize(rot90) : await Tesseract.recognize(rot90, 'eng');
                 const tRot = rRot.data.text || '';
+                headerTxtAll += '\n' + tRot;
                 fullDocs = extractFullDocsFromText(tRot);
                 tail5s = extractTail5FromHeaderText(tRot);
+                ckDocs = extractCkBorrowDocs(tRot);
                 pageCodes = extractCodesFromText(tRot);
+                offCodes = extractOffLedgerBinCodes(tRot);
               }
 
-              const res = resolveYellowPageMatch(`${job.name} 第${job.p}页`, fullDocs, tail5s, pageCodes, docIndex);
+              const pageDates = extractDatesFromTextAndDocs(headerTxtAll, [...fullDocs, ...ckDocs]);
+              pageDates.forEach(d => pdfDatesSet.add(d));
+              updateDateInfo();
+
+              const pageLabel = `${job.name} 第${job.p}页`;
+              const res = resolveYellowPageMatch(pageLabel, fullDocs, tail5s, pageCodes, docIndex);
               newlyFound += res.newlyRecovered;
               newlyAmbiguous += res.newlyAmbiguous;
+
+              if (res.newlyRecovered === 0 && res.newlyAmbiguous === 0 && (ckDocs.length > 0 || (offCodes.length > 0 && fullDocs.length === 0))) {
+                if (recordOffLedgerSlip({
+                  doc: ckDocs[0] || '',
+                  date: pageDates[0] || state.pdfDateInfo.start || '',
+                  codes: offCodes,
+                  pageLabel,
+                  note: offCodes.length ? `编码: ${offCodes.join(', ')}` : '不在帐领用单',
+                  source: 'pdf'
+                })) {
+                  newlyOffLedger++;
+                }
+              }
+
               donePages++;
-              if (res.newlyRecovered > 0 || res.newlyAmbiguous > 0) {
+              if (res.newlyRecovered > 0 || res.newlyAmbiguous > 0 || newlyOffLedger > 0) {
                 applyYellowAndReasons();
                 persistState();
                 refreshIfVisible();
               }
-              updateProgress(`后台放大 OCR 核对中 ${donePages}/${totalPages} 页（新增已回收 ${newlyFound} 单${newlyAmbiguous ? ` · 待人工确认 ${newlyAmbiguous} 处` : ''}）`);
+              updateProgress(`后台放大 OCR 核对中 ${donePages}/${totalPages} 页（在帐 +${newlyFound} · 不在帐 +${newlyOffLedger}${newlyAmbiguous ? ` · 人工确认 ${newlyAmbiguous}` : ''}）`);
             }
           }
 
@@ -658,11 +821,14 @@
         }
 
         applyYellowAndReasons();
-        state.pdfLog = `✅ 后台识别完成：共扫描 ${files.length} 个 PDF（${totalPages} 页，其中 OCR ${ocrPages} 页），本次新增已回收 ${newlyFound} 单${newlyAmbiguous ? `，另有 ${newlyAmbiguous} 处同尾号重合物资需人工确认` : ''}，累计已回收 ${state.recoveredSet.size} 单并已精准回填 N 列。`;
+        updateDateInfo();
+        const dRangeTxt = formatDateRangeLabel();
+        const dateNote = dRangeTxt ? `📅 PDF日期范围：${dRangeTxt}（共 ${state.pdfDateInfo.dates.length} 天）｜ ` : '';
+        state.pdfLog = `✅ 后台识别完成：${dateNote}共扫描 ${files.length} 个 PDF（${totalPages} 页，其中 OCR ${ocrPages} 页），本次新增在帐回收 ${newlyFound} 单、不在帐回收 ${newlyOffLedger} 单${newlyAmbiguous ? `，另有 ${newlyAmbiguous} 处需人工确认` : ''}，累计在帐已回收 ${state.recoveredSet.size} 单。`;
         persistState();
         setGlobalBgPill(`✅ 黄单PDF已完成 (+${newlyFound}单)`, true, true);
         setTimeout(() => { if (!state.scanning) setGlobalBgPill('', false); }, 10000);
-        U.toast(`黄单 PDF 扫描完成！新增 ${newlyFound} 单已回填 N 列${newlyAmbiguous ? `（${newlyAmbiguous} 处需人工确认）` : ''}`, 'success');
+        U.toast(`黄单 PDF 完成！${dRangeTxt ? `日期 ${dRangeTxt} · ` : ''}在帐 +${newlyFound} 单 · 不在帐 +${newlyOffLedger} 单`, 'success');
       } catch (err) {
         state.pdfLog = `❌ PDF 识别异常：${err.message}`;
         setGlobalBgPill('', false);
@@ -843,6 +1009,48 @@
         ` : ''}
         ` : ''}
         <div id="y-pdf-status" style="font-size:12px;color:#0369a1;margin-bottom:4px;">${U.escHtml(state.pdfLog)}</div>
+        ${state.pdfDateInfo && state.pdfDateInfo.start ? `
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:6px;padding:7px 10px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;font-size:12px;color:#1e3a8a;">
+            <b>📅 本次上传 PDF 日期范围：</b>
+            <span class="pill pill-blue" style="font-size:12px;">${state.pdfDateInfo.start === state.pdfDateInfo.end ? state.pdfDateInfo.start : `${state.pdfDateInfo.start} 至 ${state.pdfDateInfo.end}`}</span>
+            <span style="color:#475569;">共识别 <b>${(state.pdfDateInfo.dates || []).length}</b> 天（${U.escHtml((state.pdfDateInfo.dates || []).map(d => d.slice(5)).join('、'))}）</span>
+          </div>
+        ` : ''}
+      </div>
+
+      <!-- 📦 不在帐黄单回收（无 ERP 单据号，如 诊所/辅料仓 CK 单 / A030401 等） -->
+      <div class="panel" style="border-color:#c4b5fd;background:#faf5ff;">
+        <div class="panel-title" style="margin-bottom:8px;">
+          <span style="color:#5b21b6;">📦 不在帐黄单回收（共 <b>${state.offLedgerList.length}</b> 张 · 无 ERP 单据号，如 <code>CK...</code> 借用单 / <code>A030401</code> 诊所领用单）</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn-sm" id="y-copy-off" ${!state.offLedgerList.length ? 'disabled' : ''}>📋 复制不在帐回收清单</button>
+            <button class="btn-sm" id="y-clear-off" ${!state.offLedgerList.length ? 'disabled' : ''}>🗑️ 清空不在帐</button>
+          </div>
+        </div>
+        <div class="toolbar" style="margin-bottom:${state.offLedgerList.length ? '8px' : '0'};">
+          <input type="date" id="y-off-date" value="${U.escHtml(state.pdfDateInfo?.start || '')}" style="width:135px;" title="领用日期" />
+          <input type="text" id="y-off-dept" placeholder="领料部门（如：诊所）" style="width:130px;" />
+          <input type="text" id="y-off-codes" placeholder="编码/物资（如：A030401 收据本）" style="width:210px;" />
+          <input type="text" id="y-off-doc" placeholder="单号/备注（如：CK20261201-...）" style="width:190px;" />
+          <button class="btn btn-primary" id="y-off-add" style="background:#7c3aed;border-color:#7c3aed;padding:5px 11px;font-size:12px;">✔ 登记不在帐已回收</button>
+        </div>
+        ${state.offLedgerList.length > 0 ? `
+          <div style="display:flex;flex-direction:column;gap:5px;max-height:220px;overflow-y:auto;">
+            ${state.offLedgerList.map(o => `
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 10px;border-radius:7px;background:#fff;border:1px solid #ddd6fe;font-size:12px;">
+                <div>
+                  <b style="color:#4c1d95;">${U.escHtml(o.doc || '无单据号(不在帐)')}</b>
+                  ${o.date ? `<span class="pill pill-blue">${U.escHtml(o.date)}</span>` : ''}
+                  ${o.dept ? `<span class="pill" style="background:#f3e8ff;color:#6b21a8;">${U.escHtml(o.dept)}</span>` : ''}
+                  ${o.codes && o.codes.length ? `<span class="pill" style="background:#dcfce7;color:#166534;">编码: ${U.escHtml(o.codes.join(', '))}</span>` : ''}
+                  ${o.note && (!o.codes || !o.note.startsWith('编码:')) ? `<span style="color:#475569;"> · ${U.escHtml(o.note)}</span>` : ''}
+                  ${o.pageLabel ? `<span style="color:#64748b;font-size:11px;"> (${U.escHtml(o.pageLabel)})</span>` : ''}
+                </div>
+                <button class="btn-sm y-del-off" data-id="${U.escHtml(o.id)}" title="移除此条不在帐记录">×</button>
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
       </div>
 
       ${state.manualConfirmList.length > 0 ? `
@@ -1022,7 +1230,64 @@
       renderModule(root);
     };
 
-    root.querySelectorAll('.chip-btn').forEach(btn => {
+    const btnOffAdd = root.querySelector('#y-off-add');
+    if (btnOffAdd) {
+      btnOffAdd.onclick = () => {
+        const date = (root.querySelector('#y-off-date')?.value || '').trim();
+        const dept = (root.querySelector('#y-off-dept')?.value || '').trim();
+        const codesRaw = (root.querySelector('#y-off-codes')?.value || '').trim();
+        const docRaw = (root.querySelector('#y-off-doc')?.value || '').trim();
+        if (!dept && !codesRaw && !docRaw) {
+          return U.toast('请至少填写领料部门、编码/物资或单号中的一项', 'warn');
+        }
+        const codes = extractOffLedgerBinCodes(codesRaw);
+        recordOffLedgerSlip({
+          doc: docRaw,
+          date,
+          dept: dept || '不在帐领用',
+          codes: codes.length ? codes : (codesRaw ? [codesRaw] : []),
+          pageLabel: '人工登记',
+          note: codesRaw && codes.length ? codesRaw : '',
+          source: 'manual'
+        });
+        persistState();
+        renderModule(root);
+        U.toast('✅ 已登记不在帐黄单回收', 'success');
+      };
+    }
+    root.querySelectorAll('.y-del-off').forEach(btn => {
+      btn.onclick = () => {
+        state.offLedgerList = state.offLedgerList.filter(o => o.id !== btn.dataset.id);
+        persistState();
+        renderModule(root);
+      };
+    });
+    const btnClearOff = root.querySelector('#y-clear-off');
+    if (btnClearOff) {
+      btnClearOff.onclick = () => {
+        state.offLedgerList = [];
+        persistState();
+        renderModule(root);
+        U.toast('已清空不在帐回收记录', 'info');
+      };
+    }
+    const btnCopyOff = root.querySelector('#y-copy-off');
+    if (btnCopyOff) {
+      btnCopyOff.onclick = async () => {
+        const headers = ['单号/标记', '日期', '领料部门', '编码/物资', '来源页/备注'];
+        const offRows = state.offLedgerList.map(o => [
+          o.doc || '无单据号(不在帐)',
+          o.date || '',
+          o.dept || '',
+          (o.codes || []).join(', '),
+          [o.note, o.pageLabel].filter(Boolean).join(' · ')
+        ]);
+        const ok = await U.copyAsTSV(headers, offRows, true);
+        U.toast(ok ? `✅ 已复制 ${offRows.length} 条不在帐黄单回收记录` : '复制失败', ok ? 'success' : 'error');
+      };
+    }
+
+    root.querySelectorAll('.chip-btn[data-reason]').forEach(btn => {
       btn.onclick = () => {
         const doc = btn.dataset.doc;
         const reason = btn.dataset.reason;
@@ -1055,9 +1320,26 @@
     };
 
     root.querySelector('#y-exp').onclick = () => {
-      U.exportWorkbook([
+      const sheets = [
         { name: '黄单核对结果', headers: HEADERS_16, rows: state.rows, textCols: [1, 2, 6, 15], numCols: [9], colWidths: COL_WIDTHS }
-      ], '黄单回收核对结果.xlsx');
+      ];
+      if (state.offLedgerList.length) {
+        sheets.push({
+          name: '不在帐回收',
+          headers: ['单号/标记', '日期', '领料部门', '编码/物资', '来源页/备注', '状态'],
+          rows: state.offLedgerList.map(o => [
+            o.doc || '无单据号(不在帐)',
+            o.date || '',
+            o.dept || '',
+            (o.codes || []).join(', '),
+            [o.note, o.pageLabel].filter(Boolean).join(' · '),
+            '不在帐已回收'
+          ]),
+          textCols: [0, 1, 3],
+          colWidths: [24, 14, 16, 28, 32, 14]
+        });
+      }
+      U.exportWorkbook(sheets, '黄单回收核对结果.xlsx');
       U.toast('已导出：黄单回收核对结果.xlsx', 'success');
     };
 
