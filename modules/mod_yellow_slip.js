@@ -296,18 +296,110 @@
     return 'hjf';
   }
 
-  /** 导入不在帐黄单 Excel（100% 保留原始全部列与行序，自动识别单号/编码/日期/回收列并回填「是」） */
+  function detectOffTableColumns(headers, dataRows, existingMeta = {}) {
+    const maxCols = headers.length;
+    let docCol = findCol(headers, ['单据号', '出库单号', '领用单号', '借用单号', '单号']);
+    let codeCol = findCol(headers, ['物料编码', '存货编码', '物资编码', '编码', '货位编码', '货位', '编号', '代码']);
+    let dateCol = findCol(headers, ['出库日期', '单据日期', '领用日期', '日期']);
+    let deptCol = findCol(headers, ['领料部门', '领用部门', '领用单位', '申领部门', '申领车间', '使用部门', '部门', '车间', '班组']);
+    let nameCol = findCol(headers, ['物料名称', '存货名称', '物资名称', '物品名称', '货品名称', '名称及规格', '品名规格', '品名', '物资', '物品', '名称', '规格型号', '规格']);
+    let qtyCol = findCol(headers, ['实发数量', '出库数量', '领用数量', '数量']);
+    let unitCol = findCol(headers, ['计量单位', '主单位', '单位']);
+    let delivCol = findCol(headers, ['是否配送']);
+    let recCol = existingMeta.recCol >= 0 ? existingMeta.recCol : findCol(headers, ['黄单是否回收', '是否回收', '黄单回收', '回收状态', '回收']);
+
+    const sampleN = Math.min(dataRows.length, 60);
+    if (docCol < 0) {
+      for (let c = 0; c < maxCols; c++) {
+        let hits = 0;
+        for (let r = 0; r < sampleN; r++) {
+          const v = U.cleanStr(dataRows[r][c]).toUpperCase();
+          if (/^CK20\d{6}-/.test(v) || /^(CCHF|CK)\d{8,}/.test(v)) hits++;
+        }
+        if (hits >= 1) { docCol = c; break; }
+      }
+    }
+    if (codeCol < 0) {
+      for (let c = 0; c < maxCols; c++) {
+        if (c === docCol || c === recCol) continue;
+        let hits = 0;
+        for (let r = 0; r < sampleN; r++) {
+          const v = U.cleanStr(dataRows[r][c]).toUpperCase();
+          if (/^[A-Z]\d{5,6}$/.test(v) || /^0[1-9]\d{8,10}$/.test(v) || /^\d{4,6}$/.test(v)) hits++;
+        }
+        if (hits >= 2) { codeCol = c; break; }
+      }
+    }
+    if (dateCol < 0) {
+      for (let c = 0; c < maxCols; c++) {
+        if (c === docCol || c === codeCol || c === recCol) continue;
+        let hits = 0;
+        for (let r = 0; r < sampleN; r++) {
+          if (/^20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}/.test(U.formatDate(dataRows[r][c]))) hits++;
+        }
+        if (hits >= 2) { dateCol = c; break; }
+      }
+    }
+    // 无表头或表头非标准时：按内容特征自动探测「车间/部门列」
+    if (deptCol < 0) {
+      const DEPT_RE = /车间|部门|部$|科$|处$|班$|组$|诊所|后勤|机修|电仪|设备|仓库|安全|行政|化验|保卫|食堂|宿舍|发电|水处理|印方|中方|印尼|电厂|施工|综合|生产|物流|总办|财务|人事|现场|信息/;
+      let bestC = -1, bestScore = 0;
+      for (let c = 0; c < maxCols; c++) {
+        if (c === docCol || c === codeCol || c === dateCol || c === recCol) continue;
+        let score = 0;
+        for (let r = 0; r < sampleN; r++) {
+          const v = U.cleanStr(dataRows[r][c]);
+          if (v.length >= 2 && v.length <= 20 && DEPT_RE.test(v)) score++;
+        }
+        if (score > bestScore) { bestScore = score; bestC = c; }
+      }
+      if (bestScore >= 1) deptCol = bestC;
+    }
+    // 按内容特征自动探测「物资名称列」（中文/混合描述性文本最多，排除纯数字/单位/是/否）
+    if (nameCol < 0) {
+      const UNIT_RE = /^(个|只|卷|张|支|米|盒|包|袋|瓶|箱|块|把|副|双|套|根|条|片|台|桶|件|本|副|公斤|千克|吨|升|是|否|PCS|SET|BOX|KG|ROLL|UNIT)$/i;
+      let bestC = -1, bestScore = 0;
+      for (let c = 0; c < maxCols; c++) {
+        if (c === docCol || c === codeCol || c === dateCol || c === deptCol || c === recCol) continue;
+        let score = 0;
+        for (let r = 0; r < sampleN; r++) {
+          const v = U.cleanStr(dataRows[r][c]);
+          if (!v || v.length < 2) continue;
+          if (UNIT_RE.test(v) || /^\d+(\.\d+)?$/.test(v) || /^20\d{2}[-/.]/.test(v)) continue;
+          if (/[\u4e00-\u9fa5]/.test(v) || /[A-Za-z]{2,}/.test(v)) score += (v.length >= 3 ? 2 : 1);
+        }
+        if (score > bestScore) { bestScore = score; bestC = c; }
+      }
+      if (bestScore >= 2) nameCol = bestC;
+    }
+    return { docCol, codeCol, dateCol, deptCol, nameCol, qtyCol, unitCol, delivCol, recCol };
+  }
+
+  function ensureOffTableMeta() {
+    if (!state.offTableRows.length) return;
+    const m = state.offTableMeta || {};
+    if (m.deptCol >= 0 && m.nameCol >= 0) return;
+    const detected = detectOffTableColumns(state.offTableHeaders, state.offTableRows, m);
+    state.offTableMeta = { ...m, ...detected };
+  }
+
+  /** 导入不在帐黄单 Excel（100% 保留原始全部列与行序，自动识别编码/名称/车间/日期/回收列并回填「是」） */
   async function loadOffLedgerTable(file, preParsed = null) {
     const parsed = preParsed || await U.readSpreadsheet(file);
     const sn = parsed.sheetNames[0];
     const aoa = parsed.sheets[sn] || [];
     if (!aoa.length) throw new Error('不在帐表格为空');
 
-    // 判断前 5 行是否有表头
+    // 判断前 5 行是否有表头（必须命中 >=2 个表头关键词，且不含真实日期值，绝不误把“机修车间”等数据行当表头吞掉）
+    const HDR_KEYS = ['单据号', '单号', '物料', '物资', '编码', '名称', '品名', '领料部门', '领用部门', '部门', '日期', '回收', '数量', '单位', '规格', '备注'];
     let hdrIdx = -1;
     for (let i = 0; i < Math.min(5, aoa.length); i++) {
-      const line = (aoa[i] || []).map(v => U.cleanStr(v)).join(' ');
-      if (/单据号|单号|物料|编码|名称|部门|日期|回收|数量/.test(line)) {
+      const cells = (aoa[i] || []).map(v => U.cleanStr(v));
+      if (cells.some(c => /^20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}/.test(U.formatDate(c)))) continue;
+      const line = cells.join(' ');
+      let kwHits = 0;
+      for (const k of HDR_KEYS) { if (line.includes(k)) kwHits++; }
+      if (kwHits >= 2) {
         hdrIdx = i;
         break;
       }
@@ -331,46 +423,9 @@
       ? Array.from({ length: maxCols }, (_, i) => U.cleanStr(aoa[hdrIdx][i]) || `列${i + 1}`)
       : (maxCols === 16 ? [...HEADERS_16] : Array.from({ length: maxCols }, (_, i) => `列${i + 1}`));
 
-    let docCol = findCol(headers, ['单据号', '出库单号', '领用单号', '借用单号', '单号']);
-    let codeCol = findCol(headers, ['物料编码', '存货编码', '编码', '货位编码', '货位', '编号']);
-    let dateCol = findCol(headers, ['出库日期', '单据日期', '领用日期', '日期']);
-    let deptCol = findCol(headers, ['领料部门', '领用部门', '部门', '车间']);
-    let nameCol = findCol(headers, ['物料名称', '存货名称', '物资名称', '品名', '名称']);
-    let delivCol = findCol(headers, ['是否配送']);
-    let recCol = findCol(headers, ['黄单是否回收', '是否回收', '黄单回收', '回收状态', '回收']);
+    const detected = detectOffTableColumns(headers, dataRows);
+    let { docCol, codeCol, dateCol, deptCol, nameCol, qtyCol, unitCol, delivCol, recCol } = detected;
 
-    // 如果无表头，按数据特征自动探测单号列、编码列、日期列
-    if (docCol < 0) {
-      for (let c = 0; c < maxCols; c++) {
-        let hits = 0;
-        for (let r = 0; r < Math.min(dataRows.length, 40); r++) {
-          const v = U.cleanStr(dataRows[r][c]).toUpperCase();
-          if (/^CK20\d{6}-/.test(v) || /^(CCHF|CK)\d{8,}/.test(v)) hits++;
-        }
-        if (hits >= 1) { docCol = c; break; }
-      }
-    }
-    if (codeCol < 0) {
-      for (let c = 0; c < maxCols; c++) {
-        if (c === docCol) continue;
-        let hits = 0;
-        for (let r = 0; r < Math.min(dataRows.length, 40); r++) {
-          const v = U.cleanStr(dataRows[r][c]).toUpperCase();
-          if (/^[A-Z]\d{5,6}$/.test(v) || /^0[1-9]\d{8,10}$/.test(v)) hits++;
-        }
-        if (hits >= 1) { codeCol = c; break; }
-      }
-    }
-    if (dateCol < 0) {
-      for (let c = 0; c < maxCols; c++) {
-        if (c === docCol || c === codeCol) continue;
-        let hits = 0;
-        for (let r = 0; r < Math.min(dataRows.length, 30); r++) {
-          if (/^20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}/.test(U.formatDate(dataRows[r][c]))) hits++;
-        }
-        if (hits >= 2) { dateCol = c; break; }
-      }
-    }
     // 如果原表没有回收列，自动在末尾追加「黄单是否回收」列
     if (recCol < 0) {
       recCol = headers.length;
@@ -389,14 +444,20 @@
     state.offTableHeaders = headers;
     state.offTableRows = normRows;
     state.origRecOff = normRows.map(r => U.cleanStr(r[recCol]));
-    state.offTableMeta = { docCol, codeCol, dateCol, deptCol, nameCol, delivCol, recCol, hasHeader: hdrIdx >= 0 };
+    state.offTableMeta = { docCol, codeCol, dateCol, deptCol, nameCol, qtyCol, unitCol, delivCol, recCol, hasHeader: hdrIdx >= 0 };
     state.offTableSourceName = file.name;
     state.offManualRecRows = {};
     state.activeTab = 'off';
     state.page = 1;
     applyYellowAndReasons();
     persistState();
-    U.toast(`不在帐黄单表载入成功：共 ${normRows.length} 行（回收列：${headers[recCol]}）`, 'success');
+    const infoParts = [
+      deptCol >= 0 ? `部门:${headers[deptCol]}` : '',
+      nameCol >= 0 ? `物资:${headers[nameCol]}` : '',
+      codeCol >= 0 ? `编码:${headers[codeCol]}` : '',
+      `回收:${headers[recCol]}`
+    ].filter(Boolean).join(' · ');
+    U.toast(`不在帐表载入成功：${normRows.length} 行（${infoParts}）`, 'success');
   }
 
   /** 支持分别或自动路由导入 HJF / OST / 不在帐三份黄单追踪表 */
@@ -529,6 +590,7 @@
    */
   function applyOffLedgerTableMatches() {
     if (!state.offTableRows.length) return;
+    ensureOffTableMeta();
     const { docCol, codeCol, dateCol, deptCol, nameCol, recCol } = state.offTableMeta;
     if (recCol < 0) return;
 
@@ -1783,7 +1845,8 @@
   }
 
   function getOffTableUnrecItems() {
-    const { docCol, codeCol, dateCol, deptCol, nameCol, delivCol, recCol } = state.offTableMeta;
+    ensureOffTableMeta();
+    const { docCol, codeCol, dateCol, deptCol, nameCol, qtyCol, unitCol, delivCol, recCol } = state.offTableMeta;
     if (!state.offTableRows.length || recCol < 0) return [];
     const out = [];
     state.offTableRows.forEach((row, idx) => {
@@ -1792,14 +1855,37 @@
       if (nText === '是') return;
       const rDoc = docCol >= 0 ? U.cleanStr(row[docCol]).toUpperCase() : '';
       const rowKey = rDoc || `ROW_${idx}`;
+      const dept = deptCol >= 0 ? U.cleanStr(row[deptCol]) : '';
+      const name = nameCol >= 0 ? U.cleanStr(row[nameCol]) : '';
+      const code = codeCol >= 0 ? U.cleanStr(row[codeCol]) : '';
+      const date = dateCol >= 0 ? U.cleanStr(row[dateCol]) : '';
+      const qty = qtyCol >= 0 ? U.cleanStr(row[qtyCol]) : '';
+      const unit = unitCol >= 0 ? U.cleanStr(row[unitCol]) : '';
+
+      // 收集本行所有其余非空关键列作为完整摘要，确保卡片永远清清楚楚不会空白
+      const skipIdx = new Set([recCol, dateCol, codeCol, deptCol, nameCol, docCol, delivCol].filter(i => i >= 0));
+      const extras = [];
+      row.forEach((cell, cIdx) => {
+        if (skipIdx.has(cIdx)) return;
+        const v = U.cleanStr(cell);
+        if (!v || v === '是' || v === '否') return;
+        const hdr = state.offTableHeaders[cIdx] || '';
+        extras.push(hdr && !/^列\d+$/.test(hdr) ? `${hdr}:${v}` : v);
+      });
+
+      const qtySuffix = qty ? `（${qty}${unit}）` : '';
+      const materialLine = name
+        ? `${name}${qtySuffix}${extras.length ? ` ｜ ${extras.slice(0, 4).join(' · ')}` : ''}`
+        : extras.join(' · ');
+
       out.push({
         idx,
         rowKey,
-        doc: rDoc || `第${idx + 1}行(无单号)`,
-        date: dateCol >= 0 ? U.cleanStr(row[dateCol]) : '',
-        dept: deptCol >= 0 ? U.cleanStr(row[deptCol]) : '',
-        code: codeCol >= 0 ? U.cleanStr(row[codeCol]) : '',
-        name: nameCol >= 0 ? U.cleanStr(row[nameCol]) : '',
+        doc: rDoc,
+        date,
+        dept,
+        code,
+        name: materialLine,
         existingText: nText,
         isFilled: !!(U.cleanStr(state.offReasons[rowKey]) || nText)
       });
@@ -2058,13 +2144,13 @@
               <div class="unrec-item">
                 <div class="unrec-meta">
                   <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                    <b>${i + 1}. ${U.escHtml(it.doc)}</b>
-                    ${it.dept ? `<span class="pill pill-blue">${U.escHtml(it.dept)}</span>` : ''}
+                    <b style="font-size:13.5px;color:#0f172a;">${i + 1}. ${U.escHtml(it.dept || '未注明车间')}</b>
+                    ${it.code ? `<span class="pill" style="background:#f3e8ff;color:#6b21a8;">编码: ${U.escHtml(it.code)}</span>` : ''}
                     ${it.date ? `<span class="pill" style="background:#e2e8f0;color:#334155;">${U.escHtml(it.date)}</span>` : ''}
-                    ${it.code ? `<span class="pill" style="background:#f3e8ff;color:#6b21a8;">${U.escHtml(it.code)}</span>` : ''}
+                    ${it.doc ? `<span style="color:#64748b;font-size:11.5px;">${U.escHtml(it.doc)}</span>` : ''}
                     <span style="color:#64748b;font-size:11.5px;">第 ${it.idx + 1} 行</span>
                   </div>
-                  ${it.name ? `<div style="font-size:12px;color:#1e293b;margin-top:2px;">物资：${U.escHtml(it.name)}</div>` : ''}
+                  ${it.name ? `<div style="font-size:12.5px;color:#1e293b;font-weight:600;margin-top:3px;">物资：${U.escHtml(it.name)}</div>` : ''}
                 </div>
                 <div class="unrec-actions">
                   <button class="chip-btn y-off-mark-rec" data-idx="${it.idx}" style="background:#dcfce7;border-color:#86efac;color:#166534;font-weight:700;">✔ 填「是」已回收</button>
