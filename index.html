@@ -24,7 +24,7 @@
     * { box-sizing: border-box; }
     body {
       margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
-      background: var(--bg); color: var(--text); font-size: 13px;
+      background: var(--bg); color: var(--text); font-size: var(--wb-font-size, 13px);
     }
     .topbar {
       background: #0f172a; color: #fff; padding: 10px 18px;
@@ -64,8 +64,42 @@
     .nav-tab.dragging { opacity: 0.45; cursor: grabbing; }
     .nav-tab.drag-over { box-shadow: inset 3px 0 0 #2563eb; background: #eff6ff; color: #1d4ed8; }
     .mod-pane { display: none; }
-    .mod-pane.active { display: block; }
-    .main-container { padding: 14px 18px 28px; max-width: 1680px; margin: 0 auto; }
+    .mod-pane.active { display: flex; flex-direction: column; }
+    .main-container {
+      padding: var(--wb-top-pad, 14px) 18px 28px;
+      max-width: var(--wb-max-w, 1680px);
+      margin: 0 auto;
+      transform: translateX(var(--wb-offset-x, 0px));
+      zoom: var(--wb-zoom, 1);
+      transition: transform .12s ease;
+    }
+    body.wb-edit-mode .mod-pane.active > * {
+      position: relative;
+      outline: 2px dashed #3b82f6 !important;
+      outline-offset: 2px;
+      cursor: grab;
+    }
+    body.wb-edit-mode .mod-pane.active > *.wb-panel-dragging { opacity: 0.45; }
+    body.wb-edit-mode .mod-pane.active > *.wb-panel-dragover { outline: 3px solid #16a34a !important; }
+    .wb-panel-handle {
+      display: none;
+      position: absolute; top: 6px; right: 8px; z-index: 25;
+      background: #1e40af; color: #fff; border-radius: 999px;
+      padding: 2px 8px; font-size: 11px; font-weight: 700;
+      align-items: center; gap: 4px; box-shadow: 0 2px 8px rgba(0,0,0,.2);
+      user-select: none;
+    }
+    body.wb-edit-mode .wb-panel-handle { display: inline-flex; }
+    .wb-panel-handle button {
+      border: none; background: rgba(255,255,255,.18); color: #fff;
+      border-radius: 4px; cursor: pointer; padding: 1px 5px; font-size: 11px; font-weight: 700;
+    }
+    .wb-panel-handle button:hover { background: rgba(255,255,255,.35); }
+    #wb-edit-banner {
+      display: none; background: #1e3a8a; color: #eff6ff; padding: 7px 18px;
+      font-size: 12px; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    }
+    body.wb-edit-mode #wb-edit-banner { display: flex; }
     .panel {
       background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
       padding: 14px 16px; margin-bottom: 14px; box-shadow: 0 1px 2px rgba(15,23,42,.04);
@@ -266,6 +300,9 @@
       <span id="wb-wp-pill" title="自定义网页壁纸 / 护眼主题与透明度" style="cursor:pointer;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;background:#475569;color:#f8fafc;">
         🖼️ 换壁纸
       </span>
+      <span id="wb-layout-pill" title="调整页面大小、位置、字体大小、模块顺序与页内功能顺序" style="cursor:pointer;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;background:#0369a1;color:#e0f2fe;">
+        🎛️ 调整模式
+      </span>
       <span id="wb-fmt-pill" title="粘贴原表格1个单元格即可自动吸取本板块专属格式（复制与导出同步生效，各板块互不影响）" style="cursor:pointer;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;background:#334155;color:#e2e8f0;">
         🖌️ 格式刷：默认
       </span>
@@ -372,6 +409,71 @@
     </div>
   </div>
 
+  <!-- 🎛️ 调整模式弹窗（大小、位置、字体、页面顺序、功能顺序） -->
+  <div id="layout-modal" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:9998;align-items:center;justify-content:center;">
+    <div style="background:#fff;border-radius:12px;padding:18px 20px;width:94%;max-width:540px;max-height:90vh;overflow-y:auto;box-shadow:0 12px 32px rgba(0,0,0,.25);">
+      <div style="font-weight:700;font-size:15px;margin-bottom:10px;">🎛️ 调整模式：页面大小、位置、字体与顺序</div>
+
+      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;margin-bottom:12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+        <label style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+          <span><b>页面整体大小（缩放）</b></span>
+          <span id="ly-zoom-val" style="color:#1d4ed8;font-weight:700;">100%</span>
+        </label>
+        <input id="ly-zoom" type="range" min="75" max="125" value="100" />
+
+        <label style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+          <span><b>页面宽度（右侧拉满即全屏）</b></span>
+          <span id="ly-width-val" style="color:#1d4ed8;font-weight:700;">1680px</span>
+        </label>
+        <input id="ly-width" type="range" min="1000" max="2400" step="20" value="1680" />
+
+        <label style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+          <span><b>左右位置偏移</b>（左移 / 居中 / 右移）</span>
+          <span id="ly-offset-val" style="color:#1d4ed8;font-weight:700;">0px</span>
+        </label>
+        <input id="ly-offset" type="range" min="-240" max="240" step="10" value="0" />
+
+        <label style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+          <span><b>上下位置（顶部留白露壁纸）</b></span>
+          <span id="ly-pad-val" style="color:#1d4ed8;font-weight:700;">14px</span>
+        </label>
+        <input id="ly-pad" type="range" min="4" max="100" step="2" value="14" />
+
+        <label style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+          <span><b>全局字体大小</b>（表格与按钮同步变化）</span>
+          <span id="ly-font-val" style="color:#1d4ed8;font-weight:700;">13px</span>
+        </label>
+        <input id="ly-font" type="range" min="11" max="18" step="1" value="13" />
+      </div>
+
+      <div style="margin-bottom:12px;">
+        <div style="font-size:12px;font-weight:700;color:#334155;margin-bottom:6px;">📑 页面（模块）顺序（也可直接拖拽顶部标签）：</div>
+        <div id="ly-tab-order-list" style="display:flex;flex-direction:column;gap:4px;max-height:190px;overflow-y:auto;"></div>
+      </div>
+
+      <div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:10px 12px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <div style="font-size:12px;color:#1e3a8a;">
+          <b>🧩 页面内功能块顺序</b><br/>
+          <span style="color:#475569;">开启后，可直接拖拽或点 ⬆️⬇️ 调整当前页各功能卡片顺序</span>
+        </div>
+        <button class="btn btn-primary" id="ly-toggle-edit-mode">🎛️ 开启功能拖拽排序</button>
+      </div>
+
+      <div style="display:flex;gap:8px;justify-content:space-between;align-items:center;flex-wrap:wrap;">
+        <button class="btn" id="ly-btn-reset" style="color:#dc2626;border-color:#fca5a5;">↺ 恢复全部默认</button>
+        <button class="btn btn-primary" id="ly-btn-close">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="wb-edit-banner">
+    <span>🎛️ <b>功能顺序调整模式已开启</b>：直接拖拽当前页虚线卡片，或点击卡片右上角 ⬆️ / ⬇️ 调整上下顺序（自动记住）</span>
+    <div style="display:flex;gap:8px;">
+      <button class="btn-sm" id="wb-edit-reset-cur" style="background:#334155;color:#fff;border-color:#475569;">↺ 重置本页功能顺序</button>
+      <button class="btn-sm" id="wb-edit-done" style="background:#22c55e;color:#fff;border-color:#16a34a;font-weight:700;">✔ 完成调整</button>
+    </div>
+  </div>
+
   <nav id="nav-tabs" class="nav-tabs"></nav>
   <main id="main-container" class="main-container"></main>
   <div id="wb-toast-box"></div>
@@ -379,7 +481,7 @@
   <!-- 核心公共库 -->
   <script src="./core_utils.js?v=20261201c"></script>
   <!-- 7 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
-  <script src="./modules/mod_hjf_embed.js?v=20261201c"></script>
+  <script src="./modules/mod_hjf_embed.js?v=20261201d"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261130d"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261130w"></script>
   <script src="./modules/mod_photo_check.js?v=20261130l"></script>
@@ -471,7 +573,7 @@
       }
 
       // 弹窗支持点击遮罩或按 Esc 立即关闭
-      ['wp-modal', 'fmt-modal', 'sync-modal'].forEach(mid => {
+      ['wp-modal', 'layout-modal', 'fmt-modal', 'sync-modal'].forEach(mid => {
         const el = document.getElementById(mid);
         if (el) {
           el.addEventListener('click', e => {
@@ -481,7 +583,7 @@
       });
       document.addEventListener('keydown', e => {
         if (e.key === 'Escape') {
-          ['wp-modal', 'fmt-modal', 'sync-modal'].forEach(mid => {
+          ['wp-modal', 'layout-modal', 'fmt-modal', 'sync-modal'].forEach(mid => {
             const el = document.getElementById(mid);
             if (el && el.style.display !== 'none') el.style.display = 'none';
           });
@@ -990,6 +1092,249 @@
           await saveWp(next);
           WB.Utils.toast('已恢复默认清爽背景', 'info');
         };
+      })();
+
+      // 🎛️ 调整模式：页面大小、位置、字体大小、页面顺序、页面内功能块顺序
+      (function initLayoutMode() {
+        const LAYOUT_KEY = 'wb_lab_layout_v1';
+        const PANEL_ORDER_KEY = 'wb_lab_panel_order_v1';
+        const DEF_LAYOUT = { zoom: 100, width: 1680, offsetX: 0, topPad: 14, fontSize: 13 };
+        let layout = { ...DEF_LAYOUT };
+        let panelOrders = {}; // { modId: { panelKey: orderIdx } }
+        let editMode = false;
+
+        try {
+          const saved = JSON.parse(localStorage.getItem(LAYOUT_KEY) || 'null');
+          if (saved && typeof saved === 'object') layout = { ...DEF_LAYOUT, ...saved };
+        } catch {}
+        try {
+          const savedP = JSON.parse(localStorage.getItem(PANEL_ORDER_KEY) || 'null');
+          if (savedP && typeof savedP === 'object') panelOrders = savedP;
+        } catch {}
+
+        const layoutModal = document.getElementById('layout-modal');
+        const inpZoom = document.getElementById('ly-zoom');
+        const inpWidth = document.getElementById('ly-width');
+        const inpOffset = document.getElementById('ly-offset');
+        const inpPad = document.getElementById('ly-pad');
+        const inpFont = document.getElementById('ly-font');
+        const btnToggleEdit = document.getElementById('ly-toggle-edit-mode');
+
+        const saveLayout = () => {
+          try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout)); } catch {}
+        };
+        const savePanelOrders = () => {
+          try { localStorage.setItem(PANEL_ORDER_KEY, JSON.stringify(panelOrders)); } catch {}
+        };
+
+        const applyLayout = () => {
+          document.documentElement.style.setProperty('--wb-zoom', (layout.zoom / 100).toFixed(2));
+          document.documentElement.style.setProperty('--wb-max-w', layout.width >= 2380 ? '100%' : `${layout.width}px`);
+          document.documentElement.style.setProperty('--wb-offset-x', `${layout.offsetX}px`);
+          document.documentElement.style.setProperty('--wb-top-pad', `${layout.topPad}px`);
+          document.documentElement.style.setProperty('--wb-font-size', `${layout.fontSize}px`);
+
+          document.getElementById('ly-zoom-val').textContent = `${layout.zoom}%`;
+          document.getElementById('ly-width-val').textContent = layout.width >= 2380 ? '全屏 100%' : `${layout.width}px`;
+          document.getElementById('ly-offset-val').textContent = `${layout.offsetX > 0 ? '+' : ''}${layout.offsetX}px`;
+          document.getElementById('ly-pad-val').textContent = `${layout.topPad}px`;
+          document.getElementById('ly-font-val').textContent = `${layout.fontSize}px`;
+
+          inpZoom.value = String(layout.zoom);
+          inpWidth.value = String(layout.width);
+          inpOffset.value = String(layout.offsetX);
+          inpPad.value = String(layout.topPad);
+          inpFont.value = String(layout.fontSize);
+
+          document.querySelectorAll('iframe').forEach(ifr => {
+            try { ifr.contentWindow && ifr.contentWindow.postMessage({ type: 'wb-layout', fontSize: layout.fontSize }, '*'); } catch {}
+          });
+        };
+
+        const renderTabOrderList = () => {
+          const box = document.getElementById('ly-tab-order-list');
+          if (!box) return;
+          box.innerHTML = tabOrder.map((id, idx) => {
+            const mod = WB.modules[id];
+            if (!mod) return '';
+            return `<div style="display:flex;justify-content:space-between;align-items:center;padding:5px 8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font-size:12px;">
+              <span><b>${idx + 1}.</b> ${mod.icon} ${mod.title}</span>
+              <span style="display:flex;gap:4px;">
+                <button class="btn-sm ly-tab-up" data-idx="${idx}" ${idx === 0 ? 'disabled' : ''}>⬆️</button>
+                <button class="btn-sm ly-tab-dn" data-idx="${idx}" ${idx === tabOrder.length - 1 ? 'disabled' : ''}>⬇️</button>
+              </span>
+            </div>`;
+          }).join('');
+          box.querySelectorAll('.ly-tab-up').forEach(b => {
+            b.onclick = () => {
+              const i = Number(b.dataset.idx);
+              if (i <= 0) return;
+              [tabOrder[i - 1], tabOrder[i]] = [tabOrder[i], tabOrder[i - 1]];
+              saveTabOrder(); renderTabs(); renderTabOrderList();
+            };
+          });
+          box.querySelectorAll('.ly-tab-dn').forEach(b => {
+            b.onclick = () => {
+              const i = Number(b.dataset.idx);
+              if (i >= tabOrder.length - 1) return;
+              [tabOrder[i + 1], tabOrder[i]] = [tabOrder[i], tabOrder[i + 1]];
+              saveTabOrder(); renderTabs(); renderTabOrderList();
+            };
+          });
+        };
+
+        const getPanelKey = (el, fallbackIdx) => {
+          const t = el.querySelector('.panel-title, b, h2, h3');
+          const txt = t ? t.textContent.replace(/\s+/g, ' ').trim().slice(0, 24) : '';
+          return el.dataset.panelKey || (txt ? `k_${txt}` : `idx_${fallbackIdx}`);
+        };
+
+        let draggingPanelEl = null;
+        let applyingPanels = false;
+
+        const decoratePanePanels = (pane) => {
+          if (!pane || applyingPanels) return;
+          applyingPanels = true;
+          try {
+            const modId = pane.dataset.modId;
+            const children = Array.from(pane.children);
+            const savedMap = panelOrders[modId] || {};
+
+            children.forEach((el, idx) => {
+              const key = getPanelKey(el, idx);
+              el.dataset.wbPanelKey = key;
+              el.style.order = String(savedMap[key] !== undefined ? savedMap[key] : idx);
+
+              let handle = el.querySelector(':scope > .wb-panel-handle');
+              if (!handle) {
+                handle = document.createElement('div');
+                handle.className = 'wb-panel-handle';
+                handle.innerHTML = `<span>⋮⋮ 拖动</span><button type="button" class="wb-ph-up" title="上移">⬆️</button><button type="button" class="wb-ph-dn" title="下移">⬇️</button>`;
+                el.appendChild(handle);
+              }
+              el.draggable = editMode;
+
+              const moveStep = (dir) => {
+                const ordered = Array.from(pane.children).sort((a, b) => Number(a.style.order || 0) - Number(b.style.order || 0));
+                const curI = ordered.indexOf(el);
+                const tgtI = curI + dir;
+                if (tgtI < 0 || tgtI >= ordered.length) return;
+                [ordered[curI], ordered[tgtI]] = [ordered[tgtI], ordered[curI]];
+                const nextMap = {};
+                ordered.forEach((c, i2) => {
+                  c.style.order = String(i2);
+                  nextMap[c.dataset.wbPanelKey] = i2;
+                });
+                panelOrders[modId] = nextMap;
+                savePanelOrders();
+              };
+              handle.querySelector('.wb-ph-up').onclick = e => { e.stopPropagation(); moveStep(-1); };
+              handle.querySelector('.wb-ph-dn').onclick = e => { e.stopPropagation(); moveStep(1); };
+
+              el.ondragstart = e => {
+                if (!editMode) return;
+                draggingPanelEl = el;
+                el.classList.add('wb-panel-dragging');
+                try { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', key); } catch {}
+              };
+              el.ondragend = () => {
+                draggingPanelEl = null;
+                Array.from(pane.children).forEach(c => c.classList.remove('wb-panel-dragging', 'wb-panel-dragover'));
+              };
+              el.ondragover = e => {
+                if (!editMode || !draggingPanelEl || draggingPanelEl === el || draggingPanelEl.parentElement !== pane) return;
+                e.preventDefault();
+                Array.from(pane.children).forEach(c => { if (c !== el) c.classList.remove('wb-panel-dragover'); });
+                el.classList.add('wb-panel-dragover');
+              };
+              el.ondragleave = () => el.classList.remove('wb-panel-dragover');
+              el.ondrop = e => {
+                if (!editMode || !draggingPanelEl || draggingPanelEl === el || draggingPanelEl.parentElement !== pane) return;
+                e.preventDefault(); e.stopPropagation();
+                const ordered = Array.from(pane.children).sort((a, b) => Number(a.style.order || 0) - Number(b.style.order || 0));
+                const fromI = ordered.indexOf(draggingPanelEl);
+                const toI = ordered.indexOf(el);
+                if (fromI >= 0 && toI >= 0 && fromI !== toI) {
+                  const [moved] = ordered.splice(fromI, 1);
+                  ordered.splice(toI, 0, moved);
+                  const nextMap = {};
+                  ordered.forEach((c, i2) => {
+                    c.style.order = String(i2);
+                    nextMap[c.dataset.wbPanelKey] = i2;
+                  });
+                  panelOrders[modId] = nextMap;
+                  savePanelOrders();
+                  WB.Utils.toast('已调整功能块顺序（自动记住）', 'info');
+                }
+              };
+            });
+          } finally {
+            applyingPanels = false;
+          }
+        };
+
+        const setEditMode = (on) => {
+          editMode = !!on;
+          document.body.classList.toggle('wb-edit-mode', editMode);
+          btnToggleEdit.textContent = editMode ? '✔ 关闭功能拖拽排序' : '🎛️ 开启功能拖拽排序';
+          btnToggleEdit.className = editMode ? 'btn btn-success' : 'btn btn-primary';
+          const pill = document.getElementById('wb-layout-pill');
+          if (pill) {
+            pill.style.background = editMode ? '#16a34a' : '#0369a1';
+            pill.textContent = editMode ? '🎛️ 调整模式(排序中)' : '🎛️ 调整模式';
+          }
+          document.querySelectorAll('.mod-pane').forEach(p => decoratePanePanels(p));
+        };
+
+        const mainEl = document.getElementById('main-container');
+        if (mainEl && typeof MutationObserver !== 'undefined') {
+          new MutationObserver(() => {
+            const activePane = mainEl.querySelector('.mod-pane.active');
+            if (activePane) decoratePanePanels(activePane);
+          }).observe(mainEl, { childList: true, subtree: true });
+        }
+
+        document.getElementById('wb-layout-pill').onclick = () => {
+          applyLayout();
+          renderTabOrderList();
+          layoutModal.style.display = 'flex';
+        };
+        document.getElementById('ly-btn-close').onclick = () => { layoutModal.style.display = 'none'; };
+        btnToggleEdit.onclick = () => {
+          setEditMode(!editMode);
+          if (editMode) layoutModal.style.display = 'none';
+        };
+        document.getElementById('wb-edit-done').onclick = () => setEditMode(false);
+        document.getElementById('wb-edit-reset-cur').onclick = () => {
+          delete panelOrders[activeId];
+          savePanelOrders();
+          const activePane = document.querySelector('.mod-pane.active');
+          if (activePane) decoratePanePanels(activePane);
+          WB.Utils.toast('已恢复本页默认功能顺序', 'info');
+        };
+
+        [
+          [inpZoom, 'zoom'], [inpWidth, 'width'], [inpOffset, 'offsetX'],
+          [inpPad, 'topPad'], [inpFont, 'fontSize']
+        ].forEach(([inp, key]) => {
+          inp.oninput = () => {
+            layout[key] = Number(inp.value);
+            applyLayout();
+            saveLayout();
+          };
+        });
+
+        document.getElementById('ly-btn-reset').onclick = () => {
+          layout = { ...DEF_LAYOUT };
+          panelOrders = {};
+          tabOrder = [...DEFAULT_ORDER];
+          saveLayout(); savePanelOrders(); saveTabOrder();
+          applyLayout(); renderTabs(); renderTabOrderList();
+          setEditMode(false);
+          WB.Utils.toast('已恢复默认大小、位置、字体与顺序', 'info');
+        };
+
+        applyLayout();
       })();
 
       switchTab(activeId);

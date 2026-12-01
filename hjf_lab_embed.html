@@ -80,13 +80,21 @@
         document.documentElement.classList.toggle('has-wallpaper', !!active);
         if (document.body) document.body.classList.toggle('has-wallpaper', !!active);
       }
+      function applyParentLayout(fontSize) {
+        const fs = Math.min(18, Math.max(11, Number(fontSize || 13)));
+        document.documentElement.style.fontSize = `${fs}px`;
+        if (document.body) document.body.style.fontSize = `${fs}px`;
+      }
       window.addEventListener('message', e => {
         if (e.data && e.data.type === 'wb-wallpaper') applyParentWp(e.data.active, e.data.alpha);
+        if (e.data && e.data.type === 'wb-layout') applyParentLayout(e.data.fontSize);
       });
       document.addEventListener('DOMContentLoaded', () => {
         try {
           const saved = JSON.parse(localStorage.getItem('wb_lab_wp_state') || 'null');
           if (saved && saved.active) applyParentWp(true, saved.alpha);
+          const ly = JSON.parse(localStorage.getItem('wb_lab_layout_v1') || 'null');
+          if (ly && ly.fontSize) applyParentLayout(ly.fontSize);
         } catch {}
       });
     })();
