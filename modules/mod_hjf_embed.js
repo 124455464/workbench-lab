@@ -17,11 +17,11 @@
             <span class="pill pill-green">iframe 物理沙箱隔离</span>
           </div>
           <div style="display:flex;gap:8px;">
-            <a href="./hjf_lab_embed.html?v=20261130n" target="_blank" class="btn-sm" style="text-decoration:none;">↗ 单独新标签全屏打开</a>
+            <a href="./hjf_lab_embed.html?v=20261130o" target="_blank" class="btn-sm" style="text-decoration:none;">↗ 单独新标签全屏打开</a>
           </div>
         </div>
         <div class="hjf-iframe-shell" style="background:transparent;border:1px solid rgba(203,213,225,0.75);border-radius:10px;overflow:hidden;height:calc(100vh - 185px);min-height:680px;">
-          <iframe src="./hjf_lab_embed.html?v=20261130n" allowtransparency="true" style="width:100%;height:100%;border:none;display:block;background:transparent;" title="HJF出库核算实验副本"></iframe>
+          <iframe src="./hjf_lab_embed.html?v=20261130o" allowtransparency="true" style="width:100%;height:100%;border:none;display:block;background:transparent;" title="HJF出库核算实验副本"></iframe>
         </div>
       `;
     }

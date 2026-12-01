@@ -3832,7 +3832,8 @@ function getHjfSavedFormatCfg() {
 async function copyMatrixWithHjfFormat(matrix, colOffset = 0) {
   const plainText = matrix.map(row => row.map(v => String(v ?? "").replace(/[\t\r\n]+/g, " ")).join("\t")).join("\n");
   const fmt = getHjfSavedFormatCfg();
-  if (fmt && typeof ClipboardItem !== "undefined" && navigator.clipboard && navigator.clipboard.write) {
+  const useFmt = !!fmt;
+  if (typeof ClipboardItem !== "undefined" && navigator.clipboard && navigator.clipboard.write) {
     try {
       const buildStyle = (cFmt) => [
         `font-family:'${cFmt.fontName || fmt.fontName || "宋体"}',sans-serif`,
@@ -3846,16 +3847,18 @@ async function copyMatrixWithHjfFormat(matrix, colOffset = 0) {
         "padding:2px 4px"
       ].filter(Boolean).join(";");
 
-      const hasCols = Array.isArray(fmt.colStyles) && fmt.colStyles.length > 0;
-      const defaultStyle = buildStyle(fmt);
+      const hasCols = useFmt && Array.isArray(fmt.colStyles) && fmt.colStyles.length > 0;
+      const defaultStyle = useFmt ? buildStyle(fmt) : "";
       const parts = ['<html><head><meta charset="utf-8"></head><body><table style="border-collapse:collapse;">'];
       for (const row of matrix) {
         parts.push("<tr>" + row.map((v, cIdx) => {
           const s = String(v ?? "");
           const cFmt = (hasCols && fmt.colStyles[cIdx + colOffset]) ? fmt.colStyles[cIdx + colOffset] : fmt;
-          const tdStyle = hasCols ? buildStyle(cFmt) : defaultStyle;
-          const forceText = (/^0\d{5,}$/.test(s) || /^\d{4}-\d{2}-\d{2}$/.test(s)) ? ';mso-number-format:"\\@"' : "";
-          return `<td style="${tdStyle}${forceText}">${escapeHtml(s)}</td>`;
+          const tdStyle = useFmt ? (hasCols ? buildStyle(cFmt) : defaultStyle) : "";
+          const needsText = /^0\d{3,}$/.test(s) || /^\d{1,4}[-\/]\d{1,4}(?:[-\/]\d{1,4})?$/.test(s) || /^[A-Za-z0-9]+-[A-Za-z0-9-]+$/.test(s);
+          const forceText = needsText ? (tdStyle ? ";mso-number-format:'\\@'" : "mso-number-format:'\\@'") : "";
+          const styleAttr = (tdStyle || forceText) ? ` style="${tdStyle}${forceText}"` : "";
+          return `<td${styleAttr}>${escapeHtml(s)}</td>`;
         }).join("") + "</tr>");
       }
       parts.push("</table></body></html>");

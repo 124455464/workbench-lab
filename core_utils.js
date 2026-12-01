@@ -437,13 +437,40 @@
       XLSX.writeFile(wb, fileName);
     },
 
+    needsExcelTextFormat(s) {
+      const t = String(s ?? '').trim();
+      if (!t) return false;
+      return /^0\d{3,}$/.test(t)
+        || /^\d{1,4}[-\/]\d{1,4}(?:[-\/]\d{1,4})?$/.test(t)
+        || /^[A-Za-z0-9]+-[A-Za-z0-9-]+$/.test(t);
+    },
+
     async copyText(text) {
+      const raw = String(text ?? '');
+      if (typeof ClipboardItem !== 'undefined' && navigator.clipboard && navigator.clipboard.write) {
+        try {
+          const rows = raw.split(/\r?\n/).map(line => line.split('\t'));
+          const hasTextRisk = rows.some(r => r.some(c => Utils.needsExcelTextFormat(c)));
+          if (hasTextRisk) {
+            const html = '<html><head><meta charset="utf-8"></head><body><table>'
+              + rows.map(r => '<tr>' + r.map(c => `<td${Utils.needsExcelTextFormat(c) ? ` style="mso-number-format:'\\@'"` : ''}>${Utils.escHtml(c)}</td>`).join('') + '</tr>').join('')
+              + '</table></body></html>';
+            await navigator.clipboard.write([
+              new ClipboardItem({
+                'text/html': new Blob([html], { type: 'text/html' }),
+                'text/plain': new Blob([raw], { type: 'text/plain' })
+              })
+            ]);
+            return true;
+          }
+        } catch { /* fallback below */ }
+      }
       try {
-        await navigator.clipboard.writeText(text);
+        await navigator.clipboard.writeText(raw);
         return true;
       } catch {
         const ta = document.createElement('textarea');
-        ta.value = text;
+        ta.value = raw;
         ta.style.position = 'fixed';
         ta.style.left = '-9999px';
         document.body.appendChild(ta);
@@ -464,9 +491,10 @@
       }
       const plainText = lines.join('\n');
 
-      // 若当前板块吸取并启用了独立格式（支持整行逐列不同格式 colStyles），写入完整样式 HTML 表格剪贴板
+      // 无论是否开启格式刷，只要浏览器支持 ClipboardItem，就写入带 mso-number-format:'\@' 的 HTML 表格，彻底防止 2-05 变 Feb-05 或前导 0 丢失
       const fmt = Format.get(global.WB && global.WB.activeModId);
-      if (fmt && fmt.enabled && typeof ClipboardItem !== 'undefined' && navigator.clipboard && navigator.clipboard.write) {
+      const useFmt = !!(fmt && fmt.enabled);
+      if (typeof ClipboardItem !== 'undefined' && navigator.clipboard && navigator.clipboard.write) {
         try {
           const buildStyle = (cFmt) => [
             `font-family:'${cFmt.fontName || fmt.fontName || '宋体'}',sans-serif`,
@@ -480,21 +508,22 @@
             'padding:2px 4px'
           ].filter(Boolean).join(';');
 
-          const defaultTdStyle = buildStyle(fmt);
-          const hasCols = Array.isArray(fmt.colStyles) && fmt.colStyles.length > 0;
+          const defaultTdStyle = useFmt ? buildStyle(fmt) : '';
+          const hasCols = useFmt && Array.isArray(fmt.colStyles) && fmt.colStyles.length > 0;
 
           const parts = ['<html><head><meta charset="utf-8"></head><body><table style="border-collapse:collapse;">'];
           if (includeHeader && headers) {
-            parts.push('<tr>' + headers.map(h => `<th style="${defaultTdStyle};font-weight:bold;background:#f1f5f9;">${Utils.escHtml(h)}</th>`).join('') + '</tr>');
+            const thBase = useFmt ? `${defaultTdStyle};font-weight:bold;background:#f1f5f9` : 'font-weight:bold;background:#f1f5f9';
+            parts.push('<tr>' + headers.map(h => `<th style="${thBase}">${Utils.escHtml(h)}</th>`).join('') + '</tr>');
           }
           for (const row of rows) {
             parts.push('<tr>' + row.map((v, cIdx) => {
               const s = String(v ?? '');
               const cFmt = (hasCols && fmt.colStyles[cIdx + colOffset]) ? fmt.colStyles[cIdx + colOffset] : fmt;
-              const tdStyle = hasCols ? buildStyle(cFmt) : defaultTdStyle;
-              // 强保前导 0（如 05000... / 日期）不被 Excel 吞掉
-              const forceText = (/^0\d{5,}$/.test(s) || /^\d{4}-\d{2}-\d{2}$/.test(s)) ? ';mso-number-format:"\\@"' : '';
-              return `<td style="${tdStyle}${forceText}">${Utils.escHtml(s)}</td>`;
+              const tdStyle = useFmt ? (hasCols ? buildStyle(cFmt) : defaultTdStyle) : '';
+              const forceText = Utils.needsExcelTextFormat(s) ? (tdStyle ? `;mso-number-format:'\\@'` : `mso-number-format:'\\@'`) : '';
+              const styleAttr = (tdStyle || forceText) ? ` style="${tdStyle}${forceText}"` : '';
+              return `<td${styleAttr}>${Utils.escHtml(s)}</td>`;
             }).join('') + '</tr>');
           }
           parts.push('</table></body></html>');
