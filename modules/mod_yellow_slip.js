@@ -21,6 +21,9 @@
   let chiOcrWorker = null;
   let ocrIdleTimer = null;
   let paddleService = null;
+  let paddleWorker = null;
+  let paddleWorkerReqId = 0;
+  const paddleWorkerReqs = new Map();
   let paddleLoadingPromise = null;
   let paddleFailedReason = '';
   let paddleIdleTimer = null;
@@ -61,10 +64,17 @@
   function schedulePaddleCleanup() {
     clearTimeout(paddleIdleTimer);
     paddleIdleTimer = setTimeout(async () => {
-      if (state.scanning || !paddleService) return;
-      const svc = paddleService;
-      paddleService = null;
-      try { if (typeof svc.destroy === 'function') await svc.destroy(); } catch (_) {}
+      if (state.scanning) return;
+      if (paddleWorker) {
+        const pw = paddleWorker;
+        paddleWorker = null;
+        try { pw.terminate(); } catch (_) {}
+      }
+      if (paddleService) {
+        const svc = paddleService;
+        paddleService = null;
+        try { if (typeof svc.destroy === 'function') await svc.destroy(); } catch (_) {}
+      }
     }, 90000);
   }
 
@@ -151,7 +161,7 @@
       ostRecoveredList: state.ostRecoveredList,
       manualConfirmList: state.manualConfirmList,
       offLedgerList: state.offLedgerList,
-      unrecognizedPages: state.unrecognizedPages.slice(0, 150),
+      unrecognizedPages: state.unrecognizedPages.slice(0, 500),
       pdfDateInfo: state.pdfDateInfo,
       unrecReasons: state.unrecReasons,
       pdfLog: state.pdfLog
@@ -973,7 +983,7 @@
       snippet: String(snippet || '').replace(/\s+/g, ' ').trim().slice(0, 140),
       dateHint: dateHint || ''
     });
-    if (thumbUrl && unrecPreviewCache.size < 160) {
+    if (thumbUrl && unrecPreviewCache.size < 500) {
       unrecPreviewCache.set(id, { thumbUrl, fullUrl: fullUrl || thumbUrl });
     }
   }
@@ -1307,12 +1317,124 @@
     return pool;
   }
 
+  function createPaddleModuleWorker() {
+    const workerCode = `
+      let svc = null;
+      const URLS = [
+        'https://esm.sh/ppu-paddle-ocr@6/web',
+        'https://cdn.jsdelivr.net/npm/ppu-paddle-ocr@6/web/+esm'
+      ];
+      async function initEngine() {
+        if (svc) return;
+        let lastErr = null;
+        for (const url of URLS) {
+          try {
+            const mod = await import(url);
+            const ServiceClass = mod && (mod.PaddleOcrService || mod.default?.PaddleOcrService);
+            if (!ServiceClass) throw new Error('No PaddleOcrService export');
+            const opts = { debugging: { debug: false, verbose: false } };
+            if (typeof navigator !== 'undefined' && navigator.gpu) {
+              opts.session = { executionProviders: ['webgpu', 'wasm'] };
+            }
+            const inst = new ServiceClass(opts);
+            await inst.initialize();
+            svc = inst;
+            return;
+          } catch (e) { lastErr = e; }
+        }
+        throw (lastErr || new Error('PaddleOCR Worker CDN unreachable'));
+      }
+      self.onmessage = async (e) => {
+        const msg = e.data || {};
+        if (msg.type === 'init') {
+          try {
+            await initEngine();
+            self.postMessage({ type: 'init-ok' });
+          } catch (err) {
+            self.postMessage({ type: 'init-err', error: String(err && err.message || err) });
+          }
+          return;
+        }
+        if (msg.type === 'ocr') {
+          try {
+            await initEngine();
+            const res = await svc.recognize(msg.buf);
+            let text = '';
+            if (res && typeof res.text === 'string') text = res.text;
+            else if (res && Array.isArray(res.lines)) text = res.lines.map(l => l.text || '').join('\\n');
+            self.postMessage({ type: 'ocr-ok', id: msg.id, text });
+          } catch (err) {
+            self.postMessage({ type: 'ocr-err', id: msg.id, error: String(err && err.message || err) });
+          }
+        }
+      };
+    `;
+    const blob = new Blob([workerCode], { type: 'application/javascript' });
+    const blobUrl = URL.createObjectURL(blob);
+    const w = new Worker(blobUrl, { type: 'module' });
+    URL.revokeObjectURL(blobUrl);
+    return w;
+  }
+
   async function getPaddleOcrService(onStatus) {
-    if (paddleService) return paddleService;
+    if (paddleWorker) return { kind: 'worker', worker: paddleWorker };
+    if (paddleService) return { kind: 'main', svc: paddleService };
     if (paddleFailedReason) return null;
     if (paddleLoadingPromise) return paddleLoadingPromise;
 
     paddleLoadingPromise = (async () => {
+      // 1) 优先在独立 Web Worker 后台线程启动 PaddleOCR ONNX（完全不卡主线程 UI）
+      if (typeof Worker !== 'undefined') {
+        try {
+          if (onStatus) onStatus('正在后台线程启动 PaddleOCR ONNX（零卡顿模式，首次约 6MB）...');
+          const w = createPaddleModuleWorker();
+          await new Promise((resolve, reject) => {
+            const timer = setTimeout(() => { try { w.terminate(); } catch {} reject(new Error('Worker初始化超时')); }, 45000);
+            const onMsg = e => {
+              const d = e.data || {};
+              if (d.type === 'init-ok') {
+                clearTimeout(timer);
+                w.removeEventListener('message', onMsg);
+                w.removeEventListener('error', onErr);
+                resolve();
+              } else if (d.type === 'init-err') {
+                clearTimeout(timer);
+                w.removeEventListener('message', onMsg);
+                w.removeEventListener('error', onErr);
+                try { w.terminate(); } catch {}
+                reject(new Error(d.error || 'Worker init failed'));
+              }
+            };
+            const onErr = err => {
+              clearTimeout(timer);
+              w.removeEventListener('message', onMsg);
+              w.removeEventListener('error', onErr);
+              try { w.terminate(); } catch {}
+              reject(new Error(err?.message || 'Worker error'));
+            };
+            w.addEventListener('message', onMsg);
+            w.addEventListener('error', onErr);
+            w.postMessage({ type: 'init' });
+          });
+
+          w.addEventListener('message', e => {
+            const d = e.data || {};
+            if (d.type === 'ocr-ok' || d.type === 'ocr-err') {
+              const pending = paddleWorkerReqs.get(d.id);
+              if (pending) {
+                paddleWorkerReqs.delete(d.id);
+                pending.resolve(d.type === 'ocr-ok' ? (d.text || '') : '');
+              }
+            }
+          });
+          paddleWorker = w;
+          return { kind: 'worker', worker: w };
+        } catch {
+          // 若浏览器限制 Module Worker，自动无感退回主线程
+        }
+      }
+
+      // 2) 主线程兜底
       const urls = [
         'https://esm.sh/ppu-paddle-ocr@6/web',
         'https://cdn.jsdelivr.net/npm/ppu-paddle-ocr@6/web/+esm'
@@ -1320,7 +1442,7 @@
       let lastErr = null;
       for (const url of urls) {
         try {
-          if (onStatus) onStatus(`正在加载深度补刀引擎 PaddleOCR ONNX（首次约 6MB，后续本地缓存）...`);
+          if (onStatus) onStatus('正在加载深度补刀引擎 PaddleOCR ONNX（首次约 6MB，后续本地缓存）...');
           const mod = await Promise.race([
             import(url),
             new Promise((_, rej) => setTimeout(() => rej(new Error('加载超时(30s)')), 30000))
@@ -1333,7 +1455,7 @@
             new Promise((_, rej) => setTimeout(() => rej(new Error('模型初始化超时(45s)')), 45000))
           ]);
           paddleService = svc;
-          return svc;
+          return { kind: 'main', svc };
         } catch (err) { lastErr = err; }
       }
       paddleFailedReason = lastErr ? lastErr.message : 'CDN/WASM 不可用';
@@ -1343,8 +1465,8 @@
     try { return await paddleLoadingPromise; } finally { paddleLoadingPromise = null; }
   }
 
-  async function runPaddleOnCanvas(svc, canvas) {
-    if (!svc || !canvas) return '';
+  async function runPaddleOnCanvas(handle, canvas) {
+    if (!handle || !canvas) return '';
     try {
       let target = canvas;
       const maxSide = Math.max(canvas.width, canvas.height);
@@ -1355,6 +1477,22 @@
         target.height = Math.round(canvas.height * ratio);
         target.getContext('2d').drawImage(canvas, 0, 0, target.width, target.height);
       }
+
+      if (handle.kind === 'worker' && handle.worker) {
+        const blob = await new Promise(res => target.toBlob(res, 'image/jpeg', 0.88));
+        if (!blob) return '';
+        const buf = await blob.arrayBuffer();
+        const id = ++paddleWorkerReqId;
+        return await new Promise(resolve => {
+          const timer = setTimeout(() => { paddleWorkerReqs.delete(id); resolve(''); }, 25000);
+          paddleWorkerReqs.set(id, {
+            resolve: txt => { clearTimeout(timer); resolve(txt); }
+          });
+          handle.worker.postMessage({ type: 'ocr', id, buf }, [buf]);
+        });
+      }
+
+      const svc = handle.svc || handle;
       const res = await svc.recognize(target);
       if (!res) return '';
       if (typeof res.text === 'string') return res.text;
@@ -1443,6 +1581,28 @@
         if (stEl) stEl.textContent = state.pdfLog;
       };
 
+      let lastFlushAt = 0;
+      let flushTimer = null;
+      const scheduleThrottledFlush = () => {
+        const now = Date.now();
+        if (now - lastFlushAt >= 3500) {
+          lastFlushAt = now;
+          clearTimeout(flushTimer);
+          flushTimer = null;
+          applyYellowAndReasons();
+          persistState();
+          refreshIfVisible();
+        } else if (!flushTimer) {
+          flushTimer = setTimeout(() => {
+            lastFlushAt = Date.now();
+            flushTimer = null;
+            applyYellowAndReasons();
+            persistState();
+            refreshIfVisible();
+          }, 3500 - (now - lastFlushAt));
+        }
+      };
+
       try {
         const loadedPdfs = [];
         for (const f of files) {
@@ -1478,9 +1638,7 @@
                   source: 'pdf'
                 })) newlyOffLedger++;
                 donePages++;
-                applyYellowAndReasons();
-                persistState();
-                refreshIfVisible();
+                scheduleThrottledFlush();
                 updateProgress(`不在帐文本层扫描 ${donePages}/${totalPages} 页...`);
               } else {
                 offLedgerQueue.push({ name: item.name, p, page, pageLabel, initCodes: allOffCodes, initDate: pDates[0] || '' });
@@ -1513,9 +1671,7 @@
               }
               donePages++;
               if (res.newlyRecovered > 0 || res.newlyOst > 0 || res.newlyAmbiguous > 0 || newlyOffLedger > 0) {
-                applyYellowAndReasons();
-                persistState();
-                refreshIfVisible();
+                scheduleThrottledFlush();
               }
               updateProgress(`高速文本层扫描 ${donePages}/${totalPages} 页...`);
             } else {
@@ -1623,9 +1779,7 @@
               canvas.width = 0; canvas.height = 0;
               donePages++;
               if (res.newlyRecovered > 0 || res.newlyOst > 0 || res.newlyAmbiguous > 0) {
-                applyYellowAndReasons();
-                persistState();
-                refreshIfVisible();
+                scheduleThrottledFlush();
               }
               updateProgress(`一级扫描 ${donePages}/${totalPages} 页（HJF/台账+${newlyFound} · OST+${newlyOst}${offLedgerQueue.length ? ` · 不在帐待精扫 ${offLedgerQueue.length}页` : ''}${paddleRetryQueue.length ? ` · 待补刀 ${paddleRetryQueue.length}页` : ''}）`);
             }
@@ -1667,13 +1821,11 @@
 
             if (item.name && /不在[账帐]?|借用|诊所/i.test(item.name)) donePages++;
             canvas.width = 0; canvas.height = 0;
-            applyYellowAndReasons();
-            persistState();
-            refreshIfVisible();
+            scheduleThrottledFlush();
           }
         }
 
-        // ====== 二级：PaddleOCR 深度学习补刀（未命中页） ======
+        // ====== 二级：PaddleOCR 深度学习补刀（Web Worker 后台隔离 + ROI 精准裁切） ======
         if (paddleRetryQueue.length > 0 && state.paddleMode !== 'off') {
           const svc = await getPaddleOcrService(msg => updateProgress(msg));
           if (!svc) {
@@ -1684,15 +1836,17 @@
             let pDone = 0;
             for (const item of paddleRetryQueue) {
               pDone++;
-              updateProgress(`🧠 PaddleOCR 深度补刀 ${pDone}/${paddleRetryQueue.length} 页（已救回 +${paddleRescued} 页）...`);
+              updateProgress(`🧠 后台线程 PaddleOCR 补刀 ${pDone}/${paddleRetryQueue.length} 页（已救回 +${paddleRescued} 页）...`);
               const viewport = item.job.page.getViewport({ scale: 1.8 });
               const canvas = document.createElement('canvas');
               canvas.width = viewport.width;
               canvas.height = viewport.height;
               await item.job.page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
 
-              const hdrRaw = cropRawCanvas(canvas, { x: 0.0, y: 0.02, w: 1.0, h: 0.36 }, 1.2);
+              // ROI 精准裁切①：顶部 38% 表头区（单号/日期）
+              const hdrRaw = cropRawCanvas(canvas, { x: 0.0, y: 0.02, w: 1.0, h: 0.38 }, 1.2);
               const tHdr = await runPaddleOnCanvas(svc, hdrRaw);
+              hdrRaw.width = 0; hdrRaw.height = 0;
               let tAll = tHdr + '\n' + (item.snippet || '');
               let fullDocs = extractFullDocsFromText(tAll);
               let tail5s = extractTail5FromHeaderText(tAll);
@@ -1700,7 +1854,21 @@
               let pageCodes = extractCodesFromText(tAll);
               let offCodes = extractOffLedgerBinCodes(tAll);
 
+              // ROI 精准裁切②：表头未直接命中完整单号时，只扫左侧 30% 编码列（面积仅1/4，速度快3倍）
               if (fullDocs.length === 0) {
+                const codeRaw = cropRawCanvas(canvas, { x: 0.02, y: 0.22, w: 0.30, h: 0.68 }, 1.25);
+                const tCode = await runPaddleOnCanvas(svc, codeRaw);
+                codeRaw.width = 0; codeRaw.height = 0;
+                tAll += '\n' + tCode;
+                fullDocs = extractFullDocsFromText(tAll);
+                tail5s = extractTail5FromHeaderText(tAll);
+                ckDocs = extractCkBorrowDocs(tAll);
+                pageCodes = extractCodesFromText(tAll);
+                offCodes = extractOffLedgerBinCodes(tAll);
+              }
+
+              // 仍无有效单号和编码时，才全页兜底
+              if (fullDocs.length === 0 && pageCodes.length === 0 && tail5s.length === 0) {
                 const tFull = await runPaddleOnCanvas(svc, canvas);
                 tAll += '\n' + tFull;
                 fullDocs = extractFullDocsFromText(tAll);
@@ -1734,22 +1902,20 @@
 
               if (handled) {
                 paddleRescued++;
-                applyYellowAndReasons();
-                persistState();
-                refreshIfVisible();
+                scheduleThrottledFlush();
               } else {
-                const thumbUrl = item.thumbUrl || makeThumbDataUrl(canvas, 340, 0.45);
+                const thumbUrl = item.thumbUrl || makeThumbDataUrl(canvas, 340, 0.38);
                 const fullUrl = item.fullUrl || makeThumbDataUrl(canvas, 1100, 0.72);
                 recordUnrecognizedPage(item.pageLabel, tAll, pageDates[0] || item.dateHint, thumbUrl, fullUrl);
               }
 
               if (state.paddleMode === 'always') donePages++;
               canvas.width = 0; canvas.height = 0;
-              hdrRaw.width = 0; hdrRaw.height = 0;
             }
           }
         }
 
+        clearTimeout(flushTimer);
         applyYellowAndReasons();
         updateDateInfo();
         const dRangeTxt = formatDateRangeLabel();
