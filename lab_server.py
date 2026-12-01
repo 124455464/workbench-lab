@@ -27,7 +27,7 @@ BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "lab_data"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
-LAB_GIST_ID = "e0bcb71c5149d8d7b4467022047c2367"
+LAB_GIST_ID = "6b517cffc6cf16186e8f244a081a2298"
 PORT = 8895
 POLL_INTERVAL_SEC = 30
 GH_EXE = r"C:\Program Files\GitHub CLI\gh.exe"

@@ -10,7 +10,7 @@
 (function (global) {
   'use strict';
 
-  const DEFAULT_LAB_GIST_ID = 'e0bcb71c5149d8d7b4467022047c2367';
+  const DEFAULT_LAB_GIST_ID = '6b517cffc6cf16186e8f244a081a2298';
   const IDB_NAME = 'wb_lab_exp_idb_v1';
   const IDB_STORE = 'modules';
   const CFG_KEY = 'wb_lab_exp_cloud_cfg';
@@ -59,11 +59,21 @@
   function getCloudCfg() {
     try {
       const raw = localStorage.getItem(CFG_KEY);
+      const hjfTok = localStorage.getItem('hjf_gist_token_v1') || '';
+      const hjfGist = localStorage.getItem('hjf_gist_id_v1') || '';
       if (raw) {
         const parsed = JSON.parse(raw);
+        const savedId = parsed.gistId && parsed.gistId !== 'e0bcb71c5149d8d7b4467022047c2367'
+          ? parsed.gistId
+          : (hjfGist || DEFAULT_LAB_GIST_ID);
         memCloudCfg = {
-          gistId: parsed.gistId || DEFAULT_LAB_GIST_ID,
-          token: parsed.token || ''
+          gistId: savedId,
+          token: parsed.token || hjfTok || ''
+        };
+      } else {
+        memCloudCfg = {
+          gistId: hjfGist || DEFAULT_LAB_GIST_ID,
+          token: hjfTok || ''
         };
       }
     } catch { /* 公司沙箱禁用 localStorage 时自动使用内存态 */ }
