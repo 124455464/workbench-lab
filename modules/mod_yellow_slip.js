@@ -78,6 +78,7 @@
     paddleMode: loadSavedPaddleMode(), // 'auto' | 'off' | 'always'
     tailSearch: '',
     unrecReasons: {},      // { docNo: reasonText }
+    showFilledUnrec: false,// 默认隐藏 N 列已有文字说明的单据，仅展示空白待填项
     filterMode: 'all',     // 'all' | 'delivery' | 'unrec' | 'rec'
     page: 1,
     pdfLog: '',
@@ -1310,7 +1311,8 @@
     rows.forEach((row, idx) => {
       const doc = U.cleanStr(row[1]).toUpperCase();
       const isDeliv = U.cleanStr(row[12]) === '是';
-      const isRec = state.recoveredSet.has(doc) || U.cleanStr(row[13]) === '是';
+      const nText = U.cleanStr(row[13]);
+      const isRec = state.recoveredSet.has(doc) || nText === '是';
       if (!doc || !isDeliv || isRec) return;
       if (!map.has(doc)) {
         map.set(doc, {
@@ -1319,17 +1321,20 @@
           dept: U.cleanStr(row[5]) || '未知车间',
           wh: U.cleanStr(row[3]) || '未知仓',
           date: U.cleanStr(row[2]),
+          existingText: '',
           rowIndices: [],
           samples: []
         });
       }
       const g = map.get(doc);
+      if (nText && !g.existingText) g.existingText = nText;
       g.rowIndices.push(idx + 1);
       if (g.samples.length < 4) g.samples.push(`${row[7]}(${row[9]}${row[8]})`);
     });
 
     const list = Array.from(map.values());
     list.forEach(g => {
+      g.isFilled = !!(U.cleanStr(state.unrecReasons[g.doc]) || g.existingText);
       const whMap = dayDeptWh.get(`${g.date}||${g.dept}`) || new Map();
       const recWhs = [];
       const unrecWhs = [];
@@ -1383,12 +1388,23 @@
   }
 
   function renderModule(root) {
+    // 记住当前窗口与局部滚动条位置，避免每次填原因/点按钮后弹回最上方
+    const prevWinY = window.scrollY || 0;
+    const prevUnrecList = root.querySelector('.unrec-list');
+    const prevUnrecScroll = prevUnrecList ? prevUnrecList.scrollTop : 0;
+    const prevTableWrap = root.querySelector('.table-wrap');
+    const prevTableScrollTop = prevTableWrap ? prevTableWrap.scrollTop : 0;
+    const prevTableScrollLeft = prevTableWrap ? prevTableWrap.scrollLeft : 0;
+
     const activeRows = getActiveRows();
     const allRowsForSearch = [...state.rows, ...state.ostRows];
     const delivRows = activeRows.filter(r => r[12] === '是');
     const recRows = activeRows.filter(r => r[13] === '是');
     const unrecGroups = getUnrecoveredGroups(activeRows);
-    const pendingExplain = unrecGroups.filter(g => !U.cleanStr(state.unrecReasons[g.doc]) && !U.cleanStr(activeRows[g.rowIndices[0] - 1][13])).length;
+    const blankUnrecGroups = unrecGroups.filter(g => !g.isFilled);
+    const filledUnrecCount = unrecGroups.length - blankUnrecGroups.length;
+    const visibleUnrecGroups = state.showFilledUnrec ? unrecGroups : blankUnrecGroups;
+    const pendingExplain = blankUnrecGroups.length;
 
     const ostDocSetInTable = new Set(state.ostRows.map(r => U.cleanStr(r[1]).toUpperCase()).filter(Boolean));
 
@@ -1628,14 +1644,18 @@
         </div>
       </div>` : ''}
 
-      ${unrecGroups.length > 0 ? `
+      ${(visibleUnrecGroups.length > 0 || filledUnrecCount > 0) ? `
       <div class="unrec-box">
         <div class="panel-title" style="margin-bottom:4px;">
-          <span>⚠️ 未回收快填栏（${state.activeLedger === 'ost' ? 'OST' : 'HJF'}）：共 <b>${unrecGroups.length}</b> 张配送单（M=是）尚未回收黄单</span>
-          <span class="pill pill-orange">剩余 ${pendingExplain} 张未填说明</span>
+          <span>⚠️ 未回收快填栏（${state.activeLedger === 'ost' ? 'OST' : 'HJF'}）：当前 <b>${pendingExplain}</b> 张空白待填${filledUnrecCount > 0 ? `（已自动隐藏表格中已有文字的 ${filledUnrecCount} 张）` : ''}</span>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            ${filledUnrecCount > 0 ? `<button class="btn-sm" id="y-toggle-filled-unrec">${state.showFilledUnrec ? '🙈 隐藏已有文字' : `👁️ 查看已有文字 (${filledUnrecCount}张)`}</button>` : ''}
+            <span class="pill pill-orange">剩余 ${pendingExplain} 张待填</span>
+          </div>
         </div>
+        ${visibleUnrecGroups.length > 0 ? `
         <div class="unrec-list">
-          ${unrecGroups.map((g, idx) => {
+          ${visibleUnrecGroups.map((g, idx) => {
             const curVal = state.unrecReasons[g.doc] ?? (activeRows[g.rowIndices[0] - 1][13] || '');
             const rowSpan = g.rowIndices.length === 1
               ? `第 ${g.rowIndices[0]} 行`
@@ -1657,7 +1677,7 @@
               </div>
             </div>`;
           }).join('')}
-        </div>
+        </div>` : `<div style="font-size:12px;color:#166534;padding:6px 2px;">✅ 所有空白未回收配送单均已填写完毕（另有 ${filledUnrecCount} 张表格原已有文字说明已自动隐藏）。</div>`}
       </div>` : ''}
 
       <div class="panel">
@@ -1940,6 +1960,15 @@
       };
     });
 
+    // 切换显示/隐藏原表已有文字说明的单据
+    const btnToggleFilled = root.querySelector('#y-toggle-filled-unrec');
+    if (btnToggleFilled) {
+      btnToggleFilled.onclick = () => {
+        state.showFilledUnrec = !state.showFilledUnrec;
+        renderModule(root);
+      };
+    }
+
     // 未回收原因快填
     root.querySelectorAll('.chip-btn[data-reason]').forEach(btn => {
       btn.onclick = () => {
@@ -2031,6 +2060,20 @@
       },
       onPageChange: pg => { state.page = pg; renderModule(root); }
     });
+
+    // 恢复窗口与局部列表滚动条位置，杜绝填写一次就弹回顶部
+    const restoreScroll = () => {
+      const nextUnrecList = root.querySelector('.unrec-list');
+      if (nextUnrecList && prevUnrecScroll > 0) nextUnrecList.scrollTop = prevUnrecScroll;
+      const nextTableWrap = root.querySelector('.table-wrap');
+      if (nextTableWrap) {
+        if (prevTableScrollTop > 0) nextTableWrap.scrollTop = prevTableScrollTop;
+        if (prevTableScrollLeft > 0) nextTableWrap.scrollLeft = prevTableScrollLeft;
+      }
+      if (prevWinY > 0) window.scrollTo({ top: prevWinY, behavior: 'instant' });
+    };
+    restoreScroll();
+    requestAnimationFrame(restoreScroll);
   }
 
   WB.register({
