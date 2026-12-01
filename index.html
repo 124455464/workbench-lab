@@ -4,10 +4,31 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>HJF / OST 仓储可视化工作台</title>
-  <!-- 核心表格库：本地同源托管（彻底避免外部 CDN 阻塞导致白屏） + PDF.js/Tesseract.js(defer异步加载) -->
-  <script src="./vendor/xlsx.bundle.js"></script>
-  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
-  <script defer src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <!-- 核心表格库：本地同源延迟加载；PDF.js/Tesseract.js 改为首屏渲染后按需懒加载，彻底杜绝白屏 -->
+  <script defer src="./vendor/xlsx.bundle.js"></script>
+  <script>
+    window.addEventListener('load', function () {
+      setTimeout(function () {
+        if (!window.pdfjsLib) {
+          var s1 = document.createElement('script');
+          s1.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
+          s1.async = true;
+          s1.onload = function () {
+            if (window.pdfjsLib) {
+              pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+            }
+          };
+          document.head.appendChild(s1);
+        }
+        if (!window.Tesseract) {
+          var s2 = document.createElement('script');
+          s2.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+          s2.async = true;
+          document.head.appendChild(s2);
+        }
+      }, 800);
+    });
+  </script>
   <style>
     :root {
       --bg: #f1f5f9;
