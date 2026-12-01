@@ -35,6 +35,8 @@
     rows: [],           // 16列黄单追踪表（原行序100%锁死）
     hasHeaderInSource: false,
     recoveredSet: new Set(),
+    manualConfirmList: [], // [{ id, pageLabel, tail5, matchedCodes, candidates: [{ doc, dept, wh, date, hitCount, totalItems, samples }] }]
+    tailSearch: '',        // 尾号/编码快速筛选关键词（如后5位 14855）
     unrecReasons: {},   // { docNo: reasonText }
     filterMode: 'all',  // 'all' | 'delivery' | 'unrec' | 'rec'
     page: 1,
@@ -66,6 +68,7 @@
       rows: state.rows,
       hasHeaderInSource: state.hasHeaderInSource,
       recoveredList: Array.from(state.recoveredSet),
+      manualConfirmList: state.manualConfirmList,
       unrecReasons: state.unrecReasons,
       pdfLog: state.pdfLog,
       sourceName: state.sourceName
@@ -80,6 +83,7 @@
       state.rows = saved.rows || [];
       state.hasHeaderInSource = !!saved.hasHeaderInSource;
       state.recoveredSet = new Set(saved.recoveredList || []);
+      state.manualConfirmList = Array.isArray(saved.manualConfirmList) ? saved.manualConfirmList : [];
       state.unrecReasons = saved.unrecReasons || {};
       state.pdfLog = saved.pdfLog || '';
       state.sourceName = saved.sourceName || '';
@@ -218,21 +222,312 @@
     }
   }
 
+  function normOcrDigits(s) {
+    return String(s || '')
+      .replace(/[OQD]/gi, '0')
+      .replace(/[IlL|]/g, '1')
+      .replace(/S/gi, '5')
+      .replace(/B/g, '8')
+      .replace(/G/g, '6')
+      .replace(/Z/gi, '2');
+  }
+
+  function extractFullDocsFromText(rawText) {
+    const out = new Set();
+    const compact = String(rawText || '').replace(/[\r\n\t ]+/g, '');
+    (compact.match(DOC_REGEX) || []).forEach(m => out.add(m.toUpperCase()));
+    const fuzzy = String(rawText || '').match(/(?:[CGOQ0]{2}[HN][FEP]|C[KH])\s*[0-9OIL]{10,22}/gi) || [];
+    fuzzy.forEach(m => {
+      const s = m.replace(/\s+/g, '').toUpperCase();
+      if (s.length >= 14 && /^[CGOQ0]{2}[HN][FEP]/.test(s)) {
+        const digits = s.slice(4).replace(/[OQ]/g, '0').replace(/[IL]/g, '1');
+        if (/^\d{10,22}$/.test(digits)) out.add('CCHF' + digits);
+      } else if (s.length >= 12 && /^CK/.test(s)) {
+        const digits = s.slice(2).replace(/[OQ]/g, '0').replace(/[IL]/g, '1');
+        if (/^\d{10,22}$/.test(digits)) out.add('CK' + digits);
+      }
+    });
+    return Array.from(out);
+  }
+
+  /** 从表头区提取褶皱残缺单据号的后 5 位数字候选（如 CCHF2026...14855 -> 14855） */
+  function extractTail5FromHeaderText(rawText) {
+    const out = new Set();
+    const lines = String(rawText || '').split(/[\r\n]+/);
+    for (const line of lines) {
+      // 去掉明显是 10~11 位物料编码（05000.../07000...）的片段，避免误当成单据尾号
+      const cleaned = line.replace(/(?<!\d)0[1-9]\d{8,9}(?!\d)/g, ' ');
+      const toks = cleaned.match(/[0-9OQDIlLSBGZ|]{5,22}/g) || [];
+      for (const tok of toks) {
+        const n = normOcrDigits(tok);
+        // 排除日期 20261130 等 8 位纯日期，以及 11 位物料编码
+        if (/^20\d{6}$/.test(n) || /^0[1-9]\d{8,9}$/.test(n)) continue;
+        if (n.length >= 5) out.add(n.slice(-5));
+      }
+    }
+    return Array.from(out);
+  }
+
+  /** 抗噪 10~11 位物料编码提取（与出库 PDF 核对同款，不粘连右侧数量） */
+  function extractCodesFromText(rawText) {
+    const out = new Set();
+    const text = String(rawText || '');
+    (text.match(/(?<!\d)0[1-9]\d{8,9}(?!\d)/g) || []).forEach(c => out.add(c));
+    const lines = text.split(/[\r\n]+/);
+    for (const line of lines) {
+      const stripped = line.replace(/(?:[CGOQ0]{2}[HN][FEP]|C[KH])\s*[0-9OIL]{8,22}/gi, ' ');
+      const solid = stripped.match(/[0-9OQDIlLSBGZ|]{10,12}/g) || [];
+      for (const tok of solid) {
+        const n = normOcrDigits(tok);
+        if (/^0[1-9]\d{8,9}$/.test(n)) out.add(n);
+        else if (/^[356789]00\d{7}$/.test(n)) out.add('0' + n);
+      }
+      const split = stripped.match(/[0OQ][1-9OQDIlLSBGZ|][0-9OQDIlLSBGZ|]{1,5}\s+[0-9OQDIlLSBGZ|]{4,8}/g) || [];
+      for (const tok of split) {
+        const n = normOcrDigits(tok).replace(/\s+/g, '');
+        if (/^0[1-9]\d{8,9}$/.test(n)) out.add(n);
+      }
+    }
+    return Array.from(out);
+  }
+
+  function codeMatchScore(tCode, pCodes) {
+    if (!tCode || !pCodes || !pCodes.length) return 0;
+    if (pCodes.includes(tCode)) return 10;
+    const tLen = tCode.length;
+    const tTail6 = tLen >= 8 ? tCode.slice(-6) : '';
+    for (const pc of pCodes) {
+      if (pc === tCode) return 10;
+      if (pc.length === tLen && tLen >= 10) {
+        let diff = 0;
+        for (let i = 0; i < tLen; i++) {
+          if (pc[i] !== tCode[i]) { diff++; if (diff > 1) break; }
+        }
+        if (diff === 1) return 6;
+      }
+      if (tTail6 && pc.length >= 9 && pc.slice(-6) === tTail6 && pc[0] === tCode[0]) return 6;
+    }
+    return 0;
+  }
+
+  /** 为当前 16 列黄单台账建立「完整单据号 + 后5位尾号 + 单内全部物料编码」高速索引 */
+  function buildYellowDocIndex() {
+    const docMap = new Map();
+    const tail5Map = new Map();
+    state.rows.forEach(row => {
+      const doc = U.cleanStr(row[1]).toUpperCase();
+      if (!doc) return;
+      if (!docMap.has(doc)) {
+        const tail5 = doc.length >= 5 ? doc.slice(-5) : doc;
+        docMap.set(doc, {
+          doc,
+          tail5,
+          date: U.cleanStr(row[2]),
+          wh: U.cleanStr(row[3]) || '未知仓',
+          dept: U.cleanStr(row[5]) || '未知车间',
+          codes: new Set(),
+          samples: [],
+          rowCount: 0
+        });
+        if (tail5.length === 5) {
+          if (!tail5Map.has(tail5)) tail5Map.set(tail5, []);
+          tail5Map.get(tail5).push(doc);
+        }
+      }
+      const rec = docMap.get(doc);
+      rec.rowCount++;
+      const code = U.formatCode(row[6]);
+      if (/^0[1-9]\d{8,10}$/.test(code)) rec.codes.add(code);
+      if (rec.samples.length < 4) rec.samples.push(`${row[7]}(${row[9]}${row[8]})`);
+    });
+    return { docMap, tail5Map };
+  }
+
+  /**
+   * 褶皱黄单三级精准裁决引擎：
+   * 1) 完整单据号直接命中 -> 整单已回收；
+   * 2) 仅识别到后 5 位尾号 -> 取出该尾号对应的 1~2 张候选单据，再用页内扫出的物料编码交叉验证：
+   *    - 仅 1 张候选单据命中物资（哪怕 10 项里只扫到 1~2 项） -> 该单据整单自动标记已回收；
+   *    - 若扫到的物资同时出现在 ≥2 张同尾号候选单据中 -> 绝不误判，写入 manualConfirmList 标注「需人工确认」；
+   * 3) 若单据号因严重褶皱完全没扫出，但 ≥2 个物料编码唯一命中 1 张单据 -> 整单自动标记已回收（命中多单则标注需人工确认）。
+   */
+  function resolveYellowPageMatch(pageLabel, fullDocs, tail5s, pageCodes, docIndex) {
+    const { docMap, tail5Map } = docIndex;
+    let newlyRecovered = 0;
+    let newlyAmbiguous = 0;
+    let resolvedAny = false;
+
+    const addRecovered = (doc) => {
+      if (!state.recoveredSet.has(doc)) {
+        state.recoveredSet.add(doc);
+        newlyRecovered++;
+      }
+      // 一旦确认回收，从人工确认队列移除该单
+      state.manualConfirmList = state.manualConfirmList.filter(item =>
+        !item.candidates.some(c => c.doc === doc)
+      );
+      resolvedAny = true;
+    };
+
+    const addAmbiguous = (tail5, matchedCodes, scoredCandidates) => {
+      const sig = `${tail5 || 'CODE'}||${scoredCandidates.map(c => c.doc).sort().join(',')}`;
+      if (state.manualConfirmList.some(x => x.sig === sig)) return;
+      state.manualConfirmList.push({
+        id: 'amb_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+        sig,
+        pageLabel,
+        tail5: tail5 || '',
+        matchedCodes: Array.from(new Set(matchedCodes)).slice(0, 6),
+        candidates: scoredCandidates.map(c => ({
+          doc: c.rec.doc,
+          dept: c.rec.dept,
+          wh: c.rec.wh,
+          date: c.rec.date,
+          hitCount: c.hitCount,
+          totalItems: c.rec.rowCount,
+          samples: c.rec.samples
+        }))
+      });
+      newlyAmbiguous++;
+    };
+
+    // Tier 1: 完整单据号直接命中
+    (fullDocs || []).forEach(d => {
+      const up = d.toUpperCase();
+      if (docMap.size === 0 || docMap.has(up)) {
+        addRecovered(up);
+      }
+    });
+    if (resolvedAny || docMap.size === 0) return { newlyRecovered, newlyAmbiguous };
+
+    // Tier 2: 单据后 5 位尾号 + 物料编码联合筛选
+    for (const t5 of (tail5s || [])) {
+      const candDocs = tail5Map.get(t5);
+      if (!candDocs || !candDocs.length) continue;
+
+      if (candDocs.length === 1) {
+        const rec = docMap.get(candDocs[0]);
+        if (state.recoveredSet.has(rec.doc)) { resolvedAny = true; continue; }
+        let hits = 0;
+        rec.codes.forEach(c => { if (codeMatchScore(c, pageCodes) > 0) hits++; });
+        // 尾号唯一且至少命中 1 个物料编码（或表内该单无编码）-> 直接整单回收
+        if (hits >= 1 || rec.codes.size === 0) {
+          addRecovered(rec.doc);
+        }
+      } else {
+        // 同后 5 位存在 ≥2 张单据（如两张各 10 项共 20 个物资）-> 按页内扫到的物料编码消歧
+        const scored = candDocs.map(doc => {
+          const rec = docMap.get(doc);
+          const hitCodes = [];
+          rec.codes.forEach(c => {
+            if (codeMatchScore(c, pageCodes) > 0) hitCodes.push(c);
+          });
+          return { rec, hitCount: hitCodes.length, hitCodes };
+        }).filter(x => x.hitCount > 0).sort((a, b) => b.hitCount - a.hitCount);
+
+        if (scored.length === 1) {
+          // 扫到的物资只属于其中 1 张单据 -> 该单据整单自动标记已回收！
+          addRecovered(scored[0].rec.doc);
+        } else if (scored.length >= 2) {
+          // 扫到的物资同时出现在 ≥2 张同尾号单据中 -> 标注「需要人工确认」
+          const allHitCodes = scored.flatMap(x => x.hitCodes);
+          addAmbiguous(t5, allHitCodes, scored);
+          resolvedAny = true;
+        }
+      }
+    }
+
+    // Tier 3: 单据号完全褶皱未识出，但页内 ≥2 个物料编码唯一命中台账中某一张未回收单据
+    if (!resolvedAny && pageCodes && pageCodes.length >= 2) {
+      const codeScored = [];
+      docMap.forEach(rec => {
+        if (state.recoveredSet.has(rec.doc)) return;
+        const hitCodes = [];
+        rec.codes.forEach(c => {
+          if (codeMatchScore(c, pageCodes) > 0) hitCodes.push(c);
+        });
+        if (hitCodes.length >= 2) {
+          codeScored.push({ rec, hitCount: hitCodes.length, hitCodes });
+        }
+      });
+      codeScored.sort((a, b) => b.hitCount - a.hitCount);
+      if (codeScored.length === 1) {
+        addRecovered(codeScored[0].rec.doc);
+      } else if (codeScored.length >= 2 && codeScored[0].hitCount === codeScored[1].hitCount) {
+        addAmbiguous('', codeScored.flatMap(x => x.hitCodes), codeScored.slice(0, 3));
+      } else if (codeScored.length >= 2 && codeScored[0].hitCount >= codeScored[1].hitCount + 2) {
+        addRecovered(codeScored[0].rec.doc);
+      }
+    }
+
+    return { newlyRecovered, newlyAmbiguous };
+  }
+
+  function preprocessScanCanvas(src, rotateDeg = 0) {
+    const c = document.createElement('canvas');
+    if (rotateDeg === 90 || rotateDeg === 270) { c.width = src.height; c.height = src.width; }
+    else { c.width = src.width; c.height = src.height; }
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, c.width, c.height);
+    if (rotateDeg === 90) { ctx.translate(c.width, 0); ctx.rotate(Math.PI / 2); }
+    else if (rotateDeg === 270) { ctx.translate(0, c.height); ctx.rotate(-Math.PI / 2); }
+    ctx.drawImage(src, 0, 0);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    try {
+      const imgData = ctx.getImageData(0, 0, c.width, c.height);
+      const d = imgData.data;
+      const hist = new Uint32Array(256);
+      for (let i = 0; i < d.length; i += 16) hist[(d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8]++;
+      const totalSamples = (d.length >> 4) || 1;
+      let acc = 0, lo = 0, hi = 255;
+      for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= totalSamples * 0.04) { lo = v; break; } }
+      acc = 0;
+      for (let v = 255; v >= 0; v--) { acc += hist[v]; if (acc >= totalSamples * 0.06) { hi = v; break; } }
+      const scale = 255 / Math.max(32, hi - lo);
+      for (let i = 0; i < d.length; i += 4) {
+        let v = (((d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8) - lo) * scale;
+        v = v < 155 ? v * 0.78 : Math.min(255, v * 1.12);
+        const out = v < 0 ? 0 : (v > 255 ? 255 : v);
+        d[i] = d[i + 1] = d[i + 2] = out;
+      }
+      ctx.putImageData(imgData, 0, 0);
+    } catch { /* ignore */ }
+    return c;
+  }
+
+  function cropAndEnhanceCanvas(src, rect, scaleUp = 2.4) {
+    const sx = Math.max(0, Math.round(src.width * rect.x));
+    const sy = Math.max(0, Math.round(src.height * rect.y));
+    const sw = Math.max(20, Math.min(src.width - sx, Math.round(src.width * rect.w)));
+    const sh = Math.max(20, Math.min(src.height - sy, Math.round(src.height * rect.h)));
+    const tmp = document.createElement('canvas');
+    tmp.width = Math.round(sw * scaleUp);
+    tmp.height = Math.round(sh * scaleUp);
+    const tctx = tmp.getContext('2d');
+    tctx.fillStyle = '#ffffff';
+    tctx.fillRect(0, 0, tmp.width, tmp.height);
+    tctx.imageSmoothingEnabled = true;
+    tctx.imageSmoothingQuality = 'high';
+    tctx.drawImage(src, sx, sy, sw, sh, 0, 0, tmp.width, tmp.height);
+    return preprocessScanCanvas(tmp, 0);
+  }
+
   async function getOcrWorkerPool() {
     if (!window.Tesseract || typeof Tesseract.createWorker !== 'function') return null;
     if (ocrWorkers && ocrWorkers.length) return ocrWorkers;
     const pool = [];
-    const concurrency = 2; // 双 Worker 并行复用，告别每页重启引擎的卡顿
+    const concurrency = Math.min(3, (navigator.hardwareConcurrency || 4) >= 4 ? 3 : 2);
     for (let i = 0; i < concurrency; i++) {
       const w = await Tesseract.createWorker('eng');
-      await w.setParameters({ tessedit_char_whitelist: 'CCHFK0123456789' });
+      await w.setParameters({ tessedit_char_whitelist: 'CCHFKGOQILSBZ0123456789-./ ' });
       pool.push(w);
     }
     ocrWorkers = pool;
     return pool;
   }
 
-  /** 后台常驻扫描 PDF：可随时切去其他板块干活，绝不中断、绝不丢进度，每页扫出即实时回填 N 列 */
+  /** 后台常驻扫描 PDF：专裁放大「单据号区 + 左侧物料编码列」，支持后5位尾号+物料编码联合消歧 */
   function startBackgroundPdfScan(pdfFiles) {
     const files = Array.from(pdfFiles || []);
     if (!files.length) return;
@@ -242,17 +537,18 @@
     }
 
     state.scanning = true;
-    state.pdfLog = `⏳ 后台已启动：正在解析 ${files.length} 个 PDF（可自由切换其他标签页干活，绝不中断）...`;
+    state.pdfLog = `⏳ 后台已启动：正在解析 ${files.length} 个 PDF（支持褶皱残缺尾号+编码联合核对）...`;
     setGlobalBgPill(`⏳ 黄单PDF后台识别启动中...`, true, false);
     refreshIfVisible();
-    U.toast('黄单 PDF 已转入后台极速识别，你可随时切去其他板块干活！', 'info');
+    U.toast('黄单 PDF 已转入后台放大识别（支持后5位尾号+物料编码交叉核对）！', 'info');
 
-    // 独立异步后台执行，绝不阻塞 UI 与标签页切换
     (async () => {
       let totalPages = 0;
       let donePages = 0;
       let ocrPages = 0;
       let newlyFound = 0;
+      let newlyAmbiguous = 0;
+      const docIndex = buildYellowDocIndex();
 
       const updateProgress = (msg) => {
         state.pdfLog = `⏳ ${msg}（可自由切换其他标签页）`;
@@ -262,7 +558,6 @@
       };
 
       try {
-        // 1. 先载入全部 PDF 并统计总页数
         const loadedPdfs = [];
         for (const f of files) {
           const buf = await f.arrayBuffer();
@@ -271,22 +566,21 @@
           loadedPdfs.push({ name: f.name, pdf });
         }
 
-        // 2. 第一遍：毫秒级扫描全部页面的文本层，把需要 OCR 的纯图片页收入队列
         const ocrQueue = [];
         for (const item of loadedPdfs) {
           for (let p = 1; p <= item.pdf.numPages; p++) {
             const page = await item.pdf.getPage(p);
             const textContent = await page.getTextContent();
             const pageText = textContent.items.map(it => it.str).join(' ');
-            const matches = pageText.match(DOC_REGEX) || [];
-            if (matches.length > 0) {
-              let changed = false;
-              matches.forEach(m => {
-                const up = m.toUpperCase();
-                if (!state.recoveredSet.has(up)) { state.recoveredSet.add(up); newlyFound++; changed = true; }
-              });
+            const fullDocs = extractFullDocsFromText(pageText);
+            const pageCodes = extractCodesFromText(pageText);
+            const tail5s = extractTail5FromHeaderText(pageText);
+            if (fullDocs.length > 0 || pageCodes.length > 0) {
+              const res = resolveYellowPageMatch(`${item.name} 第${p}页`, fullDocs, tail5s, pageCodes, docIndex);
+              newlyFound += res.newlyRecovered;
+              newlyAmbiguous += res.newlyAmbiguous;
               donePages++;
-              if (changed) {
+              if (res.newlyRecovered > 0 || res.newlyAmbiguous > 0) {
                 applyYellowAndReasons();
                 persistState();
                 refreshIfVisible();
@@ -298,9 +592,8 @@
           }
         }
 
-        // 3. 第二遍：纯图片扫描页 -> 复用 2 个并行 OCR Worker 极速识别，每识别完 1 页实时回填落盘
         if (ocrQueue.length > 0 && window.Tesseract) {
-          updateProgress(`文本层完成，正在启动双核 OCR 引擎处理 ${ocrQueue.length} 页纯图片扫描件...`);
+          updateProgress(`文本层完成，正在启动「单据号+编码列放大」多核 OCR 处理 ${ocrQueue.length} 页黄单...`);
           const pool = await getOcrWorkerPool();
           let qIdx = 0;
 
@@ -308,46 +601,68 @@
             while (qIdx < ocrQueue.length) {
               const job = ocrQueue[qIdx++];
               ocrPages++;
-              const viewport = job.page.getViewport({ scale: 1.5 });
+              const viewport = job.page.getViewport({ scale: 2.1 });
               const canvas = document.createElement('canvas');
               canvas.width = viewport.width;
               canvas.height = viewport.height;
               await job.page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
 
-              const res = worker
-                ? await worker.recognize(canvas)
-                : await Tesseract.recognize(canvas, 'eng', { tessedit_char_whitelist: 'CCHFK0123456789' });
+              // 1) 专裁左上表头单据号区（2.2x 放大去黄底，抓完整单号及褶皱残缺后 5 位尾号）
+              const docCanvas = cropAndEnhanceCanvas(canvas, { x: 0.03, y: 0.14, w: 0.48, h: 0.28 }, 2.2);
+              const rDoc = worker ? await worker.recognize(docCanvas) : await Tesseract.recognize(docCanvas, 'eng');
+              const docTxt = rDoc.data.text || '';
+              let fullDocs = extractFullDocsFromText(docTxt);
+              let tail5s = extractTail5FromHeaderText(docTxt);
 
-              const ocrText = (res.data.text || '').replace(/\s+/g, '');
-              const ocrMatches = ocrText.match(/(?:CCHF|CK)\d{10,22}/gi) || [];
-              let changed = false;
-              ocrMatches.forEach(m => {
-                const up = m.toUpperCase();
-                if (!state.recoveredSet.has(up)) { state.recoveredSet.add(up); newlyFound++; changed = true; }
-              });
+              // 2) 若未抓到完整单号（或需按尾号+编码交叉验证），专裁左侧「物料 Code」列（2.4x 高清放大）
+              let pageCodes = [];
+              if (fullDocs.length === 0) {
+                const codeCanvas = cropAndEnhanceCanvas(canvas, { x: 0.035, y: 0.28, w: 0.19, h: 0.64 }, 2.4);
+                const rCode = worker ? await worker.recognize(codeCanvas) : await Tesseract.recognize(codeCanvas, 'eng');
+                pageCodes = extractCodesFromText(rCode.data.text || '');
+              }
+
+              // 3) 兜底：若正向表头与左列都没抓到，跑整页 + 90°旋转（兼容横拍/倒拍褶皱黄单）
+              if (fullDocs.length === 0 && tail5s.length === 0 && pageCodes.length === 0) {
+                const enh = preprocessScanCanvas(canvas, 0);
+                const rFull = worker ? await worker.recognize(enh) : await Tesseract.recognize(enh, 'eng');
+                const tFull = rFull.data.text || '';
+                fullDocs = extractFullDocsFromText(tFull);
+                tail5s = extractTail5FromHeaderText(tFull);
+                pageCodes = extractCodesFromText(tFull);
+              }
+              if (fullDocs.length === 0 && tail5s.length === 0 && pageCodes.length === 0) {
+                const rot90 = preprocessScanCanvas(canvas, 90);
+                const rRot = worker ? await worker.recognize(rot90) : await Tesseract.recognize(rot90, 'eng');
+                const tRot = rRot.data.text || '';
+                fullDocs = extractFullDocsFromText(tRot);
+                tail5s = extractTail5FromHeaderText(tRot);
+                pageCodes = extractCodesFromText(tRot);
+              }
+
+              const res = resolveYellowPageMatch(`${job.name} 第${job.p}页`, fullDocs, tail5s, pageCodes, docIndex);
+              newlyFound += res.newlyRecovered;
+              newlyAmbiguous += res.newlyAmbiguous;
               donePages++;
-              if (changed) {
+              if (res.newlyRecovered > 0 || res.newlyAmbiguous > 0) {
                 applyYellowAndReasons();
                 persistState();
                 refreshIfVisible();
               }
-              updateProgress(`后台 OCR 识别中 ${donePages}/${totalPages} 页（已新增 ${newlyFound} 单）`);
+              updateProgress(`后台放大 OCR 核对中 ${donePages}/${totalPages} 页（新增已回收 ${newlyFound} 单${newlyAmbiguous ? ` · 待人工确认 ${newlyAmbiguous} 处` : ''}）`);
             }
           }
 
-          if (pool && pool.length) {
-            await Promise.all(pool.map(w => runWorker(w)));
-          } else {
-            await runWorker(null);
-          }
+          if (pool && pool.length) await Promise.all(pool.map(w => runWorker(w)));
+          else await runWorker(null);
         }
 
         applyYellowAndReasons();
-        state.pdfLog = `✅ 后台识别完成：共扫描 ${files.length} 个 PDF（${totalPages} 页，其中 OCR ${ocrPages} 页），本次新增 ${newlyFound} 单，累计已回收 ${state.recoveredSet.size} 单并已精准回填 N 列。`;
+        state.pdfLog = `✅ 后台识别完成：共扫描 ${files.length} 个 PDF（${totalPages} 页，其中 OCR ${ocrPages} 页），本次新增已回收 ${newlyFound} 单${newlyAmbiguous ? `，另有 ${newlyAmbiguous} 处同尾号重合物资需人工确认` : ''}，累计已回收 ${state.recoveredSet.size} 单并已精准回填 N 列。`;
         persistState();
         setGlobalBgPill(`✅ 黄单PDF已完成 (+${newlyFound}单)`, true, true);
         setTimeout(() => { if (!state.scanning) setGlobalBgPill('', false); }, 10000);
-        U.toast(`黄单 PDF 后台扫描完成！新增 ${newlyFound} 个单号已自动回填 N 列`, 'success');
+        U.toast(`黄单 PDF 扫描完成！新增 ${newlyFound} 单已回填 N 列${newlyAmbiguous ? `（${newlyAmbiguous} 处需人工确认）` : ''}`, 'success');
       } catch (err) {
         state.pdfLog = `❌ PDF 识别异常：${err.message}`;
         setGlobalBgPill('', false);
@@ -448,17 +763,46 @@
     else if (state.filterMode === 'rec') displayRows = rows.filter(r => r[13] === '是');
     else if (state.filterMode === 'unrec') displayRows = rows.filter(r => r[12] === '是' && r[13] !== '是');
 
+    const kw = String(state.tailSearch || '').trim().toUpperCase();
+    const quickSearchHits = (() => {
+      if (!kw || !rows.length) return [];
+      const docMap = new Map();
+      rows.forEach(r => {
+        const doc = U.cleanStr(r[1]).toUpperCase();
+        if (!doc) return;
+        if (!docMap.has(doc)) {
+          docMap.set(doc, {
+            doc,
+            date: U.cleanStr(r[2]),
+            wh: U.cleanStr(r[3]),
+            dept: U.cleanStr(r[5]),
+            isRec: state.recoveredSet.has(doc) || U.cleanStr(r[13]) === '是',
+            items: [],
+            matched: false
+          });
+        }
+        const rec = docMap.get(doc);
+        const code = U.cleanStr(r[6]).toUpperCase();
+        const name = U.cleanStr(r[7]).toUpperCase();
+        rec.items.push(`${r[7]}(${r[9]}${r[8]})`);
+        if (doc.includes(kw) || code.includes(kw) || name.includes(kw) || rec.dept.toUpperCase().includes(kw)) {
+          rec.matched = true;
+        }
+      });
+      return Array.from(docMap.values()).filter(x => x.matched).slice(0, 8);
+    })();
+
     root.innerHTML = `
       <div class="panel">
         <div class="panel-title">
-          <span>📄 黄单回收追踪核对（独立模块 · 兼容无表头黄单切片 · 仅回填 N 列「黄单是否回收」）</span>
+          <span>📄 黄单回收追踪核对（独立模块 · 褶皱残缺后5位尾号+物料编码联合消歧 · 仅回填 N 列）</span>
           <span class="pill pill-blue">${state.sourceName ? '当前黄单表：' + U.escHtml(state.sourceName) : '等待上传黄单追踪表 (.xlsx)'}</span>
         </div>
         <div class="kpi-grid">
           <div class="kpi-card blue"><div class="kpi-label">黄单表总行数（100%对齐）</div><div class="kpi-val">${rows.length}</div></div>
           <div class="kpi-card"><div class="kpi-label">需配送行数 (M列=是)</div><div class="kpi-val">${delivRows.length}</div></div>
           <div class="kpi-card green"><div class="kpi-label">已回收行数 (N列=是)</div><div class="kpi-val">${recRows.length}</div></div>
-          <div class="kpi-card ${unrecGroups.length ? 'orange' : 'green'}"><div class="kpi-label">未回收配送单据数 (待说明: ${pendingExplain})</div><div class="kpi-val">${unrecGroups.length}</div></div>
+          <div class="kpi-card ${state.manualConfirmList.length ? 'red' : (unrecGroups.length ? 'orange' : 'green')}"><div class="kpi-label">未回收单据 / 需人工确认</div><div class="kpi-val">${unrecGroups.length} / ${state.manualConfirmList.length}</div></div>
         </div>
         <div class="toolbar">
           <button class="btn btn-primary" id="y-up-xlsx">📂 1. 上传黄单追踪表 (.xlsx)</button>
@@ -471,8 +815,71 @@
           <button class="btn btn-success" id="y-copy-all" ${!rows.length ? 'disabled' : ''}>📋 复制整表（无表头原序）</button>
           <button class="btn" id="y-exp" ${!rows.length ? 'disabled' : ''}>💾 导出黄单核对结果 (.xlsx)</button>
         </div>
+        ${rows.length > 0 ? `
+        <div class="toolbar" style="margin-bottom:6px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:7px 10px;">
+          <span style="font-weight:700;color:#1e40af;font-size:12.5px;">🔍 残缺单号后5位 / 编码 / 物资快查：</span>
+          <input type="text" id="y-tail-search" value="${U.escHtml(state.tailSearch)}" placeholder="输入单据号最后5位（如 14855）或物料编码/名称，立刻定位 1~2 张单据..." style="width:320px;max-width:100%;" />
+          ${kw ? `<button class="btn-sm" id="y-tail-clear">清空</button><span style="font-size:12px;color:#475569;">命中 <b>${quickSearchHits.length}</b> 张单据</span>` : '<span style="font-size:11.5px;color:#64748b;">黄单褶皱看不清全单号时，敲最后 5 位即可核对物资并一键标已回收</span>'}
+        </div>
+        ${kw ? `
+          <div style="margin-bottom:8px;display:flex;flex-direction:column;gap:6px;">
+            ${quickSearchHits.length === 0 ? `<div style="font-size:12px;color:#94a3b8;padding:6px 10px;">未查到包含「${U.escHtml(kw)}」的单据或物资</div>` :
+              quickSearchHits.map(h => `
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;border-radius:8px;border:1px solid ${h.isRec ? '#86efac' : '#93c5fd'};background:${h.isRec ? '#f0fdf4' : '#eff6ff'};font-size:12px;">
+                  <div>
+                    <b style="color:#0f172a;">${U.escHtml(h.doc)}</b>
+                    <span class="pill pill-blue">${U.escHtml(h.dept || '未知部门')}</span>
+                    <span class="pill" style="background:#e2e8f0;color:#334155;">${U.escHtml(h.wh || '')} · ${U.escHtml(h.date || '')} · 共${h.items.length}项</span>
+                    <div style="color:#334155;margin-top:3px;">物资：${U.escHtml(h.items.slice(0, 6).join('、'))}${h.items.length > 6 ? ' ...' : ''}</div>
+                  </div>
+                  <div>
+                    ${h.isRec
+                      ? `<span class="pill pill-green">✅ 已回收</span>`
+                      : `<button class="btn btn-success y-mark-rec-btn" data-doc="${U.escHtml(h.doc)}" style="padding:5px 10px;font-size:12px;">✔ 整单标记已回收</button>`}
+                  </div>
+                </div>
+              `).join('')}
+          </div>
+        ` : ''}
+        ` : ''}
         <div id="y-pdf-status" style="font-size:12px;color:#0369a1;margin-bottom:4px;">${U.escHtml(state.pdfLog)}</div>
       </div>
+
+      ${state.manualConfirmList.length > 0 ? `
+      <div class="panel" style="border-color:#f59e0b;background:#fffbeb;">
+        <div class="panel-title" style="margin-bottom:8px;">
+          <span style="color:#92400e;">⚠️ 需人工确认（${state.manualConfirmList.length} 处）：扫描到的尾号与物资同时出现在多张候选单据中，请人工点选确认已回收</span>
+          <button class="btn-sm" id="y-clear-amb">清空待确认提醒</button>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          ${state.manualConfirmList.map(item => `
+            <div style="background:#fff;border:1px solid #fcd34d;border-radius:8px;padding:10px 12px;font-size:12px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+                <span>
+                  <b>📄 ${U.escHtml(item.pageLabel)}</b>
+                  ${item.tail5 ? ` · <span class="pill pill-orange">尾号 …${U.escHtml(item.tail5)}</span>` : ''}
+                  ${item.matchedCodes && item.matchedCodes.length ? ` · 命中编码：<code>${U.escHtml(item.matchedCodes.join(', '))}</code>` : ''}
+                </span>
+                <button class="btn-sm y-dismiss-amb" data-id="${U.escHtml(item.id)}">✕ 忽略此条</button>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:5px;">
+                ${item.candidates.map(c => `
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 8px;border-radius:6px;background:#f8fafc;border:1px solid #e2e8f0;">
+                    <div>
+                      <b>${U.escHtml(c.doc)}</b>
+                      <span class="pill pill-blue">${U.escHtml(c.dept)}</span>
+                      <span class="pill" style="background:#e2e8f0;color:#334155;">${U.escHtml(c.wh)} · ${U.escHtml(c.date)}</span>
+                      <span class="pill pill-orange">命中 ${c.hitCount}/${c.totalItems} 项</span>
+                      <div style="color:#475569;margin-top:2px;">${U.escHtml((c.samples || []).join('、'))}</div>
+                    </div>
+                    <button class="btn btn-success y-confirm-amb" data-id="${U.escHtml(item.id)}" data-doc="${U.escHtml(c.doc)}" style="padding:4px 10px;font-size:12px;">✔ 确认此单已回收</button>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      </div>` : ''}
 
       ${unrecGroups.length > 0 ? `
       <div class="unrec-box">
@@ -497,6 +904,7 @@
                 <div style="font-size:12.5px;color:#1e293b;font-weight:600;margin-top:3px;">物品：${U.escHtml(g.samples.join('、'))}${g.rowIndices.length > 4 ? ' ...' : ''}</div>
               </div>
               <div class="unrec-actions">
+                <button class="chip-btn y-mark-rec-btn" data-doc="${g.doc}" style="background:#dcfce7;border-color:#86efac;color:#166534;font-weight:700;">✔ 已回收</button>
                 ${QUICK_REASONS.map(r => `<button class="chip-btn" data-doc="${g.doc}" data-reason="${r}">${r}</button>`).join('')}
                 <input type="text" class="unrec-input" data-doc="${g.doc}" value="${U.escHtml(curVal)}" placeholder="输入原因，自动填回原表N列..." />
               </div>
@@ -520,6 +928,60 @@
         <div id="y-table-box"></div>
       </div>
     `;
+
+    const tailInp = root.querySelector('#y-tail-search');
+    if (tailInp) {
+      tailInp.oninput = e => {
+        const pos = e.target.selectionStart;
+        state.tailSearch = e.target.value;
+        renderModule(root);
+        const nextInp = root.querySelector('#y-tail-search');
+        if (nextInp) { nextInp.focus(); try { nextInp.setSelectionRange(pos, pos); } catch {} }
+      };
+    }
+    const tailClr = root.querySelector('#y-tail-clear');
+    if (tailClr) {
+      tailClr.onclick = () => { state.tailSearch = ''; renderModule(root); };
+    }
+    root.querySelectorAll('.y-mark-rec-btn').forEach(btn => {
+      btn.onclick = () => {
+        const doc = String(btn.dataset.doc || '').toUpperCase();
+        if (!doc) return;
+        state.recoveredSet.add(doc);
+        state.manualConfirmList = state.manualConfirmList.filter(it => !it.candidates.some(c => c.doc === doc));
+        applyYellowAndReasons();
+        persistState();
+        renderModule(root);
+        U.toast(`✅ 已整单标记回收并回填 N 列：${doc}`, 'success');
+      };
+    });
+    root.querySelectorAll('.y-confirm-amb').forEach(btn => {
+      btn.onclick = () => {
+        const id = btn.dataset.id;
+        const doc = String(btn.dataset.doc || '').toUpperCase();
+        if (doc) state.recoveredSet.add(doc);
+        state.manualConfirmList = state.manualConfirmList.filter(it => it.id !== id);
+        applyYellowAndReasons();
+        persistState();
+        renderModule(root);
+        U.toast(`✅ 已人工确认整单回收：${doc}`, 'success');
+      };
+    });
+    root.querySelectorAll('.y-dismiss-amb').forEach(btn => {
+      btn.onclick = () => {
+        state.manualConfirmList = state.manualConfirmList.filter(it => it.id !== btn.dataset.id);
+        persistState();
+        renderModule(root);
+      };
+    });
+    const btnClrAmb = root.querySelector('#y-clear-amb');
+    if (btnClrAmb) {
+      btnClrAmb.onclick = () => {
+        state.manualConfirmList = [];
+        persistState();
+        renderModule(root);
+      };
+    }
 
     const inXlsx = root.querySelector('#y-in-xlsx');
     root.querySelector('#y-up-xlsx').onclick = () => inXlsx.click();
