@@ -18,6 +18,7 @@
 
   let activeRoot = null;
   let ocrWorkers = null;
+  let chiOcrWorker = null;
   let ocrIdleTimer = null;
   let paddleService = null;
   let paddleLoadingPromise = null;
@@ -41,11 +42,18 @@
   function scheduleOcrWorkerCleanup() {
     clearTimeout(ocrIdleTimer);
     ocrIdleTimer = setTimeout(async () => {
-      if (state.scanning || !ocrWorkers || !ocrWorkers.length) return;
-      const toKill = ocrWorkers;
-      ocrWorkers = null;
-      for (const w of toKill) {
-        try { await w.terminate(); } catch (_) {}
+      if (state.scanning) return;
+      if (ocrWorkers && ocrWorkers.length) {
+        const toKill = ocrWorkers;
+        ocrWorkers = null;
+        for (const w of toKill) {
+          try { await w.terminate(); } catch (_) {}
+        }
+      }
+      if (chiOcrWorker) {
+        const cw = chiOcrWorker;
+        chiOcrWorker = null;
+        try { await cw.terminate(); } catch (_) {}
       }
     }, 90000);
   }
@@ -441,64 +449,167 @@
     }
   }
 
-  /** 将扫描到的不在帐单据（CK...-XXXX 借用单 / 货位短编码）自动回填「是」到不在帐黄单表 */
+  function normOffMatchText(s) {
+    return String(s || '')
+      .toUpperCase()
+      .replace(/[\s\-_.,，。、/|\\()（）\[\]【】:：;；"'`~·*+]+/g, '');
+  }
+
+  function extractMeaningfulTokens(s) {
+    const raw = String(s || '').toUpperCase();
+    const tokens = new Set();
+    // 中文词块（>=2字，若>=4字额外切2字核心词提高抗OCR误字率）
+    const cnChunks = raw.match(/[\u4e00-\u9fa5]{2,}/g) || [];
+    for (const ch of cnChunks) {
+      if (['领料', '领用', '部门', '车间', '仓库', '名称', '规格', '型号', '单位', '数量', '备注', '物资', '物料', '材料'].includes(ch)) continue;
+      tokens.add(ch);
+      if (ch.length >= 4) {
+        for (let i = 0; i <= ch.length - 2; i += 2) {
+          tokens.add(ch.slice(i, i + 2));
+        }
+      }
+    }
+    // 英文/型号数字词块（>=2字符，如 A4, M10, PVC, DN50, A030401）
+    const enChunks = raw.match(/[A-Z0-9]{2,}/g) || [];
+    for (const en of enChunks) {
+      if (/^(PCS|SET|BOX|KG|MM|CM|NO|DATE|QTY|UNIT|NAME|CODE|DEPT)$/.test(en)) continue;
+      if (en.length >= 2) tokens.add(en);
+    }
+    return Array.from(tokens);
+  }
+
+  function isOffDateCompatible(d1, d2) {
+    if (!d1 || !d2) return true;
+    const m1 = String(d1).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    const m2 = String(d2).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m1 || !m2) return true;
+    const t1 = Date.UTC(+m1[1], +m1[2] - 1, +m1[3]);
+    const t2 = Date.UTC(+m2[1], +m2[2] - 1, +m2[3]);
+    return Math.abs(t1 - t2) <= 2 * 86400000; // 允许 ±2 天误差（领用单日期与台账记账日期常差1天）
+  }
+
+  function offCodeHit(rCode, slipCodes, slipTextNorm) {
+    const rc = String(rCode || '').trim().toUpperCase();
+    if (!rc || rc.length < 5) return false;
+    if (slipCodes.includes(rc)) return true;
+    if (slipTextNorm && slipTextNorm.includes(rc)) return true;
+    // 1位 OCR 容错（如 A030401 vs A03040I / 050001329671）
+    for (const sc of slipCodes) {
+      if (sc.length === rc.length && rc.length >= 6) {
+        let diff = 0;
+        for (let i = 0; i < rc.length; i++) {
+          if (sc[i] !== rc[i]) { diff++; if (diff > 1) break; }
+        }
+        if (diff <= 1) return true;
+      }
+    }
+    return false;
+  }
+
+  function offDeptHit(rDept, slipDept, slipTextNorm) {
+    const rd = normOffMatchText(rDept);
+    if (!rd || rd.length < 2) return false;
+    const sd = normOffMatchText(slipDept);
+    if (sd && (sd.includes(rd) || rd.includes(sd))) return true;
+    if (slipTextNorm && slipTextNorm.includes(rd)) return true;
+    // 部门拆核心词（如 印方后勤维修 -> 后勤、维修；现场信息管理部 -> 信息）
+    const cn = String(rDept || '').match(/[\u4e00-\u9fa5]{2,}/g) || [];
+    for (const part of cn) {
+      const cleaned = part.replace(/^(印方|中方|印尼|现场)/, '').replace(/(车间|部门|部|组|班|科|处)$/, '');
+      if (cleaned.length >= 2 && ((sd && sd.includes(cleaned)) || (slipTextNorm && slipTextNorm.includes(cleaned)))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * 不在帐黄单自动匹配回填「是」：
+   * 严禁按单号匹配！严格按「物资编码 + 物资名称 + 车间/部门（+日期校验）」综合识别回填「是」。
+   */
   function applyOffLedgerTableMatches() {
     if (!state.offTableRows.length) return;
-    const { docCol, codeCol, dateCol, recCol } = state.offTableMeta;
+    const { docCol, codeCol, dateCol, deptCol, nameCol, recCol } = state.offTableMeta;
     if (recCol < 0) return;
 
-    const scannedBorrowDocs = new Set();
-    const scannedBorrowSuffixes = new Set();
-    const scannedCodeDates = new Map(); // code -> Set(date)
-    const scannedAllCodes = new Set();
-
-    state.offLedgerList.forEach(o => {
-      const d = String(o.doc || '').trim().toUpperCase();
-      if (/^CK20\d{6}-[A-Z0-9]{4,12}$/.test(d)) {
-        scannedBorrowDocs.add(d);
-        const suf = d.split('-')[1];
-        if (suf && suf.length >= 5) scannedBorrowSuffixes.add(suf.slice(-6));
-      }
-      (o.codes || []).forEach(c => {
-        const cu = String(c).trim().toUpperCase();
-        if (!cu) return;
-        scannedAllCodes.add(cu);
-        if (!scannedCodeDates.has(cu)) scannedCodeDates.set(cu, new Set());
-        if (o.date) scannedCodeDates.get(cu).add(o.date);
-      });
+    // 预编译每条扫描不在帐记录的匹配特征，并统计每张扫描单回填了多少行
+    const compiledSlips = state.offLedgerList.map(o => {
+      o._matchedCount = 0;
+      const codes = Array.from(new Set((o.codes || []).map(c => String(c).trim().toUpperCase()).filter(Boolean)));
+      const textNorm = normOffMatchText([o.rawText || '', o.dept || '', o.note || '', codes.join(' ')].join(' '));
+      return { o, codes, textNorm, date: o.date || '', dept: o.dept || '' };
     });
 
     for (let i = 0; i < state.offTableRows.length; i++) {
       const row = state.offTableRows[i];
       const orig = state.origRecOff && state.origRecOff[i] !== undefined ? state.origRecOff[i] : U.cleanStr(row[recCol]);
       const rDoc = docCol >= 0 ? U.cleanStr(row[docCol]).toUpperCase() : '';
-      const rCode = codeCol >= 0 ? U.cleanStr(row[codeCol]).toUpperCase() : '';
-      const rDate = dateCol >= 0 ? U.cleanStr(row[dateCol]) : '';
       const rowKey = rDoc || `ROW_${i}`;
 
+      // 收集本行所有候选物资编码（编码列 + 行内任何 A030401 / 05000... 短/长编码）
+      const rowCodes = new Set();
+      if (codeCol >= 0) {
+        const c = U.cleanStr(row[codeCol]).toUpperCase();
+        if (c && c.length >= 5) rowCodes.add(c);
+      }
+      row.forEach((cell, cIdx) => {
+        if (cIdx === recCol || cIdx === dateCol) return;
+        const s = U.cleanStr(cell).toUpperCase();
+        if (/^[A-Z]\d{5,6}$/.test(s) || /^0[1-9]\d{8,10}$/.test(s)) rowCodes.add(s);
+      });
+      const rowCodeArr = Array.from(rowCodes);
+      const rName = nameCol >= 0 ? U.cleanStr(row[nameCol]) : '';
+      const rNameNorm = normOffMatchText(rName);
+      const rNameTokens = extractMeaningfulTokens(rName);
+      const rDept = deptCol >= 0 ? U.cleanStr(row[deptCol]) : '';
+      const rDate = dateCol >= 0 ? U.cleanStr(row[dateCol]) : '';
+
       let matched = !!state.offManualRecRows[i] || orig === '是';
-      if (!matched && rDoc) {
-        if (scannedBorrowDocs.has(rDoc) || state.recoveredSet.has(rDoc)) {
-          matched = true;
-        } else if (rDoc.includes('-')) {
-          const suf = rDoc.split('-')[1] || '';
-          if (suf.length >= 5 && scannedBorrowSuffixes.has(suf.slice(-6))) {
+      if (!matched && compiledSlips.length > 0) {
+        for (const sl of compiledSlips) {
+          if (!isOffDateCompatible(rDate, sl.date)) continue;
+
+          // 1) 物资编码直接命中（最强信号）
+          let codeMatched = false;
+          for (const rc of rowCodeArr) {
+            if (offCodeHit(rc, sl.codes, sl.textNorm)) { codeMatched = true; break; }
+          }
+          if (codeMatched) {
             matched = true;
-          } else {
-            // 1位 OCR 容错比对完整借用单号
-            for (const sd of scannedBorrowDocs) {
-              if (sd.length === rDoc.length) {
-                let diff = 0;
-                for (let k = 0; k < sd.length; k++) { if (sd[k] !== rDoc[k]) { diff++; if (diff > 1) break; } }
-                if (diff <= 1) { matched = true; break; }
-              }
+            sl.o._matchedCount++;
+            break;
+          }
+
+          // 2) 车间/部门命中判定
+          const deptMatched = offDeptHit(rDept, sl.dept, sl.textNorm);
+
+          // 3) 物资名称命中判定
+          let nameExact = rNameNorm.length >= 2 && sl.textNorm.includes(rNameNorm);
+          let tokenHits = 0;
+          if (!nameExact && rNameTokens.length > 0) {
+            for (const tk of rNameTokens) {
+              if (sl.textNorm.includes(tk)) tokenHits++;
             }
           }
+          const sameExactDate = !!(rDate && sl.date && rDate === sl.date);
+
+          if (nameExact && (rNameNorm.length >= 3 || deptMatched || sameExactDate)) {
+            matched = true;
+            sl.o._matchedCount++;
+            break;
+          }
+          if (rNameTokens.length >= 2 && tokenHits >= Math.ceil(rNameTokens.length * 0.6) && (deptMatched || sameExactDate || tokenHits >= 2)) {
+            matched = true;
+            sl.o._matchedCount++;
+            break;
+          }
+          // 4) 车间/部门 + 物资名称部分词联合命中
+          if (deptMatched && tokenHits >= 1) {
+            matched = true;
+            sl.o._matchedCount++;
+            break;
+          }
         }
-      }
-      if (!matched && !rDoc && rCode && scannedAllCodes.has(rCode)) {
-        const dSet = scannedCodeDates.get(rCode);
-        if (!rDate || !dSet || dSet.size === 0 || dSet.has(rDate)) matched = true;
       }
 
       if (matched) {
@@ -707,9 +818,33 @@
 
   function extractOffLedgerBinCodes(rawText) {
     const out = new Set();
-    const matches = String(rawText || '').toUpperCase().match(/(?<![A-Z0-9])[A-Z]\d{5,6}(?![A-Z0-9])/g) || [];
-    matches.forEach(c => out.add(c));
+    const text = String(rawText || '').toUpperCase();
+    // 严格 A030401 / D020303 等 1字母+5~6位数字货位/物资短编码，兼容 OCR 把 0/1 误读为 O/I/L
+    const matches = text.match(/(?<![A-Z0-9])[A-Z][0-9OILQD]{5,6}(?![A-Z0-9])/g) || [];
+    matches.forEach(c => {
+      const fixed = c[0] + c.slice(1).replace(/[OQD]/g, '0').replace(/[IL]/g, '1');
+      if (/^[A-Z]\d{5,6}$/.test(fixed)) out.add(fixed);
+    });
     return Array.from(out);
+  }
+
+  /** 从不在帐单据 OCR 文本中提取领料部门/车间（优先匹配当前不在帐表里出现过的部门名） */
+  function extractOffLedgerDeptFromText(rawText) {
+    const txt = String(rawText || '');
+    const norm = normOffMatchText(txt);
+    // 1) 优先匹配不在帐台账里已有的部门列表
+    if (state.offTableRows.length && state.offTableMeta.deptCol >= 0) {
+      const dc = state.offTableMeta.deptCol;
+      const depts = new Set();
+      state.offTableRows.forEach(r => { const d = U.cleanStr(r[dc]); if (d.length >= 2) depts.add(d); });
+      for (const d of depts) {
+        if (offDeptHit(d, '', norm)) return d;
+      }
+    }
+    // 2) 从常见标签提取（如 领料部门：诊所 / 部门: 机修车间）
+    const m = txt.match(/(?:领[料用]?部门|使用部门|申请部门|部门|车间)\s*[:：]?\s*([\u4e00-\u9fa5A-Za-z0-9]{2,14})/);
+    if (m && m[1] && !/日期|编号|单号|名称|规格/.test(m[1])) return m[1].trim();
+    return '';
   }
 
   function recordOstSlip({ doc, date = '', pageLabel = '', codes = [] }) {
@@ -731,27 +866,37 @@
     return true;
   }
 
-  function recordOffLedgerSlip({ doc = '', date = '', dept = '', codes = [], pageLabel = '', note = '', source = 'pdf' }) {
-    const cleanDoc = String(doc || '').trim().toUpperCase();
+  function recordOffLedgerSlip({ date = '', dept = '', codes = [], rawText = '', pageLabel = '', note = '', source = 'pdf' }) {
     const cleanDate = String(date || '').trim();
     const cleanCodes = Array.from(new Set((codes || []).map(c => String(c).trim().toUpperCase()).filter(Boolean)));
-    if (!cleanDoc && !cleanCodes.length && source === 'pdf') return false;
+    const cleanRaw = String(rawText || '').replace(/\s+/g, ' ').trim().slice(0, 700);
+    const cleanDept = String(dept || '').trim() || extractOffLedgerDeptFromText(cleanRaw);
+    if (!cleanCodes.length && !cleanRaw && !cleanDept && !note && source === 'pdf') return false;
 
-    const isFullBorrowDoc = /^CK20\d{6}-[A-Z0-9]{4,12}$/.test(cleanDoc);
-    const dup = state.offLedgerList.find(x =>
-      (isFullBorrowDoc && x.doc === cleanDoc) ||
-      (pageLabel && source === 'pdf' && x.pageLabel === pageLabel)
-    );
-    if (dup) return false;
+    const dup = state.offLedgerList.find(x => pageLabel && source === 'pdf' && x.pageLabel === pageLabel);
+    if (dup) {
+      // 如果二次中文精扫补充了更完整的 rawText/codes/dept，就地升级该页记录
+      if (cleanRaw.length > (dup.rawText || '').length) dup.rawText = cleanRaw;
+      if (cleanCodes.length) dup.codes = Array.from(new Set([...(dup.codes || []), ...cleanCodes]));
+      if (cleanDept && (!dup.dept || dup.dept === '不在帐领用单')) dup.dept = cleanDept;
+      if (cleanDate && !dup.date) dup.date = cleanDate;
+      return false;
+    }
+
+    // 提炼一行简短中文物资摘要供界面展示
+    const cnSummary = (cleanRaw.match(/[\u4e00-\u9fa5]{2,12}/g) || [])
+      .filter(w => !/物资领用单|领料单|领用部门|领料部门|出库日期|物料编码|物料名称|实发数量|单位|备注|签字|审批|仓库|合计/.test(w))
+      .slice(0, 5)
+      .join('、');
 
     state.offLedgerList.unshift({
       id: 'off_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
-      doc: cleanDoc || '无单据号(不在帐)',
       date: cleanDate,
-      dept: String(dept || '').trim() || (source === 'pdf' ? '不在帐领用单' : ''),
+      dept: cleanDept || (source === 'pdf' ? '不在帐领用' : ''),
       codes: cleanCodes,
+      rawText: cleanRaw,
       pageLabel,
-      note: String(note || '').trim(),
+      note: String(note || '').trim() || cnSummary || (cleanCodes.length ? `编码: ${cleanCodes.join(', ')}` : '不在帐领用单'),
       source
     });
     return true;
@@ -1156,6 +1301,46 @@
     } catch { return ''; }
   }
 
+  async function getChiOcrWorker(onStatus) {
+    if (!window.Tesseract || typeof Tesseract.createWorker !== 'function') return null;
+    if (chiOcrWorker) return chiOcrWorker;
+    if (onStatus) onStatus('正在初始化中英文 OCR 引擎（用于不在帐物资名称/车间识别）...');
+    const w = await Tesseract.createWorker('chi_sim+eng');
+    await w.setParameters({ tessedit_pageseg_mode: '6' });
+    chiOcrWorker = w;
+    return w;
+  }
+
+  /**
+   * 专攻不在帐黄单的中英文+编码识别（提取：物资编码 + 物资名称 + 车间部门 + 日期，绝不依赖单号）：
+   * 优先使用 PaddleOCR ONNX（原生中文+编码最强），若关闭或网络不可用则自动降级为 Tesseract chi_sim+eng。
+   */
+  async function ocrOffLedgerPage(canvas, onStatus) {
+    let text = '';
+    if (state.paddleMode !== 'off') {
+      const svc = await getPaddleOcrService(onStatus);
+      if (svc) {
+        text = await runPaddleOnCanvas(svc, canvas);
+      }
+    }
+    if (!text || text.trim().length < 6) {
+      try {
+        const cw = await getChiOcrWorker(onStatus);
+        if (cw) {
+          const enh = preprocessScanCanvas(canvas, 0);
+          const r = await cw.recognize(enh);
+          text = (text ? text + '\n' : '') + (r.data.text || '');
+        }
+      } catch { /* ignore */ }
+    }
+    const binCodes = extractOffLedgerBinCodes(text);
+    const stdCodes = extractCodesFromText(text);
+    const allCodes = Array.from(new Set([...binCodes, ...stdCodes]));
+    const dates = extractDatesFromTextAndDocs(text, extractCkBorrowDocs(text));
+    const dept = extractOffLedgerDeptFromText(text);
+    return { rawText: text, codes: allCodes, date: dates[0] || '', dept };
+  }
+
   function startBackgroundPdfScan(pdfFiles) {
     const files = Array.from(pdfFiles || []);
     if (!files.length) return;
@@ -1202,17 +1387,45 @@
           const buf = await f.arrayBuffer();
           const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
           totalPages += pdf.numPages;
-          loadedPdfs.push({ name: f.name, pdf });
+          loadedPdfs.push({ name: f.name, pdf, isOffPdf: /不在[账帐]?|借用|诊所/i.test(f.name) });
         }
 
         const ocrQueue = [];
+        const offLedgerQueue = [];   // 专走中英文+编码识别（提取物资编码/物资名称/车间部门，不靠单号）
         const paddleRetryQueue = [];
 
         for (const item of loadedPdfs) {
           for (let p = 1; p <= item.pdf.numPages; p++) {
             const page = await item.pdf.getPage(p);
+            const pageLabel = `${item.name} 第${p}页`;
             const textContent = await page.getTextContent();
             const pageText = textContent.items.map(it => it.str).join(' ');
+
+            // 文件名明确是不在帐 PDF 时，直接走不在帐中英文+编码通道（不靠单号）
+            if (item.isOffPdf) {
+              const allOffCodes = Array.from(new Set([...extractOffLedgerBinCodes(pageText), ...extractCodesFromText(pageText)]));
+              const pDates = extractDatesFromTextAndDocs(pageText, extractCkBorrowDocs(pageText));
+              pDates.forEach(d => pdfDatesSet.add(d));
+              updateDateInfo();
+              if (allOffCodes.length > 0 || /[\u4e00-\u9fa5]{4,}/.test(pageText)) {
+                if (recordOffLedgerSlip({
+                  date: pDates[0] || state.pdfDateInfo.start || '',
+                  codes: allOffCodes,
+                  rawText: pageText,
+                  pageLabel,
+                  source: 'pdf'
+                })) newlyOffLedger++;
+                donePages++;
+                applyYellowAndReasons();
+                persistState();
+                refreshIfVisible();
+                updateProgress(`不在帐文本层扫描 ${donePages}/${totalPages} 页...`);
+              } else {
+                offLedgerQueue.push({ name: item.name, p, page, pageLabel, initCodes: allOffCodes, initDate: pDates[0] || '' });
+              }
+              continue;
+            }
+
             const fullDocs = extractFullDocsFromText(pageText);
             const ckDocs = extractCkBorrowDocs(pageText);
             const pageCodes = extractCodesFromText(pageText);
@@ -1223,18 +1436,16 @@
             updateDateInfo();
 
             if (fullDocs.length > 0 || pageCodes.length > 0 || ckDocs.length > 0 || offCodes.length > 0) {
-              const pageLabel = `${item.name} 第${p}页`;
               const res = resolveYellowPageMatch(pageLabel, fullDocs, tail5s, pageCodes, docIndex, pDates[0] || '');
               newlyFound += res.newlyRecovered;
               newlyOst += res.newlyOst;
               newlyAmbiguous += res.newlyAmbiguous;
               if (!res.matchedAny && (ckDocs.length > 0 || (offCodes.length > 0 && fullDocs.length === 0))) {
                 if (recordOffLedgerSlip({
-                  doc: ckDocs[0] || '',
                   date: pDates[0] || state.pdfDateInfo.start || '',
-                  codes: offCodes,
+                  codes: Array.from(new Set([...offCodes, ...pageCodes])),
+                  rawText: pageText,
                   pageLabel,
-                  note: offCodes.length ? `编码: ${offCodes.join(', ')}` : '不在帐领用单',
                   source: 'pdf'
                 })) newlyOffLedger++;
               }
@@ -1251,6 +1462,7 @@
           }
         }
 
+        // ====== 一级：HJF/OST 极速扫描 ======
         if (ocrQueue.length > 0 && window.Tesseract && state.paddleMode !== 'always') {
           updateProgress(`一级扫描（Bradley去阴影 + PSM11）处理 ${ocrQueue.length} 页...`);
           const pool = await getOcrWorkerPool();
@@ -1285,7 +1497,7 @@
                 tail5s = Array.from(new Set([...tail5s, ...extractTail5FromHeaderText(rightTxt)]));
                 ckDocs = Array.from(new Set([...ckDocs, ...extractCkBorrowDocs(rightTxt)]));
 
-                const codeCanvas = cropAndEnhanceCanvas(canvas, { x: 0.03, y: 0.22, w: 0.26, h: 0.68 }, 2.2);
+                const codeCanvas = cropAndEnhanceCanvas(canvas, { x: 0.03, y: 0.22, w: 0.28, h: 0.68 }, 2.2);
                 const rCode = worker ? await worker.recognize(codeCanvas) : await Tesseract.recognize(codeCanvas, 'eng');
                 const codeTxt = rCode.data.text || '';
                 pageCodes = extractCodesFromText(codeTxt);
@@ -1327,14 +1539,12 @@
 
               let pageHandled = res.matchedAny;
               if (!pageHandled && (ckDocs.length > 0 || (offCodes.length > 0 && fullDocs.length === 0))) {
-                if (recordOffLedgerSlip({
-                  doc: ckDocs[0] || '',
-                  date: pageDates[0] || state.pdfDateInfo.start || '',
-                  codes: offCodes,
-                  pageLabel,
-                  note: offCodes.length ? `编码: ${offCodes.join(', ')}` : '不在帐领用单',
-                  source: 'pdf'
-                })) newlyOffLedger++;
+                // 混合 PDF 里发现的不在帐页：送入不在帐中英文精扫队列，提取物资名称 + 车间 + 编码！
+                offLedgerQueue.push({
+                  name: job.name, p: job.p, page: job.page, pageLabel,
+                  initCodes: Array.from(new Set([...offCodes, ...pageCodes])),
+                  initDate: pageDates[0] || ''
+                });
                 pageHandled = true;
               }
 
@@ -1350,12 +1560,12 @@
 
               canvas.width = 0; canvas.height = 0;
               donePages++;
-              if (res.newlyRecovered > 0 || res.newlyOst > 0 || res.newlyAmbiguous > 0 || newlyOffLedger > 0) {
+              if (res.newlyRecovered > 0 || res.newlyOst > 0 || res.newlyAmbiguous > 0) {
                 applyYellowAndReasons();
                 persistState();
                 refreshIfVisible();
               }
-              updateProgress(`一级扫描 ${donePages}/${totalPages} 页（HJF/台账+${newlyFound} · OST+${newlyOst} · 不在帐+${newlyOffLedger}${paddleRetryQueue.length ? ` · 待补刀 ${paddleRetryQueue.length}页` : ''}）`);
+              updateProgress(`一级扫描 ${donePages}/${totalPages} 页（HJF/台账+${newlyFound} · OST+${newlyOst}${offLedgerQueue.length ? ` · 不在帐待精扫 ${offLedgerQueue.length}页` : ''}${paddleRetryQueue.length ? ` · 待补刀 ${paddleRetryQueue.length}页` : ''}）`);
             }
           }
 
@@ -1367,6 +1577,41 @@
           }
         }
 
+        // ====== 专属通道：不在帐中英文+物资编码+车间部门精准识别（绝不依赖单号） ======
+        if (offLedgerQueue.length > 0) {
+          let oDone = 0;
+          for (const item of offLedgerQueue) {
+            oDone++;
+            updateProgress(`🟪 不在帐物资名称/编码/车间识别 ${oDone}/${offLedgerQueue.length} 页...`);
+            const viewport = item.page.getViewport({ scale: 1.9 });
+            const canvas = document.createElement('canvas');
+            canvas.width = viewport.width;
+            canvas.height = viewport.height;
+            await item.page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+
+            const offRes = await ocrOffLedgerPage(canvas, msg => updateProgress(msg));
+            const mergedCodes = Array.from(new Set([...(item.initCodes || []), ...(offRes.codes || [])]));
+            const finalDate = offRes.date || item.initDate || state.pdfDateInfo.start || '';
+            if (finalDate) { pdfDatesSet.add(finalDate); updateDateInfo(); }
+
+            if (recordOffLedgerSlip({
+              date: finalDate,
+              dept: offRes.dept || '',
+              codes: mergedCodes,
+              rawText: offRes.rawText || '',
+              pageLabel: item.pageLabel,
+              source: 'pdf'
+            })) newlyOffLedger++;
+
+            if (item.name && /不在[账帐]?|借用|诊所/i.test(item.name)) donePages++;
+            canvas.width = 0; canvas.height = 0;
+            applyYellowAndReasons();
+            persistState();
+            refreshIfVisible();
+          }
+        }
+
+        // ====== 二级：PaddleOCR 深度学习补刀（未命中页） ======
         if (paddleRetryQueue.length > 0 && state.paddleMode !== 'off') {
           const svc = await getPaddleOcrService(msg => updateProgress(msg));
           if (!svc) {
@@ -1393,7 +1638,7 @@
               let pageCodes = extractCodesFromText(tAll);
               let offCodes = extractOffLedgerBinCodes(tAll);
 
-              if (fullDocs.length === 0 && ckDocs.length === 0) {
+              if (fullDocs.length === 0) {
                 const tFull = await runPaddleOnCanvas(svc, canvas);
                 tAll += '\n' + tFull;
                 fullDocs = extractFullDocsFromText(tAll);
@@ -1413,13 +1658,13 @@
               newlyAmbiguous += res.newlyAmbiguous;
 
               let handled = res.matchedAny;
-              if (!handled && (ckDocs.length > 0 || (offCodes.length > 0 && fullDocs.length === 0))) {
+              if (!handled && (ckDocs.length > 0 || (offCodes.length > 0 && fullDocs.length === 0) || (state.offTableRows.length > 0 && /[\u4e00-\u9fa5]{3,}/.test(tAll)))) {
                 if (recordOffLedgerSlip({
-                  doc: ckDocs[0] || '',
                   date: pageDates[0] || item.dateHint || state.pdfDateInfo.start || '',
-                  codes: offCodes,
+                  dept: extractOffLedgerDeptFromText(tAll),
+                  codes: Array.from(new Set([...offCodes, ...pageCodes])),
+                  rawText: tAll,
                   pageLabel: item.pageLabel,
-                  note: offCodes.length ? `编码: ${offCodes.join(', ')}` : '不在帐领用单(深度识别)',
                   source: 'pdf'
                 })) newlyOffLedger++;
                 handled = true;
@@ -1762,37 +2007,35 @@
       `;
     } else if (state.activeTab === 'off') {
       const visibleOffUnrec = state.showFilledUnrec ? offUnrecAll : offBlankItems;
-      const offTableDocSet = new Set(
-        state.offTableMeta.docCol >= 0
-          ? state.offTableRows.map(r => U.cleanStr(r[state.offTableMeta.docCol]).toUpperCase()).filter(Boolean)
-          : []
-      );
 
       tabBodyHtml = `
         <div class="panel" style="border-color:#c4b5fd;background:#faf5ff;">
           <div class="panel-title" style="margin-bottom:6px;">
-            <span style="color:#5b21b6;">🟪 PDF 扫出的不在帐黄单（共 <b>${state.offLedgerList.length}</b> 张 · 自动匹配不在帐表并回填「是」）</span>
+            <span style="color:#5b21b6;">🟪 PDF 扫出的不在帐黄单（共 <b>${state.offLedgerList.length}</b> 张 · 按「物资编码 / 物资名称 / 车间部门」自动回填「是」，不靠单号）</span>
             <div style="display:flex;gap:6px;">
               <button class="btn-sm" id="y-copy-off" ${!state.offLedgerList.length ? 'disabled' : ''}>📋 复制扫出清单</button>
               <button class="btn-sm" id="y-clear-off" ${!state.offLedgerList.length ? 'disabled' : ''}>🗑️ 清空扫出清单</button>
             </div>
           </div>
           <div class="toolbar" style="margin-bottom:${state.offLedgerList.length ? '8px' : '0'};">
-            <input type="date" id="y-off-date" value="${U.escHtml(state.pdfDateInfo?.start || '')}" style="width:132px;" />
-            <input type="text" id="y-off-dept" placeholder="领料部门" style="width:120px;" />
-            <input type="text" id="y-off-codes" placeholder="编码/物资（如 A030401）" style="width:185px;" />
-            <input type="text" id="y-off-doc" placeholder="借用单号（CK2026...）" style="width:185px;" />
-            <button class="btn btn-primary" id="y-off-add" style="background:#7c3aed;border-color:#7c3aed;padding:5px 11px;font-size:12px;">✔ 手动登记不在帐</button>
+            <input type="date" id="y-off-date" value="${U.escHtml(state.pdfDateInfo?.start || '')}" style="width:132px;" title="领用日期" />
+            <input type="text" id="y-off-dept" placeholder="车间/部门（如 诊所/机修）" style="width:165px;" />
+            <input type="text" id="y-off-codes" placeholder="物资编码（如 A030401）" style="width:165px;" />
+            <input type="text" id="y-off-doc" placeholder="物资名称（如 收据本/胶带）" style="width:185px;" />
+            <button class="btn btn-primary" id="y-off-add" style="background:#7c3aed;border-color:#7c3aed;padding:5px 11px;font-size:12px;">✔ 手动登记并匹配</button>
           </div>
           ${state.offLedgerList.length > 0 ? `
-            <div style="display:flex;flex-wrap:wrap;gap:6px;max-height:170px;overflow-y:auto;">
+            <div style="display:flex;flex-wrap:wrap;gap:6px;max-height:190px;overflow-y:auto;">
               ${state.offLedgerList.map(o => {
-                const hitTbl = o.doc && offTableDocSet.has(String(o.doc).toUpperCase());
-                return `<span style="display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border-radius:6px;background:#fff;border:1px solid ${hitTbl ? '#86efac' : '#ddd6fe'};font-size:12px;">
-                  <b style="color:#4c1d95;">${U.escHtml(o.doc || '无单号')}</b>
-                  ${hitTbl ? `<span style="color:#16a34a;font-weight:700;">✔已填是</span>` : ''}
+                const hitCnt = Number(o._matchedCount || 0);
+                const codeLabel = (o.codes && o.codes.length) ? o.codes.slice(0, 4).join(', ') : '';
+                const nameLabel = o.note && !String(o.note).startsWith('编码:') ? o.note : '';
+                return `<span style="display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border-radius:6px;background:#fff;border:1px solid ${hitCnt > 0 ? '#86efac' : '#ddd6fe'};font-size:12px;">
+                  ${o.dept ? `<b style="color:#4c1d95;">${U.escHtml(o.dept)}</b>` : `<b style="color:#4c1d95;">不在帐</b>`}
+                  ${codeLabel ? `<span style="color:#166534;background:#dcfce7;padding:1px 5px;border-radius:4px;font-size:11px;font-weight:600;">${U.escHtml(codeLabel)}</span>` : ''}
+                  ${nameLabel ? `<span style="color:#334155;font-size:11.5px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${U.escHtml(o.rawText || nameLabel)}">${U.escHtml(nameLabel)}</span>` : ''}
+                  ${hitCnt > 0 ? `<span style="color:#16a34a;font-weight:700;">✔已回填${hitCnt}行</span>` : ''}
                   ${o.date ? `<span style="color:#2563eb;font-size:11px;">${U.escHtml(o.date)}</span>` : ''}
-                  ${o.codes && o.codes.length ? `<span style="color:#166534;font-size:11px;">[${U.escHtml(o.codes.join(','))}]</span>` : ''}
                   <span style="color:#64748b;font-size:11px;">${U.escHtml(o.pageLabel || '')}</span>
                   <button class="y-del-off" data-id="${U.escHtml(o.id)}" style="border:none;background:none;color:#94a3b8;cursor:pointer;padding:0 2px;">×</button>
                 </span>`;
@@ -2165,16 +2408,20 @@
         const date = (root.querySelector('#y-off-date')?.value || '').trim();
         const dept = (root.querySelector('#y-off-dept')?.value || '').trim();
         const codesRaw = (root.querySelector('#y-off-codes')?.value || '').trim();
-        const docRaw = (root.querySelector('#y-off-doc')?.value || '').trim();
-        if (!dept && !codesRaw && !docRaw) return U.toast('请至少填写一项信息', 'warn');
-        const codes = extractOffLedgerBinCodes(codesRaw);
+        const nameRaw = (root.querySelector('#y-off-doc')?.value || '').trim();
+        if (!dept && !codesRaw && !nameRaw) return U.toast('请至少填写车间/部门、物资编码或物资名称中的一项', 'warn');
+        const codes = Array.from(new Set([...extractOffLedgerBinCodes(codesRaw), ...extractCodesFromText(codesRaw)]));
         recordOffLedgerSlip({
-          doc: docRaw, date, dept: dept || '不在帐领用',
-          codes: codes.length ? codes : (codesRaw ? [codesRaw] : []),
-          pageLabel: '人工登记', note: codesRaw, source: 'manual'
+          date,
+          dept: dept || '不在帐领用',
+          codes: codes.length ? codes : (codesRaw ? [codesRaw.toUpperCase()] : []),
+          rawText: [dept, codesRaw, nameRaw].filter(Boolean).join(' '),
+          pageLabel: '人工登记',
+          note: nameRaw || codesRaw,
+          source: 'manual'
         });
         applyYellowAndReasons(); persistState(); renderModule(root);
-        U.toast('✅ 已登记不在帐并联动回填', 'success');
+        U.toast('✅ 已登记不在帐并按编码/名称/车间自动回填「是」', 'success');
       };
     }
     root.querySelectorAll('.y-del-off').forEach(btn => {
@@ -2184,8 +2431,8 @@
     if (btnClearOff) btnClearOff.onclick = () => { state.offLedgerList = []; applyYellowAndReasons(); persistState(); renderModule(root); };
     const btnCopyOff = root.querySelector('#y-copy-off');
     if (btnCopyOff) btnCopyOff.onclick = async () => {
-      const headers = ['单号/标记', '日期', '领料部门', '编码/物资', '来源页/备注'];
-      const offRows = state.offLedgerList.map(o => [o.doc || '无单号', o.date || '', o.dept || '', (o.codes || []).join(', '), [o.note, o.pageLabel].filter(Boolean).join(' · ')]);
+      const headers = ['日期', '车间/部门', '物资编码', '物资名称/识别内容', '来源页', '回填行数'];
+      const offRows = state.offLedgerList.map(o => [o.date || '', o.dept || '', (o.codes || []).join(', '), o.note || '', o.pageLabel || '', o._matchedCount || 0]);
       const ok = await U.copyAsTSV(headers, offRows, true);
       U.toast(ok ? `✅ 已复制 ${offRows.length} 条不在帐记录` : '复制失败', ok ? 'success' : 'error');
     };
