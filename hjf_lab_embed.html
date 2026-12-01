@@ -3858,7 +3858,8 @@ async function copyMatrixWithHjfFormat(matrix, colOffset = 0) {
           const s = String(v ?? "");
           const cFmt = (hasCols && fmt.colStyles[cIdx + colOffset]) ? fmt.colStyles[cIdx + colOffset] : fmt;
           const tdStyle = useFmt ? (hasCols ? buildStyle(cFmt) : defaultStyle) : "";
-          const needsText = /^0\d{3,}$/.test(s) || /^\d{1,4}[-\/]\d{1,4}(?:[-\/]\d{1,4})?$/.test(s) || /^[A-Za-z0-9]+-[A-Za-z0-9-]+$/.test(s);
+          const tTrim = s.trim();
+          const needsText = tTrim !== "" && (/^0\d+$/.test(tTrim) || !/^-?\d+(?:\.\d+)?$/.test(tTrim));
           const forceText = needsText ? (tdStyle ? ";mso-number-format:'\\@'" : "mso-number-format:'\\@'") : "";
           const styleAttr = (tdStyle || forceText) ? ` style="${tdStyle}${forceText}"` : "";
           return `<td${styleAttr}>${escapeHtml(s)}</td>`;
@@ -5911,13 +5912,14 @@ function applySteelResultsToWorktable() {
 }
 window.applySteelResultsToWorktable = applySteelResultsToWorktable;
 
-function copySteelCalcResults() {
+async function copySteelCalcResults() {
   if (!steelCalcRows.length) return showToast("换算表为空");
-  const lines = steelCalcRows.map(r => {
+  const matrix = steelCalcRows.map(r => {
     const c = calcSteelRowValues(r);
-    return [r.code || "", r.name || "", c.outVal !== null ? formatSteelNum(c.outVal) : "", c.outUnit || "kg", c.pieces !== null ? `${formatSteelNum(c.pieces)}根` : ""].join("\t");
+    return [r.code || "", r.name || "", c.outVal !== null ? formatSteelNum(c.outVal) : "", c.outUnit || "kg", c.pieces !== null ? `${formatSteelNum(c.pieces)}根` : ""];
   });
-  navigator.clipboard?.writeText(lines.join("\n")).then(() => showToast(`✅ 已复制 ${lines.length} 行换算结果（编码 / 名称 / 换算值 / 单位 / 根数）`));
+  await copyMatrixWithHjfFormat(matrix, 0);
+  showToast(`✅ 已复制 ${matrix.length} 行换算结果（编码 / 名称 / 换算值 / 单位 / 根数）`);
 }
 window.copySteelCalcResults = copySteelCalcResults;
 

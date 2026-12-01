@@ -440,9 +440,8 @@
     needsExcelTextFormat(s) {
       const t = String(s ?? '').trim();
       if (!t) return false;
-      return /^0\d{3,}$/.test(t)
-        || /^\d{1,4}[-\/]\d{1,4}(?:[-\/]\d{1,4})?$/.test(t)
-        || /^[A-Za-z0-9]+-[A-Za-z0-9-]+$/.test(t);
+      // 仅非前导0的纯数字（数量/金额）保持数值；前导0编码、所有日期、货位号、单号一律强制文本格式 @
+      return /^0\d+$/.test(t) || !/^-?\d+(?:\.\d+)?$/.test(t);
     },
 
     async copyText(text) {
