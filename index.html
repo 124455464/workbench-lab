@@ -293,11 +293,11 @@
     }
     body.has-wallpaper .panel,
     body.has-wallpaper .unrec-box {
-      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.72) * 0.82));
+      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.72) * 0.82)) !important;
     }
     body.has-wallpaper .kpi-card,
     body.has-wallpaper .dropzone {
-      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.72) * 0.78));
+      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.72) * 0.78)) !important;
     }
     /* 工作内容区（表格/快填卡片/照片核对卡）适当加深但不过度，保证文字清晰好读 */
     body.has-wallpaper .table-wrap,
@@ -522,7 +522,7 @@
   <!-- 核心公共库 -->
   <script src="./core_utils.js?v=20261201d"></script>
   <!-- 7 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
-  <script src="./modules/mod_hjf_embed.js?v=20261201h"></script>
+  <script src="./modules/mod_hjf_embed.js?v=20261201i"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261201f"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261201f"></script>
   <script src="./modules/mod_photo_check.js?v=20261201f"></script>

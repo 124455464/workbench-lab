@@ -56,7 +56,22 @@
     }
     body.has-wallpaper .bg-white,
     body.has-wallpaper .bg-slate-50,
-    body.has-wallpaper .bg-slate-100\/95 {
+    body.has-wallpaper .bg-slate-100\/95,
+    body.has-wallpaper .bg-amber-50,
+    body.has-wallpaper .bg-amber-50\/80,
+    body.has-wallpaper .bg-blue-50,
+    body.has-wallpaper .bg-blue-50\/90,
+    body.has-wallpaper .bg-indigo-50,
+    body.has-wallpaper .bg-indigo-50\/70,
+    body.has-wallpaper .bg-emerald-50,
+    body.has-wallpaper .bg-emerald-50\/50,
+    body.has-wallpaper .bg-emerald-50\/80,
+    body.has-wallpaper .bg-rose-50,
+    body.has-wallpaper .bg-rose-50\/50,
+    body.has-wallpaper .bg-purple-50,
+    body.has-wallpaper .bg-teal-50,
+    body.has-wallpaper .bg-sky-50,
+    body.has-wallpaper .bg-cyan-50 {
       background-color: rgba(255, 255, 255, calc(var(--wp-alpha, 0.72) * 0.80)) !important;
     }
     /* 工作表区域适当加深但不过度，保证方管/规格等文字清晰好读 */
@@ -465,8 +480,7 @@
     <div class="bg-amber-50 border border-amber-200 rounded-xl p-4 space-y-3 text-xs">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 class="text-sm font-bold text-amber-900">📋 请购审批 / 未开单记录（按部门/分类分组 · 实时追踪）</h2>
-          <p class="text-amber-800 mt-0.5">规则：<b>待同意</b>、<b>未开单（之后开）</b>与<b>已拒绝</b>物资<b>均不进入历史出库底表、不扣减现存量</b>；点「✅ 同意 / 已开单」后自动写入历史出库底表并扣减在账现存量；点「🚫 不开/去掉」直接取消，不入底表不扣库存。</p>
+          <h2 class="text-sm font-bold text-amber-900">📋 请购审批 / 未开单</h2>
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <button onclick="approveAllPendingProc()" class="h-8 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg">✅ 一键全部同意待审</button>
