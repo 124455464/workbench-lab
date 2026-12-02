@@ -4533,6 +4533,29 @@ async function importHjfRequestersFile(ev) {
 }
 window.importHjfRequestersFile = importHjfRequestersFile;
 
+async function resetHjfRequestersToDefault() {
+  try {
+    await saveKv("hjf_requesters_custom_v1", null);
+    hjfRequesterLoaded = false;
+    hjfRequesterLoading = false;
+    await ensureHjfRequestersLoaded();
+    renderHjfStockModalTable();
+    showToast(`✅ 已恢复内置请购名单（${hjfRequesterMap.size} 个编码 / ${hjfSpecMap.size} 条规格）`);
+  } catch (err) {
+    showToast("恢复默认请购名单失败：" + err.message);
+  }
+}
+window.resetHjfRequestersToDefault = resetHjfRequestersToDefault;
+
+async function importHjfStockFromModal(ev) {
+  const file = ev.target && ev.target.files && ev.target.files[0];
+  ev.target.value = "";
+  if (!file) return;
+  await handleHjfStockUpload(file);
+  renderHjfStockModalTable();
+}
+window.importHjfStockFromModal = importHjfStockFromModal;
+
 function ensureHjfStockModalDom() {
   if (document.getElementById("hjfStockModal")) return;
   const wrap = document.createElement("div");
@@ -4545,15 +4568,20 @@ function ensureHjfStockModalDom() {
         <button onclick="document.getElementById('hjfStockModal').classList.add('hidden')" class="px-2.5 py-1 bg-white/20 hover:bg-white/30 rounded-lg text-xs font-bold">✕ 关闭</button>
       </div>
       <div class="p-3 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center gap-2 text-xs">
-        <input type="text" id="hjfStockSearchInput" oninput="renderHjfStockModalTable()" placeholder="搜索编码 / 名称 / 规格型号 / 仓库 / 请购人..." class="h-8 px-3 border border-slate-300 rounded-lg bg-white w-80" />
+        <input type="text" id="hjfStockSearchInput" oninput="renderHjfStockModalTable()" placeholder="搜索编码 / 名称 / 规格型号 / 仓库 / 请购人..." class="h-8 px-3 border border-slate-300 rounded-lg bg-white w-72" />
         <label class="inline-flex items-center gap-1.5 cursor-pointer font-semibold text-slate-700">
           <input type="checkbox" id="hjfStockOnlyDeducted" onchange="renderHjfStockModalTable()" class="accent-indigo-600" />
           仅看已扣减
         </label>
+        <label class="h-8 px-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg inline-flex items-center cursor-pointer">
+          📥 导入现存量 (.xlsx/.xls)
+          <input type="file" accept=".xlsx,.xls,.csv" class="hidden" onchange="importHjfStockFromModal(event)" />
+        </label>
         <label class="h-8 px-2.5 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold rounded-lg inline-flex items-center cursor-pointer">
-          📂 更新请购清单 (.xlsx)
+          📂 更新请购清单
           <input type="file" accept=".xlsx,.xls" class="hidden" onchange="importHjfRequestersFile(event)" />
         </label>
+        <button onclick="resetHjfRequestersToDefault()" class="h-8 px-2.5 bg-white hover:bg-amber-50 text-amber-800 border border-amber-300 font-semibold rounded-lg">↺ 恢复默认请购名单</button>
         <span id="hjfStockModalStat" class="ml-auto text-slate-600 font-semibold"></span>
       </div>
       <div class="overflow-auto flex-1">
@@ -4581,9 +4609,6 @@ function ensureHjfStockModalDom() {
 
 async function openHjfStockModal() {
   ensureHjfStockModalDom();
-  if (!hjfStockBase.length) {
-    return showToast("请先在上方导入【📦 HJF 原始现存量表】");
-  }
   document.getElementById("hjfStockModal").classList.remove("hidden");
   renderHjfStockModalTable();
   if (!hjfRequesterLoaded) {
