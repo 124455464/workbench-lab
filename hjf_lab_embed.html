@@ -4844,17 +4844,19 @@ function renderProcApprovalTable() {
         const gWait = groupItems.filter(x => x.status === "pending" || x.status === "unopened").length;
         const safeGroupArg = gKey.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
 
-        // 同领用部门大组内，按「仓库 + 业务日期 + 请购部门」分单；请购部门直接留在单据顶部方便一键修改，不挤占下方物资名称列宽
+        // 同领用部门大组内，按「基础仓库名（去除货位括号）+ 业务日期 + 请购部门」分单，确保同部门同仓库合并在同一张单内
+        const normWhForSlip = (w) => String(w || "").replace(/\s*[（(][^（）()]*[）)]\s*$/g, "").trim();
         const slips = new Map();
         for (const p of groupItems) {
           const r = p.row || {};
-          const sKey = `${String(r.dept || "").trim()}||${String(r.warehouse || "").trim()}||${String(r.date || "").trim()}||${String(p.procDept || "").trim()}`;
+          const sKey = `${String(r.dept || "").trim()}||${normWhForSlip(r.warehouse)}||${String(r.date || "").trim()}||${String(p.procDept || "").trim()}`;
           if (!slips.has(sKey)) slips.set(sKey, []);
           slips.get(sKey).push(p);
         }
 
         const slipCardsHtml = Array.from(slips.values()).map(slipItems => {
           const firstRow = slipItems[0].row || {};
+          const slipBaseWh = normWhForSlip(firstRow.warehouse) || "-";
           const slipIdsCsv = slipItems.map(x => x.id).join(",");
           const safeSlipCsv = slipIdsCsv.replace(/'/g, "\\'");
 
@@ -4906,7 +4908,7 @@ function renderProcApprovalTable() {
                     <span class="font-extrabold text-slate-900 bg-white border border-slate-300 px-2.5 py-0.5 rounded-md shadow-2xs">${escapeHtml(firstRow.dept || "-")}</span>
                     ${persons.length ? `<span class="text-slate-600">(${escapeHtml(persons.join(" / "))})</span>` : ""}
                     <span class="text-slate-300">|</span>
-                    <span class="font-bold text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded">${escapeHtml(firstRow.warehouse || "-")}</span>
+                    <span class="font-bold text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded">${escapeHtml(slipBaseWh)}</span>
                     <span class="font-mono text-slate-600">${escapeHtml(firstRow.date || "-")}</span>
                     <span class="px-2 py-0.5 rounded-full bg-slate-200/80 text-slate-700 font-bold">共 ${slipItems.length} 项</span>
                     ${slipPending.length > 1 ? `<span class="px-2 py-0.5 rounded-full ${slipPreCnt > 0 ? "bg-emerald-100 text-emerald-800 border border-emerald-300" : "bg-amber-100 text-amber-800"} font-bold">暂定同意 ${slipPreCnt} / ${slipPending.length}</span>` : ""}
