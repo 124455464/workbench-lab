@@ -958,17 +958,27 @@ async function syncGistNow(manual = false) {
     if (manual) showToast("Gist 云库同步成功！");
   } catch (err) {
     console.warn("Gist sync failed:", err);
+    const reason = (err && err.message) ? String(err.message).slice(0, 32) : "网络异常";
     if (typeof window.__setCloudBadge === "function") {
-      window.__setCloudBadge("⚠️ Gist 同步受限（已本地保存）", "bg-amber-500/30");
+      window.__setCloudBadge(`⚠️ Gist 同步受限（${reason}，已本地保存）`, "bg-amber-500/30");
     }
-    if (manual) showToast("Gist 同步失败，请检查 Token 或网络");
+    if (manual) showToast(`Gist 同步失败（${reason}），请检查网络或右上角 Token`);
   }
 }
 window.syncGistNow = syncGistNow;
 
 async function pushToGistImmediate(payload) {
-  const token = (localStorage.getItem(STORAGE_KEYS.GIST_TOKEN) || "").trim();
-  const gistId = (localStorage.getItem(STORAGE_KEYS.GIST_ID) || "").trim();
+  let token = (localStorage.getItem(STORAGE_KEYS.GIST_TOKEN) || "").trim();
+  let gistId = (localStorage.getItem(STORAGE_KEYS.GIST_ID) || "").trim();
+  if (!token) {
+    try {
+      const outerCfg = JSON.parse(localStorage.getItem("wb_lab_exp_cloud_cfg") || "null");
+      if (outerCfg && outerCfg.token) {
+        token = String(outerCfg.token).trim();
+        if (!gistId && outerCfg.gistId) gistId = String(outerCfg.gistId).trim();
+      }
+    } catch (_) {}
+  }
   if (!token || !gistId) return;
   try {
     const content = JSON.stringify({ ...payload, updatedAt: new Date().toISOString() });
