@@ -4364,7 +4364,7 @@ async function handleHjfStockUpload(file) {
       const iCode = findCol(["存货编码", "物料编码", "物资编码"], /存货编码|物料编码|物资编码/);
       const iQty = findCol(["现存数量", "现存量", "可用数量", "结存主数量", "结存数量", "库存数量"], /现存|可用|结存|库存/, /金额|单价/);
       const iName = findCol(["存货名称", "物料名称", "物资名称"], /存货名|物料名|物资名|名称/, /仓库|分类|货位|库位|部门/);
-      const iSpec = findCol(["规格型号", "规格"], /规格/);
+      const iSpec = findCol(["规格型号", "物料规格", "存货规格", "规格", "型号"], /规格|型号|spec/i);
       const iUnit = findCol(["主计量单位", "计量单位", "单位"], /单位/);
       const iWh = findCol(["仓库名称", "仓库"], /仓库/, /编码|代码/);
       if (iCode < 0 || iQty < 0) continue;
@@ -4416,6 +4416,7 @@ async function handleHjfStockUpload(file) {
 }
 
 let hjfRequesterMap = new Map();
+let hjfSpecMap = new Map();
 let hjfRequesterLoaded = false;
 let hjfRequesterLoading = false;
 
@@ -4423,29 +4424,29 @@ async function ensureHjfRequestersLoaded() {
   if (hjfRequesterLoaded || hjfRequesterLoading) return;
   hjfRequesterLoading = true;
   try {
-    // 优先检查本地是否导入过更新版请购清单
-    const custom = await loadKv("hjf_requesters_custom_v1");
-    if (custom && typeof custom === "object" && custom.m && Array.isArray(custom.d)) {
-      const d = custom.d;
-      hjfRequesterMap = new Map();
-      for (const [code, val] of Object.entries(custom.m)) {
-        const txt = Array.isArray(val) ? val.map(i => d[i] || "").filter(Boolean).join(" / ") : (d[val] || "");
-        if (txt) hjfRequesterMap.set(code, txt);
-      }
-      hjfRequesterLoaded = true;
-      return;
-    }
-    const resp = await fetch("./vendor/hjf_requesters.json?v=20261201o");
-    if (resp.ok) {
-      const data = await resp.json();
+    const applyPayload = (data) => {
       const d = Array.isArray(data.d) ? data.d : [];
       const m = data.m || {};
+      const s = data.s || {};
       hjfRequesterMap = new Map();
+      hjfSpecMap = new Map();
       for (const [code, val] of Object.entries(m)) {
         const txt = Array.isArray(val) ? val.map(i => d[i] || "").filter(Boolean).join(" / ") : (d[val] || "");
         if (txt) hjfRequesterMap.set(code, txt);
       }
+      for (const [code, sp] of Object.entries(s)) {
+        if (sp) hjfSpecMap.set(code, String(sp));
+      }
       hjfRequesterLoaded = true;
+    };
+    const custom = await loadKv("hjf_requesters_custom_v1");
+    if (custom && typeof custom === "object" && custom.m && Array.isArray(custom.d)) {
+      applyPayload(custom);
+      return;
+    }
+    const resp = await fetch("./vendor/hjf_requesters.json?v=20261201p");
+    if (resp.ok) {
+      applyPayload(await resp.json());
     }
   } catch (err) {
     console.warn("[hjf_requesters] load failed:", err);
@@ -4464,7 +4465,7 @@ async function importHjfRequestersFile(ev) {
     const ws = wb.Sheets[wb.SheetNames[0]];
     const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "", raw: false });
     let hdrIdx = 0;
-    let iPerson = -1, iDept = -1, iCode = -1;
+    let iPerson = -1, iDept = -1, iCode = -1, iSpec = -1;
     for (let r = 0; r < Math.min(10, aoa.length); r++) {
       const row = aoa[r] || [];
       row.forEach((cell, c) => {
@@ -4472,16 +4473,23 @@ async function importHjfRequestersFile(ev) {
         if (iCode < 0 && /物料编码|存货编码|编码/.test(t)) iCode = c;
         if (iDept < 0 && /需求部门|请购部门|申请部门|部门/.test(t)) iDept = c;
         if (iPerson < 0 && /需求人|请购人|申请人/.test(t)) iPerson = c;
+        if (iSpec < 0 && /物料规格|规格型号|规格|型号/i.test(t)) iSpec = c;
       });
       if (iCode >= 0 && (iDept >= 0 || iPerson >= 0)) { hdrIdx = r; break; }
     }
     if (iCode < 0) return showToast("未在表格中找到「物料编码」列");
     const byCode = new Map();
+    const specObj = {};
+    hjfSpecMap = new Map();
     let totalValid = 0;
     for (let r = hdrIdx + 1; r < aoa.length; r++) {
       const row = aoa[r] || [];
       const code = normalizeMaterialCode(row[iCode] || "");
       if (!code) continue;
+      if (iSpec >= 0) {
+        const sp = String(row[iSpec] || "").trim();
+        if (sp && !specObj[code]) { specObj[code] = sp; hjfSpecMap.set(code, sp); }
+      }
       const person = iPerson >= 0 ? String(row[iPerson] || "").trim() : "";
       const dept = iDept >= 0 ? String(row[iDept] || "").trim() : "";
       if (!dept && !person) continue;
@@ -4516,7 +4524,7 @@ async function importHjfRequestersFile(ev) {
       hjfRequesterMap.set(code, labels.join(" / "));
     }
     hjfRequesterLoaded = true;
-    await saveKv("hjf_requesters_custom_v1", { v: file.name, d: dictList, m: mapping });
+    await saveKv("hjf_requesters_custom_v1", { v: file.name, d: dictList, m: mapping, s: specObj });
     renderHjfStockModalTable();
     showToast(`✅ 已导入请购清单：${byCode.size} 个编码（同部门去重 ${totalValid - pairCnt} 条）`);
   } catch (err) {
@@ -4531,13 +4539,13 @@ function ensureHjfStockModalDom() {
   wrap.id = "hjfStockModal";
   wrap.className = "hidden fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-3 sm:p-6";
   wrap.innerHTML = `
-    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-6xl max-h-[88vh] flex flex-col overflow-hidden">
+    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-7xl max-h-[88vh] flex flex-col overflow-hidden">
       <div class="px-5 py-3 bg-indigo-700 text-white flex items-center justify-between">
         <h3 class="font-bold text-sm sm:text-base">📦 HJF 实时现存量明细</h3>
         <button onclick="document.getElementById('hjfStockModal').classList.add('hidden')" class="px-2.5 py-1 bg-white/20 hover:bg-white/30 rounded-lg text-xs font-bold">✕ 关闭</button>
       </div>
       <div class="p-3 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center gap-2 text-xs">
-        <input type="text" id="hjfStockSearchInput" oninput="renderHjfStockModalTable()" placeholder="搜索编码 / 名称 / 仓库 / 请购人..." class="h-8 px-3 border border-slate-300 rounded-lg bg-white w-64" />
+        <input type="text" id="hjfStockSearchInput" oninput="renderHjfStockModalTable()" placeholder="搜索编码 / 名称 / 规格型号 / 仓库 / 请购人..." class="h-8 px-3 border border-slate-300 rounded-lg bg-white w-80" />
         <label class="inline-flex items-center gap-1.5 cursor-pointer font-semibold text-slate-700">
           <input type="checkbox" id="hjfStockOnlyDeducted" onchange="renderHjfStockModalTable()" class="accent-indigo-600" />
           仅看已扣减
@@ -4553,7 +4561,8 @@ function ensureHjfStockModalDom() {
           <thead class="bg-slate-800 text-white sticky top-0">
             <tr>
               <th class="px-3 py-2 text-center whitespace-nowrap">物料编码</th>
-              <th class="px-3 py-2 text-left">物资名称及规格</th>
+              <th class="px-3 py-2 text-left whitespace-nowrap">物资名称</th>
+              <th class="px-3 py-2 text-left whitespace-nowrap">规格型号</th>
               <th class="px-3 py-2 text-center whitespace-nowrap">仓库</th>
               <th class="px-3 py-2 text-center whitespace-nowrap">单位</th>
               <th class="px-3 py-2 text-left whitespace-nowrap">请购人</th>
@@ -4587,7 +4596,8 @@ window.openHjfStockModal = openHjfStockModal;
 function renderHjfStockModalTable() {
   const tbody = document.getElementById("hjfStockModalTbody");
   if (!tbody) return;
-  const kw = (document.getElementById("hjfStockSearchInput")?.value || "").trim().toLowerCase();
+  const kwRaw = (document.getElementById("hjfStockSearchInput")?.value || "").trim().toLowerCase();
+  const kwParts = kwRaw ? kwRaw.split(/\s+/).filter(Boolean) : [];
   const onlyDed = !!document.getElementById("hjfStockOnlyDeducted")?.checked;
 
   // 预聚合已出库数量，O(N) 秒级渲染
@@ -4602,24 +4612,28 @@ function renderHjfStockModalTable() {
   for (const b of hjfStockBase) {
     const used = Math.round((usedMap.get(b.code) || 0) * 1e6) / 1e6;
     if (onlyDed && used <= 0) continue;
+    const effSpec = b.spec || hjfSpecMap.get(b.code) || "";
     const reqText = hjfRequesterMap.get(b.code) || "";
-    const text = `${b.code} ${b.name} ${b.spec} ${b.warehouses} ${reqText}`.toLowerCase();
-    if (kw && !text.includes(kw)) continue;
+    if (kwParts.length) {
+      const text = `${b.code} ${b.name} ${effSpec} ${b.warehouses} ${reqText}`.toLowerCase();
+      if (!kwParts.every(k => text.includes(k))) continue;
+    }
     const live = Math.round((b.baseQty - used) * 1e6) / 1e6;
-    rows.push({ ...b, used, live, reqText });
+    rows.push({ ...b, effSpec, used, live, reqText });
   }
 
   const statEl = document.getElementById("hjfStockModalStat");
   if (statEl) statEl.textContent = `匹配 ${rows.length} / ${hjfStockBase.length} 项（展示前 300 项）`;
 
   if (!rows.length) {
-    tbody.innerHTML = `<tr><td colspan="8" class="text-center py-8 text-slate-400">暂无匹配的现存量记录</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="9" class="text-center py-8 text-slate-400">暂无匹配的现存量记录</td></tr>`;
     return;
   }
   tbody.innerHTML = rows.slice(0, 300).map(r => `
     <tr class="border-b border-slate-100 hover:bg-slate-50 ${r.used > 0 ? "bg-indigo-50/40" : ""}">
       <td class="px-3 py-2 text-center font-mono font-semibold text-slate-800 whitespace-nowrap">${escapeHtml(r.code)}</td>
-      <td class="px-3 py-2 text-left text-slate-800">${escapeHtml(r.name)}${r.spec ? `<span class="text-slate-500 ml-1">${escapeHtml(r.spec)}</span>` : ""}</td>
+      <td class="px-3 py-2 text-left text-slate-800">${escapeHtml(r.name)}</td>
+      <td class="px-3 py-2 text-left text-slate-600 min-w-[140px]">${r.effSpec ? escapeHtml(r.effSpec) : '<span class="text-slate-300">-</span>'}</td>
       <td class="px-3 py-2 text-center text-blue-700 whitespace-nowrap">${escapeHtml(r.warehouses || "-")}</td>
       <td class="px-3 py-2 text-center whitespace-nowrap">${escapeHtml(r.unit || "")}</td>
       <td class="px-3 py-2 text-left text-indigo-800 min-w-[140px]">${r.reqText ? escapeHtml(r.reqText) : '<span class="text-slate-300">-</span>'}</td>
