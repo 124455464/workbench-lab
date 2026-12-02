@@ -942,11 +942,20 @@ async function syncGistNow(manual = false) {
       const res = await fetch(`https://api.github.com/gists/${gistId}`, { headers });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
-      const raw = data.files?.[GIST_FILENAME]?.content;
+      const fileObj = data.files?.[GIST_FILENAME];
+      let raw = fileObj?.content || "";
+      if (fileObj && fileObj.truncated && fileObj.raw_url) {
+        const rawRes = await fetch(fileObj.raw_url);
+        if (rawRes.ok) raw = await rawRes.text();
+      }
       if (raw) {
-        const parsed = JSON.parse(raw);
-        if (typeof window.__applyRemoteLedger === "function") {
-          window.__applyRemoteLedger(parsed);
+        try {
+          const parsed = JSON.parse(raw);
+          if (typeof window.__applyRemoteLedger === "function") {
+            window.__applyRemoteLedger(parsed);
+          }
+        } catch (parseErr) {
+          console.warn("Remote gist JSON parse skipped:", parseErr);
         }
       }
       await pushToGistImmediate({ masterRecords, workRows, p3Items, gd1Items, customPersonMaps });
