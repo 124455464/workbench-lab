@@ -74,6 +74,44 @@
     body.has-wallpaper .bg-cyan-50 {
       background-color: rgba(255, 255, 255, calc(var(--wp-alpha, 0.72) * 0.80)) !important;
     }
+    /* 所有模态框/弹窗（含后续新增）一律保持 100% 纯实底不透明，绝不透字 */
+    body.has-wallpaper .fixed.inset-0 .bg-white,
+    body.has-wallpaper [id*="Modal"] .bg-white,
+    body.has-wallpaper [id*="modal"] .bg-white,
+    body.has-wallpaper [role="dialog"] .bg-white {
+      background-color: #ffffff !important;
+    }
+    body.has-wallpaper .fixed.inset-0 .bg-slate-50,
+    body.has-wallpaper [id*="Modal"] .bg-slate-50,
+    body.has-wallpaper [id*="modal"] .bg-slate-50,
+    body.has-wallpaper [role="dialog"] .bg-slate-50 {
+      background-color: #f8fafc !important;
+    }
+    body.has-wallpaper .fixed.inset-0 .bg-amber-50,
+    body.has-wallpaper [id*="Modal"] .bg-amber-50,
+    body.has-wallpaper [id*="modal"] .bg-amber-50 {
+      background-color: #fffbeb !important;
+    }
+    body.has-wallpaper .fixed.inset-0 .bg-blue-50,
+    body.has-wallpaper [id*="Modal"] .bg-blue-50,
+    body.has-wallpaper [id*="modal"] .bg-blue-50 {
+      background-color: #eff6ff !important;
+    }
+    body.has-wallpaper .fixed.inset-0 .bg-emerald-50,
+    body.has-wallpaper [id*="Modal"] .bg-emerald-50,
+    body.has-wallpaper [id*="modal"] .bg-emerald-50 {
+      background-color: #ecfdf5 !important;
+    }
+    body.has-wallpaper .fixed.inset-0 .bg-indigo-50,
+    body.has-wallpaper [id*="Modal"] .bg-indigo-50,
+    body.has-wallpaper [id*="modal"] .bg-indigo-50 {
+      background-color: #eef2ff !important;
+    }
+    body.has-wallpaper .fixed.inset-0 .bg-rose-50,
+    body.has-wallpaper [id*="Modal"] .bg-rose-50,
+    body.has-wallpaper [id*="modal"] .bg-rose-50 {
+      background-color: #fff1f2 !important;
+    }
     /* 工作表区域适当加深但不过度，保证方管/规格等文字清晰好读 */
     body.has-wallpaper .grid-scroll,
     body.has-wallpaper #workTable,

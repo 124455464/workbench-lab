@@ -315,6 +315,12 @@
     body.has-wallpaper iframe {
       background: transparent !important;
     }
+    /* 外层所有模态框/弹窗一律保持实底不透明 */
+    body.has-wallpaper [id$="-modal"] .panel,
+    body.has-wallpaper [id*="modal"] .panel,
+    body.has-wallpaper [role="dialog"] .panel {
+      background: #ffffff !important;
+    }
     .wp-swatch {
       height: 44px; border-radius: 8px; cursor: pointer; border: 2px solid transparent;
       display: flex; align-items: flex-end; padding: 4px 7px; font-size: 11px; font-weight: 700;
@@ -522,7 +528,7 @@
   <!-- 核心公共库 -->
   <script src="./core_utils.js?v=20261201d"></script>
   <!-- 7 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
-  <script src="./modules/mod_hjf_embed.js?v=20261201m"></script>
+  <script src="./modules/mod_hjf_embed.js?v=20261201n"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261201f"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261201f"></script>
   <script src="./modules/mod_photo_check.js?v=20261201f"></script>
