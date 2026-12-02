@@ -1636,7 +1636,7 @@ function formatDateIso(y, m, d) {
   return `${yy}-${mm}-${dd}`;
 }
 
-function pDate(v) {
+function pDate(v, allowDotMonthDay = false) {
   if (v === null || v === undefined || v === "") return "";
   if (v instanceof Date && !isNaN(v.getTime())) {
     return formatDateIso(v.getFullYear(), v.getMonth() + 1, v.getDate());
@@ -1649,23 +1649,24 @@ function pDate(v) {
   }
   const s = kText(v);
   if (!s) return "";
-  let m = s.match(/(20\d{2})[年\/\-\.](\d{1,2})[月\/\-\.](\d{1,2})日?/);
+  let m = s.match(/(20\d{2})\s*[年\/\-\.]\s*(\d{1,2})\s*[月\/\-\.]\s*(\d{1,2})日?/);
   if (m) return formatDateIso(m[1], m[2], m[3]);
   // 8 位纯数字日期 20261125
   m = s.match(/^(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])$/);
   if (m) return formatDateIso(m[1], m[2], m[3]);
   // 2 位年份 26.11.25 / 26-11-25 / 26/11/25
-  m = s.match(/^(\d{2})[\/\-\.](\d{1,2})[\/\-\.](\d{1,2})日?$/);
+  m = s.match(/^(\d{2})\s*[\/\-\.]\s*(\d{1,2})\s*[\/\-\.]\s*(\d{1,2})日?$/);
   if (m && Number(m[1]) >= 20 && Number(m[1]) <= 39 && Number(m[2]) >= 1 && Number(m[2]) <= 12 && Number(m[3]) >= 1 && Number(m[3]) <= 31) {
     return formatDateIso("20" + m[1], m[2], m[3]);
   }
   // 欧美日/月/年格式 25/11/2026
-  m = s.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](20\d{2})$/);
+  m = s.match(/^(\d{1,2})\s*[\/\-\.]\s*(\d{1,2})\s*[\/\-\.]\s*(20\d{2})$/);
   if (m && Number(m[2]) >= 1 && Number(m[2]) <= 12 && Number(m[1]) >= 1 && Number(m[1]) <= 31) {
     return formatDateIso(m[3], m[2], m[1]);
   }
-  // 月日格式 11月25日 / 11-25 / 11/25（严禁匹配纯小数如 0.5 / 1.5）
-  m = s.match(/^(\d{1,2})(?:月|[\/\-])(\d{1,2})日?$/);
+  // 月日格式 11月25日 / 11-25 / 11/25（已知日期列还支持 12.2 / 12.02 / 12. 2）
+  const mdRe = allowDotMonthDay ? /^(\d{1,2})\s*(?:月|[\/\-\.])\s*(\d{1,2})日?$/ : /^(\d{1,2})\s*(?:月|[\/\-])\s*(\d{1,2})日?$/;
+  m = s.match(mdRe);
   if (m && Number(m[1]) >= 1 && Number(m[1]) <= 12 && Number(m[2]) >= 1 && Number(m[2]) <= 31) {
     const baseYear = (document.getElementById("dateInput")?.value || "").slice(0, 4) || String(new Date().getFullYear());
     return formatDateIso(baseYear, m[1], m[2]);
@@ -2732,7 +2733,7 @@ function autoInspectSheet(sheetName) {
   let latestDate = meta.metaDate;
   if (!det.failed && det.cols.date >= 0) {
     for (let r = det.dataStartRow; r < matrix.length; r++) {
-      const d = pDate((matrix[r] || [])[det.cols.date]);
+      const d = pDate((matrix[r] || [])[det.cols.date], true);
       if (d && (!latestDate || d > latestDate)) latestDate = d;
     }
   }
@@ -2814,7 +2815,7 @@ async function handleMainFileChange(e) {
         if (meta.metaDate && meta.metaDate > batchLatestDate) batchLatestDate = meta.metaDate;
         if (!det.failed && det.cols.date >= 0) {
           for (let r = det.dataStartRow; r < matrix.length; r++) {
-            const d = pDate((matrix[r] || [])[det.cols.date]);
+            const d = pDate((matrix[r] || [])[det.cols.date], true);
             if (d && d > batchLatestDate) batchLatestDate = d;
           }
         }
@@ -2934,7 +2935,7 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
   let hasAnyDateInCol = false;
   if (c.date >= 0) {
     for (let r = det.dataStartRow; r < matrix.length; r++) {
-      if (pDate((matrix[r] || [])[c.date])) { hasAnyDateInCol = true; break; }
+      if (pDate((matrix[r] || [])[c.date], true)) { hasAnyDateInCol = true; break; }
     }
   }
 
@@ -2960,7 +2961,7 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
 
     if (c.date >= 0) {
       const rawDateText = kText(row[c.date]);
-      const rd = pDate(row[c.date]);
+      const rd = pDate(row[c.date], true);
       if (rd) {
         carryDate = rd;
         state.foundDates.add(rd);
@@ -3192,7 +3193,7 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
         continue;
       }
       const remQtyMatch = finalRemark.match(/(\d+(?:\.\d+)?)\s*(根|支|张|块|条|卷|箱|框|包|桶|套|把|副|双|只|个|台|米|m|kg|千克|吨)/i);
-      const hasOwnTargetDate = (c.date >= 0 && pDate(row[c.date]) === targetDate);
+      const hasOwnTargetDate = (c.date >= 0 && pDate(row[c.date], true) === targetDate);
       if (remQtyMatch) {
         qtyRaw = remQtyMatch[1];
         unitVal = remQtyMatch[2];

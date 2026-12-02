@@ -16,11 +16,11 @@
             <b style="font-size:13px;">🏭 HJF 物资出库 14 列核算</b>
           </div>
           <div style="display:flex;gap:8px;">
-            <a href="./hjf_lab_embed.html?v=20261201r" target="_blank" class="btn-sm" style="text-decoration:none;">↗ 单独新标签全屏打开</a>
+            <a href="./hjf_lab_embed.html?v=20261201s" target="_blank" class="btn-sm" style="text-decoration:none;">↗ 单独新标签全屏打开</a>
           </div>
         </div>
         <div class="hjf-iframe-shell" style="background:transparent;border:1px solid rgba(203,213,225,0.55);border-radius:10px;overflow:hidden;height:calc(100vh - 175px);min-height:680px;">
-          <iframe src="./hjf_lab_embed.html?v=20261201r" allowtransparency="true" style="width:100%;height:100%;border:none;display:block;background:transparent;" title="HJF 物资出库 14 列核算"></iframe>
+          <iframe src="./hjf_lab_embed.html?v=20261201s" allowtransparency="true" style="width:100%;height:100%;border:none;display:block;background:transparent;" title="HJF 物资出库 14 列核算"></iframe>
         </div>
       `;
     }
