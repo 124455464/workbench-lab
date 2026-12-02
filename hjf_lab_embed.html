@@ -2390,8 +2390,14 @@ function cleanRemark(rawRemark, deptStd) {
 // 8. 单行物资归类与核算核心规则引擎
 // =========================================================================
 function classifyRow(raw, deptCfg, targetDate, origIdx) {
-  const code = normalizeMaterialCode(raw.code);
+  let code = normalizeMaterialCode(raw.code);
   const fullName = mergeNameAndSpec(raw.name, raw.spec);
+  // 「二氧化碳 / CO2」气体自动对应固定编码 05000119579（排除灭火器/阀/表/管件等非气体）
+  const isCo2Gas = /(二氧化碳|\bco2\b|karbon\s*dioksida)/i.test(fullName)
+    && !/(灭火器|压力表|减压阀|减压器|气管|软管|接头|瓶阀|传感器|检测仪|报警器|钢瓶|气瓶架)/.test(fullName);
+  if (isCo2Gas && (!code || (code !== "05000119579" && !p3Index.has(code) && !gd1Index.has(code)))) {
+    code = "05000119579";
+  }
   const qtyParsed = parseQtyValue(raw.qty);
   const qtyNum = qtyParsed === null ? NaN : qtyParsed;
   const qtyStr = qtyParsed !== null ? formatQtyNum(qtyParsed) : kText(raw.qty);
