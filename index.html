@@ -270,14 +270,26 @@
       background-attachment: fixed !important;
       background-repeat: no-repeat !important;
     }
+    /* 顶端标签栏始终保持高对比清晰可读 */
     body.has-wallpaper .nav-tabs {
-      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.72) * 0.62));
+      background: rgba(15, 23, 42, 0.84);
+      backdrop-filter: blur(10px);
+      border-bottom-color: rgba(255, 255, 255, 0.14);
+    }
+    body.has-wallpaper .nav-tab {
+      color: #e2e8f0;
+    }
+    body.has-wallpaper .nav-tab:hover {
+      color: #ffffff;
+      background: rgba(255, 255, 255, 0.12);
     }
     body.has-wallpaper .nav-tab.active {
-      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.72) + 0.08));
+      background: #ffffff;
+      color: #1d4ed8;
+      border-color: #ffffff;
     }
     body.has-wallpaper .wb-intro-bar {
-      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.72) * 0.55)) !important;
+      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.72) * 0.32)) !important;
     }
     body.has-wallpaper .panel,
     body.has-wallpaper .unrec-box {
@@ -510,7 +522,7 @@
   <!-- 核心公共库 -->
   <script src="./core_utils.js?v=20261201d"></script>
   <!-- 7 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
-  <script src="./modules/mod_hjf_embed.js?v=20261201e"></script>
+  <script src="./modules/mod_hjf_embed.js?v=20261201g"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261201f"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261201f"></script>
   <script src="./modules/mod_photo_check.js?v=20261201f"></script>

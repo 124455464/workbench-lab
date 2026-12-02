@@ -70,6 +70,25 @@
     body.has-wallpaper #masterTable td {
       background-color: transparent !important;
     }
+    #engineHealthBadge { display: none !important; }
+    /* 顶部标题栏与快捷栏尽量通透，不遮挡壁纸 */
+    body.has-wallpaper .hjf-top-banner {
+      background: linear-gradient(to right, rgba(30, 64, 175, 0.32), rgba(37, 99, 235, 0.24)) !important;
+      backdrop-filter: blur(6px);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.22);
+    }
+    body.has-wallpaper .hjf-quick-bar {
+      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.72) * 0.30)) !important;
+      border-bottom-color: rgba(203, 213, 225, 0.35) !important;
+    }
+    body.has-wallpaper .hjf-quick-bar button,
+    body.has-wallpaper .hjf-quick-bar label {
+      opacity: 0.85;
+    }
+    body.has-wallpaper .hjf-quick-bar button:hover,
+    body.has-wallpaper .hjf-quick-bar label:hover {
+      opacity: 1;
+    }
   </style>
   <script>
     (function () {
@@ -103,7 +122,7 @@
 
 <div class="max-w-7xl mx-auto bg-white shadow-md sm:my-4 sm:rounded-xl overflow-x-clip border border-slate-200">
   <!-- 顶部标题与状态 -->
-  <div class="bg-gradient-to-r from-blue-800 to-blue-600 text-white px-4 py-2.5 sm:px-6 sm:rounded-t-xl flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+  <div class="hjf-top-banner bg-gradient-to-r from-blue-800 to-blue-600 text-white px-4 py-2.5 sm:px-6 sm:rounded-t-xl flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
     <div class="flex items-center gap-3">
       <h1 class="text-base sm:text-lg font-bold tracking-wide">HJF 物资出库前端</h1>
     </div>
@@ -115,7 +134,7 @@
   </div>
 
   <!-- 快捷功能栏（已统一 Gist 配置，去掉多余配置按钮与文字） -->
-  <div class="bg-blue-50/90 border-b border-blue-200 px-4 sm:px-6 py-2 text-xs">
+  <div class="hjf-quick-bar bg-blue-50/90 border-b border-blue-200 px-4 sm:px-6 py-2 text-xs">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex flex-wrap items-center gap-2">
         <button onclick="syncGistNow(true)" class="h-7 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded">🔄 立即同步</button>
