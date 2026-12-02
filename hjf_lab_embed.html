@@ -3298,15 +3298,24 @@ function runAudit() {
     return setStatusBox("warn", `⚠️ 在 <b>${targetDate}</b> 下未筛选出有效领料行。${excludedSkipped > 0 ? `（已过滤非 HJF/王雷 记录 ${excludedSkipped} 条）` : ""}${foundDates.size > 0 ? `<br/>表内检测到的日期：${dateBtns}` : ""}`);
   }
 
-  // 防重开启时：工作台只展示本次新增加的行（过滤底表已有旧行）；防重关闭时：展示全部行
+  // 标记每条记录是否已在请购审批/未开单列表中（pending / unopened / approved / rejected）
+  let procSkipped = 0;
+  candidates.forEach(it => {
+    const st = (typeof getProcStatusForRow === "function") ? getProcStatusForRow(it) : "";
+    it._procStatus = st;
+    if (st === "approved") it._alreadyInMaster = true;
+    if (dedupEnabled && !it._alreadyInMaster && st) procSkipped++;
+  });
+
+  // 防重开启时：工作台只展示本次真正新增待处理的领料行（同时隐藏底表已开旧行与已转入请购/未开单的行）；防重关闭时：全部展示并标注状态
   const displayCandidates = dedupEnabled
-    ? candidates.filter(it => !it._alreadyInMaster)
+    ? candidates.filter(it => !it._alreadyInMaster && !it._procStatus)
     : candidates;
 
   if (dedupEnabled && displayCandidates.length === 0) {
     workRows = [];
     renderWorkTable();
-    return setStatusBox("warn", `🛡️ 自动防重已开启：本次识别到的 <b>${candidates.length}</b> 条领料行均已在历史出库底表中，无新增行。如需重算全部，可点击「🛡️ 自动防重」关闭后重试。`);
+    return setStatusBox("warn", `🛡️ 自动防重已开启：本次识别到的 <b>${candidates.length}</b> 条领料行均已开单或在请购/未开单中，无新增行。如需查看全部，可点击「🛡️ 自动防重」关闭后重试。`);
   }
 
   workRows = sortAndInsertBlankRows(displayCandidates);
@@ -3320,6 +3329,7 @@ function runAudit() {
     .map(it => {
       const copy = { ...it };
       delete copy._alreadyInMaster;
+      delete copy._procStatus;
       return copy;
     });
   if (newRealRows.length > 0) {
@@ -3344,10 +3354,13 @@ function runAudit() {
   const qtyLockHtml = (state.qtyLockNotes && state.qtyLockNotes.length)
     ? ` <span class="text-blue-700 font-semibold">[锁定数量列: ${escapeHtml(state.qtyLockNotes.slice(0, 4).join(" / "))}]</span>`
     : "";
+  const hiddenParts = [];
+  if (dupSkipped > 0) hiddenParts.push(`已隐藏底表已开 ${dupSkipped} 条`);
+  if (procSkipped > 0) hiddenParts.push(`已隐藏请购/未开单 ${procSkipped} 条`);
   const dedupSummary = dedupEnabled
-    ? `工作台仅展示 <b>${displayCandidates.length}</b> 条新增领料行（本次新入底表 ${newRealRows.length} 条${dupSkipped > 0 ? `，已自动隐藏底表重复旧行 ${dupSkipped} 条` : ""}）`
-    : `工作台完整展示 <b>${displayCandidates.length}</b> 条有效领料行（防重已关闭，本次写入底表 ${newRealRows.length} 条）`;
-  setStatusBox("ok", `✅ 核算完成${modeNote}！${dedupSummary}。${qtyLockHtml}${state.zeroQtySkipped > 0 ? ` 已过滤空/0数量模板行 ${state.zeroQtySkipped} 条。` : ""}${excludedSkipped > 0 ? ` 已过滤非 HJF/王雷 ${excludedSkipped} 条。` : ""}${pgHitCount > 0 ? ` 命中 P3/GD1 库存 ${pgHitCount} 条。` : ""}${alertHtml}`);
+    ? `工作台展示 <b>${displayCandidates.length}</b> 条新增行（新入底表 ${newRealRows.length} 条${hiddenParts.length ? `，${hiddenParts.join("，")}` : ""}）`
+    : `工作台展示全部 <b>${displayCandidates.length}</b> 条（防重已关闭，已开/请购行已在左侧行号标注）`;
+  setStatusBox("ok", `✅ 核算完成${modeNote}！${dedupSummary}。${qtyLockHtml}${state.zeroQtySkipped > 0 ? ` 已过滤0数量 ${state.zeroQtySkipped} 条。` : ""}${excludedSkipped > 0 ? ` 已过滤非 HJF/王雷 ${excludedSkipped} 条。` : ""}${pgHitCount > 0 ? ` 命中 P3/GD1 ${pgHitCount} 条。` : ""}${alertHtml}`);
 }
 
 // =========================================================================
@@ -3526,12 +3539,25 @@ function renderWorkTable() {
     return;
   }
   const html = workRows.map((row, rIdx) => {
-    const cls = row._isBlank ? "blank-sep-row" : "hover:bg-blue-50/40";
+    const isOpened = !row._isBlank && (row._alreadyInMaster || row._procStatus === "approved");
+    const isPending = !row._isBlank && row._procStatus === "pending";
+    const isUnopened = !row._isBlank && row._procStatus === "unopened";
+    const isRejected = !row._isBlank && row._procStatus === "rejected";
+    const cls = row._isBlank
+      ? "blank-sep-row"
+      : (isOpened ? "bg-emerald-50/70 hover:bg-emerald-100/60" : (isPending ? "bg-amber-50/60" : (isUnopened ? "bg-indigo-50/60" : "hover:bg-blue-50/40")));
+    const statusBadge = isOpened
+      ? `<span class="ml-1 px-1 py-0.2 rounded bg-emerald-600 text-white text-[10px] font-bold">已开</span>`
+      : (isPending
+        ? `<span class="ml-1 px-1 py-0.2 rounded bg-amber-500 text-white text-[10px] font-bold">待审</span>`
+        : (isUnopened
+          ? `<span class="ml-1 px-1 py-0.2 rounded bg-indigo-600 text-white text-[10px] font-bold">未开单</span>`
+          : (isRejected ? `<span class="ml-1 px-1 py-0.2 rounded bg-rose-600 text-white text-[10px] font-bold">已拒</span>` : "")));
     const tds = COLS_14.map((k, cIdx) => {
       const extra = (k === "code" && row._pgHit) ? " pg-hit-badge" : "";
       return `<td data-grid="work" data-r="${rIdx}" data-c="${cIdx}" class="px-2.5 py-1.5${extra}">${escapeHtml(row[k])}</td>`;
     }).join("");
-    return `<tr class="${cls}"><td data-rowidx="${rIdx}" class="row-idx-cell px-2 py-1.5 text-center text-slate-400 select-none">${rIdx + 1}</td>${tds}</tr>`;
+    return `<tr class="${cls}"><td data-rowidx="${rIdx}" class="row-idx-cell px-2 py-1.5 text-center text-slate-400 select-none whitespace-nowrap">${rIdx + 1}${statusBadge}</td>${tds}</tr>`;
   }).join("");
   tbody.innerHTML = html;
   applySelectionStyles("work");
@@ -4270,11 +4296,16 @@ function makeProcSignature(row) {
   return `${d}||${dept}||${wh}||${code}||${name}||${qty}`;
 }
 
-function isBlockedByProcApproval(row) {
-  if (!row || !procApprovals.length) return false;
+function getProcStatusForRow(row) {
+  if (!row || !procApprovals.length) return "";
   const sig = makeProcSignature(row);
   const hit = procApprovals.find(p => p.sig === sig);
-  return !!(hit && (hit.status === "pending" || hit.status === "unopened" || hit.status === "rejected"));
+  return hit ? (hit.status || "") : "";
+}
+
+function isBlockedByProcApproval(row) {
+  const st = getProcStatusForRow(row);
+  return st === "pending" || st === "unopened" || st === "rejected";
 }
 
 function rebuildHjfStockMap() {
