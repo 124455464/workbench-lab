@@ -4437,7 +4437,8 @@ async function handleHjfStockUpload(file) {
     await saveKv("hjf_stock_base_v1", hjfStockBase);
     renderHjfStockBadge();
     renderProcApprovalTable();
-    if (!document.getElementById("procInquiryModal")?.classList.contains("hidden")) {
+    const _inqM = document.getElementById("procInquiryModal");
+  if (_inqM && !_inqM.classList.contains("hidden")) {
       renderProcurementPreview();
     }
     showToast(`✅ HJF 原始现存量载入成功：共 ${hjfStockBase.length} 个在账编码（已自动关联历史出库底表实时扣减）`);
@@ -4708,7 +4709,8 @@ async function persistProcApprovals() {
   renderProcApprovalTable();
   renderHjfStockBadge();
   // 如果询问弹窗正开着，顺带刷新勾选清单上的“待审/已审”状态标记
-  if (!document.getElementById("procInquiryModal")?.classList.contains("hidden")) {
+  const _inqM = document.getElementById("procInquiryModal");
+  if (_inqM && !_inqM.classList.contains("hidden")) {
     renderProcurementPreview();
   }
 }
