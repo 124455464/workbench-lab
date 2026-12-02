@@ -484,6 +484,7 @@
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <button onclick="approveAllPendingProc()" class="h-8 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg">✅ 一键全部同意待审</button>
+          <button onclick="clearApprovedProc()" class="h-8 px-3 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 font-semibold rounded-lg">🗑️ 清理已同意记录</button>
           <button onclick="clearRejectedProc()" class="h-8 px-3 bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 font-semibold rounded-lg">🗑️ 清理已拒绝记录</button>
         </div>
       </div>
@@ -4705,6 +4706,25 @@ async function clearRejectedProc() {
 }
 window.clearRejectedProc = clearRejectedProc;
 
+async function clearApprovedProc() {
+  const cnt = procApprovals.filter(p => p.status === "approved").length;
+  if (!cnt) return showToast("当前没有已同意/已开单记录可清理");
+  if (!confirm(`确定清理全部 ${cnt} 条「已同意/已开」记录？（不影响已写入的历史出库底表和现存量）`)) return;
+  procApprovals = procApprovals.filter(p => p.status !== "approved");
+  await persistProcApprovals();
+  showToast(`🗑️ 已清理 ${cnt} 条已同意/已开记录`);
+}
+window.clearApprovedProc = clearApprovedProc;
+
+async function deleteProcItem(id) {
+  const idx = procApprovals.findIndex(p => p.id === id);
+  if (idx < 0) return;
+  procApprovals.splice(idx, 1);
+  await persistProcApprovals();
+  showToast("🗑️ 已删除该条记录（不影响历史出库底表）");
+}
+window.deleteProcItem = deleteProcItem;
+
 function setProcFilter(status) {
   procFilterStatus = status;
   renderProcApprovalTable();
@@ -4832,7 +4852,7 @@ function renderProcApprovalTable() {
       return `<button onclick="approveProcItem('${p.id}')" class="${pad} bg-emerald-600 hover:bg-emerald-700 text-white font-bold mr-1" title="开单并写入历史出库底表、扣减现存量">✅ 已开单</button>
               <button onclick="cancelUnopenedProcItem('${p.id}')" class="${pad} bg-slate-700 hover:bg-slate-800 text-white font-bold" title="不开单直接去掉，不入底表不扣现存量">🚫 不开/去掉</button>`;
     }
-    return `<button onclick="revertProcItem('${p.id}')" class="${pad} bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 font-semibold">↩ 撤回</button>`;
+    return `<button onclick="revertProcItem('${p.id}')" class="${pad} bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 font-semibold mr-1">↩ 撤回</button><button onclick="deleteProcItem('${p.id}')" class="${pad} bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-semibold" title="仅删除此条追踪记录，不影响历史出库底表">🗑️ 删除</button>`;
   };
 
   // 1) 渲染按「领用部门大组 → 同仓库+同日期合并单据卡片（每行独立显示并可编辑请购部门）」视图
