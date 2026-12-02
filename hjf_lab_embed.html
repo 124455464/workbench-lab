@@ -129,6 +129,18 @@
           const ly = JSON.parse(localStorage.getItem('wb_lab_layout_v1') || 'null');
           if (ly && ly.fontSize) applyParentLayout(ly.fontSize);
         } catch {}
+        const syncTabBarH = () => {
+          const tb = document.getElementById('hjfStickyTabBar');
+          if (!tb) return;
+          const h = Math.ceil(tb.getBoundingClientRect().height);
+          if (h > 0) document.documentElement.style.setProperty('--hjf-tabbar-h', `${h}px`);
+        };
+        syncTabBarH();
+        window.addEventListener('resize', syncTabBarH);
+        const tbEl = document.getElementById('hjfStickyTabBar');
+        if (tbEl && typeof ResizeObserver !== 'undefined') {
+          new ResizeObserver(syncTabBarH).observe(tbEl);
+        }
       });
     })();
   </script>
@@ -256,7 +268,7 @@
     <div id="statusBox" class="hidden border rounded-xl px-4 py-3 text-xs leading-relaxed"></div>
 
     <!-- 工作台表格工具栏与批量编辑栏（高频请购/未开单/不开按键集中左侧，选格模式靠最右侧防误触） -->
-    <div class="sticky top-[43px] z-20 bg-white/95 backdrop-blur-xs py-2 -mx-4 px-4 sm:-mx-6 sm:px-6 border-b border-slate-200 shadow-2xs space-y-2">
+    <div id="hjfWorkStickyBar" style="top: var(--hjf-tabbar-h, 44px);" class="sticky z-20 bg-white/95 backdrop-blur-xs py-2 -mx-4 px-4 sm:-mx-6 sm:px-6 border-b border-slate-200 shadow-2xs space-y-2">
       <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div class="flex flex-wrap items-center gap-1.5">
           <button onclick="openSendSelectedToProcModal()" class="h-7 px-3 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-lg shadow-xs" title="将当前选中的行填写请购部门后转入第3页请购审批（暂不入底表不扣现存量）">📨 选中行询问请购</button>
