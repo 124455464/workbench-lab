@@ -2230,6 +2230,35 @@
       const unrecGroups = isOst ? ostUnrec : hjfUnrec;
       const label = isOst ? 'OST' : 'HJF';
 
+      const hjfDocDateMap = new Map();
+      const hjfDocSetInTable = new Set();
+      state.rows.forEach(r => {
+        const d = U.cleanStr(r[0]);
+        if (!d) return;
+        hjfDocSetInTable.add(d);
+        if (!hjfDocDateMap.has(d)) {
+          const dt = U.formatDate(r[1]);
+          if (dt) hjfDocDateMap.set(d, dt);
+        }
+      });
+      const extractDateFromDocNo = (doc) => {
+        const m = String(doc || '').match(/(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])/);
+        return m ? `${m[1]}-${m[2]}-${m[3]}` : '';
+      };
+      const hjfScannedList = isOst ? [] : Array.from(state.recoveredSet)
+        .filter(d => !/^CK/i.test(d))
+        .map(d => ({
+          doc: d,
+          date: hjfDocDateMap.get(d) || extractDateFromDocNo(d) || '',
+          hit: hjfDocSetInTable.has(d)
+        }))
+        .sort((a, b) => (b.date || '').localeCompare(a.date || '') || a.doc.localeCompare(b.doc));
+      const hjfDateCounts = {};
+      hjfScannedList.forEach(x => { if (x.date) hjfDateCounts[x.date] = (hjfDateCounts[x.date] || 0) + 1; });
+      const hjfDateSummaryHtml = Object.keys(hjfDateCounts).sort().map(dt =>
+        `<span style="padding:1px 6px;border-radius:999px;background:#dbeafe;color:#1d4ed8;font-size:11px;font-weight:600;">${dt} (${hjfDateCounts[dt]}单)</span>`
+      ).join(' ');
+
       tabBodyHtml = `
         ${isOst ? `
           <div class="panel" style="border-color:#7dd3fc;background:#f0f9ff;">
@@ -2248,13 +2277,33 @@
                     return `<span style="display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:6px;background:#fff;border:1px solid ${hit ? '#86efac' : '#bae6fd'};font-size:12px;">
                       <b style="color:#0c4a6e;">${U.escHtml(o.doc)}</b>
                       ${hit ? `<span style="color:#16a34a;font-weight:700;">✔已填是</span>` : ''}
-                      <span style="color:#64748b;font-size:11px;">${U.escHtml(o.date || '')}</span>
+                      <span style="color:#2563eb;font-size:11px;">${U.escHtml(o.date || '')}</span>
                       <button class="y-del-ost" data-doc="${U.escHtml(o.doc)}" style="border:none;background:none;color:#94a3b8;cursor:pointer;padding:0 2px;">×</button>
                     </span>`;
                   }).join('')}
                 </div>`}
           </div>
-        ` : ''}
+        ` : (hjfScannedList.length > 0 ? `
+          <div class="panel" style="border-color:#86efac;background:#f0fdf4;">
+            <div class="panel-title" style="margin-bottom:6px;">
+              <span style="color:#166534;">🟩 HJF 扫出单号（共 <b>${hjfScannedList.length}</b> 单）</span>
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                <button class="btn-sm" id="y-copy-hjf-docs">📋 复制全部单号</button>
+              </div>
+            </div>
+            ${hjfDateSummaryHtml ? `<div style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:6px;">${hjfDateSummaryHtml}</div>` : ''}
+            <div style="display:flex;flex-wrap:wrap;gap:6px;max-height:160px;overflow-y:auto;">
+              ${hjfScannedList.map(o => `
+                <span style="display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:6px;background:#fff;border:1px solid ${o.hit ? '#86efac' : '#cbd5e1'};font-size:12px;">
+                  <b style="color:#0f172a;">${U.escHtml(o.doc)}</b>
+                  ${o.hit ? `<span style="color:#16a34a;font-weight:700;">✔已填是</span>` : ''}
+                  ${o.date ? `<span style="color:#2563eb;font-size:11px;font-weight:600;">${U.escHtml(o.date)}</span>` : ''}
+                  <button class="y-del-hjf" data-doc="${U.escHtml(o.doc)}" style="border:none;background:none;color:#94a3b8;cursor:pointer;padding:0 2px;">×</button>
+                </span>
+              `).join('')}
+            </div>
+          </div>
+        ` : '')}
 
         ${renderUnrecBoxHtml(label, unrecGroups, activeRows)}
 
@@ -2672,6 +2721,22 @@
     if (btnClearOst) btnClearOst.onclick = () => { state.ostRecoveredList = []; persistState(); renderModule(root); };
     root.querySelectorAll('.y-del-ost').forEach(btn => {
       btn.onclick = () => { state.ostRecoveredList = state.ostRecoveredList.filter(o => o.doc !== btn.dataset.doc); persistState(); renderModule(root); };
+    });
+
+    // HJF 扫出单号池操作
+    const btnCopyHjf = root.querySelector('#y-copy-hjf-docs');
+    if (btnCopyHjf) btnCopyHjf.onclick = async () => {
+      const docs = Array.from(state.recoveredSet).filter(d => !/^CK/i.test(d));
+      const ok = await U.copyText(docs.join('\n'));
+      U.toast(ok ? `✅ 已复制 ${docs.length} 个 HJF 单号` : '复制失败', ok ? 'success' : 'error');
+    };
+    root.querySelectorAll('.y-del-hjf').forEach(btn => {
+      btn.onclick = () => {
+        state.recoveredSet.delete(btn.dataset.doc);
+        applyYellowAndReasons();
+        persistState();
+        renderModule(root);
+      };
     });
 
     // 不在帐扫描池操作
