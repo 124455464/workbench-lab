@@ -382,6 +382,27 @@
       }
       if (bestScore >= 2) nameCol = bestC;
     }
+    // 无表头或表头非标准时：从右往左按内容特征自动探测已有「回收列」（含「是/否/已回收/未回收」且非编码/日期/纯数字）
+    if (recCol < 0) {
+      const REC_VAL_RE = /^(是|否|已回收|未回收|Y|N|YES|NO)$/i;
+      const NON_REC_RE = /^(\d+(\.\d+)?|20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}|[A-Z]\d{5,6}|0[1-9]\d{8,10})$/i;
+      const scanN = Math.min(dataRows.length, 300);
+      for (let c = maxCols - 1; c >= 0; c--) {
+        if (c === docCol || c === codeCol || c === dateCol || c === deptCol || c === nameCol || c === qtyCol || c === unitCol || c === delivCol) continue;
+        let yesNoHits = 0;
+        let badHits = 0;
+        for (let r = 0; r < scanN; r++) {
+          const v = U.cleanStr(dataRows[r][c]);
+          if (!v) continue;
+          if (REC_VAL_RE.test(v)) yesNoHits++;
+          else if (NON_REC_RE.test(v)) badHits++;
+        }
+        if (yesNoHits >= 1 && badHits === 0) {
+          recCol = c;
+          break;
+        }
+      }
+    }
     return { docCol, codeCol, dateCol, deptCol, nameCol, qtyCol, unitCol, delivCol, recCol };
   }
 
