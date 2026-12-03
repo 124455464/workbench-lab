@@ -29,6 +29,7 @@
   let paddleIdleTimer = null;
 
   const unrecPreviewCache = new Map(); // id -> { thumbUrl, fullUrl }
+  const docPreviewCache = new Map();   // doc or pageLabel -> { thumbUrl, fullUrl, pageLabel }
 
   function loadSavedPaddleMode() {
     try {
@@ -766,6 +767,7 @@
     state.pdfDateInfo = { start: '', end: '', dates: [] };
     state.pdfLog = '';
     unrecPreviewCache.clear();
+    docPreviewCache.clear();
     // 恢复三张表各自的原始回收列状态（不丢失原表里本就有的「是」或说明）
     applyYellowAndReasons();
     persistState();
@@ -790,6 +792,7 @@
     state.tailSearch = '';
     state.page = 1;
     unrecPreviewCache.clear();
+    docPreviewCache.clear();
     persistState();
     U.toast('已清空所有导入表格与 PDF 扫描数据', 'info');
   }
@@ -1101,6 +1104,7 @@
   function resolveYellowPageMatch(pageLabel, fullDocs, tail5s, pageCodes, docIndex, pageDate = '') {
     const { docMap, tail5Map } = docIndex;
     let newlyRecovered = 0, newlyOst = 0, newlyAmbiguous = 0, matchedAny = false;
+    const matchedDocs = [];
 
     const addRecovered = (doc) => {
       const up = String(doc || '').toUpperCase();
@@ -1112,6 +1116,7 @@
         state.recoveredSet.add(up);
         newlyRecovered++;
       }
+      if (!matchedDocs.includes(up)) matchedDocs.push(up);
       state.manualConfirmList = state.manualConfirmList.filter(item => !item.candidates.some(c => c.doc === up));
       matchedAny = true;
     };
@@ -1144,7 +1149,7 @@
     hjfDocs.forEach(d => {
       if (docMap.size === 0 || docMap.has(d)) addRecovered(d);
     });
-    if (matchedAny || docMap.size === 0) return { newlyRecovered, newlyOst, newlyAmbiguous, matchedAny };
+    if (matchedAny || docMap.size === 0) return { newlyRecovered, newlyOst, newlyAmbiguous, matchedAny, matchedDocs };
 
     for (const d of (fullDocs || [])) {
       const up = d.toUpperCase();
@@ -1167,7 +1172,7 @@
         if (confirmed.length === 1) addRecovered(confirmed[0].rec.doc);
       }
     }
-    if (matchedAny) return { newlyRecovered, newlyOst, newlyAmbiguous, matchedAny };
+    if (matchedAny) return { newlyRecovered, newlyOst, newlyAmbiguous, matchedAny, matchedDocs };
 
     for (const t5 of (tail5s || [])) {
       let candDocs = tail5Map.get(t5) || [];
@@ -1225,7 +1230,7 @@
       }
     }
 
-    return { newlyRecovered, newlyOst, newlyAmbiguous, matchedAny };
+    return { newlyRecovered, newlyOst, newlyAmbiguous, matchedAny, matchedDocs };
   }
 
   function preprocessScanCanvas(src, rotateDeg = 0) {
@@ -1775,6 +1780,13 @@
               newlyFound += res.newlyRecovered;
               newlyOst += res.newlyOst;
               newlyAmbiguous += res.newlyAmbiguous;
+              if (res.matchedDocs && res.matchedDocs.length && docPreviewCache.size < 500) {
+                const thumbUrl = makeThumbDataUrl(canvas, 340, 0.45);
+                const fullUrl = makeThumbDataUrl(canvas, 1100, 0.72);
+                res.matchedDocs.forEach(d => {
+                  if (!docPreviewCache.has(d)) docPreviewCache.set(d, { thumbUrl, fullUrl, pageLabel });
+                });
+              }
 
               let pageHandled = res.matchedAny;
               if (!pageHandled && (ckDocs.length > 0 || (offCodes.length > 0 && fullDocs.length === 0))) {
@@ -1839,6 +1851,11 @@
               pageLabel: item.pageLabel,
               source: 'pdf'
             })) newlyOffLedger++;
+            if (item.pageLabel && docPreviewCache.size < 500) {
+              const thumbUrl = makeThumbDataUrl(canvas, 340, 0.45);
+              const fullUrl = makeThumbDataUrl(canvas, 1100, 0.72);
+              docPreviewCache.set(item.pageLabel, { thumbUrl, fullUrl, pageLabel: item.pageLabel });
+            }
 
             if (item.name && /不在[账帐]?|借用|诊所/i.test(item.name)) donePages++;
             canvas.width = 0; canvas.height = 0;
@@ -1907,6 +1924,13 @@
               newlyFound += res.newlyRecovered;
               newlyOst += res.newlyOst;
               newlyAmbiguous += res.newlyAmbiguous;
+              if (res.matchedDocs && res.matchedDocs.length && docPreviewCache.size < 500) {
+                const thumbUrl = item.thumbUrl || makeThumbDataUrl(canvas, 340, 0.45);
+                const fullUrl = item.fullUrl || makeThumbDataUrl(canvas, 1100, 0.72);
+                res.matchedDocs.forEach(d => {
+                  if (!docPreviewCache.has(d)) docPreviewCache.set(d, { thumbUrl, fullUrl, pageLabel: item.pageLabel });
+                });
+              }
 
               let handled = res.matchedAny;
               if (!handled && (ckDocs.length > 0 || (offCodes.length > 0 && fullDocs.length === 0) || (state.offTableRows.length > 0 && /[\u4e00-\u9fa5]{3,}/.test(tAll)))) {
@@ -1918,6 +1942,11 @@
                   pageLabel: item.pageLabel,
                   source: 'pdf'
                 })) newlyOffLedger++;
+                if (item.pageLabel && docPreviewCache.size < 500) {
+                  const thumbUrl = item.thumbUrl || makeThumbDataUrl(canvas, 340, 0.45);
+                  const fullUrl = item.fullUrl || makeThumbDataUrl(canvas, 1100, 0.72);
+                  docPreviewCache.set(item.pageLabel, { thumbUrl, fullUrl, pageLabel: item.pageLabel });
+                }
                 handled = true;
               }
 
@@ -2259,6 +2288,40 @@
         `<span style="padding:1px 6px;border-radius:999px;background:#dbeafe;color:#1d4ed8;font-size:11px;font-weight:600;">${dt} (${hjfDateCounts[dt]}单)</span>`
       ).join(' ');
 
+      const renderUnmatchedPhotoPanel = (panelTitle, items) => {
+        if (!items || !items.length) return '';
+        return `
+          <div class="panel" style="border-color:#fca5a5;background:#fef2f2;">
+            <div class="panel-title" style="margin-bottom:8px;">
+              <span style="color:#991b1b;">🔴 ${panelTitle}（共 <b>${items.length}</b> 张 · 不在当前表内）</span>
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;max-height:420px;overflow-y:auto;">
+              ${items.map(it => {
+                const cache = docPreviewCache.get(it.cacheKey);
+                return `<div style="background:#fff;border:1px solid #fecaca;border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:5px;font-size:12px;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;flex-wrap:wrap;">
+                    <b style="color:#7f1d1d;">${U.escHtml(it.title)}</b>
+                    ${it.date ? `<span style="color:#2563eb;font-size:11px;font-weight:700;">${U.escHtml(it.date)}</span>` : ''}
+                  </div>
+                  ${it.sub ? `<div style="color:#475569;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${U.escHtml(it.sub)}">${U.escHtml(it.sub)}</div>` : ''}
+                  ${cache && cache.thumbUrl
+                    ? `<img src="${cache.thumbUrl}" class="y-doc-thumb" data-key="${U.escHtml(it.cacheKey)}" data-title="${U.escHtml(it.title + (it.date ? ' · ' + it.date : ''))}" style="width:100%;height:130px;object-fit:cover;border-radius:6px;border:1px solid #e2e8f0;cursor:zoom-in;" title="点击放大查看照片原图" />`
+                    : `<div style="height:48px;display:flex;align-items:center;justify-content:center;background:#f8fafc;border-radius:6px;color:#94a3b8;font-size:11px;">重新导入 PDF 可看原图</div>`}
+                  ${cache && cache.pageLabel ? `<div style="color:#64748b;font-size:10.5px;">${U.escHtml(cache.pageLabel)}</div>` : ''}
+                </div>`;
+              }).join('')}
+            </div>
+          </div>
+        `;
+      };
+
+      const hjfUnmatchedItems = (!isOst && state.rows.length > 0)
+        ? hjfScannedList.filter(o => !o.hit).map(o => ({ title: o.doc, date: o.date, sub: '', cacheKey: o.doc }))
+        : [];
+      const ostUnmatchedItems = (isOst && state.ostRows.length > 0)
+        ? state.ostRecoveredList.filter(o => !ostDocSetInTable.has(o.doc)).map(o => ({ title: o.doc, date: o.date, sub: o.pageLabel || '', cacheKey: o.doc }))
+        : [];
+
       tabBodyHtml = `
         ${isOst ? `
           <div class="panel" style="border-color:#7dd3fc;background:#f0f9ff;">
@@ -2274,15 +2337,18 @@
               : `<div style="display:flex;flex-wrap:wrap;gap:6px;max-height:150px;overflow-y:auto;">
                   ${state.ostRecoveredList.map(o => {
                     const hit = ostDocSetInTable.has(o.doc);
-                    return `<span style="display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:6px;background:#fff;border:1px solid ${hit ? '#86efac' : '#bae6fd'};font-size:12px;">
+                    const hasImg = docPreviewCache.has(o.doc);
+                    return `<span style="display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:6px;background:#fff;border:1px solid ${hit ? '#86efac' : '#fca5a5'};font-size:12px;">
                       <b style="color:#0c4a6e;">${U.escHtml(o.doc)}</b>
-                      ${hit ? `<span style="color:#16a34a;font-weight:700;">✔已填是</span>` : ''}
+                      ${hit ? `<span style="color:#16a34a;font-weight:700;">✔已填是</span>` : (state.ostRows.length ? `<span style="color:#dc2626;font-weight:700;">未核上</span>` : '')}
                       <span style="color:#2563eb;font-size:11px;">${U.escHtml(o.date || '')}</span>
+                      ${hasImg ? `<button class="y-doc-thumb" data-key="${U.escHtml(o.doc)}" data-title="${U.escHtml(o.doc + (o.date ? ' · ' + o.date : ''))}" style="border:none;background:none;cursor:pointer;padding:0 2px;" title="查看照片">🖼️</button>` : ''}
                       <button class="y-del-ost" data-doc="${U.escHtml(o.doc)}" style="border:none;background:none;color:#94a3b8;cursor:pointer;padding:0 2px;">×</button>
                     </span>`;
                   }).join('')}
                 </div>`}
           </div>
+          ${renderUnmatchedPhotoPanel('OST 照片未核对上', ostUnmatchedItems)}
         ` : (hjfScannedList.length > 0 ? `
           <div class="panel" style="border-color:#86efac;background:#f0fdf4;">
             <div class="panel-title" style="margin-bottom:6px;">
@@ -2293,16 +2359,19 @@
             </div>
             ${hjfDateSummaryHtml ? `<div style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:6px;">${hjfDateSummaryHtml}</div>` : ''}
             <div style="display:flex;flex-wrap:wrap;gap:6px;max-height:160px;overflow-y:auto;">
-              ${hjfScannedList.map(o => `
-                <span style="display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:6px;background:#fff;border:1px solid ${o.hit ? '#86efac' : '#cbd5e1'};font-size:12px;">
+              ${hjfScannedList.map(o => {
+                const hasImg = docPreviewCache.has(o.doc);
+                return `<span style="display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:6px;background:#fff;border:1px solid ${o.hit ? '#86efac' : (state.rows.length ? '#fca5a5' : '#cbd5e1')};font-size:12px;">
                   <b style="color:#0f172a;">${U.escHtml(o.doc)}</b>
-                  ${o.hit ? `<span style="color:#16a34a;font-weight:700;">✔已填是</span>` : ''}
+                  ${o.hit ? `<span style="color:#16a34a;font-weight:700;">✔已填是</span>` : (state.rows.length ? `<span style="color:#dc2626;font-weight:700;">未核上</span>` : '')}
                   ${o.date ? `<span style="color:#2563eb;font-size:11px;font-weight:600;">${U.escHtml(o.date)}</span>` : ''}
+                  ${hasImg ? `<button class="y-doc-thumb" data-key="${U.escHtml(o.doc)}" data-title="${U.escHtml(o.doc + (o.date ? ' · ' + o.date : ''))}" style="border:none;background:none;cursor:pointer;padding:0 2px;" title="查看照片">🖼️</button>` : ''}
                   <button class="y-del-hjf" data-doc="${U.escHtml(o.doc)}" style="border:none;background:none;color:#94a3b8;cursor:pointer;padding:0 2px;">×</button>
-                </span>
-              `).join('')}
+                </span>`;
+              }).join('')}
             </div>
           </div>
+          ${renderUnmatchedPhotoPanel('HJF 照片未核对上', hjfUnmatchedItems)}
         ` : '')}
 
         ${renderUnrecBoxHtml(label, unrecGroups, activeRows)}
@@ -2365,6 +2434,30 @@
             </div>
           ` : ''}
         </div>
+
+        ${(state.offTableRows.length > 0 && state.offLedgerList.some(o => Number(o._matchedCount || 0) === 0)) ? `
+        <div class="panel" style="border-color:#fca5a5;background:#fef2f2;">
+          <div class="panel-title" style="margin-bottom:8px;">
+            <span style="color:#991b1b;">🔴 不在帐照片未核对上（共 <b>${state.offLedgerList.filter(o => Number(o._matchedCount || 0) === 0).length}</b> 张 · 不在当前不在帐表内）</span>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;max-height:420px;overflow-y:auto;">
+            ${state.offLedgerList.filter(o => Number(o._matchedCount || 0) === 0).map(o => {
+              const cache = o.pageLabel ? docPreviewCache.get(o.pageLabel) : null;
+              const lbl = `${o.dept || '不在帐'}${o.codes && o.codes.length ? ' · ' + o.codes.slice(0, 2).join(',') : ''}`;
+              return `<div style="background:#fff;border:1px solid #fecaca;border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:5px;font-size:12px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;flex-wrap:wrap;">
+                  <b style="color:#7f1d1d;">${U.escHtml(lbl)}</b>
+                  ${o.date ? `<span style="color:#2563eb;font-size:11px;font-weight:700;">${U.escHtml(o.date)}</span>` : ''}
+                </div>
+                ${o.note ? `<div style="color:#475569;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${U.escHtml(o.rawText || o.note)}">${U.escHtml(o.note)}</div>` : ''}
+                ${cache && cache.thumbUrl
+                  ? `<img src="${cache.thumbUrl}" class="y-doc-thumb" data-key="${U.escHtml(o.pageLabel)}" data-title="${U.escHtml(lbl + (o.date ? ' · ' + o.date : ''))}" style="width:100%;height:130px;object-fit:cover;border-radius:6px;border:1px solid #e2e8f0;cursor:zoom-in;" title="点击放大查看照片原图" />`
+                  : `<div style="height:48px;display:flex;align-items:center;justify-content:center;background:#f8fafc;border-radius:6px;color:#94a3b8;font-size:11px;">重新导入 PDF 可看原图</div>`}
+                ${o.pageLabel ? `<div style="color:#64748b;font-size:10.5px;">${U.escHtml(o.pageLabel)}</div>` : ''}
+              </div>`;
+            }).join('')}
+          </div>
+        </div>` : ''}
 
         ${(visibleOffUnrec.length > 0 || offFilledCnt > 0) ? `
         <div class="unrec-box">
@@ -2783,6 +2876,9 @@
     });
     root.querySelectorAll('.y-unrec-thumb').forEach(img => {
       img.onclick = () => { const c = unrecPreviewCache.get(img.dataset.id); if (c) showImageModal(img.dataset.title || '原图', c.fullUrl || c.thumbUrl); };
+    });
+    root.querySelectorAll('.y-doc-thumb').forEach(el => {
+      el.onclick = () => { const c = docPreviewCache.get(el.dataset.key); if (c) showImageModal(el.dataset.title || '照片原图', c.fullUrl || c.thumbUrl); };
     });
     root.querySelectorAll('.y-unrec-to-off').forEach(btn => {
       btn.onclick = () => {
