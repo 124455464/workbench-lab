@@ -327,6 +327,7 @@
         <input type="text" id="workBulkInput" placeholder="输入批量填充内容（留空则清空选中格）..." class="h-7 px-2.5 border border-blue-300 rounded bg-white text-slate-800 w-52" />
         <button onclick="applyBulkFill('work')" class="h-7 px-2.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded">批量填充选中格</button>
         <button onclick="copySelectedRange('work')" class="h-7 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded">复制选中区域</button>
+        <button onclick="undoHjfAction()" class="h-7 px-2.5 bg-slate-600 hover:bg-slate-700 text-white font-semibold rounded" title="撤回上一步修改 (Ctrl+Z)，Ctrl+Y 可重做">↩ 撤回</button>
         <button onclick="clearSelection('work')" class="h-7 px-2 bg-white border border-slate-300 rounded text-slate-600">取消框选</button>
       </div>
     </div>
@@ -1553,7 +1554,77 @@ async function loadKv(key, fallback) {
   return fallback;
 }
 
+let hjfHistoryStack = [];
+let hjfHistoryIdx = -1;
+let isApplyingUndoRedo = false;
+const MAX_HJF_HISTORY = 40;
+
+function recordHjfHistorySnapshot(reset = false) {
+  if (isApplyingUndoRedo) return;
+  try {
+    const snap = JSON.stringify({
+      workRows: Array.isArray(workRows) ? workRows : [],
+      masterRecords: Array.isArray(masterRecords) ? masterRecords : []
+    });
+    if (reset) {
+      hjfHistoryStack = [snap];
+      hjfHistoryIdx = 0;
+      return;
+    }
+    if (hjfHistoryIdx >= 0 && hjfHistoryStack[hjfHistoryIdx] === snap) return;
+    if (hjfHistoryIdx < hjfHistoryStack.length - 1) {
+      hjfHistoryStack = hjfHistoryStack.slice(0, hjfHistoryIdx + 1);
+    }
+    hjfHistoryStack.push(snap);
+    if (hjfHistoryStack.length > MAX_HJF_HISTORY) {
+      hjfHistoryStack.shift();
+    }
+    hjfHistoryIdx = hjfHistoryStack.length - 1;
+  } catch (_) {}
+}
+
+function applyHjfHistoryAt(idx) {
+  const snap = hjfHistoryStack[idx];
+  if (!snap) return;
+  isApplyingUndoRedo = true;
+  try {
+    const parsed = JSON.parse(snap);
+    workRows = Array.isArray(parsed.workRows) ? parsed.workRows : [];
+    masterRecords = Array.isArray(parsed.masterRecords) ? parsed.masterRecords : [];
+    hjfHistoryIdx = idx;
+    persistAllState(true);
+    refreshMasterDateOptions();
+    renderWorkTable();
+    renderMasterTable();
+    if (typeof renderHjfStockBadge === "function") renderHjfStockBadge();
+    if (typeof renderProcApprovalTable === "function") renderProcApprovalTable();
+  } finally {
+    isApplyingUndoRedo = false;
+  }
+}
+
+function undoHjfAction() {
+  if (hjfHistoryIdx <= 0) {
+    showToast("已到达最早记录，无法继续撤回");
+    return;
+  }
+  applyHjfHistoryAt(hjfHistoryIdx - 1);
+  showToast(`↩ 已撤回上一步（还可撤回 ${hjfHistoryIdx} 步 · Ctrl+Y 可重做）`);
+}
+window.undoHjfAction = undoHjfAction;
+
+function redoHjfAction() {
+  if (hjfHistoryIdx < 0 || hjfHistoryIdx >= hjfHistoryStack.length - 1) {
+    showToast("已是最新状态，无可重做操作");
+    return;
+  }
+  applyHjfHistoryAt(hjfHistoryIdx + 1);
+  showToast(`↪ 已重做下一步（剩余可重做 ${hjfHistoryStack.length - 1 - hjfHistoryIdx} 步）`);
+}
+window.redoHjfAction = redoHjfAction;
+
 function persistAllState(pushCloud = true) {
+  recordHjfHistorySnapshot(false);
   saveKv(STORAGE_KEYS.MASTER, masterRecords);
   saveKv(STORAGE_KEYS.WORK, workRows);
   saveKv(STORAGE_KEYS.P3, p3Items);
@@ -4265,6 +4336,17 @@ document.addEventListener("keydown", e => {
   const rows = getGridRows(grid);
   const keys = getGridKeys(grid);
 
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
+    e.preventDefault();
+    undoHjfAction();
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === "y" || (e.key.toLowerCase() === "z" && e.shiftKey))) {
+    e.preventDefault();
+    redoHjfAction();
+    return;
+  }
+
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") {
     if (getSelBounds(grid)) {
       e.preventDefault();
@@ -4522,6 +4604,7 @@ async function bootApp() {
     hb.textContent = "✅ 脚本运行正常";
     hb.className = "bg-emerald-500/30 border border-emerald-200/50 px-3 py-1 rounded-full font-medium";
   }
+  recordHjfHistorySnapshot(true);
   if (typeof window.__initCloudBridge === "function") {
     window.__initCloudBridge();
   }
