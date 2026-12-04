@@ -2109,28 +2109,61 @@
     return out;
   }
 
-  function showImageModal(title, imgUrl) {
+  let photoGalleryFilter = 'all'; // 'all' | 'matched' | 'unmatched' | 'problem'
+
+  function showImageModal(title, imgUrl, galleryList = null, startIdx = 0) {
     const old = document.getElementById('y-img-modal');
     if (old) old.remove();
+    const list = Array.isArray(galleryList) && galleryList.length
+      ? galleryList
+      : [{ title, imgUrl }];
+    let idx = Math.max(0, Math.min(startIdx || 0, list.length - 1));
     const wrap = document.createElement('div');
     wrap.id = 'y-img-modal';
-    wrap.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.75);z-index:10050;display:flex;align-items:center;justify-content:center;padding:16px;';
+    wrap.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.82);z-index:10050;display:flex;align-items:center;justify-content:center;padding:16px;';
     wrap.innerHTML = `
-      <div style="background:#fff;border-radius:12px;max-width:92vw;max-height:92vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 20px 50px rgba(0,0,0,.35);">
-        <div style="padding:10px 14px;background:#0f172a;color:#fff;display:flex;justify-content:space-between;align-items:center;gap:12px;">
-          <b>🖼️ ${U.escHtml(title)}</b>
-          <button id="y-img-close" class="btn-sm" style="background:#334155;color:#fff;border-color:#475569;">✕ 关闭 (ESC)</button>
+      <div style="background:#fff;border-radius:12px;max-width:94vw;max-height:94vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 20px 50px rgba(0,0,0,.4);">
+        <div style="padding:10px 14px;background:#0f172a;color:#fff;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+          <b id="y-img-title"></b>
+          <div style="display:flex;gap:6px;align-items:center;">
+            ${list.length > 1 ? `
+              <button id="y-img-prev" class="btn-sm" style="background:#1e293b;color:#fff;border-color:#475569;">⬅ 上一张</button>
+              <span id="y-img-counter" style="font-size:12px;color:#cbd5e1;"></span>
+              <button id="y-img-next" class="btn-sm" style="background:#1e293b;color:#fff;border-color:#475569;">下一张 ➡</button>
+            ` : ''}
+            <button id="y-img-close" class="btn-sm" style="background:#334155;color:#fff;border-color:#475569;">✕ 关闭 (ESC)</button>
+          </div>
         </div>
         <div style="overflow:auto;padding:12px;background:#f8fafc;text-align:center;">
-          <img src="${imgUrl}" style="max-width:100%;max-height:80vh;border-radius:6px;border:1px solid #cbd5e1;" />
+          <img id="y-img-el" src="" style="max-width:100%;max-height:80vh;border-radius:6px;border:1px solid #cbd5e1;" />
         </div>
       </div>
     `;
-    const close = () => { wrap.remove(); document.removeEventListener('keydown', onEsc); };
-    const onEsc = e => { if (e.key === 'Escape') close(); };
+    const renderImg = () => {
+      const cur = list[idx];
+      wrap.querySelector('#y-img-title').textContent = '🖼️ ' + (cur.title || '照片原图');
+      wrap.querySelector('#y-img-el').src = cur.imgUrl || '';
+      const ctr = wrap.querySelector('#y-img-counter');
+      if (ctr) ctr.textContent = `${idx + 1} / ${list.length}`;
+      const pBtn = wrap.querySelector('#y-img-prev');
+      const nBtn = wrap.querySelector('#y-img-next');
+      if (pBtn) pBtn.disabled = idx <= 0;
+      if (nBtn) nBtn.disabled = idx >= list.length - 1;
+    };
+    const close = () => { wrap.remove(); document.removeEventListener('keydown', onKey); };
+    const onKey = e => {
+      if (e.key === 'Escape') close();
+      else if (e.key === 'ArrowLeft' && idx > 0) { idx--; renderImg(); }
+      else if (e.key === 'ArrowRight' && idx < list.length - 1) { idx++; renderImg(); }
+    };
     wrap.onclick = e => { if (e.target === wrap) close(); };
     wrap.querySelector('#y-img-close').onclick = close;
-    document.addEventListener('keydown', onEsc);
+    const pBtn = wrap.querySelector('#y-img-prev');
+    const nBtn = wrap.querySelector('#y-img-next');
+    if (pBtn) pBtn.onclick = () => { if (idx > 0) { idx--; renderImg(); } };
+    if (nBtn) nBtn.onclick = () => { if (idx < list.length - 1) { idx++; renderImg(); } };
+    renderImg();
+    document.addEventListener('keydown', onKey);
     document.body.appendChild(wrap);
   }
 
@@ -2569,6 +2602,145 @@
       `;
     }
 
+    // 汇总全部已上传照片（覆盖：核对成功 / 未核对成功 / 有问题未识别）
+    const hjfDocSetAll = new Set();
+    state.rows.forEach(r => { const d = String(r[state.docColIdx] || '').trim().toUpperCase(); if (d) hjfDocSetAll.add(d); });
+    const ostDocSetAll = new Set();
+    state.ostRows.forEach(r => { const d = String(r[state.ostDocColIdx] || '').trim().toUpperCase(); if (d) ostDocSetAll.add(d); });
+
+    const allUploadedPhotos = [];
+    const seenPhotoKeys = new Set();
+    const pushPhotoItem = item => {
+      const k = `${item.group}|${item.title}|${item.pageLabel || ''}`;
+      if (seenPhotoKeys.has(k)) return;
+      seenPhotoKeys.add(k);
+      allUploadedPhotos.push(item);
+    };
+
+    Array.from(state.recoveredSet).forEach(d => {
+      if (/^CK\d{10,22}$/.test(d)) return; // OST 单独归类
+      const hit = hjfDocSetAll.has(d);
+      const cache = docPreviewCache.get(d);
+      const dt = (state.docDateMap && state.docDateMap[d]) || extractDateFromDocNo(d) || '';
+      pushPhotoItem({
+        group: 'HJF',
+        title: d,
+        date: dt,
+        pageLabel: cache?.pageLabel || '',
+        thumbUrl: cache?.thumbUrl || '',
+        fullUrl: cache?.fullUrl || cache?.thumbUrl || '',
+        status: hit ? 'matched' : (state.rows.length > 0 ? 'unmatched' : 'matched'),
+        statusText: hit ? '✅ 已核对成功' : (state.rows.length > 0 ? '❌ 未核对成功（不在当前HJF表）' : '📷 已识别（待导HJF表）'),
+        reason: hit ? '' : (state.rows.length > 0 ? '当前 HJF 台账未查到此单号' : '')
+      });
+    });
+
+    (state.ostRecoveredList || []).forEach(o => {
+      const hit = ostDocSetAll.has(o.doc);
+      const cache = docPreviewCache.get(o.doc);
+      pushPhotoItem({
+        group: 'OST',
+        title: o.doc,
+        date: o.date || '',
+        pageLabel: o.pageLabel || cache?.pageLabel || '',
+        thumbUrl: cache?.thumbUrl || '',
+        fullUrl: cache?.fullUrl || cache?.thumbUrl || '',
+        status: hit ? 'matched' : (state.ostRows.length > 0 ? 'unmatched' : 'matched'),
+        statusText: hit ? '✅ 已核对成功' : (state.ostRows.length > 0 ? '❌ 未核对成功（不在当前OST表）' : '📷 已识别（待导OST表）'),
+        reason: hit ? '' : (state.ostRows.length > 0 ? '当前 OST 台账未查到此单号' : '')
+      });
+    });
+
+    (state.offLedgerList || []).forEach(o => {
+      const hit = (o._matchedCount || 0) > 0;
+      const cache = o.pageLabel ? docPreviewCache.get(o.pageLabel) : null;
+      pushPhotoItem({
+        group: '不在帐',
+        title: o.doc || o.dept || o.pageLabel || '不在帐单据',
+        date: o.date || '',
+        pageLabel: o.pageLabel || '',
+        thumbUrl: cache?.thumbUrl || '',
+        fullUrl: cache?.fullUrl || cache?.thumbUrl || '',
+        status: hit ? 'matched' : (state.offTableRows.length > 0 ? 'unmatched' : 'matched'),
+        statusText: hit ? `✅ 已核对成功 (${o._matchedCount}行)` : (state.offTableRows.length > 0 ? '❌ 未核对成功（不在当前不在帐表）' : '📷 已扫出不在帐'),
+        reason: o.note || ''
+      });
+    });
+
+    (state.ambiguousPages || []).forEach(a => {
+      pushPhotoItem({
+        group: '待确认',
+        title: a.pageLabel || '疑似多单匹配',
+        date: '',
+        pageLabel: a.pageLabel || '',
+        thumbUrl: '',
+        fullUrl: '',
+        status: 'problem',
+        statusText: '⚠️ 有问题：多单候选需人工确认',
+        reason: a.tail5 ? `尾号 …${a.tail5} 匹配到 ${(a.candidates || []).length} 个候选单` : '存在多个候选单号'
+      });
+    });
+
+    (state.unrecognizedPages || []).forEach(u => {
+      const cache = unrecPreviewCache.get(u.id);
+      pushPhotoItem({
+        group: '未识别',
+        title: u.pageLabel || '未识别页',
+        date: u.dateHint || '',
+        pageLabel: u.pageLabel || '',
+        thumbUrl: cache?.thumbUrl || '',
+        fullUrl: cache?.fullUrl || cache?.thumbUrl || '',
+        status: 'problem',
+        statusText: '⚠️ 有问题：未识别出有效单号',
+        reason: u.snippet ? u.snippet.slice(0, 48) : '清晰度不足或无标准单号'
+      });
+    });
+
+    const photoMatchedCnt = allUploadedPhotos.filter(p => p.status === 'matched').length;
+    const photoUnmatchedCnt = allUploadedPhotos.filter(p => p.status === 'unmatched').length;
+    const photoProblemCnt = allUploadedPhotos.filter(p => p.status === 'problem').length;
+
+    if (state.activeTab === 'photos') {
+      const shownPhotos = photoGalleryFilter === 'all'
+        ? allUploadedPhotos
+        : allUploadedPhotos.filter(p => p.status === photoGalleryFilter);
+      const pfBtn = (k, label, bg) => `<button class="btn-sm y-photo-filter" data-pf="${k}" style="${photoGalleryFilter === k ? `background:${bg};color:#fff;border-color:${bg};font-weight:700;` : 'background:#fff;color:#334155;border-color:#cbd5e1;'}">${label}</button>`;
+      tabBodyHtml = `
+        <div class="panel">
+          <div class="panel-title" style="margin-bottom:10px;flex-wrap:wrap;gap:8px;">
+            <span>📷 已上传黄单照片分类总览（点击任意照片可全屏放大 + 键盘左右翻页）</span>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              ${pfBtn('all', `📷 全部已上传 (${allUploadedPhotos.length})`, '#1e40af')}
+              ${pfBtn('matched', `✅ 核对成功 (${photoMatchedCnt})`, '#16a34a')}
+              ${pfBtn('unmatched', `❌ 未核对成功 (${photoUnmatchedCnt})`, '#dc2626')}
+              ${pfBtn('problem', `⚠️ 有问题 / 未识别 (${photoProblemCnt})`, '#d97706')}
+            </div>
+          </div>
+          ${shownPhotos.length === 0
+            ? `<div class="empty-cell">${allUploadedPhotos.length === 0 ? '请先点击上方「📄 导入黄单 PDF」上传扫描件，即可在此按「全部 / 核对成功 / 未核对成功 / 有问题」查看全部照片' : '当前分类下暂无照片'}</div>`
+            : `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(225px,1fr));gap:10px;max-height:620px;overflow-y:auto;">
+                ${shownPhotos.map((p, i) => {
+                  const borderC = p.status === 'matched' ? '#86efac' : (p.status === 'unmatched' ? '#fca5a5' : '#fcd34d');
+                  const bgC = p.status === 'matched' ? '#f0fdf4' : (p.status === 'unmatched' ? '#fef2f2' : '#fffbeb');
+                  const badgeC = p.status === 'matched' ? '#166534' : (p.status === 'unmatched' ? '#991b1b' : '#92400e');
+                  return `<div style="background:${bgC};border:1px solid ${borderC};border-radius:9px;padding:8px;display:flex;flex-direction:column;gap:5px;font-size:12px;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
+                      <span class="pill" style="background:#fff;border:1px solid ${borderC};color:${badgeC};font-size:10.5px;">${U.escHtml(p.group)}</span>
+                      <span style="font-size:11px;font-weight:700;color:${badgeC};">${U.escHtml(p.statusText)}</span>
+                    </div>
+                    <div style="font-weight:700;color:#0f172a;word-break:break-all;">${U.escHtml(p.title)} ${p.date ? `<span style="color:#2563eb;font-size:11px;margin-left:4px;">${U.escHtml(p.date)}</span>` : ''}</div>
+                    ${p.thumbUrl
+                      ? `<img src="${p.thumbUrl}" class="y-gallery-thumb" data-gidx="${i}" style="width:100%;height:140px;object-fit:cover;border-radius:6px;border:1px solid #cbd5e1;cursor:zoom-in;background:#fff;" title="点击放大查看原图（支持左右键切换）" />`
+                      : `<div style="height:64px;display:flex;align-items:center;justify-content:center;background:#fff;border:1px dashed #cbd5e1;border-radius:6px;color:#94a3b8;font-size:11px;text-align:center;padding:4px;">本次刷新后原图已释放<br/>重新导入 PDF 即可看高清图</div>`}
+                    ${p.pageLabel ? `<div style="color:#64748b;font-size:10.5px;">来源：${U.escHtml(p.pageLabel)}</div>` : ''}
+                    ${p.reason ? `<div style="color:${badgeC};font-size:11px;background:rgba(255,255,255,.75);padding:3px 6px;border-radius:4px;">${U.escHtml(p.reason)}</div>` : ''}
+                  </div>`;
+                }).join('')}
+              </div>`}
+        </div>
+      `;
+    }
+
     const tabBtnStyle = (id, activeBg) => state.activeTab === id
       ? `background:${activeBg};color:#fff;border-color:${activeBg};font-weight:700;`
       : `background:#fff;color:#334155;border-color:#cbd5e1;`;
@@ -2640,11 +2812,12 @@
         ` : `<div id="y-pdf-status" style="display:none;"></div>`}
       </div>
 
-      <!-- 干净清爽的 4 页签切换栏：一次只专注一个台账，绝不堆叠杂乱 -->
+      <!-- 干净清爽的 5 页签切换栏：一次只专注一个台账或照片总览 -->
       <div class="toolbar" style="margin-bottom:10px;gap:8px;">
         <button class="btn y-subtab" data-tab="hjf" style="${tabBtnStyle('hjf', '#2563eb')}">🟦 HJF 台账（${state.rows.length}行 · 已是${hjfRecRows} · 待填${hjfBlankCnt}）</button>
         <button class="btn y-subtab" data-tab="ost" style="${tabBtnStyle('ost', '#0284c7')}">🟩 OST 台账（${state.ostRows.length}行 · 分离${state.ostRecoveredList.length}单 · 待填${ostBlankCnt}）</button>
         <button class="btn y-subtab" data-tab="off" style="${tabBtnStyle('off', '#7c3aed')}">🟪 不在帐台账（${state.offTableRows.length}行 · 扫出${state.offLedgerList.length}张 · 待填${offBlankItems.length}）</button>
+        <button class="btn y-subtab" data-tab="photos" style="${tabBtnStyle('photos', '#0f766e')}">📷 照片总览（全${allUploadedPhotos.length} · 成${photoMatchedCnt} · 未核${photoUnmatchedCnt} · 异常${photoProblemCnt}）</button>
         <button class="btn y-subtab" data-tab="review" style="${tabBtnStyle('review', reviewCount > 0 ? '#dc2626' : '#475569')}">🔍 未识别 / 人工确认（${reviewCount}）</button>
       </div>
 
@@ -2660,6 +2833,32 @@
         renderModule(root);
       };
     });
+    root.querySelectorAll('.y-photo-filter').forEach(btn => {
+      btn.onclick = () => {
+        photoGalleryFilter = btn.dataset.pf || 'all';
+        renderModule(root);
+      };
+    });
+    if (state.activeTab === 'photos') {
+      const shownPhotos = photoGalleryFilter === 'all'
+        ? allUploadedPhotos
+        : allUploadedPhotos.filter(p => p.status === photoGalleryFilter);
+      const galleryItems = shownPhotos
+        .filter(p => p.fullUrl || p.thumbUrl)
+        .map(p => ({
+          title: `[${p.group}] ${p.title}${p.date ? ' · ' + p.date : ''} · ${p.statusText}`,
+          imgUrl: p.fullUrl || p.thumbUrl
+        }));
+      root.querySelectorAll('.y-gallery-thumb').forEach(img => {
+        img.onclick = () => {
+          const item = shownPhotos[Number(img.dataset.gidx)];
+          if (!item) return;
+          const url = item.fullUrl || item.thumbUrl;
+          const gIdx = galleryItems.findIndex(g => g.imgUrl === url);
+          showImageModal(item.title, url, galleryItems, gIdx >= 0 ? gIdx : 0);
+        };
+      });
+    }
 
     // 独立清空按钮
     const bindClear = (sel, fn) => { const el = root.querySelector(sel); if (el) el.onclick = () => { fn(); renderModule(root); }; };

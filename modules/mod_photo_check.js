@@ -832,9 +832,19 @@
     else if (state.auditFilter === 'not_issued') listToShow = scopedTickets.filter(t => t.checked && t.matchType === 'not_issued');
     else if (state.auditFilter === 'done') listToShow = scopedTickets.filter(t => t.checked);
 
-    const visiblePages = state.onlyUnmatchedPages
-      ? state.pdfPages.filter(p => !p.matchedTicketIds || p.matchedTicketIds.length === 0)
-      : state.pdfPages;
+    const classifyPage = p => {
+      if (p.matchedTicketIds && p.matchedTicketIds.length > 0) return 'matched';
+      if (!p.codes || p.codes.length === 0) return 'problem';
+      return 'unmatched';
+    };
+    const pageMatchedCnt = state.pdfPages.filter(p => classifyPage(p) === 'matched').length;
+    const pageUnmatchedCnt = state.pdfPages.filter(p => classifyPage(p) === 'unmatched').length;
+    const pageProblemCnt = state.pdfPages.filter(p => classifyPage(p) === 'problem').length;
+    if (!state.pageFilter) state.pageFilter = state.onlyUnmatchedPages ? 'unmatched' : 'all';
+
+    const visiblePages = state.pageFilter === 'all'
+      ? state.pdfPages
+      : state.pdfPages.filter(p => classifyPage(p) === state.pageFilter);
     if (state.activePageIdx >= visiblePages.length) state.activePageIdx = Math.max(0, visiblePages.length - 1);
     const curPage = visiblePages[state.activePageIdx];
 
@@ -895,28 +905,51 @@
 
       <div class="split-grid">
         <div class="panel">
-          <div class="panel-title">
-            <span>📄 出库扫描 PDF (${visiblePages.length ? `${state.activePageIdx + 1}/${visiblePages.length}` : '0'}页)</span>
-            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-              <label style="font-size:11.5px;font-weight:500;cursor:pointer;display:flex;align-items:center;gap:3px;">
-                <input type="checkbox" id="p-only-unmatched-pdf" ${state.onlyUnmatchedPages ? 'checked' : ''} /> 仅看未匹配页
-              </label>
-              <button class="btn-sm" id="m-prev" ${state.activePageIdx <= 0 ? 'disabled' : ''}>⬅ 上一页</button>
-              <button class="btn-sm" id="m-next" ${state.activePageIdx >= visiblePages.length - 1 ? 'disabled' : ''}>下一页 ➡</button>
+          <div class="panel-title" style="flex-wrap:wrap;gap:6px;">
+            <span>📄 上传照片 / PDF (${visiblePages.length ? `${state.activePageIdx + 1}/${visiblePages.length}` : '0'}页)</span>
+            <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
+              <button class="btn-sm p-page-filter ${state.pageFilter === 'all' ? 'btn-primary' : ''}" data-pf="all">📷 全部 (${state.pdfPages.length})</button>
+              <button class="btn-sm p-page-filter ${state.pageFilter === 'matched' ? 'btn-primary' : ''}" data-pf="matched" style="${state.pageFilter === 'matched' ? 'background:#16a34a;border-color:#16a34a;color:#fff;' : ''}">✅ 核对成功 (${pageMatchedCnt})</button>
+              <button class="btn-sm p-page-filter ${state.pageFilter === 'unmatched' ? 'btn-primary' : ''}" data-pf="unmatched" style="${state.pageFilter === 'unmatched' ? 'background:#dc2626;border-color:#dc2626;color:#fff;' : ''}">❌ 未核上 (${pageUnmatchedCnt})</button>
+              <button class="btn-sm p-page-filter ${state.pageFilter === 'problem' ? 'btn-primary' : ''}" data-pf="problem" style="${state.pageFilter === 'problem' ? 'background:#d97706;border-color:#d97706;color:#fff;' : ''}">⚠️ 有问题 (${pageProblemCnt})</button>
+              <button class="btn-sm" id="m-prev" ${state.activePageIdx <= 0 ? 'disabled' : ''}>⬅</button>
+              <button class="btn-sm" id="m-next" ${state.activePageIdx >= visiblePages.length - 1 ? 'disabled' : ''}>➡</button>
             </div>
           </div>
-          ${curPage ? `
+          ${visiblePages.length > 0 ? `
+            <div style="display:flex;gap:6px;overflow-x:auto;padding:4px 2px 8px;margin-bottom:6px;border-bottom:1px solid #e2e8f0;">
+              ${visiblePages.map((pg, i) => {
+                const st = classifyPage(pg);
+                const bd = i === state.activePageIdx ? '#2563eb' : (st === 'matched' ? '#86efac' : (st === 'problem' ? '#fcd34d' : '#fca5a5'));
+                const tag = st === 'matched' ? '✅' : (st === 'problem' ? '⚠️' : '❌');
+                return `<div class="p-thumb-item" data-pidx="${i}" style="flex:0 0 88px;cursor:pointer;border:2px solid ${bd};border-radius:6px;padding:3px;background:${i === state.activePageIdx ? '#eff6ff' : '#fff'};text-align:center;" title="${U.escHtml(pg.fileName + ' 第' + pg.pageNum + '页')}">
+                  <img src="${pg.url}" style="width:100%;height:56px;object-fit:cover;border-radius:4px;display:block;" />
+                  <div style="font-size:10px;color:#334155;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${tag} P${pg.pageNum}</div>
+                </div>`;
+              }).join('')}
+            </div>
+          ` : ''}
+          ${curPage ? (() => {
+            const curSt = classifyPage(curPage);
+            const curBadge = curSt === 'matched'
+              ? `<span class="pill pill-green">✅ 已核对成功 (${curPage.matchedTicketIds.length}单)</span>`
+              : (curSt === 'problem'
+                  ? `<span class="pill pill-orange">⚠️ 有问题：未检出有效编码</span>`
+                  : `<span class="pill pill-red">❌ 未核对成功（检出 ${curPage.codes.length} 码，表内未匹配）</span>`);
+            return `
             <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#475569;margin-bottom:6px;flex-wrap:wrap;gap:6px;">
               <span><b>第 ${curPage.pageNum} 页</b> · ${U.escHtml(curPage.fileName)}</span>
-              <span>
+              <span style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
                 ${curPage.dates && curPage.dates.length ? `<span class="pill pill-blue">${curPage.dates.join(', ')}</span>` : ''}
-                ${curPage.codes && curPage.codes.length ? `<span class="pill pill-green">检出 ${curPage.codes.length} 个编码</span>` : '<span class="pill pill-orange">未检出编码</span>'}
+                ${curBadge}
               </span>
             </div>
-            <div style="max-height:580px;overflow:auto;text-align:center;background:#0f172a;border-radius:8px;padding:6px;">
-              <img src="${curPage.url}" style="max-width:100%;border-radius:4px;" />
+            <div style="max-height:520px;overflow:auto;text-align:center;background:#0f172a;border-radius:8px;padding:6px;">
+              <img id="p-cur-img" src="${curPage.url}" style="max-width:100%;border-radius:4px;cursor:zoom-in;" title="点击全屏放大查看" />
             </div>
-          ` : `<div class="dropzone" id="p-media-drop">拖入出库扫描 PDF</div>`}
+          `; })() : (state.pdfPages.length > 0
+            ? `<div class="empty-cell">当前分类下暂无照片，可点击上方切换「📷 全部」查看</div>`
+            : `<div class="dropzone" id="p-media-drop">拖入出库扫描 PDF 或照片</div>`)}
         </div>
 
         <div class="panel">
@@ -1031,11 +1064,45 @@
       renderModule(root);
     };
 
-    root.querySelector('#p-only-unmatched-pdf').onchange = e => {
-      state.onlyUnmatchedPages = e.target.checked;
-      state.activePageIdx = 0;
-      renderModule(root);
-    };
+    root.querySelectorAll('.p-page-filter').forEach(btn => {
+      btn.onclick = () => {
+        state.pageFilter = btn.dataset.pf || 'all';
+        state.onlyUnmatchedPages = state.pageFilter === 'unmatched';
+        state.activePageIdx = 0;
+        renderModule(root);
+      };
+    });
+    root.querySelectorAll('.p-thumb-item').forEach(el => {
+      el.onclick = () => {
+        state.activePageIdx = Number(el.dataset.pidx) || 0;
+        renderModule(root);
+      };
+    });
+    const curImgEl = root.querySelector('#p-cur-img');
+    if (curImgEl && curPage) {
+      curImgEl.onclick = () => {
+        const old = document.getElementById('p-zoom-modal');
+        if (old) old.remove();
+        const wrap = document.createElement('div');
+        wrap.id = 'p-zoom-modal';
+        wrap.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.85);z-index:10050;display:flex;align-items:center;justify-content:center;padding:16px;';
+        wrap.innerHTML = `<div style="background:#fff;border-radius:10px;max-width:94vw;max-height:94vh;display:flex;flex-direction:column;overflow:hidden;">
+          <div style="padding:8px 14px;background:#0f172a;color:#fff;display:flex;justify-content:space-between;align-items:center;gap:10px;">
+            <b>🖼️ ${U.escHtml(curPage.fileName)} · 第 ${curPage.pageNum} 页</b>
+            <button id="p-zoom-close" class="btn-sm" style="background:#334155;color:#fff;border-color:#475569;">✕ 关闭 (ESC)</button>
+          </div>
+          <div style="overflow:auto;padding:10px;background:#f8fafc;text-align:center;">
+            <img src="${curPage.url}" style="max-width:100%;max-height:82vh;border-radius:6px;" />
+          </div>
+        </div>`;
+        const close = () => { wrap.remove(); document.removeEventListener('keydown', onEsc); };
+        const onEsc = e => { if (e.key === 'Escape') close(); };
+        wrap.onclick = e => { if (e.target === wrap) close(); };
+        wrap.querySelector('#p-zoom-close').onclick = close;
+        document.addEventListener('keydown', onEsc);
+        document.body.appendChild(wrap);
+      };
+    }
     root.querySelector('#m-prev').onclick = () => { state.activePageIdx = Math.max(0, state.activePageIdx - 1); renderModule(root); };
     root.querySelector('#m-next').onclick = () => { state.activePageIdx = Math.min(visiblePages.length - 1, state.activePageIdx + 1); renderModule(root); };
 
