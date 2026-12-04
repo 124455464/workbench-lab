@@ -1078,8 +1078,21 @@
     },
     async handleIncomingFiles(files) {
       for (const f of files) {
-        if (/现存量/i.test(f.name)) await loadStockFile(f);
-        else if (/P9|横版|箱件|清单/i.test(f.name)) { state.subTab = 'p9'; await auditRequisitionFile(f); }
+        let kind = '';
+        if (/现存量/i.test(f.name)) kind = 'stock';
+        else if (/P9|横版|箱件|清单/i.test(f.name)) kind = 'p9';
+        if (!kind) {
+          try {
+            const p = await U.readSpreadsheet(f);
+            const names = p.sheetNames || [];
+            const hdr = (p.sheets[names[0]] || []).slice(0, 8).flat().map(v => U.cleanStr(v)).join(' ');
+            if (hdr.includes('现存量') || hdr.includes('可用量') || (hdr.includes('结存') && hdr.includes('仓库'))) kind = 'stock';
+            else if (names.some(n => /横版|P9/i.test(n)) || hdr.includes('是否在账') || hdr.includes('子项号')) kind = 'p9';
+            else kind = 'daily';
+          } catch (_) { kind = 'daily'; }
+        }
+        if (kind === 'stock') await loadStockFile(f);
+        else if (kind === 'p9') { state.subTab = 'p9'; await auditRequisitionFile(f); }
         else { state.subTab = 'daily'; await loadDailyFile(f); }
       }
       if (this._root) renderModule(this._root);

@@ -708,7 +708,18 @@
     },
     async handleIncomingFiles(files) {
       for (const f of files) {
-        if (/流水|出库单/i.test(f.name)) await applyFlowFile(f);
+        let isFlow = /流水|出库单/i.test(f.name);
+        if (!isFlow) {
+          try {
+            const p = await U.readSpreadsheet(f);
+            const aoa = p.sheets[p.sheetNames[0]] || [];
+            const hdr = aoa.slice(0, 6).flat().map(v => U.cleanStr(v)).join(' ');
+            if ((hdr.includes('出入库类型') || hdr.includes('实发数量') || hdr.includes('出库主数量')) && !hdr.includes('结存主数量')) {
+              isFlow = true;
+            }
+          } catch (_) {}
+        }
+        if (isFlow) await applyFlowFile(f);
         else await loadBaseFile(f);
       }
       if (this._root) renderModule(this._root);

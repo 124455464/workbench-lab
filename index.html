@@ -575,8 +575,8 @@
   <script src="./modules/mod_16col_yellow.js?v=20261203r"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261204a"></script>
   <script src="./modules/mod_photo_check.js?v=20261204a"></script>
-  <script src="./modules/mod_stagnant.js?v=20261204a"></script>
-  <script src="./modules/mod_ost.js?v=20261203r"></script>
+  <script src="./modules/mod_stagnant.js?v=20261204b"></script>
+  <script src="./modules/mod_ost.js?v=20261204b"></script>
   <script src="./modules/mod_laobao.js?v=20261201f"></script>
 
   <script>
@@ -763,79 +763,254 @@
         requestAnimationFrame(() => window.scrollTo({ top: targetY, behavior: 'instant' }));
       }
 
-      /** 全局智能文件路由器：根据文件名/后缀/表头自动分配到对应模块 */
+      /** 全局智能文件路由器：先读表头/Sheet内容特征精准分流，高置信直达，多用途或模糊文件弹窗 1 键确认 */
+      const ROUTABLE_MODS = [
+        { id: 'mod_16col_yellow', label: '📊 16列精简与自取' },
+        { id: 'mod_yellow_slip',  label: '📄 黄单回收核对' },
+        { id: 'mod_photo_check',  label: '📸 出库照片核对' },
+        { id: 'mod_stagnant',     label: '🧱 呆滞品核扣' },
+        { id: 'mod_ost',          label: '📦 OST 每日筛选与P9' },
+        { id: 'mod_laobao',       label: '🦺 劳保发放统计' },
+        { id: 'mod_hjf_embed',    label: '🏭 HJF 出库核算（切页手动上传）' }
+      ];
+
+      async function classifySingleFile(file) {
+        const name = file.name || '';
+        const isPdf = /\.pdf$/i.test(name);
+        const isImg = /\.(png|jpe?g|webp|bmp)$/i.test(name);
+        const isExcel = /\.(xlsx?|csv)$/i.test(name);
+
+        if (isImg) {
+          if (/黄单/i.test(name)) {
+            return { file, target: 'mod_yellow_slip', confidence: 'high', reason: '文件名含「黄单」图片', preview: '图片文件', candidates: ['mod_yellow_slip', 'mod_photo_check'] };
+          }
+          if (activeId === 'mod_photo_check' || activeId === 'mod_yellow_slip') {
+            return { file, target: activeId, confidence: 'high', reason: `当前位于【${WB.modules[activeId].title}】直接接收图片`, preview: '图片文件', candidates: ['mod_photo_check', 'mod_yellow_slip'] };
+          }
+          return { file, target: 'mod_photo_check', confidence: 'medium', reason: '图片可投入「照片核对」或「黄单回收」，请确认', preview: '图片文件', candidates: ['mod_photo_check', 'mod_yellow_slip'] };
+        }
+
+        if (isPdf) {
+          if (/黄单/i.test(name)) {
+            return { file, target: 'mod_yellow_slip', confidence: 'high', reason: '文件名含「黄单」PDF', preview: 'PDF 扫描件', candidates: ['mod_yellow_slip', 'mod_photo_check'] };
+          }
+          if (/照片|实发|漏单/i.test(name)) {
+            return { file, target: 'mod_photo_check', confidence: 'high', reason: '文件名含「照片/实发/漏单」PDF', preview: 'PDF 扫描件', candidates: ['mod_photo_check', 'mod_yellow_slip'] };
+          }
+          if (activeId === 'mod_photo_check' || activeId === 'mod_yellow_slip') {
+            return { file, target: activeId, confidence: 'high', reason: `当前位于【${WB.modules[activeId].title}】直接接收 PDF`, preview: 'PDF 扫描件', candidates: ['mod_yellow_slip', 'mod_photo_check'] };
+          }
+          return { file, target: 'mod_yellow_slip', confidence: 'medium', reason: '扫描 PDF 可投入「黄单回收」或「照片核对」，请确认', preview: 'PDF 扫描件', candidates: ['mod_yellow_slip', 'mod_photo_check'] };
+        }
+
+        if (!isExcel) {
+          return { file, target: '__skip__', confidence: 'low', reason: '不支持的文件格式（仅支持 Excel/CSV/PDF/图片）', preview: '未知格式', candidates: [] };
+        }
+
+        // 内容优先解析：读取 Sheet 名、前 10 行表头与列数
+        let sheetNames = [];
+        let headStr = '';
+        let previewCells = [];
+        let maxCols = 0;
+        let allSheetsStr = '';
+        try {
+          const parsed = await WB.Utils.readSpreadsheet(file);
+          sheetNames = parsed.sheetNames || [];
+          allSheetsStr = sheetNames.join(' ');
+          const s0 = parsed.sheets[sheetNames[0]] || [];
+          const topRows = s0.slice(0, 10);
+          maxCols = topRows.reduce((m, r) => Math.max(m, (r || []).length), 0);
+          headStr = topRows.flat().map(v => WB.Utils.cleanStr(v)).filter(Boolean).join(' ');
+          for (const r of topRows) {
+            const cells = (r || []).map(v => WB.Utils.cleanStr(v)).filter(Boolean);
+            if (cells.length >= 2) { previewCells = cells.slice(0, 7); break; }
+          }
+          if (!previewCells.length && topRows[0]) previewCells = topRows[0].map(v => WB.Utils.cleanStr(v)).filter(Boolean).slice(0, 7);
+        } catch (err) {
+          return { file, target: activeId || 'mod_16col_yellow', confidence: 'low', reason: '读取表格内容失败：' + err.message, preview: '无法预览内容', candidates: ['mod_16col_yellow', 'mod_yellow_slip', 'mod_stagnant', 'mod_ost'] };
+        }
+
+        const preview = `Sheet: ${sheetNames.slice(0, 3).join(' / ') || '无'} (${maxCols}列) · ${previewCells.join(' | ') || '空表'}`;
+
+        // 1. 呆滞品底表（极高区分度：结存主数量 / 呆滞消耗量统计）
+        if (headStr.includes('结存主数量') || (headStr.includes('结存数量') && headStr.includes('出库数量')) || /呆滞|消耗量统计/.test(allSheetsStr)) {
+          return { file, target: 'mod_stagnant', confidence: 'high', reason: '内容命中「结存主数量 / 呆滞品底表」特征', preview, candidates: ['mod_stagnant', 'mod_ost'] };
+        }
+
+        // 2. 黄单回收追踪表（极高区分度：已含「黄单是否回收」列或明确不在帐表）
+        if (headStr.includes('黄单是否回收') || /不在[账帐]/.test(allSheetsStr) || /不在[账帐]|黄单/.test(name)) {
+          return { file, target: 'mod_yellow_slip', confidence: 'high', reason: '内容命中「黄单是否回收 / 不在帐」特征', preview, candidates: ['mod_yellow_slip', 'mod_16col_yellow'] };
+        }
+
+        // 3. 劳保发放统计（劳保/纸巾/穿戴物资 + 领用人/姓名/部门）
+        const hasLaobaoItem = /劳保|纸巾|安全帽|劳保鞋|工作服|手套|护目镜|耳塞|雨衣|ID卡/.test(headStr + ' ' + allSheetsStr);
+        const hasLaobaoPerson = /领用人|姓名|工号|部门|车间|班组|岗位/.test(headStr + ' ' + allSheetsStr);
+        if ((hasLaobaoItem && hasLaobaoPerson) || /人员名单|空白表格|ID卡信息|劳保/.test(allSheetsStr + ' ' + name)) {
+          return { file, target: 'mod_laobao', confidence: 'high', reason: '内容命中「劳保物资 / 人员名单」特征', preview, candidates: ['mod_laobao'] };
+        }
+
+        // 4. OST P9 领料单 / OST 现存量 / OST 每日筛选
+        if (sheetNames.some(s => /横版|P9/i.test(s)) || headStr.includes('是否在账') || headStr.includes('子项号') || /OST|P9/i.test(headStr + ' ' + name)) {
+          return { file, target: 'mod_ost', confidence: 'high', reason: '内容命中「OST / P9 / 横版 / 子项号」特征', preview, candidates: ['mod_ost', 'mod_hjf_embed'] };
+        }
+        if ((headStr.includes('现存量') || headStr.includes('可用量')) && (headStr.includes('物料编码') || headStr.includes('存货编码'))) {
+          if (/HJF/i.test(name) || /GD1|P3/.test(headStr)) {
+            return { file, target: 'mod_hjf_embed', confidence: 'medium', reason: '检测到现存量表（含 HJF/GD1/P3 特征），可投入 HJF 或 OST', preview, candidates: ['mod_hjf_embed', 'mod_ost'] };
+          }
+          return { file, target: 'mod_ost', confidence: 'medium', reason: '检测到现存量表，请确认投入「OST 现存量」还是「HJF 出库核算」', preview, candidates: ['mod_ost', 'mod_hjf_embed'] };
+        }
+
+        // 5. ERP 标准材料出库单（多用途：16列精简 / 呆滞品出库流水 / 照片核对）
+        if ((headStr.includes('出入库类型') && headStr.includes('实发数量')) || (maxCols >= 20 && headStr.includes('实发数量') && headStr.includes('单据号'))) {
+          if (activeId === 'mod_16col_yellow' || activeId === 'mod_stagnant' || activeId === 'mod_photo_check') {
+            return { file, target: activeId, confidence: 'high', reason: `ERP 材料出库单 → 直接投入当前【${WB.modules[activeId].title}】`, preview, candidates: ['mod_16col_yellow', 'mod_stagnant', 'mod_photo_check'] };
+          }
+          return { file, target: 'mod_16col_yellow', confidence: 'medium', reason: 'ERP 材料出库单可用于「16列精简」「呆滞品流水」「照片核对」，请确认', preview, candidates: ['mod_16col_yellow', 'mod_stagnant', 'mod_photo_check'] };
+        }
+
+        // 6. HJF 领料申报单特征
+        if ((headStr.includes('申领数量') || headStr.includes('申请数量') || headStr.includes('计划数量')) && (headStr.includes('领料') || headStr.includes('班组') || headStr.includes('用途') || headStr.includes('物料'))) {
+          return { file, target: 'mod_hjf_embed', confidence: 'medium', reason: '内容疑似「领料申报单」，可切至 HJF 出库核算或 OST 每日筛选', preview, candidates: ['mod_hjf_embed', 'mod_ost'] };
+        }
+
+        // 7. 其余未明确命中 -> 弹出人工确认框
+        return { file, target: activeId || 'mod_16col_yellow', confidence: 'low', reason: '表格特征较通用，请手动指定目标板块', preview, candidates: ['mod_16col_yellow', 'mod_yellow_slip', 'mod_stagnant', 'mod_ost', 'mod_laobao', 'mod_photo_check'] };
+      }
+
+      async function dispatchRouteItems(items) {
+        const groups = new Map();
+        for (const it of items) {
+          if (!it.target || it.target === '__skip__') continue;
+          if (!groups.has(it.target)) groups.set(it.target, []);
+          groups.get(it.target).push(it.file);
+        }
+        if (groups.size === 0) return;
+
+        const summary = [];
+        for (const [modId, modFiles] of groups.entries()) {
+          const modTitle = (WB.modules[modId] && WB.modules[modId].title) || modId;
+          summary.push(`${modFiles.length}个→【${modTitle}】`);
+          if (modId === 'mod_hjf_embed') {
+            await switchTab('mod_hjf_embed');
+            WB.Utils.toast(`已切换至【HJF 出库核算】，请在页面内对应上传区拖入 ${modFiles.map(f => f.name).join('、')}`, 'info');
+          } else {
+            await switchTab(modId, modFiles);
+          }
+        }
+        if (summary.length) {
+          WB.Utils.toast(`✅ 智能分流完成：${summary.join('，')}`, 'success');
+        }
+      }
+
+      function showRouteConfirmModal(classified) {
+        const old = document.getElementById('wb-route-modal');
+        if (old) old.remove();
+
+        const overlay = document.createElement('div');
+        overlay.id = 'wb-route-modal';
+        overlay.className = 'modal-overlay';
+        overlay.style.zIndex = '10020';
+
+        const rowsHtml = classified.map((it, idx) => {
+          const badge = it.confidence === 'high'
+            ? `<span class="pill pill-green" style="font-size:11px;">✅ 精准识别</span>`
+            : `<span class="pill pill-orange" style="font-size:11px;">🤔 请确认板块</span>`;
+          const opts = [
+            ...ROUTABLE_MODS.map(m => `<option value="${m.id}" ${it.target === m.id ? 'selected' : ''}>${m.label}</option>`),
+            `<option value="__skip__" ${it.target === '__skip__' ? 'selected' : ''}>⏭️ 跳过此文件</option>`
+          ].join('');
+          const quickChips = (it.candidates || []).map(cid => {
+            const m = ROUTABLE_MODS.find(x => x.id === cid);
+            if (!m) return '';
+            const activeStyle = it.target === cid ? 'background:#2563eb;color:#fff;border-color:#2563eb;' : 'background:#f8fafc;color:#334155;border-color:#cbd5e1;';
+            return `<button type="button" class="btn-sm route-chip" data-idx="${idx}" data-target="${cid}" style="padding:2px 8px;font-size:11px;${activeStyle}">${m.label}</button>`;
+          }).join('');
+          return `
+            <div style="border:1px solid ${it.confidence === 'high' ? '#cbd5e1' : '#f59e0b'};background:${it.confidence === 'high' ? '#fff' : '#fffbeb'};border-radius:8px;padding:10px 12px;margin-bottom:8px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+                <div style="font-weight:700;font-size:13px;color:#0f172a;word-break:break-all;">📎 ${WB.Utils.escHtml(it.file.name)}</div>
+                <div>${badge}</div>
+              </div>
+              <div style="font-size:11px;color:#475569;margin-bottom:6px;line-height:1.45;">
+                <div><b>内容预览：</b>${WB.Utils.escHtml(it.preview)}</div>
+                <div style="color:#64748b;"><b>判断依据：</b>${WB.Utils.escHtml(it.reason)}</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <select class="route-sel" data-idx="${idx}" style="font-size:12px;padding:4px 8px;border:1px solid #94a3b8;border-radius:6px;font-weight:600;background:#fff;">${opts}</select>
+                <div style="display:flex;gap:4px;flex-wrap:wrap;">${quickChips}</div>
+              </div>
+            </div>
+          `;
+        }).join('');
+
+        overlay.innerHTML = `
+          <div class="modal-box" style="max-width:720px;width:94vw;max-height:85vh;display:flex;flex-direction:column;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+              <h3 style="margin:0;font-size:16px;">🎯 文件内容识别与板块投递确认（共 ${classified.length} 个文件）</h3>
+              <button type="button" id="wb-route-close" class="btn-sm">✕</button>
+            </div>
+            <div style="font-size:12px;color:#64748b;margin-bottom:10px;">
+              已读取每个文件的实际 Sheet 与表头内容；橙色项为多用途或通用表格，可 1 键点选目标板块后统一投递：
+            </div>
+            <div style="overflow:auto;flex:1;padding-right:2px;">${rowsHtml}</div>
+            <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;padding-top:10px;border-top:1px solid #e2e8f0;">
+              <button type="button" id="wb-route-cancel" class="btn">取消</button>
+              <button type="button" id="wb-route-go" class="btn btn-primary">✅ 确认投递全部文件</button>
+            </div>
+          </div>
+        `;
+        document.body.appendChild(overlay);
+
+        overlay.querySelectorAll('.route-sel').forEach(sel => {
+          sel.onchange = () => {
+            const idx = Number(sel.dataset.idx);
+            classified[idx].target = sel.value;
+            overlay.querySelectorAll(`.route-chip[data-idx="${idx}"]`).forEach(ch => {
+              const isAct = ch.dataset.target === sel.value;
+              ch.style.background = isAct ? '#2563eb' : '#f8fafc';
+              ch.style.color = isAct ? '#fff' : '#334155';
+              ch.style.borderColor = isAct ? '#2563eb' : '#cbd5e1';
+            });
+          };
+        });
+        overlay.querySelectorAll('.route-chip').forEach(btn => {
+          btn.onclick = () => {
+            const idx = Number(btn.dataset.idx);
+            const t = btn.dataset.target;
+            classified[idx].target = t;
+            const sel = overlay.querySelector(`.route-sel[data-idx="${idx}"]`);
+            if (sel) sel.value = t;
+            overlay.querySelectorAll(`.route-chip[data-idx="${idx}"]`).forEach(ch => {
+              const isAct = ch.dataset.target === t;
+              ch.style.background = isAct ? '#2563eb' : '#f8fafc';
+              ch.style.color = isAct ? '#fff' : '#334155';
+              ch.style.borderColor = isAct ? '#2563eb' : '#cbd5e1';
+            });
+          };
+        });
+
+        const close = () => overlay.remove();
+        overlay.querySelector('#wb-route-close').onclick = close;
+        overlay.querySelector('#wb-route-cancel').onclick = close;
+        overlay.onclick = e => { if (e.target === overlay) close(); };
+        overlay.querySelector('#wb-route-go').onclick = async () => {
+          close();
+          await dispatchRouteItems(classified);
+        };
+      }
+
       async function routeFiles(fileList) {
         const files = Array.from(fileList || []);
         if (!files.length) return;
-        const pdfs = files.filter(f => /\.pdf$/i.test(f.name));
-        const imgs = files.filter(f => /\.(png|jpe?g|webp|bmp)$/i.test(f.name));
-        const excels = files.filter(f => /\.(xlsx?|csv)$/i.test(f.name));
-
-        // 1. 纯图片 -> 当天照片核对
-        if (imgs.length > 0 && excels.length === 0 && pdfs.length === 0) {
-          WB.Utils.toast(`智能识别：${imgs.length} 张照片 -> 跳转【出库照片核对】`, 'success');
-          switchTab('mod_photo_check', imgs);
-          return;
+        const classified = [];
+        for (const f of files) {
+          classified.push(await classifySingleFile(f));
         }
-        // 2. 纯 PDF -> 如果当前在照片核对页则给照片页，否则默认给独立【黄单回收核对】页
-        if (pdfs.length > 0 && excels.length === 0) {
-          const target = activeId === 'mod_photo_check' ? 'mod_photo_check' : 'mod_yellow_slip';
-          WB.Utils.toast(`智能识别：${pdfs.length} 个扫描 PDF -> 跳转【${WB.modules[target].title}】`, 'success');
-          switchTab(target, pdfs);
-          return;
-        }
-        // 3. 识别 Excel 文件名与表头
-        const namesJoined = files.map(f => f.name).join(' ');
-        if (/呆滞|出入库流水/i.test(namesJoined)) {
-          WB.Utils.toast('智能识别：呆滞品/流水账 -> 跳转【呆滞品核扣】', 'success');
-          switchTab('mod_stagnant', files);
-          return;
-        }
-        if (/OST|P9|现存量|横版|箱件/i.test(namesJoined)) {
-          WB.Utils.toast('智能识别：OST 物资/现存量 -> 跳转【OST 每日筛选与P9】', 'success');
-          switchTab('mod_ost', files);
-          return;
-        }
-        if (/劳保|人员名单|ID卡信息|空白表格/i.test(namesJoined)) {
-          WB.Utils.toast('智能识别：劳保物资表 -> 跳转【劳保发放统计】', 'success');
-          switchTab('mod_laobao', files);
-          return;
-        }
-        if (/黄单/i.test(namesJoined) || pdfs.length > 0) {
-          WB.Utils.toast('智能识别：黄单追踪表/PDF -> 跳转【黄单回收核对】', 'success');
-          switchTab('mod_yellow_slip', files);
-          return;
-        }
-        if (/材料出库单|精简/i.test(namesJoined)) {
-          WB.Utils.toast('智能识别：ERP 材料出库单 -> 跳转【16列精简与自取】', 'success');
-          switchTab('mod_16col_yellow', files);
-          return;
-        }
-
-        // 兜底：读取首个 Excel 表头自动判断
-        if (!excels.length) {
-          WB.Utils.toast('未识别的文件格式，请拖入 Excel (.xlsx/.xls/.csv)、PDF 或照片', 'warn');
-          return;
-        }
-        try {
-          const parsed = await WB.Utils.readSpreadsheet(excels[0]);
-          const firstSheet = parsed.sheets[parsed.sheetNames[0]] || [];
-          const headStr = firstSheet.slice(0, 5).flat().join(' ');
-          if (headStr.includes('出入库类型') && headStr.includes('实发数量')) {
-            WB.Utils.toast('表头智能识别：ERP 材料出库单 -> 跳转【16列精简与自取】', 'success');
-            switchTab('mod_16col_yellow', files);
-          } else if (headStr.includes('结存主数量')) {
-            WB.Utils.toast('表头智能识别：呆滞品底表 -> 跳转【呆滞品核扣】', 'success');
-            switchTab('mod_stagnant', files);
-          } else if (headStr.includes('现存') || headStr.includes('子项号')) {
-            WB.Utils.toast('表头智能识别：OST 表格 -> 跳转【OST 每日筛选与P9】', 'success');
-            switchTab('mod_ost', files);
-          } else {
-            WB.Utils.toast('已载入当前页面，若需切换请手动点击上方标签', 'warn');
-            switchTab(activeId, files);
-          }
-        } catch (e) {
-          WB.Utils.toast('识别失败，已保留当前模块：' + e.message, 'error');
+        const allHigh = classified.every(it => it.confidence === 'high');
+        if (allHigh) {
+          await dispatchRouteItems(classified);
+        } else {
+          showRouteConfirmModal(classified);
         }
       }
 
