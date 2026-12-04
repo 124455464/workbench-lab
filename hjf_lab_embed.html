@@ -804,9 +804,7 @@
     }
   };
 
-  window.addEventListener("DOMContentLoaded", () => {
-    initCloudBridge();
-  });
+  window.__initCloudBridge = initCloudBridge;
 })();
 </script>
 
@@ -990,13 +988,17 @@ async function syncGistNow(manual = false) {
           console.warn("Remote gist JSON parse skipped:", parseErr);
         }
       }
-      await pushToGistImmediate(buildCloudPayload());
+      const pushed = buildCloudPayload();
+      await pushToGistImmediate(pushed, true);
     }
 
     if (typeof window.__setCloudBadge === "function") {
       window.__setCloudBadge("🟢 Gist 云库已实时同步", "bg-emerald-500/30 border border-emerald-200/50");
     }
-    if (manual) showToast("Gist 云库同步成功！（含底表/现存量/请购审批/钢材单重）");
+    if (manual) {
+      const p = buildCloudPayload();
+      showToast(`✅ 云同步完成：底表 ${p.masterRecords.length} 条｜现存量 ${p.hjfStockBase.length} 条｜请购 ${p.procApprovals.length} 单｜钢材单重 ${p.hjfSteelWeights.length} 条`);
+    }
   } catch (err) {
     console.warn("Gist sync failed:", err);
     const reason = (err && err.message) ? String(err.message).slice(0, 32) : "网络异常";
@@ -1014,7 +1016,7 @@ window.addEventListener("message", ev => {
   }
 });
 
-async function pushToGistImmediate(payload) {
+async function pushToGistImmediate(payload, throwOnErr = false) {
   const { token, gistId } = getEffectiveGistConfig();
   if (!token || !gistId) return;
   try {
@@ -1022,7 +1024,7 @@ async function pushToGistImmediate(payload) {
       ? { ...buildCloudPayload(), ...payload }
       : buildCloudPayload();
     const content = JSON.stringify({ ...fullPayload, updatedAt: new Date().toISOString() });
-    await fetch(`https://api.github.com/gists/${gistId}`, {
+    const res = await fetch(`https://api.github.com/gists/${gistId}`, {
       method: "PATCH",
       headers: {
         "Authorization": `Bearer ${token}`,
@@ -1033,7 +1035,10 @@ async function pushToGistImmediate(payload) {
         files: { [GIST_FILENAME]: { content } }
       })
     });
-  } catch (e) {}
+    if (!res.ok && throwOnErr) throw new Error(`上传失败 HTTP ${res.status}`);
+  } catch (e) {
+    if (throwOnErr) throw e;
+  }
 }
 
 window.__pushToGistDebounced = function(payload) {
@@ -4355,6 +4360,9 @@ async function bootApp() {
   if (hb) {
     hb.textContent = "✅ 脚本运行正常";
     hb.className = "bg-emerald-500/30 border border-emerald-200/50 px-3 py-1 rounded-full font-medium";
+  }
+  if (typeof window.__initCloudBridge === "function") {
+    window.__initCloudBridge();
   }
 }
 
