@@ -352,6 +352,9 @@
       <span id="wb-sync-pill" title="点击配置跨电脑实时云同步（私有 GitHub Gist）" style="cursor:pointer;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;background:#166534;color:#dcfce7;">
         ☁️ 实时运输已就绪
       </span>
+      <a id="wb-admin-link" href="/admin.html" style="display:none;text-decoration:none;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:700;background:#b45309;color:#fef3c7;">🛡️ 后台管理</a>
+      <span id="wb-user-pill" style="display:none;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;background:#1e293b;color:#e2e8f0;border:1px solid #475569;"></span>
+      <span id="wb-logout-btn" title="退出登录" style="display:none;cursor:pointer;padding:4px 9px;border-radius:999px;font-size:11.5px;font-weight:600;background:#7f1d1d;color:#fecaca;">退出</span>
     </div>
   </header>
 
@@ -1509,6 +1512,39 @@
         sx.async = true;
         document.head.appendChild(sx);
       }
+
+      // Cloudflare Pages 服务端鉴权联动（仅在部署到 Cloudflare 时生效，本地/GitHub Pages 自动静默跳过）
+      fetch('/api/auth/me', { credentials: 'same-origin' }).then(r => (r.ok ? r.json() : null)).then(data => {
+        if (!data || !data.ok || !data.user) return;
+        const u = data.user;
+        const userPill = document.getElementById('wb-user-pill');
+        const logoutBtn = document.getElementById('wb-logout-btn');
+        const adminLink = document.getElementById('wb-admin-link');
+        if (userPill) { userPill.textContent = `👤 ${u.displayName || u.username}`; userPill.style.display = 'inline-block'; }
+        if (logoutBtn) {
+          logoutBtn.style.display = 'inline-block';
+          logoutBtn.onclick = async () => {
+            await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+            location.href = '/login.html';
+          };
+        }
+        if (adminLink && u.role === 'admin') {
+          adminLink.style.display = 'inline-block';
+          if (data.platform && data.platform.enabled === false) {
+            adminLink.textContent = '🛑 平台已关停(进后台)';
+            adminLink.style.background = '#dc2626';
+          }
+        }
+        if (u.role !== 'admin' && Array.isArray(u.allowedMods) && !u.allowedMods.includes('*')) {
+          tabOrder = tabOrder.filter(id => u.allowedMods.includes(id));
+          if (tabOrder.length && !tabOrder.includes(activeId)) {
+            activeId = tabOrder[0];
+            switchTab(activeId);
+          } else {
+            renderTabs();
+          }
+        }
+      }).catch(() => {});
     })();
   </script>
 </body>

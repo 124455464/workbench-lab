@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>后台管理 - HJF / OST 仓储可视化工作台</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; background: #f1f5f9; color: #0f172a;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+      font-size: 13px;
+    }
+    .topbar {
+      background: #0f172a; color: #fff; padding: 12px 20px;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    }
+    .wrap { max-width: 1080px; margin: 18px auto; padding: 0 16px 40px; display: flex; flex-direction: column; gap: 16px; }
+    .card {
+      background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px 18px;
+      box-shadow: 0 1px 3px rgba(15,23,42,.05);
+    }
+    .card-hd { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+    h2 { margin: 0; font-size: 15px; }
+    .btn {
+      padding: 6px 13px; border-radius: 7px; border: 1px solid #cbd5e1; background: #fff;
+      color: #0f172a; font-size: 12.5px; font-weight: 600; cursor: pointer; text-decoration: none;
+    }
+    .btn:hover { background: #f8fafc; }
+    .btn-primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+    .btn-primary:hover { background: #1d4ed8; }
+    .btn-danger { background: #dc2626; border-color: #dc2626; color: #fff; }
+    .btn-danger:hover { background: #b91c1c; }
+    .btn-success { background: #16a34a; border-color: #16a34a; color: #fff; }
+    .btn-success:hover { background: #15803d; }
+    .btn-sm { padding: 3px 9px; font-size: 12px; }
+    .pill { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 700; }
+    .pill-on { background: #dcfce7; color: #166534; }
+    .pill-off { background: #fee2e2; color: #991b1b; }
+    input[type="text"], input[type="password"] {
+      height: 34px; padding: 0 10px; border: 1px solid #cbd5e1; border-radius: 7px; font-size: 13px;
+    }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .mods-grid { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+    .mods-grid label {
+      display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px;
+      border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc; cursor: pointer; font-size: 12px;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { padding: 8px 10px; border-bottom: 1px solid #e2e8f0; text-align: left; }
+    th { background: #f8fafc; color: #475569; font-weight: 700; }
+    .warn-box { background: #fef3c7; border: 1px solid #fcd34d; color: #92400e; padding: 10px 12px; border-radius: 8px; display: none; }
+    .toast {
+      position: fixed; right: 18px; bottom: 18px; background: #0f172a; color: #fff;
+      padding: 9px 14px; border-radius: 8px; font-size: 12.5px; display: none; z-index: 999;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <b>🛡️ 平台权限与总开关后台</b>
+    <div class="row">
+      <a href="/" class="btn btn-sm">← 返回工作台</a>
+      <button id="btn-logout" class="btn btn-sm">退出登录</button>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="warn-box" id="kv-warn">⚠️ 尚未在 Cloudflare Pages 绑定 <b>AUTH_KV</b>，请先在 Cloudflare 后台 Settings → Functions → KV namespace bindings 添加变量名 <code>AUTH_KV</code>。</div>
+
+    <!-- 平台总开关 -->
+    <div class="card">
+      <div class="card-hd">
+        <div class="row">
+          <h2>⚡ 平台总开关</h2>
+          <span id="pf-status-pill" class="pill pill-on">检测中...</span>
+        </div>
+        <div class="row">
+          <button id="btn-pf-toggle" class="btn btn-danger">🛑 一键关停平台</button>
+        </div>
+      </div>
+      <div class="row">
+        <input id="pf-notice" type="text" style="flex:1;min-width:260px;" placeholder="关停时向用户展示的提示语..." />
+        <button id="btn-pf-save-notice" class="btn">保存提示语</button>
+      </div>
+    </div>
+
+    <!-- 新增账号 -->
+    <div class="card">
+      <div class="card-hd"><h2>➕ 新增成员账号</h2></div>
+      <div class="row">
+        <input id="new-u" type="text" placeholder="账号名（如 zhangsan）" style="width:170px;" />
+        <input id="new-name" type="text" placeholder="姓名备注（如 张三）" style="width:150px;" />
+        <input id="new-p" type="password" placeholder="初始密码（至少4位）" style="width:170px;" />
+        <button id="btn-create-user" class="btn btn-primary">创建账号</button>
+      </div>
+      <div class="mods-grid" id="new-mods"></div>
+    </div>
+
+    <!-- 账号列表 -->
+    <div class="card">
+      <div class="card-hd">
+        <h2>👥 成员账号列表</h2>
+        <span id="user-cnt" style="color:#64748b;font-size:12px;"></span>
+      </div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>账号</th>
+              <th>姓名</th>
+              <th>状态</th>
+              <th>授权板块</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="user-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 登录日志 -->
+    <div class="card">
+      <div class="card-hd"><h2>🕒 最近登录记录</h2></div>
+      <div style="overflow-x:auto;max-height:260px;overflow-y:auto;">
+        <table>
+          <thead><tr><th>时间</th><th>账号</th><th>角色</th><th>IP / 地区</th></tr></thead>
+          <tbody id="log-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const ALL_MODS = [
+      { id: 'mod_hjf_embed', label: 'HJF 出库核算' },
+      { id: 'mod_ost', label: 'OST 每日筛选与P9' },
+      { id: 'mod_16col_yellow', label: '16列精简与自取' },
+      { id: 'mod_photo_check', label: '出库PDF核对' },
+      { id: 'mod_yellow_slip', label: '黄单回收核对' },
+      { id: 'mod_stagnant', label: '呆滞品核扣' },
+      { id: 'mod_laobao', label: '劳保发放统计' }
+    ];
+    const MOD_NAME_MAP = Object.fromEntries(ALL_MODS.map(m => [m.id, m.label]));
+
+    let curPlatform = { enabled: true, notice: '' };
+
+    function toast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.style.display = 'block';
+      clearTimeout(toast._t);
+      toast._t = setTimeout(() => { el.style.display = 'none'; }, 2600);
+    }
+
+    function esc(s) {
+      return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    // 渲染新增账号的板块勾选框
+    document.getElementById('new-mods').innerHTML =
+      `<label><input type="checkbox" id="new-mod-all" checked /> <b>全部板块</b></label>` +
+      ALL_MODS.map(m => `<label><input type="checkbox" class="new-mod-chk" value="${m.id}" checked /> ${m.label}</label>`).join('');
+    document.getElementById('new-mod-all').onchange = (e) => {
+      document.querySelectorAll('.new-mod-chk').forEach(c => { c.checked = e.target.checked; });
+    };
+
+    async function api(url, body) {
+      const res = await fetch(url, body ? {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      } : undefined);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+      return data;
+    }
+
+    async function loadState() {
+      const data = await api('/api/admin/state');
+      document.getElementById('kv-warn').style.display = data.kvBound ? 'none' : 'block';
+      curPlatform = data.platform;
+
+      const pill = document.getElementById('pf-status-pill');
+      const btnToggle = document.getElementById('btn-pf-toggle');
+      pill.textContent = curPlatform.enabled ? '🟢 运行中' : '🔴 已关停（仅管理员可进）';
+      pill.className = 'pill ' + (curPlatform.enabled ? 'pill-on' : 'pill-off');
+      btnToggle.textContent = curPlatform.enabled ? '🛑 一键关停平台' : '▶ 一键恢复平台';
+      btnToggle.className = 'btn ' + (curPlatform.enabled ? 'btn-danger' : 'btn-success');
+      document.getElementById('pf-notice').value = curPlatform.notice || '';
+
+      document.getElementById('user-cnt').textContent = `共 ${data.users.length} 个成员账号（超级管理员：${data.adminUser}）`;
+      const tbody = document.getElementById('user-tbody');
+      if (!data.users.length) {
+        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:#94a3b8;padding:18px;">暂无成员账号，请在上方创建</td></tr>';
+      } else {
+        tbody.innerHTML = data.users.map(u => {
+          const modsTxt = u.allowedMods.includes('*')
+            ? '全部板块'
+            : u.allowedMods.map(id => MOD_NAME_MAP[id] || id).join('、');
+          return `<tr>
+            <td><b>${esc(u.username)}</b></td>
+            <td>${esc(u.displayName)}</td>
+            <td><span class="pill ${u.disabled ? 'pill-off' : 'pill-on'}">${u.disabled ? '已停用' : '正常'}</span></td>
+            <td style="max-width:300px;color:#475569;">${esc(modsTxt)}</td>
+            <td>
+              <div class="row">
+                <button class="btn btn-sm" onclick="toggleUser('${esc(u.username)}')">${u.disabled ? '启用' : '停用/踢出'}</button>
+                <button class="btn btn-sm" onclick="resetPwd('${esc(u.username)}')">改密码</button>
+                <button class="btn btn-sm" style="color:#dc2626;border-color:#fca5a5;" onclick="delUser('${esc(u.username)}')">删除</button>
+              </div>
+            </td>
+          </tr>`;
+        }).join('');
+      }
+
+      const logTb = document.getElementById('log-tbody');
+      if (!data.logs.length) {
+        logTb.innerHTML = '<tr><td colspan="4" style="text-align:center;color:#94a3b8;padding:14px;">暂无登录记录</td></tr>';
+      } else {
+        logTb.innerHTML = data.logs.map(l => {
+          const t = l.time ? new Date(l.time).toLocaleString('zh-CN', { hour12: false }) : '';
+          return `<tr><td>${esc(t)}</td><td><b>${esc(l.username)}</b></td><td>${l.role === 'admin' ? '管理员' : '成员'}</td><td>${esc(l.ip || '-')} ${esc(l.country || '')}</td></tr>`;
+        }).join('');
+      }
+    }
+
+    document.getElementById('btn-pf-toggle').onclick = async () => {
+      const nextEnabled = !curPlatform.enabled;
+      if (!nextEnabled && !confirm('确定立即关停整个平台？除管理员外所有成员将被立刻踢下线。')) return;
+      try {
+        await api('/api/admin/platform', { enabled: nextEnabled, notice: document.getElementById('pf-notice').value });
+        toast(nextEnabled ? '✅ 平台已恢复运行' : '🛑 平台已立即关停');
+        loadState();
+      } catch (e) { toast('操作失败：' + e.message); }
+    };
+
+    document.getElementById('btn-pf-save-notice').onclick = async () => {
+      try {
+        await api('/api/admin/platform', { enabled: curPlatform.enabled, notice: document.getElementById('pf-notice').value });
+        toast('✅ 提示语已保存');
+      } catch (e) { toast('保存失败：' + e.message); }
+    };
+
+    document.getElementById('btn-create-user').onclick = async () => {
+      const username = document.getElementById('new-u').value.trim();
+      const displayName = document.getElementById('new-name').value.trim();
+      const password = document.getElementById('new-p').value;
+      const checked = Array.from(document.querySelectorAll('.new-mod-chk:checked')).map(c => c.value);
+      const allowedMods = checked.length === ALL_MODS.length ? ['*'] : checked;
+      if (!allowedMods.length) return toast('请至少勾选 1 个授权板块');
+      try {
+        await api('/api/admin/users', { action: 'create', username, displayName, password, allowedMods });
+        document.getElementById('new-u').value = '';
+        document.getElementById('new-name').value = '';
+        document.getElementById('new-p').value = '';
+        toast('✅ 账号已创建');
+        loadState();
+      } catch (e) { toast(e.message); }
+    };
+
+    window.toggleUser = async (username) => {
+      try {
+        const r = await api('/api/admin/users', { action: 'toggle', username });
+        toast(r.disabled ? `已停用 ${username} 并踢下线` : `已重新启用 ${username}`);
+        loadState();
+      } catch (e) { toast(e.message); }
+    };
+
+    window.resetPwd = async (username) => {
+      const pwd = prompt(`请输入 ${username} 的新密码（至少 4 位）：`);
+      if (!pwd) return;
+      try {
+        await api('/api/admin/users', { action: 'update', username, password: pwd });
+        toast(`✅ 已修改 ${username} 密码（旧登录已失效）`);
+      } catch (e) { toast(e.message); }
+    };
+
+    window.delUser = async (username) => {
+      if (!confirm(`确定永久删除账号「${username}」？`)) return;
+      try {
+        await api('/api/admin/users', { action: 'delete', username });
+        toast(`🗑️ 已删除 ${username}`);
+        loadState();
+      } catch (e) { toast(e.message); }
+    };
+
+    document.getElementById('btn-logout').onclick = async () => {
+      await fetch('/api/auth/logout', { method: 'POST' });
+      location.href = '/login.html';
+    };
+
+    loadState().catch(e => toast('加载失败：' + e.message));
+  </script>
+</body>
+</html>
