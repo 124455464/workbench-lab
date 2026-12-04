@@ -468,6 +468,7 @@
 
       <div class="flex flex-wrap items-center gap-2 text-xs pt-1">
         <button onclick="addBlankMasterRow()" class="h-8 px-3 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg">+ 底表新增一行</button>
+        <button onclick="openSendSelectedToProcModal('master')" class="h-8 px-3 bg-amber-500 hover:bg-amber-600 text-white font-semibold rounded-lg">📨 选中行询问请购</button>
         <button onclick="deleteSelectedMasterRows()" class="h-8 px-3 bg-rose-100 hover:bg-rose-200 text-rose-800 font-semibold rounded-lg">- 删除选中底表行</button>
         <button onclick="selectAllGrid('master')" class="h-8 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg">全选底表</button>
         <button onclick="togglePanMode()" class="pan-mode-btn h-8 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 font-semibold rounded-lg">🖱️ Excel 选格模式</button>
@@ -484,6 +485,7 @@
       <span id="masterSelInfo" class="font-bold text-blue-900">已选中 0 格</span>
       <input type="text" id="masterBulkInput" placeholder="输入批量填充内容（留空则清空选中格）..." class="h-7 px-2.5 border border-blue-300 rounded bg-white text-slate-800 w-56" />
       <button onclick="applyBulkFill('master')" class="h-7 px-3 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded">批量填充选中格</button>
+      <button onclick="openSendSelectedToProcModal('master')" class="h-7 px-2.5 bg-amber-500 hover:bg-amber-600 text-white font-semibold rounded">📨 选中行询问请购</button>
       <button onclick="copySelectedRange('master')" class="h-7 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded">复制选中区域</button>
       <button onclick="clearSelection('master')" class="h-7 px-2 bg-white border border-slate-300 rounded text-slate-600">取消框选</button>
     </div>
@@ -5186,8 +5188,8 @@ async function submitRowsToProcApprovals(rows, silent = false, procDept = "") {
     const cleanRow = { ...r };
     if (!cleanRow.date) cleanRow.date = document.getElementById("dateInput")?.value || "";
     const sig = makeProcSignature(cleanRow);
-    const existing = procApprovals.find(p => p.sig === sig);
-    if (!existing) {
+    const existingPending = procApprovals.find(p => p.sig === sig && p.status === "pending");
+    if (!existingPending) {
       procApprovals.unshift({
         id: "proc_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7),
         sig,
@@ -5201,14 +5203,12 @@ async function submitRowsToProcApprovals(rows, silent = false, procDept = "") {
       removeMatchingFromMaster(cleanRow);
       added++;
     } else {
-      if (cleanProcDept && existing.procDept !== cleanProcDept) {
-        existing.procDept = cleanProcDept;
-        existing.updatedAt = nowStr;
+      if (cleanProcDept && existingPending.procDept !== cleanProcDept) {
+        existingPending.procDept = cleanProcDept;
+        existingPending.updatedAt = nowStr;
         updatedDept++;
       }
-      if (existing.status === "pending" || existing.status === "rejected") {
-        removeMatchingFromMaster(cleanRow);
-      }
+      removeMatchingFromMaster(cleanRow);
     }
   }
   await persistProcApprovals();
@@ -5812,10 +5812,12 @@ function appendQuickProcDeptTag(tag) {
 }
 window.appendQuickProcDeptTag = appendQuickProcDeptTag;
 
-function openSendSelectedToProcModal() {
-  const b = getSelBounds("work");
-  if (!b) return showToast("请先在工作台点击或框选要询问请购的 1 行或多行");
-  const realRows = workRows.slice(b.rMin, b.rMax + 1).filter(r => r && !r._isBlank && (r.name || r.code));
+function openSendSelectedToProcModal(gridOverride) {
+  const grid = gridOverride || (getSelBounds(activeGrid) ? activeGrid : (getSelBounds("work") ? "work" : "master"));
+  const b = getSelBounds(grid);
+  if (!b) return showToast("请先在表格中点击或框选要转入请购的 1 行或多行");
+  const srcRows = grid === "master" ? masterViewRows : workRows;
+  const realRows = srcRows.slice(b.rMin, b.rMax + 1).filter(r => r && !r._isBlank && (r.name || r.code));
   if (!realRows.length) return showToast("选中的范围里没有有效物资行");
 
   ensureSendSelectedProcModalDom();
