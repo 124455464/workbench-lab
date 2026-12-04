@@ -526,6 +526,90 @@
     U.toast(`${label} 载入成功：共 ${rows16.length} 行（${hasHeader ? '带表头' : '无表头直读，零吞行'}）`, 'success');
   }
 
+  /** 解析从 WPS 金山文档 / Excel 复制的 HTML 表格或 TSV 文本为二维数组（保留前导0，支持单元格内换行） */
+  function parseClipboardTableToAoa(plainText, htmlText = '') {
+    if (htmlText && /<table[\s>]/i.test(htmlText)) {
+      try {
+        const doc = new DOMParser().parseFromString(htmlText, 'text/html');
+        const trs = Array.from(doc.querySelectorAll('tr'));
+        if (trs.length > 0) {
+          const aoa = [];
+          for (const tr of trs) {
+            const cells = Array.from(tr.querySelectorAll('td,th')).map(td => (td.textContent || '').replace(/\u00a0/g, ' ').trim());
+            if (cells.some(c => c !== '')) aoa.push(cells);
+          }
+          if (aoa.length > 0) return aoa;
+        }
+      } catch (_) {}
+    }
+    const text = String(plainText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    if (!text.trim()) return [];
+    // 标准 TSV 解析器（兼容带双引号包裹的多行单元格）
+    const rows = [];
+    let row = [];
+    let field = '';
+    let inQuotes = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (inQuotes) {
+        if (ch === '"') {
+          if (text[i + 1] === '"') { field += '"'; i++; }
+          else inQuotes = false;
+        } else {
+          field += ch;
+        }
+      } else {
+        if (ch === '"' && field === '') {
+          inQuotes = true;
+        } else if (ch === '\t') {
+          row.push(field.trim());
+          field = '';
+        } else if (ch === '\n') {
+          row.push(field.trim());
+          if (row.some(c => c !== '')) rows.push(row);
+          row = [];
+          field = '';
+        } else {
+          field += ch;
+        }
+      }
+    }
+    row.push(field.trim());
+    if (row.some(c => c !== '')) rows.push(row);
+    return rows;
+  }
+
+  async function loadYellowTableFromAoa(aoa, forcedTarget = 'auto', sourceName = '金山文档粘贴同步') {
+    if (!aoa || aoa.length === 0) throw new Error('未检测到有效表格行，请先在金山文档 Ctrl+A → Ctrl+C 复制后再粘贴');
+    const target = forcedTarget === 'auto' ? detectTableSystem(aoa, sourceName) : forcedTarget;
+    if (target === 'off') {
+      const fakeFile = { name: sourceName };
+      await loadOffLedgerTable(fakeFile, { sheetNames: ['Sheet1'], sheets: { Sheet1: aoa } });
+      return;
+    }
+    const { rows16, hasHeader } = parseRows16FromAoa(aoa);
+    const stamp = new Date().toTimeString().slice(0, 5);
+    const labelName = `${sourceName} (${stamp})`;
+    if (target === 'ost') {
+      state.ostRows = rows16;
+      state.origRecOst = rows16.map(r => U.cleanStr(r[13]));
+      state.ostHasHeader = hasHeader;
+      state.ostSourceName = labelName;
+      state.activeTab = 'ost';
+    } else {
+      state.rows = rows16;
+      state.origRecHjf = rows16.map(r => U.cleanStr(r[13]));
+      state.hasHeaderInSource = hasHeader;
+      state.sourceName = labelName;
+      state.activeTab = 'hjf';
+    }
+    state.page = 1;
+    applyYellowAndReasons();
+    persistState();
+    const label = target === 'ost' ? 'OST 台账' : 'HJF 台账';
+    U.toast(`✅ 已从金山文档同步【${label}】共 ${rows16.length} 行（已自动保留并重算黄单回收）`, 'success');
+  }
+
   function applyYellowToRowList(rowList, origRecList) {
     for (let i = 0; i < rowList.length; i++) {
       const row = rowList[i];
@@ -2774,6 +2858,7 @@
             <option value="always" ${state.paddleMode === 'always' ? 'selected' : ''}>🔥 全程深度精扫</option>
           </select>
           <button class="btn" id="y-paste-docs">📋 粘贴单号</button>
+          <button class="btn btn-success" id="y-paste-table" title="在 WPS 金山文档按 Ctrl+A → Ctrl+C 后点此直接粘贴更新台账">📋 粘贴同步金山文档</button>
         </div>
 
         ${(state.rows.length || state.ostRows.length || state.offTableRows.length) ? `
@@ -2923,6 +3008,93 @@
       const files = Array.from(e.target.files || []);
       e.target.value = '';
       if (files.length) startBackgroundPdfScan(files);
+    };
+
+    root.querySelector('#y-paste-table').onclick = () => {
+      const old = document.getElementById('y-paste-table-modal');
+      if (old) old.remove();
+      const defaultTarget = (state.activeTab === 'hjf' || state.activeTab === 'ost' || state.activeTab === 'off') ? state.activeTab : 'auto';
+      const wrap = document.createElement('div');
+      wrap.id = 'y-paste-table-modal';
+      wrap.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.62);z-index:10050;display:flex;align-items:center;justify-content:center;padding:16px;';
+      wrap.innerHTML = `
+        <div style="background:#fff;border-radius:12px;width:94%;max-width:560px;padding:18px 20px;box-shadow:0 20px 50px rgba(0,0,0,.35);">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+            <b style="font-size:15px;color:#0f172a;">📋 粘贴同步 WPS 金山文档台账</b>
+            <button id="y-pt-close" class="btn-sm">✕ ESC</button>
+          </div>
+          <div style="font-size:12px;color:#475569;line-height:1.55;margin-bottom:10px;">
+            1. 在 WPS 金山文档里按 <b>Ctrl + A</b> 全选 → <b>Ctrl + C</b> 复制；<br/>
+            2. 点下方绿色按钮直接读取剪贴板，或直接在输入框里按 <b>Ctrl + V</b> 粘贴即可秒同步（已扫完的黄单记录 100% 保留并自动重算）。
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap;">
+            <label style="font-size:12px;font-weight:600;color:#334155;">同步目标台账：</label>
+            <select id="y-pt-target" style="padding:5px 8px;border:1px solid #cbd5e1;border-radius:6px;font-size:12px;">
+              <option value="auto" ${defaultTarget === 'auto' ? 'selected' : ''}>🤖 自动识别（HJF / OST / 不在帐）</option>
+              <option value="hjf" ${defaultTarget === 'hjf' ? 'selected' : ''}>🟦 HJF 台账</option>
+              <option value="ost" ${defaultTarget === 'ost' ? 'selected' : ''}>🟩 OST 台账</option>
+              <option value="off" ${defaultTarget === 'off' ? 'selected' : ''}>🟪 不在帐台账</option>
+            </select>
+            <button id="y-pt-read-clip" class="btn btn-success" style="margin-left:auto;padding:5px 12px;font-size:12px;">⚡ 一键读取剪贴板同步</button>
+          </div>
+          <textarea id="y-pt-area" rows="5" placeholder="也可以直接点击这里按 Ctrl + V 粘贴（粘贴后自动识别同步）..." style="width:100%;box-sizing:border-box;padding:8px 10px;border:1.5px dashed #3b82f6;border-radius:8px;font-size:12px;resize:vertical;background:#f8fafc;"></textarea>
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">
+            <button id="y-pt-cancel" class="btn">取消</button>
+            <button id="y-pt-confirm" class="btn btn-primary">✅ 确认同步</button>
+          </div>
+        </div>
+      `;
+      const close = () => { wrap.remove(); document.removeEventListener('keydown', onEsc); };
+      const onEsc = e => { if (e.key === 'Escape') close(); };
+      const doSync = async (plain, html) => {
+        try {
+          const target = wrap.querySelector('#y-pt-target').value || 'auto';
+          const aoa = parseClipboardTableToAoa(plain, html);
+          await loadYellowTableFromAoa(aoa, target, '金山文档粘贴同步');
+          close();
+          renderModule(root);
+        } catch (err) {
+          U.toast('同步失败：' + err.message, 'error');
+        }
+      };
+      wrap.onclick = e => { if (e.target === wrap) close(); };
+      wrap.querySelector('#y-pt-close').onclick = close;
+      wrap.querySelector('#y-pt-cancel').onclick = close;
+      const ta = wrap.querySelector('#y-pt-area');
+      ta.addEventListener('paste', e => {
+        e.preventDefault();
+        const plain = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
+        const html = e.clipboardData ? e.clipboardData.getData('text/html') : '';
+        doSync(plain, html);
+      });
+      wrap.querySelector('#y-pt-confirm').onclick = () => doSync(ta.value, '');
+      wrap.querySelector('#y-pt-read-clip').onclick = async () => {
+        try {
+          if (navigator.clipboard && navigator.clipboard.read) {
+            try {
+              const items = await navigator.clipboard.read();
+              let plain = '', html = '';
+              for (const item of items) {
+                if (item.types.includes('text/html')) html = await (await item.getType('text/html')).text();
+                if (item.types.includes('text/plain')) plain = await (await item.getType('text/plain')).text();
+              }
+              if (plain || html) return doSync(plain, html);
+            } catch (_) {}
+          }
+          if (navigator.clipboard && navigator.clipboard.readText) {
+            const plain = await navigator.clipboard.readText();
+            return doSync(plain, '');
+          }
+          U.toast('浏览器未开放自动读取剪贴板，请直接点击下方输入框按 Ctrl+V 粘贴', 'warn');
+          ta.focus();
+        } catch (err) {
+          U.toast('请直接点击下方输入框按 Ctrl+V 粘贴即可', 'warn');
+          ta.focus();
+        }
+      };
+      document.addEventListener('keydown', onEsc);
+      document.body.appendChild(wrap);
+      ta.focus();
     };
 
     root.querySelector('#y-paste-docs').onclick = () => {
