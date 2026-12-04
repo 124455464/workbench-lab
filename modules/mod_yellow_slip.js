@@ -2701,11 +2701,16 @@
       allUploadedPhotos.push(item);
     };
 
+    const parseDocDateSafe = doc => {
+      const m = String(doc || '').match(/20\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])/);
+      return m ? `${m[0].slice(0, 4)}-${m[0].slice(4, 6)}-${m[0].slice(6, 8)}` : '';
+    };
+
     Array.from(state.recoveredSet).forEach(d => {
       if (/^CK\d{10,22}$/.test(d)) return; // OST 单独归类
       const hit = hjfDocSetAll.has(d);
       const cache = docPreviewCache.get(d);
-      const dt = (state.docDateMap && state.docDateMap[d]) || extractDateFromDocNo(d) || '';
+      const dt = (state.docDateMap && state.docDateMap[d]) || parseDocDateSafe(d) || '';
       pushPhotoItem({
         group: 'HJF',
         title: d,

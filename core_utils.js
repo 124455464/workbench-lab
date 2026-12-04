@@ -829,6 +829,50 @@
         });
       });
 
+      // 支持鼠标滚轮横向滑动（无纵向滚动时自动滚轮左右滑，或按住 Shift+滚轮）及中键/空格拖动平移（OST 等宽表顺滑滑动）
+      const wrapEl = container.querySelector('.table-wrap');
+      if (wrapEl) {
+        wrapEl.addEventListener('wheel', e => {
+          const canScrollX = wrapEl.scrollWidth > wrapEl.clientWidth + 2;
+          if (!canScrollX) return;
+          const canScrollY = wrapEl.scrollHeight > wrapEl.clientHeight + 2;
+          const atTop = wrapEl.scrollTop <= 0;
+          const atBottom = wrapEl.scrollTop + wrapEl.clientHeight >= wrapEl.scrollHeight - 1;
+          if (e.shiftKey || !canScrollY || (e.deltaY > 0 && atBottom) || (e.deltaY < 0 && atTop)) {
+            if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+              const prev = wrapEl.scrollLeft;
+              wrapEl.scrollLeft += e.deltaY;
+              if (wrapEl.scrollLeft !== prev) e.preventDefault();
+            }
+          }
+        }, { passive: false });
+
+        let panActive = false, panStartX = 0, panStartY = 0, panScrollL = 0, panScrollT = 0;
+        wrapEl.addEventListener('mousedown', e => {
+          // 鼠标中键按下 或 按住 Alt/Ctrl 左键 均可自由拖曳滑动表格视野
+          if (e.button === 1 || (e.button === 0 && (e.altKey || e.ctrlKey))) {
+            e.preventDefault();
+            panActive = true;
+            panStartX = e.clientX;
+            panStartY = e.clientY;
+            panScrollL = wrapEl.scrollLeft;
+            panScrollT = wrapEl.scrollTop;
+            wrapEl.style.cursor = 'grabbing';
+          }
+        });
+        window.addEventListener('mousemove', e => {
+          if (!panActive) return;
+          wrapEl.scrollLeft = panScrollL - (e.clientX - panStartX);
+          wrapEl.scrollTop = panScrollT - (e.clientY - panStartY);
+        });
+        window.addEventListener('mouseup', () => {
+          if (panActive) {
+            panActive = false;
+            wrapEl.style.cursor = '';
+          }
+        });
+      }
+
       // HJF 同款 Excel 框选 + 单击选整列/整行 + Ctrl+C 直接复制选中区域
       if (slice.length > 0 && typeof document !== 'undefined') {
         const tbl = container.querySelector('table.data-table');
