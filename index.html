@@ -531,7 +531,7 @@
   <!-- 核心公共库 -->
   <script src="./core_utils.js?v=20261203a"></script>
   <!-- 7 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
-  <script src="./modules/mod_hjf_embed.js?v=20261201v"></script>
+  <script src="./modules/mod_hjf_embed.js?v=20261203b"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261201f"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261202c"></script>
   <script src="./modules/mod_photo_check.js?v=20261201f"></script>
@@ -1051,9 +1051,13 @@
         if (pullBtn) { pullBtn.disabled = true; pullBtn.textContent = '⏳ 拉取中...'; }
         try {
           const updated = await WB.Store.pullAllFromCloud();
+          const hjfFrame = document.getElementById('wb-hjf-iframe');
+          if (hjfFrame && hjfFrame.contentWindow) {
+            try { hjfFrame.contentWindow.postMessage({ type: 'wb-trigger-gist-sync' }, '*'); } catch (_) {}
+          }
           syncModal.style.display = 'none';
-          WB.Utils.toast(`云端同步完成（更新 ${updated.length} 个模块），正在刷新当前页面`, 'success');
-          switchTab(activeId);
+          WB.Utils.toast(`云端同步完成（更新 ${updated.length} 个模块 + HJF 已同步）`, 'success');
+          if (activeId !== 'mod_hjf_embed') switchTab(activeId);
         } catch (err) {
           WB.Utils.toast('拉取失败：' + err.message, 'error');
         } finally {

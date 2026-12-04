@@ -719,8 +719,15 @@
   window.__setCloudBadge = setCloudBadge;
 
   async function initCloudBridge() {
-    const gistToken = localStorage.getItem("hjf_gist_token_v1") || "";
-    const gistId = localStorage.getItem("hjf_gist_id_v1") || "";
+    let gistToken = (localStorage.getItem("hjf_gist_token_v1") || "").trim();
+    let gistId = (localStorage.getItem("hjf_gist_id_v1") || "").trim();
+    if (!gistToken || !gistId) {
+      try {
+        const outerCfg = JSON.parse(localStorage.getItem("wb_lab_exp_cloud_cfg") || "null");
+        if (outerCfg && outerCfg.token && !gistToken) gistToken = String(outerCfg.token).trim();
+        if (outerCfg && outerCfg.gistId && !gistId) gistId = String(outerCfg.gistId).trim();
+      } catch (_) {}
+    }
     if (gistToken && gistId && typeof window.syncGistNow === "function") {
       window.syncGistNow(false);
     }
@@ -893,18 +900,43 @@ async function saveAndConnectGist() {}
 
 function disconnectGist() {}
 
-async function syncGistNow(manual = false) {
+function getEffectiveGistConfig() {
+  const DEFAULT_GIST = "6b517cffc6cf16186e8f244a081a2298";
   let token = (localStorage.getItem(STORAGE_KEYS.GIST_TOKEN) || "").trim();
   let gistId = (localStorage.getItem(STORAGE_KEYS.GIST_ID) || "").trim();
-  if (!token) {
-    try {
-      const outerCfg = JSON.parse(localStorage.getItem("wb_lab_exp_cloud_cfg") || "null");
-      if (outerCfg && outerCfg.token) {
-        token = String(outerCfg.token).trim();
-        if (!gistId && outerCfg.gistId) gistId = String(outerCfg.gistId).trim();
-      }
-    } catch (_) {}
+  try {
+    const outerCfg = JSON.parse(localStorage.getItem("wb_lab_exp_cloud_cfg") || "null");
+    if (outerCfg) {
+      if (!token && outerCfg.token) token = String(outerCfg.token).trim();
+      if (!gistId && outerCfg.gistId) gistId = String(outerCfg.gistId).trim();
+    }
+  } catch (_) {}
+  if (/^(ghp_|github_pat_|gho_|ghu_|ghs_)/i.test(gistId)) {
+    if (!token) token = gistId;
+    gistId = DEFAULT_GIST;
   }
+  if (!gistId || !/^[a-f0-9]{20,40}$/i.test(gistId)) {
+    gistId = DEFAULT_GIST;
+  }
+  return { token, gistId };
+}
+
+function buildCloudPayload() {
+  return {
+    masterRecords: Array.isArray(masterRecords) ? masterRecords : [],
+    workRows: Array.isArray(workRows) ? workRows : [],
+    p3Items: Array.isArray(p3Items) ? p3Items : [],
+    gd1Items: Array.isArray(gd1Items) ? gd1Items : [],
+    customPersonMaps: Array.isArray(customPersonMaps) ? customPersonMaps : [],
+    hjfStockBase: (typeof hjfStockBase !== "undefined" && Array.isArray(hjfStockBase)) ? hjfStockBase : [],
+    procApprovals: (typeof procApprovals !== "undefined" && Array.isArray(procApprovals)) ? procApprovals : [],
+    hjfSteelWeights: (typeof hjfSteelWeights !== "undefined" && Array.isArray(hjfSteelWeights)) ? hjfSteelWeights : []
+  };
+}
+
+async function syncGistNow(manual = false) {
+  const { token, gistId: resolvedGistId } = getEffectiveGistConfig();
+  let gistId = resolvedGistId;
   if (!token) {
     if (manual) showToast("请点右上角「☁️ 实时运输已就绪」填入一次 GitHub Token");
     return;
@@ -921,7 +953,7 @@ async function syncGistNow(manual = false) {
 
     if (!gistId) {
       const payload = JSON.stringify({
-        masterRecords, workRows, p3Items, gd1Items, customPersonMaps, updatedAt: new Date().toISOString()
+        ...buildCloudPayload(), updatedAt: new Date().toISOString()
       });
       const res = await fetch("https://api.github.com/gists", {
         method: "POST",
@@ -958,13 +990,13 @@ async function syncGistNow(manual = false) {
           console.warn("Remote gist JSON parse skipped:", parseErr);
         }
       }
-      await pushToGistImmediate({ masterRecords, workRows, p3Items, gd1Items, customPersonMaps });
+      await pushToGistImmediate(buildCloudPayload());
     }
 
     if (typeof window.__setCloudBadge === "function") {
       window.__setCloudBadge("🟢 Gist 云库已实时同步", "bg-emerald-500/30 border border-emerald-200/50");
     }
-    if (manual) showToast("Gist 云库同步成功！");
+    if (manual) showToast("Gist 云库同步成功！（含底表/现存量/请购审批/钢材单重）");
   } catch (err) {
     console.warn("Gist sync failed:", err);
     const reason = (err && err.message) ? String(err.message).slice(0, 32) : "网络异常";
@@ -976,21 +1008,20 @@ async function syncGistNow(manual = false) {
 }
 window.syncGistNow = syncGistNow;
 
-async function pushToGistImmediate(payload) {
-  let token = (localStorage.getItem(STORAGE_KEYS.GIST_TOKEN) || "").trim();
-  let gistId = (localStorage.getItem(STORAGE_KEYS.GIST_ID) || "").trim();
-  if (!token) {
-    try {
-      const outerCfg = JSON.parse(localStorage.getItem("wb_lab_exp_cloud_cfg") || "null");
-      if (outerCfg && outerCfg.token) {
-        token = String(outerCfg.token).trim();
-        if (!gistId && outerCfg.gistId) gistId = String(outerCfg.gistId).trim();
-      }
-    } catch (_) {}
+window.addEventListener("message", ev => {
+  if (ev && ev.data && ev.data.type === "wb-trigger-gist-sync") {
+    syncGistNow(false);
   }
+});
+
+async function pushToGistImmediate(payload) {
+  const { token, gistId } = getEffectiveGistConfig();
   if (!token || !gistId) return;
   try {
-    const content = JSON.stringify({ ...payload, updatedAt: new Date().toISOString() });
+    const fullPayload = payload && typeof payload === "object"
+      ? { ...buildCloudPayload(), ...payload }
+      : buildCloudPayload();
+    const content = JSON.stringify({ ...fullPayload, updatedAt: new Date().toISOString() });
     await fetch(`https://api.github.com/gists/${gistId}`, {
       method: "PATCH",
       headers: {
@@ -1431,7 +1462,7 @@ function persistAllState(pushCloud = true) {
   saveKv(STORAGE_KEYS.CUSTOM_MAP, customPersonMaps);
   updateLedgerBadge();
   if (pushCloud && typeof window.__pushToCloudDb === "function") {
-    window.__pushToCloudDb({ masterRecords, workRows, p3Items, gd1Items, customPersonMaps });
+    window.__pushToCloudDb(buildCloudPayload());
   }
 }
 
@@ -1463,6 +1494,39 @@ window.__applyRemoteLedger = function(data) {
   }
   if (Array.isArray(data.customPersonMaps) && data.customPersonMaps.length > 0) {
     customPersonMaps = data.customPersonMaps;
+  }
+  if (Array.isArray(data.hjfStockBase) && data.hjfStockBase.length > 0) {
+    hjfStockBase = data.hjfStockBase;
+    if (typeof rebuildHjfStockMap === "function") rebuildHjfStockMap();
+    saveKv("hjf_stock_base_v1", hjfStockBase);
+    if (typeof renderHjfStockBadge === "function") renderHjfStockBadge();
+  }
+  if (Array.isArray(data.procApprovals) && data.procApprovals.length > 0) {
+    const pMap = new Map();
+    const putP = p => {
+      if (!p || typeof p !== "object") return;
+      const k = p.id || `${p.createdAt || ""}|${p.dept || ""}|${p.warehouse || ""}`;
+      pMap.set(k, p);
+    };
+    (procApprovals || []).forEach(putP);
+    data.procApprovals.forEach(putP);
+    procApprovals = Array.from(pMap.values());
+    saveKv("hjf_proc_approvals_v1", procApprovals);
+    if (typeof renderProcApprovalTable === "function") renderProcApprovalTable();
+  }
+  if (Array.isArray(data.hjfSteelWeights) && data.hjfSteelWeights.length > 0) {
+    const sMap = new Map();
+    const putS = it => {
+      if (!it || typeof it !== "object") return;
+      const k = String(it.code || "").trim();
+      if (k) sMap.set(k, it);
+    };
+    (hjfSteelWeights || []).forEach(putS);
+    data.hjfSteelWeights.forEach(putS);
+    hjfSteelWeights = Array.from(sMap.values());
+    if (typeof rebuildSteelWeightMap === "function") rebuildSteelWeightMap();
+    saveKv("hjf_steel_weights_v1", hjfSteelWeights);
+    if (typeof renderSteelDictBadge === "function") renderSteelDictBadge();
   }
   rebuildPgMap();
   saveKv(STORAGE_KEYS.MASTER, masterRecords);
@@ -4454,6 +4518,9 @@ async function handleHjfStockUpload(file) {
     }));
     rebuildHjfStockMap();
     await saveKv("hjf_stock_base_v1", hjfStockBase);
+    if (typeof window.__pushToCloudDb === "function") {
+      window.__pushToCloudDb(buildCloudPayload());
+    }
     renderHjfStockBadge();
     renderProcApprovalTable();
     const _inqM = document.getElementById("procInquiryModal");
@@ -4725,6 +4792,9 @@ window.renderHjfStockModalTable = renderHjfStockModalTable;
 /* -------------------- 3. 请购审批记录逻辑 -------------------- */
 async function persistProcApprovals() {
   await saveKv("hjf_proc_approvals_v1", procApprovals);
+  if (typeof window.__pushToCloudDb === "function") {
+    window.__pushToCloudDb(buildCloudPayload());
+  }
   renderProcApprovalTable();
   renderHjfStockBadge();
   // 如果询问弹窗正开着，顺带刷新勾选清单上的“待审/已审”状态标记
@@ -5854,6 +5924,9 @@ function rebuildSteelWeightMap() {
 async function persistSteelWeights() {
   rebuildSteelWeightMap();
   await saveKv("hjf_steel_weights_v1", hjfSteelWeights);
+  if (typeof window.__pushToCloudDb === "function") {
+    window.__pushToCloudDb(buildCloudPayload());
+  }
   renderSteelDictBadge();
 }
 
