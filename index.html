@@ -432,25 +432,35 @@
 
   <!-- 云端实时同步设置弹窗 -->
   <div id="sync-modal" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:9998;align-items:center;justify-content:center;">
-    <div style="background:#fff;border-radius:12px;padding:18px 20px;width:92%;max-width:480px;box-shadow:0 12px 32px rgba(0,0,0,.25);">
-      <div style="font-weight:700;font-size:15px;margin-bottom:8px;">☁️ 跨电脑实时数据传输配置</div>
-      <div style="font-size:12px;color:#475569;line-height:1.5;margin-bottom:12px;">
-        • <b>工作电脑</b>：填一次下方 Token（或直接复用 HJF 已保存的 Token），每次操作自动实时推到私有 Gist；<br/>
-        • <b>你自己的个人电脑</b>：可随时拉回同步；与 HJF 共享同一私有 Gist，各模块分文件独立存储，互不覆盖。
+    <div style="background:#fff;border-radius:12px;padding:18px 20px;width:92%;max-width:500px;box-shadow:0 12px 32px rgba(0,0,0,.25);">
+      <div style="font-weight:700;font-size:15px;margin-bottom:8px;">☁️ 后端云端数据同步中心</div>
+      <div id="sync-d1-banner" style="display:none;padding:10px 12px;border-radius:8px;background:#ecfdf5;border:1px solid #86efac;color:#166534;font-size:12.5px;line-height:1.55;margin-bottom:12px;">
+        <b>✅ 已直连 Cloudflare D1 后端数据库</b><br/>
+        全平台板块与 HJF 全部数据（底表/现存量/请购审批/钢材单重）均直接存取你的私人后端，登录账号即自动同步，<b>无需再填任何 Gist Token</b>。
       </div>
-      <div style="margin-bottom:10px;">
-        <label style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;">私有 Gist ID（已与 HJF 统一）：</label>
-        <input id="sync-gist-id" type="text" style="width:100%;" />
+      <div id="sync-legacy-desc" style="font-size:12px;color:#475569;line-height:1.5;margin-bottom:12px;">
+        • <b>工作电脑</b>：填一次下方 Token，每次操作自动实时推到私有 Gist；<br/>
+        • <b>个人电脑</b>：可随时拉回同步；各模块独立存储，互不覆盖。
       </div>
-      <div style="margin-bottom:14px;">
-        <label style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;">GitHub Token（仅在公司工作电脑需要填，个人电脑本机免填）：</label>
-        <input id="sync-token" type="password" placeholder="ghp_...（仅保存在当前浏览器本地）" style="width:100%;" />
-      </div>
+      <details id="sync-gist-details" open style="margin-bottom:14px;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;background:#f8fafc;">
+        <summary style="cursor:pointer;font-size:12.5px;font-weight:600;color:#334155;">📦 旧版 Gist 配置 / 一键迁移旧数据到 D1</summary>
+        <div style="margin-top:10px;margin-bottom:8px;">
+          <label style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;">私有 Gist ID：</label>
+          <input id="sync-gist-id" type="text" style="width:100%;" />
+        </div>
+        <div style="margin-bottom:10px;">
+          <label style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;">GitHub Token（仅旧网址或首次迁移到 D1 时需要）：</label>
+          <input id="sync-token" type="password" placeholder="ghp_..." style="width:100%;" />
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+          <button class="btn btn-primary" id="sync-btn-migrate" style="display:none;background:#0f766e;border-color:#0f766e;">🚚 一键把旧 Gist 数据搬进 D1</button>
+          <button class="btn" id="sync-btn-save">💾 保存 Gist 配置</button>
+        </div>
+      </details>
       <div style="display:flex;gap:8px;justify-content:flex-end;align-items:center;flex-wrap:wrap;">
-        <button class="btn btn-danger" id="sync-btn-wipe" style="margin-right:auto;" title="仅清空当前公司电脑浏览器缓存，云端与个人电脑硬盘数据 100% 保留">🧹 清空本机痕迹</button>
-        <button class="btn" id="sync-btn-pull">⬇️ 立即拉取</button>
+        <button class="btn btn-danger" id="sync-btn-wipe" style="margin-right:auto;" title="仅清空当前浏览器本地缓存，云端 D1 数据 100% 保留">🧹 清空本机缓存</button>
+        <button class="btn btn-primary" id="sync-btn-pull">⬇️ 立即拉取同步</button>
         <button class="btn" id="sync-btn-close">关闭</button>
-        <button class="btn btn-primary" id="sync-btn-save">💾 保存配置</button>
       </div>
     </div>
   </div>
@@ -529,9 +539,9 @@
   <div id="wb-toast-box"></div>
 
   <!-- 核心公共库 -->
-  <script src="./core_utils.js?v=20261203a"></script>
+  <script src="./core_utils.js?v=20261203d"></script>
   <!-- 7 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
-  <script src="./modules/mod_hjf_embed.js?v=20261203c"></script>
+  <script src="./modules/mod_hjf_embed.js?v=20261203d"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261201f"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261202c"></script>
   <script src="./modules/mod_photo_check.js?v=20261201f"></script>
@@ -1018,10 +1028,19 @@
 
       // 绑定实时运输配置弹窗
       const syncModal = document.getElementById('sync-modal');
-      document.getElementById('wb-sync-pill').onclick = () => {
+      document.getElementById('wb-sync-pill').onclick = async () => {
         const cfg = WB.Store.getCloudCfg();
         document.getElementById('sync-gist-id').value = cfg.gistId;
         document.getElementById('sync-token').value = cfg.token;
+        const d1On = await WB.Store.checkD1Available();
+        const banner = document.getElementById('sync-d1-banner');
+        const legacyDesc = document.getElementById('sync-legacy-desc');
+        const details = document.getElementById('sync-gist-details');
+        const migrateBtn = document.getElementById('sync-btn-migrate');
+        if (banner) banner.style.display = d1On ? 'block' : 'none';
+        if (legacyDesc) legacyDesc.style.display = d1On ? 'none' : 'block';
+        if (migrateBtn) migrateBtn.style.display = d1On ? 'inline-block' : 'none';
+        if (details) details.open = !d1On;
         syncModal.style.display = 'flex';
       };
       document.getElementById('sync-btn-close').onclick = () => { syncModal.style.display = 'none'; };
@@ -1032,23 +1051,49 @@
         });
         document.getElementById('sync-gist-id').value = saved.gistId;
         document.getElementById('sync-token').value = saved.token;
-        syncModal.style.display = 'none';
-        WB.Utils.toast(saved.fixed ? '已自动修正 Gist ID 并保存云端配置' : '云端实时运输配置已保存', 'success');
+        WB.Utils.toast(saved.fixed ? '已自动修正 Gist ID 并保存配置' : 'Gist 配置已保存', 'success');
       };
+      const migrateBtnEl = document.getElementById('sync-btn-migrate');
+      if (migrateBtnEl) {
+        migrateBtnEl.onclick = async () => {
+          migrateBtnEl.disabled = true;
+          migrateBtnEl.textContent = '⏳ 正在搬运至 D1...';
+          try {
+            const migrated = await WB.Store.migrateFromGistToD1(
+              document.getElementById('sync-gist-id').value,
+              document.getElementById('sync-token').value
+            );
+            const hjfFrame = document.getElementById('wb-hjf-iframe');
+            if (hjfFrame && hjfFrame.contentWindow) {
+              try { hjfFrame.contentWindow.postMessage({ type: 'wb-trigger-gist-sync' }, '*'); } catch (_) {}
+            }
+            syncModal.style.display = 'none';
+            WB.Utils.toast(`✅ 已将 ${migrated.length} 项旧 Gist 数据迁移至 Cloudflare D1 后端！以后无需再填 Token`, 'success');
+            if (activeId !== 'mod_hjf_embed') switchTab(activeId);
+          } catch (err) {
+            WB.Utils.toast('迁移失败：' + err.message, 'error');
+          } finally {
+            migrateBtnEl.disabled = false;
+            migrateBtnEl.textContent = '🚚 一键把旧 Gist 数据搬进 D1';
+          }
+        };
+      }
       document.getElementById('sync-btn-wipe').onclick = async () => {
         await WB.Store.clearBrowserTraces();
         syncModal.style.display = 'none';
-        WB.Utils.toast('已彻底清空当前浏览器本地痕迹（云端与个人电脑硬盘数据完好无损）', 'success');
+        WB.Utils.toast('已清空当前浏览器本地缓存（云端 D1 后端数据完好无损）', 'success');
       };
       document.getElementById('sync-btn-pull').onclick = async () => {
         const pullBtn = document.getElementById('sync-btn-pull');
-        const saved = WB.Store.saveCloudCfg({
-          gistId: document.getElementById('sync-gist-id').value,
-          token: document.getElementById('sync-token').value
-        });
-        document.getElementById('sync-gist-id').value = saved.gistId;
-        document.getElementById('sync-token').value = saved.token;
-        if (pullBtn) { pullBtn.disabled = true; pullBtn.textContent = '⏳ 拉取中...'; }
+        if (!WB.Store.isD1Active()) {
+          const saved = WB.Store.saveCloudCfg({
+            gistId: document.getElementById('sync-gist-id').value,
+            token: document.getElementById('sync-token').value
+          });
+          document.getElementById('sync-gist-id').value = saved.gistId;
+          document.getElementById('sync-token').value = saved.token;
+        }
+        if (pullBtn) { pullBtn.disabled = true; pullBtn.textContent = '⏳ 同步中...'; }
         try {
           const updated = await WB.Store.pullAllFromCloud();
           const hjfFrame = document.getElementById('wb-hjf-iframe');
@@ -1061,7 +1106,7 @@
         } catch (err) {
           WB.Utils.toast('拉取失败：' + err.message, 'error');
         } finally {
-          if (pullBtn) { pullBtn.disabled = false; pullBtn.textContent = '⬇️ 立即拉取'; }
+          if (pullBtn) { pullBtn.disabled = false; pullBtn.textContent = '⬇️ 立即拉取同步'; }
         }
       };
 

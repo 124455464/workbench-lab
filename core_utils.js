@@ -146,20 +146,94 @@
 
   const pushTimers = {};
   const isLocalHost = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
+  const LOCAL_ONLY_MODS_KEY = 'wb_lab_local_only_mods_v1';
+
+  let d1CheckPromise = null;
+  let d1Available = false;
+
+  async function checkD1Available() {
+    if (isLocalHost || location.protocol === 'file:') return false;
+    if (d1CheckPromise) return d1CheckPromise;
+    d1CheckPromise = (async () => {
+      try {
+        const r = await fetch('/api/data', { credentials: 'same-origin' });
+        if (r.ok) {
+          const j = await r.json();
+          if (j && j.ok && j.backend === 'd1' && j.bound) {
+            d1Available = true;
+            setSyncPill(`🟢 D1 后端云库已直连 (${(j.items || []).length}项)`, 'ok');
+            return true;
+          }
+        }
+      } catch { /* fallback to Gist/local */ }
+      d1Available = false;
+      return false;
+    })();
+    return d1CheckPromise;
+  }
+
+  function getLocalOnlyMods() {
+    try {
+      const arr = JSON.parse(localStorage.getItem(LOCAL_ONLY_MODS_KEY) || '[]');
+      return Array.isArray(arr) ? arr : [];
+    } catch { return []; }
+  }
+
+  function isLocalOnlyMod(modId) {
+    return getLocalOnlyMods().includes(modId);
+  }
+
+  // 页面加载后静默探测 D1 后端可用性
+  if (typeof window !== 'undefined' && !isLocalHost && location.protocol !== 'file:') {
+    window.addEventListener('DOMContentLoaded', () => { checkD1Available(); });
+  }
 
   const Store = {
     getCloudCfg,
     saveCloudCfg,
     clearBrowserTraces,
+    checkD1Available,
+    isD1Active: () => d1Available,
+    getLocalOnlyMods,
+    isLocalOnlyMod,
 
-    /** 保存单个模块状态：沙箱安全（不依赖公司磁盘）+ 个人电脑硬盘落盘 + 实时直推私有实验 Gist */
+    /** 保存单个模块状态：优先直连 Cloudflare D1 后端，兼顾本机 IndexedDB 缓存与旧 Gist 兜底 */
     async save(modId, payload) {
       const wrapped = { ...payload, _updatedAt: Date.now() };
-      // 仅在非强沙箱环境尝试写 IndexedDB，失败完全静默忽略，不阻塞云端运输
       await idbSet(modId, wrapped);
+
+      if (isLocalOnlyMod(modId)) {
+        const t = new Date().toTimeString().slice(0, 8);
+        setSyncPill(`🔵 仅本地保存 ${t}（该板块未入云端）`, 'local');
+        return;
+      }
+
+      // 0. 优先直连 Cloudflare D1 后端（登录即自动同步，无需任何 Gist Token）
+      if (await checkD1Available()) {
+        setSyncPill('🟡 正在保存至 D1 后端云库...', 'syncing');
+        clearTimeout(pushTimers[modId]);
+        pushTimers[modId] = setTimeout(async () => {
+          try {
+            const res = await fetch(`/api/data/${encodeURIComponent(modId)}`, {
+              method: 'PUT',
+              credentials: 'same-origin',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(wrapped)
+            });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const t = new Date().toTimeString().slice(0, 8);
+            setSyncPill(`🟢 已实时存入 D1 后端 ${t}`, 'ok');
+          } catch (e) {
+            setSyncPill('🔴 D1 写入失败（已存本机缓存）', 'err');
+            console.warn('[D1 Push]', e);
+          }
+        }, 800);
+        return;
+      }
+
       setSyncPill('🟡 正在实时运输至私有云库...', 'syncing');
 
-      // 1. 若在个人电脑本地服务运行，直接落盘 lab_data/<modId>.json（服务端自动后台同步至 Gist）
+      // 1. 若在个人电脑本地服务运行，直接落盘 lab_data/<modId>.json
       if (isLocalHost) {
         try {
           const r = await fetch(`/api/state/${modId}`, {
@@ -175,14 +249,13 @@
         } catch { /* fallback to direct Gist */ }
       }
 
-      // 2. 若在公司工作电脑打开（无本机服务），只要配置了 Token，1.2 秒防抖实时直推私有实验 Gist
+      // 2. 旧版 Gist 兜底（仅在非 D1 环境如 github.io 时生效）
       const { gistId, token } = getCloudCfg();
       if (gistId && token) {
         clearTimeout(pushTimers[modId]);
         pushTimers[modId] = setTimeout(async () => {
           try {
             const payloadStr = JSON.stringify(wrapped);
-            // 单模块超过 1.5MB（如 8000+ 条大现存量表）跳过云 Gist 防卡顿/422，保留本机 IndexedDB 缓存
             if (payloadStr.length > 1500000) {
               const t = new Date().toTimeString().slice(0, 8);
               setSyncPill(`🔵 大表已存本机缓存 ${t}（跳过云端防卡顿）`, 'local');
@@ -213,9 +286,27 @@
       }
     },
 
-    /** 加载单个模块状态：自动比对 IndexedDB、本机硬盘与云端 Gist，永远取最新版本 */
+    /** 加载单个模块状态：D1 后端优先，自动与本地 IndexedDB 对比取最新 */
     async load(modId) {
       let best = await idbGet(modId);
+
+      // 0. D1 后端直连读取
+      if (!isLocalOnlyMod(modId) && await checkD1Available()) {
+        try {
+          const r = await fetch(`/api/data/${encodeURIComponent(modId)}`, { credentials: 'same-origin' });
+          if (r.ok) {
+            const j = await r.json();
+            if (j && j.ok && j.exists && j.data) {
+              const remoteTs = j.data._updatedAt || j.updatedAt || 0;
+              if (!best || remoteTs >= (best._updatedAt || 0)) {
+                best = j.data;
+                await idbSet(modId, best);
+              }
+            }
+          }
+        } catch { /* ignore */ }
+        return best;
+      }
 
       // 1. 尝试从本机个人电脑硬盘拉取
       if (isLocalHost) {
@@ -231,7 +322,7 @@
         } catch { /* ignore */ }
       }
 
-      // 2. 若在工作电脑配置了 Token，则自动从私有实验 Gist 拉取最新快照
+      // 2. 旧版 Gist 兜底
       const { gistId, token } = getCloudCfg();
       if (!isLocalHost && gistId && token) {
         try {
@@ -255,12 +346,38 @@
       return best;
     },
 
-    /** 手动一键从云端拉取全部最新模块数据 */
+    /** 手动一键从云端拉取全部最新模块数据（D1 后端优先） */
     async pullAllFromCloud() {
       setSyncPill('🟡 正在从云端拉取最新数据...', 'syncing');
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const timer = ctrl ? setTimeout(() => ctrl.abort(), 25000) : null;
       try {
+        if (await checkD1Available()) {
+          const listRes = await fetch('/api/data', {
+            credentials: 'same-origin',
+            signal: ctrl ? ctrl.signal : undefined
+          });
+          if (!listRes.ok) throw new Error(`D1 HTTP ${listRes.status}`);
+          const listJson = await listRes.json();
+          const items = Array.isArray(listJson.items) ? listJson.items : [];
+          const updated = [];
+          for (const it of items) {
+            const k = it.mod_key;
+            if (!/^mod_[a-z0-9_]+$/.test(k)) continue;
+            const r = await fetch(`/api/data/${encodeURIComponent(k)}`, {
+              credentials: 'same-origin',
+              signal: ctrl ? ctrl.signal : undefined
+            });
+            if (!r.ok) continue;
+            const j = await r.json();
+            if (j && j.ok && j.exists && j.data) {
+              await idbSet(k, j.data);
+              updated.push(k);
+            }
+          }
+          setSyncPill(`🟢 已从 D1 后端同步 ${updated.length} 个模块`, 'ok');
+          return updated;
+        }
         if (isLocalHost) {
           const r = await fetch('/api/sync/pull', { method: 'POST', signal: ctrl ? ctrl.signal : undefined });
           if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -295,13 +412,49 @@
         return updated;
       } catch (err) {
         const msg = err && err.name === 'AbortError'
-          ? '连接 GitHub 超时（请检查网络或代理）'
+          ? '连接超时（请检查网络）'
           : (err && err.message ? err.message : '网络异常');
         setSyncPill(`🔴 拉取失败: ${msg}`, 'err');
         throw new Error(msg);
       } finally {
         if (timer) clearTimeout(timer);
       }
+    },
+
+    /** 一次性工具：把旧 GitHub Gist 里的全部模块 + HJF 数据一键搬进 Cloudflare D1 后端 */
+    async migrateFromGistToD1(rawGistId, rawToken) {
+      if (!(await checkD1Available())) {
+        throw new Error('当前未连接到 D1 后端，请在 Cloudflare Pages 正式网址执行迁移');
+      }
+      const clean = sanitizeCloudCfg(rawGistId, rawToken);
+      if (!clean.token) throw new Error('请先填写旧的 GitHub Token（仅用于本次一次性迁移）');
+      setSyncPill('🟡 正在从旧 Gist 迁移数据至 D1...', 'syncing');
+      const r = await fetch(`https://api.github.com/gists/${clean.gistId}`, {
+        headers: { 'Authorization': `Bearer ${clean.token}`, 'Accept': 'application/vnd.github+json' }
+      });
+      if (!r.ok) throw new Error(`读取旧 Gist 失败 HTTP ${r.status}`);
+      const gist = await r.json();
+      const migrated = [];
+      for (const [fname, f] of Object.entries(gist.files || {})) {
+        const isMod = /^mod_[a-z0-9_]+\.json$/.test(fname);
+        const isHjf = fname === 'hjf_ledger_db.json';
+        if (!isMod && !isHjf) continue;
+        const key = fname.replace(/\.json$/, '');
+        const txt = f.truncated && f.raw_url ? await (await fetch(f.raw_url)).text() : f.content;
+        if (!txt) continue;
+        const parsed = JSON.parse(txt);
+        const putRes = await fetch(`/api/data/${encodeURIComponent(key)}`, {
+          method: 'PUT',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(parsed)
+        });
+        if (!putRes.ok) throw new Error(`写入 D1(${key}) 失败 HTTP ${putRes.status}`);
+        if (isMod) await idbSet(key, parsed);
+        migrated.push(key);
+      }
+      setSyncPill(`🟢 已迁移 ${migrated.length} 项数据至 D1 后端`, 'ok');
+      return migrated;
     }
   };
 

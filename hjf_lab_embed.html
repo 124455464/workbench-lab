@@ -719,6 +719,13 @@
   window.__setCloudBadge = setCloudBadge;
 
   async function initCloudBridge() {
+    if (typeof window.checkHjfD1Available === "function" && await window.checkHjfD1Available()) {
+      if (typeof window.syncGistNow === "function") {
+        await window.syncGistNow(false);
+      }
+      return;
+    }
+
     let gistToken = (localStorage.getItem("hjf_gist_token_v1") || "").trim();
     let gistId = (localStorage.getItem("hjf_gist_id_v1") || "").trim();
     if (!gistToken || !gistId) {
@@ -932,7 +939,73 @@ function buildCloudPayload() {
   };
 }
 
+let hjfD1CheckPromise = null;
+let hjfD1Active = false;
+
+async function checkHjfD1Available() {
+  if (location.protocol === "file:" || location.hostname === "127.0.0.1" || location.hostname === "localhost") {
+    return false;
+  }
+  if (hjfD1CheckPromise) return hjfD1CheckPromise;
+  hjfD1CheckPromise = (async () => {
+    try {
+      const r = await fetch("/api/data", { credentials: "same-origin" });
+      if (r.ok) {
+        const j = await r.json();
+        if (j && j.ok && j.backend === "d1" && j.bound) {
+          hjfD1Active = true;
+          return true;
+        }
+      }
+    } catch (_) {}
+    hjfD1Active = false;
+    return false;
+  })();
+  return hjfD1CheckPromise;
+}
+window.checkHjfD1Available = checkHjfD1Available;
+
 async function syncGistNow(manual = false) {
+  // 优先直连 Cloudflare D1 后端数据库（零 Token、强一致、全量 8 项数据自动同步）
+  if (await checkHjfD1Available()) {
+    try {
+      if (typeof window.__setCloudBadge === "function") {
+        window.__setCloudBadge("🔄 正在同步 D1 后端云库...", "bg-blue-500/40");
+      }
+      const res = await fetch("/api/data/hjf_ledger_db", { credentials: "same-origin" });
+      if (!res.ok) throw new Error(`D1 读取失败 HTTP ${res.status}`);
+      const j = await res.json();
+      if (j && j.ok && j.exists && j.data && typeof window.__applyRemoteLedger === "function") {
+        window.__applyRemoteLedger(j.data);
+      }
+      const pushed = buildCloudPayload();
+      const hasAnyData = (
+        pushed.masterRecords.length || pushed.workRows.length || pushed.p3Items.length ||
+        pushed.gd1Items.length || pushed.customPersonMaps.length || pushed.hjfStockBase.length ||
+        pushed.procApprovals.length || pushed.hjfSteelWeights.length
+      ) > 0;
+      if (hasAnyData) {
+        await pushToGistImmediate(pushed, true);
+      }
+      if (typeof window.__setCloudBadge === "function") {
+        window.__setCloudBadge("🟢 D1 后端云库已实时同步", "bg-emerald-500/30 border border-emerald-200/50");
+      }
+      if (manual) {
+        const p = buildCloudPayload();
+        showToast(`✅ D1 后端同步完成：底表 ${p.masterRecords.length} 条｜现存量 ${p.hjfStockBase.length} 条｜请购 ${p.procApprovals.length} 单｜钢材单重 ${p.hjfSteelWeights.length} 条`);
+      }
+      return;
+    } catch (err) {
+      console.warn("D1 sync failed:", err);
+      const reason = (err && err.message) ? String(err.message).slice(0, 36) : "网络异常";
+      if (typeof window.__setCloudBadge === "function") {
+        window.__setCloudBadge(`⚠️ D1 同步受限（${reason}，已本地保存）`, "bg-amber-500/30");
+      }
+      if (manual) showToast(`D1 同步失败（${reason}）`);
+      return;
+    }
+  }
+
   const { token, gistId: resolvedGistId } = getEffectiveGistConfig();
   let gistId = resolvedGistId;
   if (!token) {
@@ -1017,13 +1090,34 @@ window.addEventListener("message", ev => {
 });
 
 async function pushToGistImmediate(payload, throwOnErr = false) {
+  const fullPayload = payload && typeof payload === "object"
+    ? { ...buildCloudPayload(), ...payload }
+    : buildCloudPayload();
+  const content = JSON.stringify({ ...fullPayload, updatedAt: new Date().toISOString() });
+
+  // D1 后端直连写入
+  if (hjfD1Active || await checkHjfD1Available()) {
+    try {
+      const res = await fetch("/api/data/hjf_ledger_db", {
+        method: "PUT",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: content
+      });
+      if (!res.ok) throw new Error(`D1 写入失败 HTTP ${res.status}`);
+      if (typeof window.__setCloudBadge === "function") {
+        window.__setCloudBadge("🟢 D1 后端云库已实时同步", "bg-emerald-500/30 border border-emerald-200/50");
+      }
+      return;
+    } catch (e) {
+      if (throwOnErr) throw e;
+      return;
+    }
+  }
+
   const { token, gistId } = getEffectiveGistConfig();
   if (!token || !gistId) return;
   try {
-    const fullPayload = payload && typeof payload === "object"
-      ? { ...buildCloudPayload(), ...payload }
-      : buildCloudPayload();
-    const content = JSON.stringify({ ...fullPayload, updatedAt: new Date().toISOString() });
     const res = await fetch(`https://api.github.com/gists/${gistId}`, {
       method: "PATCH",
       headers: {
