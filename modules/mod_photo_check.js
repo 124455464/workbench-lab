@@ -872,6 +872,9 @@
           <button class="btn btn-warning" id="p-up-pdf">📄 2. 导入出库 PDF</button>
           <input type="file" id="p-in-pdf" accept=".pdf" multiple class="hidden-input" />
           <span class="pill pill-blue">${U.escHtml(state.sourceLabel || '待同步底表')}</span>
+          <span style="flex:1"></span>
+          <button class="btn btn-danger" id="p-clear-tickets" ${!state.tickets.length ? 'disabled' : ''} title="清空当前载入的 HJF 底表单据">🗑️ 清空底表</button>
+          <button class="btn btn-danger" id="p-clear-pdfs" ${!state.pdfPages.length ? 'disabled' : ''} title="清空全部已导入的出库 PDF">🗑️ 清空PDF</button>
         </div>
         <div class="toolbar" style="margin-bottom:4px;">
           <span style="font-weight:600;color:#334155;">📅 日期：</span>
@@ -1117,6 +1120,28 @@
       const el = root.querySelector(sel);
       if (el) el.onclick = () => setAuditFilter(f);
     });
+
+    const btnClrTickets = root.querySelector('#p-clear-tickets');
+    if (btnClrTickets) btnClrTickets.onclick = () => {
+      state.tickets = [];
+      state.availDates = [];
+      state.startDate = '';
+      state.endDate = '';
+      state.sourceLabel = '';
+      persistState();
+      renderModule(root);
+      U.toast('🗑️ 已清空出库 PDF 核对底表', 'info');
+    };
+    const btnClrPdfs = root.querySelector('#p-clear-pdfs');
+    if (btnClrPdfs) btnClrPdfs.onclick = () => {
+      state.pdfPages = [];
+      state.activePageIdx = 0;
+      state.scanLog = '';
+      state.tickets.forEach(t => { if (t.matchType === 'auto') { t.checked = false; t.matchType = ''; t.matchedPages = []; } });
+      persistState();
+      renderModule(root);
+      U.toast('🗑️ 已清空全部已导入的出库 PDF', 'info');
+    };
 
     const pdfFileNames = Array.from(new Set(state.pdfPages.map(p => p.fileName).filter(Boolean)));
     root.querySelectorAll('.p-del-pdf-file').forEach(btn => {

@@ -698,8 +698,8 @@
         <div class="toolbar" style="margin-bottom:0;">
           <button class="btn" id="o-up-stock">📚 导入现存量表 (.xls/.xlsx)</button>
           <input type="file" id="o-in-stock" accept=".xls,.xlsx,.csv" class="hidden-input" />
-          <span class="pill ${state.stockMap.size ? 'pill-green' : 'pill-orange'}">
-            ${state.stockMap.size ? `现存量：${state.stockCount} 条 / ${state.stockMap.size} 编码` : '未导入现存量'}
+          <span class="pill ${state.stockMap.size ? 'pill-green' : 'pill-orange'}" style="display:inline-flex;align-items:center;gap:5px;">
+            ${state.stockMap.size ? `现存量：${state.stockCount} 条 / ${state.stockMap.size} 编码 <button id="o-clr-stock" type="button" title="清空现存量" style="border:none;background:none;color:inherit;cursor:pointer;font-weight:700;padding:0 2px;font-size:13px;">×</button>` : '未导入现存量'}
           </span>
         </div>
       </div>
@@ -708,7 +708,9 @@
         <div class="panel">
           <div class="panel-title">
             <span>📅 OST 每日物资筛选</span>
-            <span class="pill pill-blue">${state.dailyFileName || '待导入申报单'}</span>
+            <span class="pill pill-blue" style="display:inline-flex;align-items:center;gap:5px;">
+              ${state.dailyFileName ? `${U.escHtml(state.dailyFileName)} <button id="o-clr-daily" type="button" title="清空已导入申报单" style="border:none;background:none;color:#1d4ed8;cursor:pointer;font-weight:700;padding:0 2px;font-size:13px;">×</button>` : '待导入申报单'}
+            </span>
           </div>
           <div class="toolbar">
             <button class="btn btn-primary" id="o-up-daily">📂 导入 OST 申报单 (.xlsx)</button>
@@ -736,7 +738,9 @@
         <div class="panel">
           <div class="panel-title">
             <span>🔍 OST P9 核对</span>
-            <span class="pill pill-blue">${state.p9FileName || '待导入清单'}</span>
+            <span class="pill pill-blue" style="display:inline-flex;align-items:center;gap:5px;">
+              ${state.p9FileName ? `${U.escHtml(state.p9FileName)} <button id="o-clr-p9" type="button" title="清空 P9 清单" style="border:none;background:none;color:#1d4ed8;cursor:pointer;font-weight:700;padding:0 2px;font-size:13px;">×</button>` : '待导入清单'}
+            </span>
           </div>
           <div class="kpi-grid">
             <div class="kpi-card blue"><div class="kpi-label">现存量</div><div class="kpi-val">${state.stockCount}</div></div>
@@ -760,6 +764,49 @@
 
     root.querySelector('#ost-sub-daily').onclick = () => { state.subTab = 'daily'; renderModule(root); };
     root.querySelector('#ost-sub-p9').onclick = () => { state.subTab = 'p9'; renderModule(root); };
+
+    const btnClrStock = root.querySelector('#o-clr-stock');
+    if (btnClrStock) btnClrStock.onclick = () => {
+      state.stockMap = new Map();
+      state.stockCount = 0;
+      persistState();
+      renderModule(root);
+      U.toast('🗑️ 已清空 OST 现存量底表', 'info');
+    };
+    const btnClrDaily = root.querySelector('#o-clr-daily');
+    if (btnClrDaily) btnClrDaily.onclick = () => {
+      state.dailySheets = {};
+      state.dailySheetNames = [];
+      state.dailyActiveSheet = '';
+      state.dailyRawHeaders = [];
+      state.dailyRawRows = [];
+      state.dailyFilteredHeaders = [];
+      state.dailyFilteredRows = [];
+      state.dailyTargetDate = '';
+      state.dailyAvailDates = [];
+      state.dailyFileName = '';
+      state.dailyPage = 1;
+      persistState();
+      renderModule(root);
+      U.toast('🗑️ 已清空 OST 每日申报单', 'info');
+    };
+    const btnClrP9 = root.querySelector('#o-clr-p9');
+    if (btnClrP9) btnClrP9.onclick = () => {
+      p9RawXlsxBuffer = null;
+      p9CellPatches = [];
+      state.p9FileName = '';
+      state.p9SheetName = '';
+      state.p9BackfillHeaders = [];
+      state.p9BackfillRows = [];
+      state.p9InAccCol = -1;
+      state.p9Stats = { total: 0, hasAcc: 0, manual: 0, skipped: 0 };
+      state.auditRows = [];
+      state.p9RawXlsxB64 = '';
+      state.p9Page = 1;
+      persistState();
+      renderModule(root);
+      U.toast('🗑️ 已清空 OST P9 清单', 'info');
+    };
 
     const inStock = root.querySelector('#o-in-stock');
     root.querySelector('#o-up-stock').onclick = () => inStock.click();

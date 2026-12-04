@@ -238,6 +238,7 @@
           <button class="btn" id="btn-clear-dedup" ${!seenTotal ? 'disabled' : ''} title="清空防重记录（换新的一天或需要全量重导时点此）">
             🧹 重置防重 (${seenTotal})
           </button>
+          <button class="btn btn-danger" id="btn-clear-table" ${!mainRows.length ? 'disabled' : ''} title="清空当前已导入的 16 列出库表与自取表">🗑️ 清空当前表</button>
           <span style="flex:1"></span>
           <button class="btn btn-success" id="btn-copy-tsv" ${!mainRows.length ? 'disabled' : ''}>📋 复制当前表</button>
           <button class="btn" id="btn-exp-xlsx" ${!mainRows.length ? 'disabled' : ''}>💾 导出 16 列双表 (.xlsx)</button>
@@ -280,6 +281,17 @@
       persistState();
       renderModule(root);
       U.toast('🧹 已重置 16 列防重底库，下次导入将全量输出并重新建档', 'success');
+    };
+    root.querySelector('#btn-clear-table').onclick = () => {
+      state.mainRows = [];
+      state.selfRows = [];
+      state.sourceName = '';
+      state.lastTotalCount = 0;
+      state.lastSkippedCount = 0;
+      state.page = 1;
+      persistState();
+      renderModule(root);
+      U.toast('🗑️ 已清空 16 列当前表数据', 'info');
     };
 
     root.querySelector('#btn-copy-tsv').onclick = async () => {

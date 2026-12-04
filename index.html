@@ -56,13 +56,20 @@
     }
     .global-drop {
       flex: 1; min-width: 280px; max-width: 560px;
-      border: 1.5px dashed #60a5fa; background: rgba(37, 99, 235, 0.16); color: #e0f2fe;
-      border-radius: 8px; padding: 7px 14px; text-align: center; cursor: pointer;
-      transition: all .15s; font-size: 12px;
+      border: 1.5px dashed #60a5fa; background: rgba(37, 99, 235, 0.18); color: #e0f2fe;
+      border-radius: 9px; padding: 9px 18px; text-align: center; cursor: pointer;
+      transition: all .15s; font-size: 13.5px; font-weight: 600;
     }
     .global-drop:hover, .global-drop.dragover {
-      background: rgba(37, 99, 235, 0.35); border-color: #93c5fd; color: #fff;
+      background: rgba(37, 99, 235, 0.36); border-color: #93c5fd; color: #fff;
     }
+    .global-search-btn {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 9px 16px; border-radius: 9px; cursor: pointer;
+      background: #1d4ed8; color: #eff6ff; border: 1.5px solid #60a5fa;
+      font-size: 13.5px; font-weight: 700; white-space: nowrap; transition: all .15s;
+    }
+    .global-search-btn:hover { background: #2563eb; border-color: #93c5fd; color: #fff; }
     .nav-tabs {
       background: var(--surface); border-bottom: 1px solid var(--border);
       display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 18px 0;
@@ -334,15 +341,17 @@
     <div class="brand">
       <span>🏭 HJF / OST 仓储可视化工作台</span>
     </div>
-    <div id="global-drop" class="global-drop">
-      ⚡ 拖入 Excel / PDF / 照片
-      <input id="global-file-input" type="file" multiple class="hidden-input" />
+    <div style="display:flex;align-items:center;gap:10px;flex:1;max-width:740px;min-width:320px;">
+      <div id="global-drop" class="global-drop">
+        ⚡ 拖入 Excel / PDF / 照片
+        <input id="global-file-input" type="file" multiple class="hidden-input" />
+      </div>
+      <span id="wb-search-pill" class="global-search-btn" title="全站全局搜索 (Ctrl+K)：搜编码/名称/领料人/单号查遍所有板块">
+        🔍 全局搜索 <span style="font-size:11px;opacity:.85;font-weight:500;">(Ctrl+K)</span>
+      </span>
     </div>
     <div style="display:flex;align-items:center;gap:8px;">
       <span id="wb-bg-pill" title="点击跳转查看后台识别结果" style="display:none;cursor:pointer;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;background:#1d4ed8;color:#dbeafe;"></span>
-      <span id="wb-search-pill" title="全站全局搜索 (Ctrl+K)：搜编码/名称/领料人/单号查遍所有板块" style="cursor:pointer;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;background:#1d4ed8;color:#eff6ff;">
-        🔍 全局搜索
-      </span>
       <span id="wb-wp-pill" title="自定义网页壁纸 / 护眼主题与透明度" style="cursor:pointer;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;background:#475569;color:#f8fafc;">
         🖼️ 换壁纸
       </span>
@@ -563,11 +572,11 @@
   <script src="./core_utils.js?v=20261203n"></script>
   <!-- 7 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
   <script src="./modules/mod_hjf_embed.js?v=20261203q"></script>
-  <script src="./modules/mod_16col_yellow.js?v=20261203m"></script>
+  <script src="./modules/mod_16col_yellow.js?v=20261203r"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261203k"></script>
-  <script src="./modules/mod_photo_check.js?v=20261203e"></script>
+  <script src="./modules/mod_photo_check.js?v=20261203r"></script>
   <script src="./modules/mod_stagnant.js?v=20261201f"></script>
-  <script src="./modules/mod_ost.js?v=20261203p"></script>
+  <script src="./modules/mod_ost.js?v=20261203r"></script>
   <script src="./modules/mod_laobao.js?v=20261201f"></script>
 
   <script>
