@@ -500,16 +500,33 @@
     }
   }
 
+  let p9RawXlsxBuffer = null;
+  let p9CellPatches = [];
+  let p9InsertedInAccFlag = false;
+
   async function auditRequisitionFile(file) {
     if (state.stockMap.size === 0) {
       U.toast('请先导入【OST 现存量表】', 'warn');
       return;
     }
+    p9RawXlsxBuffer = /\.xlsx$/i.test(file.name || '') ? (await file.arrayBuffer()).slice(0) : null;
+    p9CellPatches = [];
     const parsed = await U.readSpreadsheet(file);
     const sn = parsed.sheetNames.includes('横版')
       ? '横版'
       : (parsed.sheetNames.find(n => /箱件|清单|P9/i.test(n)) || parsed.sheetNames[0]);
     const aoa = parsed.sheets[sn] || [];
+    let origStartRow = 0;
+    let origStartCol = 0;
+    try {
+      const wsRef = parsed.wb && parsed.wb.Sheets && parsed.wb.Sheets[sn] && parsed.wb.Sheets[sn]['!ref'];
+      if (wsRef && window.XLSX) {
+        const dec = window.XLSX.utils.decode_range(wsRef);
+        origStartRow = dec.s.r || 0;
+        origStartCol = dec.s.c || 0;
+      }
+    } catch (_) {}
+
     let hdrIdx = 0;
     for (let i = 0; i < Math.min(35, aoa.length); i++) {
       const txt = aoa[i].map(v => U.cleanStr(v)).join(' ');
@@ -543,6 +560,7 @@
         outHeaders.push('是否在账');
       }
     }
+    p9InsertedInAccFlag = insertedInAcc;
 
     const backfillRows = [];
     const auditOut = [];
@@ -605,12 +623,16 @@
       const allLocs = matches.map(m => `${m.wh}:${m.loc || '无货位'}(${U.fmtNum(m.qty)})`).join(' | ');
 
       // 铁律：有对应编码就写「有」，无就写「未入库开手工单」，备注严禁改动
-      if (matches.length > 0) {
-        rowCopy[iInAcc] = '有';
-        hasAccCnt++;
-      } else {
-        rowCopy[iInAcc] = '未入库开手工单';
-        manualCnt++;
+      const inAccText = matches.length > 0 ? '有' : '未入库开手工单';
+      if (matches.length > 0) hasAccCnt++;
+      else manualCnt++;
+      rowCopy[iInAcc] = inAccText;
+      if (!insertedInAcc) {
+        p9CellPatches.push({
+          r: origStartRow + hdrIdx + 2 + idx,
+          c: origStartCol + iInAcc + 1,
+          val: inAccText
+        });
       }
       backfillRows.push(rowCopy);
 
@@ -823,7 +845,63 @@
         await U.copyText(lines.join('\n'));
         U.toast(`已复制「是否在账」列（共 ${lines.length} 行，1:1 对齐原表行序，可直接粘贴回原表格）`, 'success');
       };
-      root.querySelector('#o-exp').onclick = () => {
+      root.querySelector('#o-exp').onclick = async () => {
+        // 100% 原样无损回写：直接在上传的原 .xlsx 文件上仅修改「是否在账」单元格，Logo/标题/合并单元格/边框/签字行/打印排版原封不动！
+        if (p9RawXlsxBuffer && window.ExcelJS && !p9InsertedInAccFlag) {
+          try {
+            const ejWb = new window.ExcelJS.Workbook();
+            await ejWb.xlsx.load(p9RawXlsxBuffer.slice(0));
+            const ws = ejWb.getWorksheet(state.p9SheetName) || ejWb.worksheets[0];
+            if (ws) {
+              for (const pt of p9CellPatches) {
+                ws.getCell(pt.r, pt.c).value = pt.val;
+              }
+            }
+            if (state.auditRows.length) {
+              const oldAudit = ejWb.getWorksheet('现存量核对');
+              if (oldAudit) ejWb.removeWorksheet(oldAudit.id);
+              const aws = ejWb.addWorksheet('现存量核对');
+              const thinB = {
+                top: { style: 'thin', color: { argb: 'FF000000' } },
+                bottom: { style: 'thin', color: { argb: 'FF000000' } },
+                left: { style: 'thin', color: { argb: 'FF000000' } },
+                right: { style: 'thin', color: { argb: 'FF000000' } }
+              };
+              aws.columns = [8, 16, 22, 24, 8, 10, 12, 18, 32, 20].map(w => ({ width: w }));
+              const hr = aws.addRow(AUDIT_HEADERS);
+              hr.height = 22;
+              hr.eachCell(c => {
+                c.font = { name: '宋体', size: 11, bold: true };
+                c.alignment = { horizontal: 'center', vertical: 'middle' };
+                c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE0E7FF' } };
+                c.border = thinB;
+              });
+              state.auditRows.forEach(r => {
+                const er = aws.addRow(r);
+                er.height = 20;
+                er.eachCell((c, colNo) => {
+                  c.font = { name: '宋体', size: 11 };
+                  c.alignment = { horizontal: colNo === 1 || colNo === 5 ? 'center' : 'left', vertical: 'middle', wrapText: false };
+                  c.border = thinB;
+                  if (colNo === 2) c.numFmt = '@';
+                });
+              });
+            }
+            const outBuf = await ejWb.xlsx.writeBuffer();
+            const blob = new Blob([outBuf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'OST_P9_箱件清单核对结果.xlsx';
+            document.body.appendChild(a);
+            a.click();
+            setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 1500);
+            U.toast('✅ 已 100% 原样保留原表 Logo/表头/边框/排版导出双表 .xlsx！', 'success');
+            return;
+          } catch (err) {
+            console.warn('[P9 in-place export fallback]', err);
+          }
+        }
         const sheets = [];
         if (state.p9BackfillHeaders.length && state.p9BackfillRows.length) {
           const iCode = state.p9BackfillHeaders.findIndex(x => /编码|kode/i.test(x) && !/货位|用途/.test(x));

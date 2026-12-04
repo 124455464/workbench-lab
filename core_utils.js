@@ -596,29 +596,41 @@
               }
               const r1 = ews.getRow(1);
               const r2 = ews.rowCount >= 2 ? ews.getRow(2) : r1;
+              const sanitizeFont = (f, maxSz, forceBold) => {
+                if (!f) return null;
+                const copy = clonePlain(f);
+                if (!copy) return null;
+                if (copy.size && copy.size > maxSz) copy.size = maxSz;
+                if (forceBold !== undefined) copy.bold = forceBold;
+                return copy;
+              };
+              const r1IsBanner = r1 && r1.getCell(1) && r1.getCell(1).font && Number(r1.getCell(1).font.size) > 15;
+              const hdrRowRef = r1IsBanner ? null : r1;
               const headerCells = [];
               const dataCells = [];
               for (let c = 1; c <= colCount; c++) {
-                const hc = r1.getCell(c);
+                const hc = hdrRowRef ? hdrRowRef.getCell(c) : null;
                 const dc = r2.getCell(c);
                 headerCells.push({
-                  font: clonePlain(hc.font),
-                  fill: clonePlain(hc.fill),
-                  alignment: clonePlain(hc.alignment),
-                  border: clonePlain(hc.border)
+                  font: hc ? sanitizeFont(hc.font, 12, true) : null,
+                  fill: hc ? clonePlain(hc.fill) : null,
+                  alignment: hc ? clonePlain(hc.alignment) : null,
+                  border: hc ? clonePlain(hc.border) : null
                 });
                 dataCells.push({
-                  font: clonePlain(dc.font),
+                  font: sanitizeFont(dc.font, 11),
                   fill: clonePlain(dc.fill),
                   alignment: clonePlain(dc.alignment),
                   border: clonePlain(dc.border),
                   numFmt: dc.numFmt || ''
                 });
               }
+              const rawHdrH = hdrRowRef && hdrRowRef.height ? Number(hdrRowRef.height) : 0;
+              const rawDataH = r2 && r2.height ? Number(r2.height) : 0;
               const tpl = {
                 colWidths,
-                headerHeight: r1 && r1.height ? Number(r1.height) : 0,
-                dataRowHeight: r2 && r2.height ? Number(r2.height) : 0,
+                headerHeight: (rawHdrH >= 14 && rawHdrH <= 36) ? rawHdrH : 0,
+                dataRowHeight: (rawDataH >= 14 && rawDataH <= 32) ? rawDataH : 0,
                 headerCells,
                 dataCells
               };
