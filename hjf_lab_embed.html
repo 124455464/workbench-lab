@@ -4178,34 +4178,46 @@ function buildHjfCopyPayload(matrix, colOffset = 0) {
   const plainText = matrix.map(row => row.map(v => String(v ?? "").replace(/[\t\r\n]+/g, " ")).join("\t")).join("\n");
   const fmt = getHjfSavedFormatCfg();
   const useFmt = !!fmt;
-  const buildStyle = (cFmt) => [
-    `font-family:'${cFmt.fontName || fmt.fontName || "宋体"}',sans-serif`,
-    `font-size:${Number(cFmt.fontSize) || Number(fmt.fontSize) || 11}pt`,
-    cFmt.bold ? "font-weight:bold" : "font-weight:normal",
-    `text-align:${cFmt.align || fmt.align || "left"}`,
-    "vertical-align:middle",
-    cFmt.wrapText === true ? "white-space:normal" : (cFmt.wrapText === false ? "white-space:nowrap" : ""),
-    cFmt.color ? `color:${cFmt.color}` : "",
-    cFmt.bgColor ? `background-color:${cFmt.bgColor}` : "",
-    cFmt.border ? "border:0.5pt solid #8c8c8c" : "",
-    "padding:2px 4px"
-  ].filter(Boolean).join(";");
+  const rowHtPt = (useFmt && Number(fmt.rowHeight) > 0) ? Number(fmt.rowHeight) : 20;
+  const rowHtPx = Math.round(rowHtPt * 96 / 72);
+  const wantBorder = (cFmt) => {
+    if (!useFmt) return true; // 默认带标准田字格线
+    if (cFmt && typeof cFmt.border === "boolean") return cFmt.border;
+    return fmt.border !== false;
+  };
+  const buildStyle = (cFmt) => {
+    const f = cFmt || fmt || {};
+    const wrap = f.wrapText === true ? "white-space:normal" : "white-space:nowrap";
+    const borderCss = wantBorder(f) ? "border:.5pt solid #000000" : "";
+    return [
+      `font-family:'${f.fontName || (fmt && fmt.fontName) || "宋体"}',sans-serif`,
+      `font-size:${Number(f.fontSize) || Number(fmt && fmt.fontSize) || 11}pt`,
+      f.bold ? "font-weight:bold" : "font-weight:normal",
+      `text-align:${f.align || (fmt && fmt.align) || "left"}`,
+      "vertical-align:middle",
+      wrap,
+      `height:${rowHtPt}pt`,
+      f.color ? `color:${f.color}` : "",
+      f.bgColor ? `background-color:${f.bgColor}` : "",
+      borderCss,
+      "padding:2px 4px"
+    ].filter(Boolean).join(";");
+  };
 
   const hasCols = useFmt && Array.isArray(fmt.colStyles) && fmt.colStyles.length > 0;
-  const defaultStyle = useFmt ? buildStyle(fmt) : "";
-  const rowHtPt = useFmt && Number(fmt.rowHeight) > 0 ? Number(fmt.rowHeight) : 0;
-  const trAttr = rowHtPt ? ` style="height:${rowHtPt}pt;mso-height-source:userset" height="${Math.round(rowHtPt * 96 / 72)}"` : "";
-  const parts = ['<html><head><meta charset="utf-8"></head><body><table style="border-collapse:collapse;">'];
+  const defaultStyle = buildStyle(fmt || {});
+  const trAttr = ` style="height:${rowHtPt}pt;mso-height-source:userset" height="${rowHtPx}"`;
+  const tblBorder = wantBorder(fmt) ? ' border="1"' : '';
+  const parts = [`<html><head><meta charset="utf-8"></head><body><table${tblBorder} cellspacing="0" cellpadding="0" style="border-collapse:collapse;table-layout:fixed;">`];
   for (const row of matrix) {
     parts.push(`<tr${trAttr}>` + row.map((v, cIdx) => {
-      const s = String(v ?? "");
+      const s = String(v ?? "").replace(/[\r\n]+/g, " ");
       const cFmt = (hasCols && fmt.colStyles[cIdx + colOffset]) ? fmt.colStyles[cIdx + colOffset] : fmt;
-      const tdStyle = useFmt ? (hasCols ? buildStyle(cFmt) : defaultStyle) : "";
+      const tdStyle = hasCols ? buildStyle(cFmt) : defaultStyle;
       const tTrim = s.trim();
       const needsText = tTrim !== "" && (/^0\d+$/.test(tTrim) || !/^-?\d+(?:\.\d+)?$/.test(tTrim));
-      const forceText = needsText ? (tdStyle ? ";mso-number-format:'\\@'" : "mso-number-format:'\\@'") : "";
-      const styleAttr = (tdStyle || forceText) ? ` style="${tdStyle}${forceText}"` : "";
-      return `<td${styleAttr}>${escapeHtml(s)}</td>`;
+      const forceText = needsText ? ";mso-number-format:'\\@'" : "";
+      return `<td style="${tdStyle}${forceText}" height="${rowHtPx}">${escapeHtml(s)}</td>`;
     }).join("") + "</tr>");
   }
   parts.push("</table></body></html>");
