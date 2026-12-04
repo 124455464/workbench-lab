@@ -72,8 +72,9 @@
     .global-search-btn:hover { background: #2563eb; border-color: #93c5fd; color: #fff; }
     .nav-tabs {
       background: var(--surface); border-bottom: 1px solid var(--border);
-      display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 18px 0;
+      display: none; flex-wrap: wrap; gap: 4px; padding: 8px 18px 0;
     }
+    body.wb-sidebar-hidden .nav-tabs { display: flex; }
     .nav-tab {
       border: 1px solid transparent; border-bottom: none; background: transparent;
       padding: 9px 15px; cursor: pointer; font-weight: 600; color: var(--muted);
@@ -90,11 +91,66 @@
     .nav-tab[draggable="true"] { cursor: grab; user-select: none; }
     .nav-tab.dragging { opacity: 0.45; cursor: grabbing; }
     .nav-tab.drag-over { box-shadow: inset 3px 0 0 #2563eb; background: #eff6ff; color: #1d4ed8; }
+
+    /* 左侧大模块分栏布局（支持一键隐藏/展开） */
+    .wb-shell { display: flex; align-items: stretch; min-height: calc(100vh - 58px); }
+    .wb-sidebar {
+      width: 224px; flex: 0 0 224px;
+      background: var(--surface); border-right: 1px solid var(--border);
+      display: flex; flex-direction: column; justify-content: space-between;
+      padding: 10px 8px 12px; transition: width .18s ease, opacity .18s ease;
+      position: sticky; top: 0; max-height: calc(100vh - 58px); overflow-y: auto;
+    }
+    body.wb-sidebar-hidden .wb-sidebar { display: none; }
+    body.has-wallpaper .wb-sidebar {
+      background: rgba(255, 255, 255, var(--wp-alpha, 0.78));
+      backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    }
+    .wb-side-toggle {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 5px 10px; border-radius: 7px; cursor: pointer;
+      background: #1e293b; color: #e2e8f0; border: 1px solid #334155;
+      font-size: 12px; font-weight: 600; transition: all .15s;
+    }
+    .wb-side-toggle:hover { background: #334155; color: #fff; border-color: #60a5fa; }
+    .wb-group-hdr {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 7px 10px; border-radius: 8px; cursor: pointer; user-select: none;
+      font-weight: 700; font-size: 13px; color: #0f172a; background: #f1f5f9;
+      margin-bottom: 4px; transition: background .12s;
+    }
+    .wb-group-hdr:hover { background: #e2e8f0; }
+    .wb-group-hdr .chev { font-size: 11px; color: #64748b; transition: transform .15s; }
+    .wb-group.collapsed .wb-group-list { display: none; }
+    .wb-group.collapsed .wb-group-hdr .chev { transform: rotate(-90deg); }
+    .wb-group-list { display: flex; flex-direction: column; gap: 3px; padding: 2px 0 8px 4px; }
+    .wb-side-item {
+      border: 1px solid transparent; background: transparent; width: 100%; text-align: left;
+      padding: 8px 10px; border-radius: 8px; cursor: pointer;
+      display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: #334155;
+      transition: all .12s;
+    }
+    .wb-side-item:hover { background: #f1f5f9; color: #0f172a; }
+    .wb-side-item.active {
+      background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe;
+      box-shadow: inset 3px 0 0 #2563eb;
+    }
+    .wb-side-item .dot { width: 7px; height: 7px; border-radius: 50%; background: #22c55e; flex: 0 0 7px; }
+    .wb-side-item .dot.err { background: #ef4444; }
+    .wb-side-item.dragging { opacity: 0.45; }
+    .wb-side-item.drag-over { box-shadow: inset 0 2px 0 #2563eb; background: #eff6ff; }
+    .wb-side-footer {
+      border-top: 1px solid var(--border); padding-top: 8px; margin-top: 8px;
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .wb-content-wrap { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+
     .mod-pane { display: none; }
     .mod-pane.active { display: flex; flex-direction: column; }
     .main-container {
       padding: var(--wb-top-pad, 14px) 18px 28px;
       max-width: var(--wb-max-w, 1680px);
+      width: 100%;
       margin: 0 auto;
       transform: translateX(var(--wb-offset-x, 0px));
       zoom: var(--wb-zoom, 1);
@@ -339,6 +395,7 @@
 <body>
   <header class="topbar">
     <div class="brand">
+      <button type="button" id="wb-side-toggle" class="wb-side-toggle" title="隐藏 / 展开左侧大模块分栏">☰ 分栏</button>
       <span>🏭 HJF / OST 仓储可视化工作台</span>
     </div>
     <div style="display:flex;align-items:center;gap:10px;flex:1;max-width:740px;min-width:320px;">
@@ -560,10 +617,21 @@
     </div>
   </div>
 
-  <nav id="nav-tabs" class="nav-tabs"></nav>
-  <main id="main-container" class="main-container">
-    <div id="wb-boot-loading" style="padding:28px;text-align:center;color:#64748b;font-size:13px;">⏳ 正在加载工作台模块，请稍候…</div>
-  </main>
+  <div class="wb-shell">
+    <aside id="wb-sidebar" class="wb-sidebar">
+      <div id="wb-side-groups"></div>
+      <div class="wb-side-footer">
+        <button type="button" id="wb-mem-btn" class="btn-sm" style="width:100%;justify-content:center;background:#f8fafc;border-color:#cbd5e1;color:#334155;font-weight:600;">🧹 存储空间 / 清内存</button>
+        <button type="button" id="wb-side-hide-btn" class="btn-sm" style="width:100%;justify-content:center;background:#fff;border-color:#e2e8f0;color:#64748b;">◀ 隐藏左侧分栏</button>
+      </div>
+    </aside>
+    <div class="wb-content-wrap">
+      <nav id="nav-tabs" class="nav-tabs"></nav>
+      <main id="main-container" class="main-container">
+        <div id="wb-boot-loading" style="padding:28px;text-align:center;color:#64748b;font-size:13px;">⏳ 正在加载工作台模块，请稍候…</div>
+      </main>
+    </div>
+  </div>
   <div id="wb-toast-box"></div>
 
   <!-- Excel 样式保留导出引擎 (ExcelJS 本地托管) -->
@@ -625,6 +693,27 @@
         try { localStorage.setItem(TAB_ORDER_KEY, JSON.stringify(tabOrder)); } catch {}
       }
 
+      // 左侧大模块分组配置（后续新增大流程如「入库流程」「盘点流程」直接在此追加即可）
+      const SIDEBAR_HIDDEN_KEY = 'wb_sidebar_hidden_v1';
+      const GROUP_COLLAPSE_KEY = 'wb_group_collapsed_v1';
+      let collapsedGroups = {};
+      try { collapsedGroups = JSON.parse(localStorage.getItem(GROUP_COLLAPSE_KEY) || '{}') || {}; } catch {}
+
+      function applySidebarState(hidden) {
+        document.body.classList.toggle('wb-sidebar-hidden', !!hidden);
+        const topBtn = document.getElementById('wb-side-toggle');
+        if (topBtn) topBtn.textContent = hidden ? '☰ 显示分栏' : '☰ 隐藏分栏';
+        try { localStorage.setItem(SIDEBAR_HIDDEN_KEY, hidden ? '1' : '0'); } catch {}
+      }
+      try {
+        applySidebarState(localStorage.getItem(SIDEBAR_HIDDEN_KEY) === '1');
+      } catch { applySidebarState(false); }
+
+      const sideToggleBtn = document.getElementById('wb-side-toggle');
+      const sideHideBtn = document.getElementById('wb-side-hide-btn');
+      if (sideToggleBtn) sideToggleBtn.onclick = () => applySidebarState(!document.body.classList.contains('wb-sidebar-hidden'));
+      if (sideHideBtn) sideHideBtn.onclick = () => applySidebarState(true);
+
       function renderTabs() {
         const nav = document.getElementById('nav-tabs');
         nav.innerHTML = '';
@@ -673,7 +762,197 @@
 
           nav.appendChild(btn);
         });
+
+        // 同步渲染左侧大模块分栏
+        const sideGroups = document.getElementById('wb-side-groups');
+        if (!sideGroups) return;
+        sideGroups.innerHTML = '';
+
+        const groups = [
+          { id: 'billing_flow', icon: '📋', title: '开单流程', modIds: tabOrder },
+          { id: 'future_flows', icon: '➕', title: '后续大模块（预留）', modIds: [], placeholder: '后续新增入库 / 盘点 / 采购等大流程将独立分组于此，与开单流程完全隔离。' }
+        ];
+
+        groups.forEach(g => {
+          const isCollapsed = g.placeholder ? (collapsedGroups[g.id] !== false) : !!collapsedGroups[g.id];
+          const wrap = document.createElement('div');
+          wrap.className = `wb-group ${isCollapsed ? 'collapsed' : ''}`;
+          wrap.style.marginBottom = '6px';
+
+          const hdr = document.createElement('div');
+          hdr.className = 'wb-group-hdr';
+          hdr.innerHTML = `<span>${g.icon} ${g.title}</span><span class="chev">▼</span>`;
+          hdr.onclick = () => {
+            const nowCollapsed = !wrap.classList.contains('collapsed');
+            wrap.classList.toggle('collapsed', nowCollapsed);
+            collapsedGroups[g.id] = nowCollapsed;
+            try { localStorage.setItem(GROUP_COLLAPSE_KEY, JSON.stringify(collapsedGroups)); } catch {}
+          };
+          wrap.appendChild(hdr);
+
+          const list = document.createElement('div');
+          list.className = 'wb-group-list';
+          if (g.placeholder) {
+            list.innerHTML = `<div style="font-size:11.5px;color:#64748b;padding:6px 10px;line-height:1.5;background:#f8fafc;border-radius:6px;border:1px dashed #cbd5e1;">${g.placeholder}</div>`;
+          } else {
+            g.modIds.forEach(id => {
+              const mod = WB.modules[id];
+              if (!mod) return;
+              const item = document.createElement('button');
+              item.type = 'button';
+              item.className = `wb-side-item ${id === activeId ? 'active' : ''}`;
+              item.draggable = true;
+              item.dataset.modId = id;
+              item.title = '点击切换板块｜上下拖拽可调整顺序';
+              item.innerHTML = `<span class="dot ${modErrors[id] ? 'err' : ''}"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${mod.icon} ${mod.title}</span>`;
+              item.onclick = () => switchTab(id);
+
+              item.ondragstart = e => {
+                draggingTabId = id;
+                item.classList.add('dragging');
+                try { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', id); } catch {}
+              };
+              item.ondragend = () => {
+                draggingTabId = null;
+                sideGroups.querySelectorAll('.wb-side-item').forEach(el => el.classList.remove('dragging', 'drag-over'));
+              };
+              item.ondragover = e => {
+                if (!draggingTabId || draggingTabId === id) return;
+                e.preventDefault();
+                sideGroups.querySelectorAll('.wb-side-item.drag-over').forEach(el => { if (el !== item) el.classList.remove('drag-over'); });
+                item.classList.add('drag-over');
+              };
+              item.ondragleave = () => item.classList.remove('drag-over');
+              item.ondrop = e => {
+                if (!draggingTabId || draggingTabId === id) return;
+                e.preventDefault();
+                e.stopPropagation();
+                const fromIdx = tabOrder.indexOf(draggingTabId);
+                const toIdx = tabOrder.indexOf(id);
+                if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
+                  const [moved] = tabOrder.splice(fromIdx, 1);
+                  tabOrder.splice(toIdx, 0, moved);
+                  saveTabOrder();
+                  renderTabs();
+                  if (WB.Utils && WB.Utils.toast) WB.Utils.toast('已调整板块顺序（自动记住）', 'info');
+                }
+              };
+              list.appendChild(item);
+            });
+          }
+          wrap.appendChild(list);
+          sideGroups.appendChild(wrap);
+        });
       }
+
+      // 存储空间与运行内存管理弹窗
+      async function openMemoryManagerModal() {
+        const old = document.getElementById('wb-mem-modal');
+        if (old) old.remove();
+
+        const fmtBytes = b => {
+          if (!b || b < 1024) return `${b || 0} B`;
+          if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+          return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+        };
+
+        const overlay = document.createElement('div');
+        overlay.id = 'wb-mem-modal';
+        overlay.className = 'modal-overlay';
+        overlay.style.zIndex = '10025';
+        overlay.innerHTML = `
+          <div class="modal-box" style="max-width:620px;width:94vw;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+              <h3 style="margin:0;font-size:16px;">🧹 平台存储空间与内存管理</h3>
+              <button type="button" id="wb-mem-close" class="btn-sm">✕</button>
+            </div>
+            <div id="wb-mem-body" style="font-size:12.5px;color:#334155;">⏳ 正在统计各板块已用空间…</div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:14px;padding-top:10px;border-top:1px solid #e2e8f0;flex-wrap:wrap;">
+              <button type="button" id="wb-mem-free-ram" class="btn" style="background:#eff6ff;color:#1d4ed8;border-color:#93c5fd;">⚡ 释放浏览器运行内存（不丢数据）</button>
+              <button type="button" id="wb-mem-done" class="btn btn-primary">关闭</button>
+            </div>
+          </div>
+        `;
+        document.body.appendChild(overlay);
+        const close = () => overlay.remove();
+        overlay.querySelector('#wb-mem-close').onclick = close;
+        overlay.querySelector('#wb-mem-done').onclick = close;
+        overlay.onclick = e => { if (e.target === overlay) close(); };
+        overlay.querySelector('#wb-mem-free-ram').onclick = () => {
+          if (WB.Undo && WB.Undo.stacks) WB.Undo.stacks.clear();
+          WB.Utils.toast('正在释放页面运行内存并刷新…', 'info');
+          setTimeout(() => location.reload(), 300);
+        };
+
+        const keys = [
+          { key: 'mod_16col_yellow', title: '📊 16列精简与自取' },
+          { key: 'mod_yellow_slip',  title: '📄 黄单回收核对' },
+          { key: 'mod_photo_check',  title: '📸 出库照片核对' },
+          { key: 'mod_stagnant',     title: '🧱 呆滞品核扣' },
+          { key: 'mod_ost',          title: '📦 OST 每日筛选与P9' },
+          { key: 'mod_laobao',       title: '🦺 劳保发放统计' }
+        ];
+        const rows = [];
+        let totalBytes = 0;
+        for (const k of keys) {
+          let bytes = 0;
+          try {
+            const val = await WB.Store.load(k.key);
+            if (val) bytes = new Blob([JSON.stringify(val)]).size;
+          } catch (_) {}
+          totalBytes += bytes;
+          rows.push({ ...k, bytes });
+        }
+        const quotaBytes = 5 * 1024 * 1024 * 1024;
+        const pct = Math.min(100, (totalBytes / quotaBytes) * 100);
+        const undoCount = WB.Undo && WB.Undo.stacks ? Array.from(WB.Undo.stacks.values()).reduce((s, x) => s + (x.list ? x.list.length : 0), 0) : 0;
+
+        const bodyEl = overlay.querySelector('#wb-mem-body');
+        bodyEl.innerHTML = `
+          <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;margin-bottom:10px;">
+            <div style="display:flex;justify-content:space-between;font-weight:700;margin-bottom:4px;">
+              <span>☁️ 云端 D1 总容量（全平台共用 5 GB）</span>
+              <span style="color:#16a34a;">已用 ${fmtBytes(totalBytes)} / 5.00 GB (${pct.toFixed(3)}%)</span>
+            </div>
+            <div style="height:8px;background:#e2e8f0;border-radius:999px;overflow:hidden;">
+              <div style="height:100%;width:${Math.max(0.5, pct)}%;background:#2563eb;"></div>
+            </div>
+            <div style="font-size:11.5px;color:#64748b;margin-top:6px;">
+              每次导入新表都会<b>直接覆盖旧数据</b>，不会无限叠加；当前页面撤销栈缓存了 <b>${undoCount}</b> 步快照（点击下方「释放运行内存」可瞬间清空）。
+            </div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:6px;max-height:280px;overflow:auto;">
+            ${rows.map(r => `
+              <div style="display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border:1px solid #e2e8f0;border-radius:7px;background:#fff;">
+                <span style="font-weight:600;">${r.title}</span>
+                <div style="display:flex;align-items:center;gap:10px;">
+                  <span style="font-family:monospace;color:#475569;">${fmtBytes(r.bytes)}</span>
+                  <button type="button" class="btn-sm wb-mem-clear" data-key="${r.key}" data-title="${r.title}" style="color:#dc2626;border-color:#fca5a5;">清空数据</button>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        `;
+
+        bodyEl.querySelectorAll('.wb-mem-clear').forEach(btn => {
+          btn.onclick = async () => {
+            const k = btn.dataset.key;
+            const t = btn.dataset.title;
+            if (!confirm(`确认清空【${t}】的云端与本地缓存数据？`)) return;
+            try {
+              await WB.Store.save(k, {});
+              if (WB.Undo && WB.Undo.stacks) WB.Undo.stacks.delete(k);
+              WB.Utils.toast(`✅ 已清空【${t}】数据，刷新生效`, 'success');
+              openMemoryManagerModal();
+            } catch (err) {
+              WB.Utils.toast('清空失败：' + err.message, 'error');
+            }
+          };
+        });
+      }
+
+      const memBtn = document.getElementById('wb-mem-btn');
+      if (memBtn) memBtn.onclick = openMemoryManagerModal;
 
       // 弹窗支持点击遮罩或按 Esc 立即关闭
       ['wp-modal', 'layout-modal', 'fmt-modal', 'sync-modal'].forEach(mid => {
