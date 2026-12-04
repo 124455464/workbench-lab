@@ -38,8 +38,26 @@
     p9InAccCol: -1,
     p9Stats: { total: 0, hasAcc: 0, manual: 0, skipped: 0 },
     auditRows: [],
-    p9Page: 1
+    p9Page: 1,
+    p9RawXlsxB64: ''
   };
+
+  function arrayBufferToBase64(buf) {
+    const bytes = new Uint8Array(buf);
+    let bin = '';
+    const step = 0x8000;
+    for (let i = 0; i < bytes.length; i += step) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
+    }
+    return btoa(bin);
+  }
+
+  function base64ToArrayBuffer(b64) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes.buffer;
+  }
 
   function makeOstRowSig(r) {
     return [r[0], r[1], r[2], r[3], r[4], r[7], r[8]].map(v => String(v ?? '').trim()).join('|');
@@ -83,7 +101,8 @@
       p9BackfillRows: state.p9BackfillRows,
       p9InAccCol: state.p9InAccCol,
       p9Stats: state.p9Stats,
-      auditRows: state.auditRows
+      auditRows: state.auditRows,
+      p9RawXlsxB64: state.p9RawXlsxB64 || ''
     });
   }
 
@@ -112,6 +131,7 @@
       state.p9InAccCol = typeof saved.p9InAccCol === 'number' ? saved.p9InAccCol : -1;
       state.p9Stats = saved.p9Stats || { total: 0, hasAcc: 0, manual: 0, skipped: 0 };
       state.auditRows = saved.auditRows || [];
+      state.p9RawXlsxB64 = saved.p9RawXlsxB64 || '';
       if (state.dailyRawRows.length) rebuildDailyOutput();
     }
   }
@@ -510,6 +530,9 @@
       return;
     }
     p9RawXlsxBuffer = /\.xlsx$/i.test(file.name || '') ? (await file.arrayBuffer()).slice(0) : null;
+    state.p9RawXlsxB64 = (p9RawXlsxBuffer && p9RawXlsxBuffer.byteLength <= 2000000)
+      ? arrayBufferToBase64(p9RawXlsxBuffer)
+      : '';
     p9CellPatches = [];
     const parsed = await U.readSpreadsheet(file);
     const sn = parsed.sheetNames.includes('横版')
@@ -846,15 +869,59 @@
         U.toast(`已复制「是否在账」列（共 ${lines.length} 行，1:1 对齐原表行序，可直接粘贴回原表格）`, 'success');
       };
       root.querySelector('#o-exp').onclick = async () => {
-        // 100% 原样无损回写：直接在上传的原 .xlsx 文件上仅修改「是否在账」单元格，Logo/标题/合并单元格/边框/签字行/打印排版原封不动！
-        if (p9RawXlsxBuffer && window.ExcelJS && !p9InsertedInAccFlag) {
+        // 100% 原文件无损回写：直接在上传的原 .xlsx 上仅改「是否在账」单元格，Logo/大标题/合并单元格/边框/签字行/附箱件清单/打印排版原封不动！
+        const rawBuf = p9RawXlsxBuffer || (state.p9RawXlsxB64 ? base64ToArrayBuffer(state.p9RawXlsxB64) : null);
+        if (rawBuf && window.ExcelJS) {
           try {
             const ejWb = new window.ExcelJS.Workbook();
-            await ejWb.xlsx.load(p9RawXlsxBuffer.slice(0));
-            const ws = ejWb.getWorksheet(state.p9SheetName) || ejWb.worksheets[0];
+            await ejWb.xlsx.load(rawBuf.slice(0));
+            const ws = ejWb.getWorksheet(state.p9SheetName) || ejWb.getWorksheet('横版') || ejWb.worksheets[0];
             if (ws) {
-              for (const pt of p9CellPatches) {
-                ws.getCell(pt.r, pt.c).value = pt.val;
+              const cellStr = c => {
+                if (!c) return '';
+                const v = c.value;
+                if (v === null || v === undefined) return '';
+                if (typeof v === 'object') {
+                  if (Array.isArray(v.richText)) return v.richText.map(x => x.text || '').join('').trim();
+                  if (v.result !== undefined) return String(v.result).trim();
+                  if (v.text !== undefined) return String(v.text).trim();
+                  return '';
+                }
+                return String(v).trim();
+              };
+              let codeCol = -1;
+              let inAccCol = -1;
+              let hdrRowNo = -1;
+              for (let r = 1; r <= Math.min(35, ws.rowCount); r++) {
+                const row = ws.getRow(r);
+                let cCode = -1, cInAcc = -1, hasName = false;
+                for (let c = 1; c <= Math.min(20, ws.columnCount || 15); c++) {
+                  const t = cellStr(row.getCell(c));
+                  if (/编码|kode/i.test(t) && !/货位|用途/.test(t)) cCode = c;
+                  if (/名称|material/i.test(t)) hasName = true;
+                  if (/是否在账|在账|akun\s*apakah/i.test(t)) cInAcc = c;
+                }
+                if (cCode > 0 && hasName) {
+                  codeCol = cCode;
+                  inAccCol = cInAcc;
+                  hdrRowNo = r;
+                  break;
+                }
+              }
+              if (codeCol > 0 && inAccCol > 0) {
+                for (let r = hdrRowNo + 1; r <= ws.rowCount; r++) {
+                  const row = ws.getRow(r);
+                  const rawCodeTxt = cellStr(row.getCell(codeCol));
+                  if (!rawCodeTxt || /编码|kode/i.test(rawCodeTxt)) continue;
+                  const codeNorm = U.formatCode(rawCodeTxt);
+                  if (!codeNorm || !/^[A-Z0-9]{6,20}$/i.test(codeNorm)) continue;
+                  const matches = state.stockMap.get(codeNorm) || [];
+                  row.getCell(inAccCol).value = matches.length > 0 ? '有' : '未入库开手工单';
+                }
+              } else if (p9CellPatches.length) {
+                for (const pt of p9CellPatches) {
+                  ws.getCell(pt.r, pt.c).value = pt.val;
+                }
               }
             }
             if (state.auditRows.length) {
@@ -892,11 +959,12 @@
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = 'OST_P9_箱件清单核对结果.xlsx';
+            const outName = state.p9FileName ? state.p9FileName.replace(/\.xlsx?$/i, '') + '_核对结果.xlsx' : 'OST_P9_箱件清单核对结果.xlsx';
+            a.download = outName;
             document.body.appendChild(a);
             a.click();
             setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 1500);
-            U.toast('✅ 已 100% 原样保留原表 Logo/表头/边框/排版导出双表 .xlsx！', 'success');
+            U.toast('✅ 已直接在原表格上修改「是否在账」并原样导出（Logo/边框/合并单元格 100% 保留）', 'success');
             return;
           } catch (err) {
             console.warn('[P9 in-place export fallback]', err);
