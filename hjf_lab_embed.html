@@ -1567,7 +1567,10 @@ function recordHjfHistorySnapshot(reset = false) {
   try {
     const snap = JSON.stringify({
       workRows: Array.isArray(workRows) ? workRows : [],
-      masterRecords: Array.isArray(masterRecords) ? masterRecords : []
+      masterRecords: Array.isArray(masterRecords) ? masterRecords : [],
+      procApprovals: (typeof procApprovals !== "undefined" && Array.isArray(procApprovals)) ? procApprovals : [],
+      customPersonMaps: Array.isArray(customPersonMaps) ? customPersonMaps : [],
+      hjfSteelWeights: (typeof hjfSteelWeights !== "undefined" && Array.isArray(hjfSteelWeights)) ? hjfSteelWeights : []
     });
     if (reset) {
       hjfHistoryStack = [snap];
@@ -1594,6 +1597,19 @@ function applyHjfHistoryAt(idx) {
     const parsed = JSON.parse(snap);
     workRows = Array.isArray(parsed.workRows) ? parsed.workRows : [];
     masterRecords = Array.isArray(parsed.masterRecords) ? parsed.masterRecords : [];
+    if (Array.isArray(parsed.procApprovals)) {
+      procApprovals = parsed.procApprovals;
+      saveKv("hjf_proc_approvals_v1", procApprovals);
+    }
+    if (Array.isArray(parsed.customPersonMaps)) {
+      customPersonMaps = parsed.customPersonMaps;
+    }
+    if (Array.isArray(parsed.hjfSteelWeights)) {
+      hjfSteelWeights = parsed.hjfSteelWeights;
+      if (typeof rebuildSteelWeightMap === "function") rebuildSteelWeightMap();
+      saveKv("hjf_steel_weights_v1", hjfSteelWeights);
+      if (typeof renderSteelDictBadge === "function") renderSteelDictBadge();
+    }
     hjfHistoryIdx = idx;
     persistAllState(true);
     refreshMasterDateOptions();
@@ -5154,6 +5170,7 @@ window.renderHjfStockModalTable = renderHjfStockModalTable;
 
 /* -------------------- 3. 请购审批记录逻辑 -------------------- */
 async function persistProcApprovals() {
+  recordHjfHistorySnapshot(false);
   await saveKv("hjf_proc_approvals_v1", procApprovals);
   if (typeof window.__pushToCloudDb === "function") {
     window.__pushToCloudDb(buildCloudPayload());
@@ -6285,6 +6302,7 @@ function rebuildSteelWeightMap() {
 }
 
 async function persistSteelWeights() {
+  recordHjfHistorySnapshot(false);
   rebuildSteelWeightMap();
   await saveKv("hjf_steel_weights_v1", hjfSteelWeights);
   if (typeof window.__pushToCloudDb === "function") {
