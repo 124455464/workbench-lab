@@ -26,6 +26,9 @@
     dailyAvailDates: [],
     dailyFileName: '',
     dailyPage: 1,
+    dailyDedupEnabled: true,
+    dailySeenCounts: {},
+    dailySkippedCount: 0,
     // OST P9 核对态（含箱件清单原表回填 + 10列现存量核对双视图）
     p9ViewMode: 'backfill', // 'backfill' | 'audit'
     p9FileName: '',
@@ -37,6 +40,25 @@
     auditRows: [],
     p9Page: 1
   };
+
+  function makeOstRowSig(r) {
+    return [r[0], r[1], r[2], r[3], r[4], r[7], r[8]].map(v => String(v ?? '').trim()).join('|');
+  }
+
+  function commitOstDailySeen(rows) {
+    if (!state.dailyDedupEnabled || !rows || !rows.length) return;
+    const cur = {};
+    rows.forEach(r => {
+      const k = makeOstRowSig(r);
+      cur[k] = (cur[k] || 0) + 1;
+    });
+    const next = { ...(state.dailySeenCounts || {}) };
+    Object.keys(cur).forEach(k => {
+      next[k] = (Number(next[k]) || 0) + cur[k];
+    });
+    state.dailySeenCounts = next;
+    persistState();
+  }
 
   function persistState() {
     WB.Store.save('mod_ost', {
@@ -51,6 +73,9 @@
       dailyTargetDate: state.dailyTargetDate,
       dailyAvailDates: state.dailyAvailDates,
       dailyFileName: state.dailyFileName,
+      dailyDedupEnabled: state.dailyDedupEnabled,
+      dailySeenCounts: state.dailySeenCounts,
+      dailySkippedCount: state.dailySkippedCount,
       p9ViewMode: state.p9ViewMode,
       p9FileName: state.p9FileName,
       p9SheetName: state.p9SheetName,
@@ -76,6 +101,9 @@
       state.dailyTargetDate = saved.dailyTargetDate || '';
       state.dailyAvailDates = saved.dailyAvailDates || [];
       state.dailyFileName = saved.dailyFileName || '';
+      if (typeof saved.dailyDedupEnabled === 'boolean') state.dailyDedupEnabled = saved.dailyDedupEnabled;
+      state.dailySeenCounts = (saved.dailySeenCounts && typeof saved.dailySeenCounts === 'object') ? saved.dailySeenCounts : {};
+      state.dailySkippedCount = Number(saved.dailySkippedCount) || 0;
       state.p9ViewMode = saved.p9ViewMode || 'backfill';
       state.p9FileName = saved.p9FileName || '';
       state.p9SheetName = saved.p9SheetName || '';
@@ -446,9 +474,30 @@
 
     const indexed = out.map((item, idx) => ({ r: item.row, idx, b: getBucket(item) }));
     indexed.sort((a, b) => (a.b - b.b) || (a.idx - b.idx));
+    const allSorted = indexed.map(x => x.r);
 
     state.dailyFilteredHeaders = DAILY_STD_HEADERS;
-    state.dailyFilteredRows = indexed.map(x => x.r);
+    const prevSeen = state.dailySeenCounts || {};
+    if (state.dailyDedupEnabled && Object.keys(prevSeen).length > 0) {
+      const budget = {};
+      Object.keys(prevSeen).forEach(k => { budget[k] = Number(prevSeen[k]) || 0; });
+      const fresh = [];
+      let skipped = 0;
+      for (const r of allSorted) {
+        const sig = makeOstRowSig(r);
+        if (budget[sig] > 0) {
+          budget[sig]--;
+          skipped++;
+          continue;
+        }
+        fresh.push(r);
+      }
+      state.dailyFilteredRows = fresh;
+      state.dailySkippedCount = skipped;
+    } else {
+      state.dailyFilteredRows = allSorted;
+      state.dailySkippedCount = 0;
+    }
   }
 
   async function auditRequisitionFile(file) {
@@ -628,6 +677,10 @@
               <option value="">全部日期 (${state.dailyRawRows.length} 行)</option>
               ${state.dailyAvailDates.map(d => `<option value="${d}" ${d === state.dailyTargetDate ? 'selected' : ''}>${d}</option>`).join('')}
             </select>
+            <button class="btn" id="o-daily-dedup-toggle" style="${state.dailyDedupEnabled ? 'background:#0f766e;color:#fff;border-color:#0f766e;' : 'background:#f1f5f9;color:#475569;border-color:#cbd5e1;'}" title="开启后复制/导出过的数据会自动记入防重库，当天二次导入仅输出新增行">
+              🛡️ 防重：${state.dailyDedupEnabled ? '开' : '关'}${state.dailySkippedCount ? ` (已滤${state.dailySkippedCount})` : ''}
+            </button>
+            <button class="btn" id="o-daily-dedup-clear" ${!Object.keys(state.dailySeenCounts || {}).length ? 'disabled' : ''} title="重置 OST 防重记录">🧹 重置防重</button>
             <span style="flex:1"></span>
             <button class="btn btn-success" id="o-daily-copy" ${!state.dailyFilteredRows.length ? 'disabled' : ''}>📋 复制结果</button>
             <button class="btn" id="o-daily-exp" ${!state.dailyFilteredRows.length ? 'disabled' : ''}>💾 导出 (.xlsx)</button>
@@ -697,9 +750,31 @@
         rebuildDailyOutput();
         renderModule(root);
       };
+      const btnDedupToggle = root.querySelector('#o-daily-dedup-toggle');
+      if (btnDedupToggle) {
+        btnDedupToggle.onclick = () => {
+          state.dailyDedupEnabled = !state.dailyDedupEnabled;
+          rebuildDailyOutput();
+          persistState();
+          renderModule(root);
+          U.toast(state.dailyDedupEnabled ? '🛡️ 已开启 OST 自动防重（复制/导出后二次导入仅出新增）' : '已关闭 OST 自动防重', 'info');
+        };
+      }
+      const btnDedupClr = root.querySelector('#o-daily-dedup-clear');
+      if (btnDedupClr) {
+        btnDedupClr.onclick = () => {
+          state.dailySeenCounts = {};
+          state.dailySkippedCount = 0;
+          rebuildDailyOutput();
+          persistState();
+          renderModule(root);
+          U.toast('🧹 已重置 OST 防重记录，已恢复全量显示', 'success');
+        };
+      }
       root.querySelector('#o-daily-copy').onclick = async () => {
-        await U.copyAsTSV(state.dailyFilteredHeaders, state.dailyFilteredRows, false);
-        U.toast(`已复制 ${state.dailyFilteredRows.length} 行 OST 每日筛选数据`, 'success');
+        const ok = await U.copyAsTSV(state.dailyFilteredHeaders, state.dailyFilteredRows, false);
+        if (ok && state.dailyDedupEnabled) commitOstDailySeen(state.dailyFilteredRows);
+        U.toast(`已复制 ${state.dailyFilteredRows.length} 行 OST 每日筛选数据${state.dailyDedupEnabled ? '（已自动记入防重库）' : ''}`, 'success');
       };
       root.querySelector('#o-daily-exp').onclick = () => {
         const iCode = state.dailyFilteredHeaders.indexOf('物资编码');
@@ -712,7 +787,8 @@
           rows: state.dailyFilteredRows,
           textCols: [iCode, iLoc, iProjCat].filter(i => i >= 0)
         }], `OST每日物资输出_${tag}.xlsx`);
-        U.toast(`已导出 OST每日物资输出_${tag}.xlsx`, 'success');
+        if (state.dailyDedupEnabled) commitOstDailySeen(state.dailyFilteredRows);
+        U.toast(`已导出 OST每日物资输出_${tag}.xlsx${state.dailyDedupEnabled ? '（已自动记入防重库）' : ''}`, 'success');
       };
       if (state.dailyFilteredHeaders.length) {
         const iLoc = state.dailyFilteredHeaders.indexOf('货位编码');

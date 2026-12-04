@@ -19,18 +19,34 @@
   const KEEP_TOOL_WORDS = ['表', '管', '阀', '枪'];
 
   let state = {
-    mainRows: [],       // 16列完整原表（行顺序100%锁死）
+    mainRows: [],       // 16列输出表（开启防重后二次导入仅含本次新增行）
     selfRows: [],       // 自取物资表
     activeView: 'main', // 'main' | 'self'
     page: 1,
-    sourceName: ''
+    sourceName: '',
+    dedupEnabled: true,
+    seenCounts: {},     // sig -> 已输出过的最大次数（跨刷新/跨电脑存 D1）
+    lastTotalCount: 0,
+    lastSkippedCount: 0
   };
+
+  function makeRowSig(r) {
+    return [r[1], r[2], r[3], r[5], r[6], r[9], r[15], r[10], r[11]].map(v => String(v ?? '').trim()).join('|');
+  }
+
+  function getSeenTotalCount() {
+    return Object.values(state.seenCounts || {}).reduce((s, n) => s + (Number(n) || 0), 0);
+  }
 
   function persistState() {
     WB.Store.save('mod_16col_yellow', {
       mainRows: state.mainRows,
       selfRows: state.selfRows,
-      sourceName: state.sourceName
+      sourceName: state.sourceName,
+      dedupEnabled: state.dedupEnabled,
+      seenCounts: state.seenCounts,
+      lastTotalCount: state.lastTotalCount,
+      lastSkippedCount: state.lastSkippedCount
     });
   }
 
@@ -40,6 +56,10 @@
       state.mainRows = saved.mainRows || [];
       state.selfRows = saved.selfRows || [];
       state.sourceName = saved.sourceName || '';
+      if (typeof saved.dedupEnabled === 'boolean') state.dedupEnabled = saved.dedupEnabled;
+      state.seenCounts = (saved.seenCounts && typeof saved.seenCounts === 'object') ? saved.seenCounts : {};
+      state.lastTotalCount = Number(saved.lastTotalCount) || state.mainRows.length;
+      state.lastSkippedCount = Number(saved.lastSkippedCount) || 0;
     }
   }
 
@@ -106,8 +126,8 @@
     const iOwe = findCol(rawHeaders, ['欠请购单']);
     const iLoc = findCol(rawHeaders, ['货位编码', '货位']);
 
-    const mainRows = [];
-    const selfRows = [];
+    const allParsedMain = [];
+    const allParsedSelfFlags = [];
 
     for (const r of dataRows) {
       const org = iOrg >= 0 ? U.cleanStr(r[iOrg]) : '';
@@ -132,27 +152,70 @@
       const owe = iOwe >= 0 ? U.cleanStr(r[iOwe]) : '';
 
       const row16 = [org, docNo, dt, wh, ioType, dept, code, name, unit, qty, rem, lrem, delivery, yellow, owe, loc];
-      mainRows.push(row16);
+      const isSelf = (wh === '通用仓' || wh === '综合仓') && combined.includes('自取') && !combined.includes('补单')
+        && !EXCLUDE_LOCS.has(loc) && !isExcludedGasOrOil(name);
+      allParsedMain.push(row16);
+      allParsedSelfFlags.push(isSelf);
+    }
 
-      if ((wh === '通用仓' || wh === '综合仓') && combined.includes('自取') && !combined.includes('补单')) {
-        if (!EXCLUDE_LOCS.has(loc) && !isExcludedGasOrOil(name)) {
-          selfRows.push([...row16]);
+    const mainRows = [];
+    const selfRows = [];
+    let skipped = 0;
+    const prevSeen = state.seenCounts || {};
+    const hasPrevSeen = Object.keys(prevSeen).length > 0;
+
+    if (state.dedupEnabled) {
+      // 多重集精确防重：同单号同编码出现 N 次时，只跳过前次已输出的次数，精准保留本次额外增加的行
+      const skipBudget = {};
+      if (hasPrevSeen) {
+        Object.keys(prevSeen).forEach(k => { skipBudget[k] = Number(prevSeen[k]) || 0; });
+      }
+      const curCounts = {};
+      for (let i = 0; i < allParsedMain.length; i++) {
+        const row16 = allParsedMain[i];
+        const sig = makeRowSig(row16);
+        curCounts[sig] = (curCounts[sig] || 0) + 1;
+        if (hasPrevSeen && skipBudget[sig] > 0) {
+          skipBudget[sig]--;
+          skipped++;
+          continue;
         }
+        mainRows.push(row16);
+        if (allParsedSelfFlags[i]) selfRows.push([...row16]);
+      }
+      // 更新已见防重库（取历史与本次最大值，支持当天第 2、3、4 次连续增量导入）
+      const nextSeen = { ...prevSeen };
+      Object.keys(curCounts).forEach(k => {
+        nextSeen[k] = Math.max(Number(nextSeen[k]) || 0, curCounts[k]);
+      });
+      state.seenCounts = nextSeen;
+    } else {
+      for (let i = 0; i < allParsedMain.length; i++) {
+        mainRows.push(allParsedMain[i]);
+        if (allParsedSelfFlags[i]) selfRows.push([...allParsedMain[i]]);
       }
     }
 
     state.mainRows = mainRows;
     state.selfRows = selfRows;
     state.sourceName = file.name;
+    state.lastTotalCount = allParsedMain.length;
+    state.lastSkippedCount = skipped;
     state.page = 1;
     persistState();
-    U.toast(`16列转换完成：共 ${mainRows.length} 行（与源表 100% 一致），自取物资 ${selfRows.length} 行`, 'success');
+
+    if (state.dedupEnabled && hasPrevSeen) {
+      U.toast(`🛡️ 防重完成：源表 ${allParsedMain.length} 行 → 仅输出本次新增 ${mainRows.length} 行（已跳过重复 ${skipped} 行），新增自取 ${selfRows.length} 行`, 'success');
+    } else {
+      U.toast(`16列转换完成：共 ${mainRows.length} 行（已记入防重底库），自取物资 ${selfRows.length} 行`, 'success');
+    }
   }
 
   function renderModule(root) {
     const mainRows = state.mainRows;
     const delivRows = mainRows.filter(r => r[12] === '是');
     const displayRows = state.activeView === 'self' ? state.selfRows : mainRows;
+    const seenTotal = getSeenTotalCount();
 
     root.innerHTML = `
       <div class="panel">
@@ -161,13 +224,20 @@
           <span class="pill pill-blue">${state.sourceName ? U.escHtml(state.sourceName) : '待上传 74 列材料出库单'}</span>
         </div>
         <div class="kpi-grid">
-          <div class="kpi-card blue"><div class="kpi-label">总行数</div><div class="kpi-val">${mainRows.length}</div></div>
+          <div class="kpi-card blue"><div class="kpi-label">本次输出行数</div><div class="kpi-val">${mainRows.length}</div></div>
           <div class="kpi-card"><div class="kpi-label">需配送</div><div class="kpi-val">${delivRows.length}</div></div>
           <div class="kpi-card green"><div class="kpi-label">自取物资</div><div class="kpi-val">${state.selfRows.length}</div></div>
+          <div class="kpi-card ${state.lastSkippedCount ? 'orange' : ''}"><div class="kpi-label">防重已跳过</div><div class="kpi-val">${state.lastSkippedCount}</div></div>
         </div>
         <div class="toolbar">
           <button class="btn btn-primary" id="btn-up-xlsx">📂 上传 74 列材料出库单 (.xlsx)</button>
           <input type="file" id="in-up-xlsx" accept=".xlsx,.xls,.csv" class="hidden-input" />
+          <button class="btn" id="btn-toggle-dedup" style="${state.dedupEnabled ? 'background:#0f766e;color:#fff;border-color:#0f766e;' : 'background:#f1f5f9;color:#475569;border-color:#cbd5e1;'}" title="开启后当天二次导入同一份材料出库单，仅输出额外新增物资">
+            🛡️ 自动防重：${state.dedupEnabled ? '已开启' : '已关闭'}
+          </button>
+          <button class="btn" id="btn-clear-dedup" ${!seenTotal ? 'disabled' : ''} title="清空防重记录（换新的一天或需要全量重导时点此）">
+            🧹 重置防重 (${seenTotal})
+          </button>
           <span style="flex:1"></span>
           <button class="btn btn-success" id="btn-copy-tsv" ${!mainRows.length ? 'disabled' : ''}>📋 复制当前表</button>
           <button class="btn" id="btn-exp-xlsx" ${!mainRows.length ? 'disabled' : ''}>💾 导出 16 列双表 (.xlsx)</button>
@@ -196,6 +266,20 @@
         U.toast('Excel 解析失败：' + err.message, 'error');
       }
       e.target.value = '';
+    };
+
+    root.querySelector('#btn-toggle-dedup').onclick = () => {
+      state.dedupEnabled = !state.dedupEnabled;
+      persistState();
+      renderModule(root);
+      U.toast(state.dedupEnabled ? '🛡️ 已开启 16 列自动防重（再次导入仅输出新增物资）' : '已关闭 16 列自动防重（导入将全量输出）', 'info');
+    };
+    root.querySelector('#btn-clear-dedup').onclick = () => {
+      state.seenCounts = {};
+      state.lastSkippedCount = 0;
+      persistState();
+      renderModule(root);
+      U.toast('🧹 已重置 16 列防重底库，下次导入将全量输出并重新建档', 'success');
     };
 
     root.querySelector('#btn-copy-tsv').onclick = async () => {
