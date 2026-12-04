@@ -6,6 +6,7 @@
   <title>HJF 物资申报出库一键核算前端工具 v3.4（隐藏表过滤 + 智能数量列校准 + 多文件批量连算）</title>
   <script defer src="./vendor/tailwind.min.js"></script>
   <script defer src="./vendor/xlsx.bundle.js"></script>
+  <script defer src="./vendor/exceljs.min.js"></script>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif; }
     .excel-grid { border-collapse: separate; border-spacing: 0; }
@@ -4489,36 +4490,132 @@ function lockTextCols(ws, colIndexes) {
   }
 }
 
-function exportWorkXlsx() {
-  if (!workRows.length) return showToast("当前工作台暂无数据可导出");
-  const wb = XLSX.utils.book_new();
-  const aoa = [HEADERS_14, ...workRows.map(r => COLS_14.map(k => r[k] ?? ""))];
-  const ws = XLSX.utils.aoa_to_sheet(aoa);
-  lockTextCols(ws, [3]); // 第4列物料编码强制文本锁前导0
-  XLSX.utils.book_append_sheet(wb, ws, "HJF标准14列");
-  const dateTag = document.getElementById("dateInput").value || "export";
-  XLSX.writeFile(wb, `HJF物资出库核算_${dateTag}.xlsx`);
-  showToast("已导出当前 14 列标准核算结果 .xlsx（编码前导0已锁定）");
+async function writeStyledHjfWorkbook(sheetSpecs, fileName) {
+  if (!window.ExcelJS) {
+    const wb = XLSX.utils.book_new();
+    sheetSpecs.forEach(sp => {
+      const ws = XLSX.utils.aoa_to_sheet(sp.aoa);
+      lockTextCols(ws, sp.textCols || []);
+      XLSX.utils.book_append_sheet(wb, ws, sp.name.slice(0, 31));
+    });
+    XLSX.writeFile(wb, fileName);
+    return;
+  }
+  const ejWb = new window.ExcelJS.Workbook();
+  const fmt = getHjfSavedFormatCfg();
+  const useFmt = !!fmt;
+  const rowHt = (useFmt && Number(fmt.rowHeight) > 0) ? Number(fmt.rowHeight) : 20;
+  const hdrHt = (useFmt && Number(fmt.rowHeight) > 0) ? Math.max(Number(fmt.rowHeight), 22) : 22;
+  const thinBorder = {
+    top: { style: "thin", color: { argb: "FF000000" } },
+    bottom: { style: "thin", color: { argb: "FF000000" } },
+    left: { style: "thin", color: { argb: "FF000000" } },
+    right: { style: "thin", color: { argb: "FF000000" } }
+  };
+  const toArgb = hex => {
+    if (!hex) return undefined;
+    const clean = String(hex).replace("#", "").trim().toUpperCase();
+    return clean.length === 6 ? "FF" + clean : (clean.length === 8 ? clean : undefined);
+  };
+  const visualLen = s => {
+    let n = 0;
+    const str = String(s ?? "");
+    for (let i = 0; i < str.length; i++) n += str.charCodeAt(i) > 127 ? 2 : 1;
+    return n;
+  };
+
+  sheetSpecs.forEach(sp => {
+    const ws = ejWb.addWorksheet(sp.name.slice(0, 31));
+    const aoa = sp.aoa || [];
+    const headers = aoa[0] || [];
+    const colCount = headers.length;
+    const textColSet = new Set(sp.textCols || []);
+    const autoW = new Array(colCount).fill(10);
+    for (let c = 0; c < colCount; c++) autoW[c] = Math.max(autoW[c], Math.min(visualLen(headers[c]) + 4, 34));
+    const sampleN = Math.min(aoa.length, 300);
+    for (let r = 1; r < sampleN; r++) {
+      const row = aoa[r] || [];
+      for (let c = 0; c < colCount; c++) {
+        const len = visualLen(row[c]) + 3;
+        if (len > autoW[c]) autoW[c] = Math.min(len, 40);
+      }
+    }
+    ws.columns = autoW.map(w => ({ width: w }));
+
+    for (let r = 0; r < aoa.length; r++) {
+      const isHdr = r === 0;
+      const rawRow = aoa[r] || [];
+      const isBlankRow = !isHdr && rawRow.every(v => String(v ?? "").trim() === "");
+      const vals = rawRow.map((v, c) => {
+        const s = String(v ?? "").replace(/[\r\n]+/g, " ");
+        if (isHdr || textColSet.has(c) || /^0\d+$/.test(s.trim())) return s;
+        return v ?? "";
+      });
+      const exRow = ws.addRow(vals);
+      exRow.height = isHdr ? hdrHt : rowHt;
+      for (let c = 0; c < colCount; c++) {
+        const cell = exRow.getCell(c + 1);
+        const cFmt = (useFmt && Array.isArray(fmt.colStyles) && fmt.colStyles[c]) ? fmt.colStyles[c] : fmt;
+        if (isHdr) {
+          cell.font = { name: (useFmt && fmt.fontName) || "宋体", size: (useFmt && Number(fmt.fontSize)) || 11, bold: true };
+          cell.alignment = { horizontal: "center", vertical: "middle", wrapText: false };
+          cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFE0E7FF" } };
+          cell.border = (!useFmt || fmt.border !== false) ? thinBorder : undefined;
+        } else {
+          cell.font = {
+            name: (cFmt && cFmt.fontName) || (fmt && fmt.fontName) || "宋体",
+            size: Number((cFmt && cFmt.fontSize) || (fmt && fmt.fontSize)) || 11,
+            bold: !!(cFmt && cFmt.bold),
+            color: toArgb(cFmt && cFmt.color) ? { argb: toArgb(cFmt.color) } : undefined
+          };
+          cell.alignment = {
+            horizontal: (cFmt && cFmt.align) || (fmt && fmt.align) || "left",
+            vertical: "middle",
+            wrapText: (cFmt && cFmt.wrapText === true) ? true : false
+          };
+          if (cFmt && cFmt.bgColor && toArgb(cFmt.bgColor)) {
+            cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: toArgb(cFmt.bgColor) } };
+          }
+          const wantB = !useFmt ? true : ((cFmt && typeof cFmt.border === "boolean") ? cFmt.border : (fmt.border !== false));
+          if (wantB && !isBlankRow) cell.border = thinBorder;
+          const sVal = String(rawRow[c] ?? "").trim();
+          if (textColSet.has(c) || /^0\d+$/.test(sVal)) cell.numFmt = "@";
+        }
+      }
+    }
+  });
+
+  const outBuf = await ejWb.xlsx.writeBuffer();
+  const blob = new Blob([outBuf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 1500);
 }
 
-function exportWorkbookWithLedger() {
-  const wb = XLSX.utils.book_new();
-  const workAoa = [HEADERS_14, ...workRows.map(r => COLS_14.map(k => r[k] ?? ""))];
-  const wsWork = XLSX.utils.aoa_to_sheet(workAoa);
-  lockTextCols(wsWork, [3]);
-  XLSX.utils.book_append_sheet(wb, wsWork, "HJF标准14列");
+async function exportWorkXlsx() {
+  if (!workRows.length) return showToast("当前工作台暂无数据可导出");
+  const aoa = [HEADERS_14, ...workRows.map(r => COLS_14.map(k => r[k] ?? ""))];
+  const dateTag = document.getElementById("dateInput").value || "export";
+  await writeStyledHjfWorkbook([{ name: "HJF标准14列", aoa, textCols: [3] }], `HJF物资出库核算_${dateTag}.xlsx`);
+  showToast("✅ 已导出带完整田字格与固定行高的 14 列核算结果 .xlsx");
+}
 
+async function exportWorkbookWithLedger() {
+  const workAoa = [HEADERS_14, ...workRows.map(r => COLS_14.map(k => r[k] ?? ""))];
   const sortedLedger = sortAndInsertBlankRows(masterRecords);
   const ledgerHeaders = ["业务日期", ...HEADERS_14];
   const ledgerKeys = ["date", ...COLS_14];
   const ledgerAoa = [ledgerHeaders, ...sortedLedger.map(r => ledgerKeys.map(k => r[k] ?? ""))];
-  const wsLedger = XLSX.utils.aoa_to_sheet(ledgerAoa);
-  lockTextCols(wsLedger, [0, 4]); // 业务日期 + 物料编码强制文本
-  XLSX.utils.book_append_sheet(wb, wsLedger, "历史出库底表总账");
-
   const today = new Date().toISOString().slice(0, 10);
-  XLSX.writeFile(wb, `HJF物资出库总账_${today}.xlsx`);
-  showToast("已导出双工作表总账 .xlsx（含组间空行与编码前导0锁定，可直接回导续接）");
+  await writeStyledHjfWorkbook([
+    { name: "HJF标准14列", aoa: workAoa, textCols: [3] },
+    { name: "历史出库底表总账", aoa: ledgerAoa, textCols: [0, 4] }
+  ], `HJF物资出库总账_${today}.xlsx`);
+  showToast("✅ 已导出带完整田字格与固定行高的双表总账 .xlsx（编码前导0已锁定）");
 }
 
 async function importWorkbookLedger(e) {

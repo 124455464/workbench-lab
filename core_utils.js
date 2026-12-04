@@ -576,68 +576,255 @@
         }
         sheets[name] = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false });
       });
+
+      // 自动吸取原 .xlsx 表格的真实样式模板（字体/字号/田字格框线/底色/对齐/行高/列宽），供导出时 100% 原样复刻
+      if (global.ExcelJS && /\.xlsx$/i.test(file.name || '')) {
+        const activeMod = (global.WB && global.WB.activeModId) || 'default';
+        (async () => {
+          try {
+            const ejWb = new global.ExcelJS.Workbook();
+            await ejWb.xlsx.load(buf.slice(0));
+            const clonePlain = obj => { try { return obj ? JSON.parse(JSON.stringify(obj)) : null; } catch { return null; } };
+            const tplSheets = {};
+            let defaultTpl = null;
+            ejWb.worksheets.forEach(ews => {
+              const colCount = Math.min(Math.max(ews.columnCount || 0, 1), 80);
+              const colWidths = [];
+              for (let c = 1; c <= colCount; c++) {
+                const col = ews.getColumn(c);
+                colWidths.push(col && col.width ? Number(col.width) : 0);
+              }
+              const r1 = ews.getRow(1);
+              const r2 = ews.rowCount >= 2 ? ews.getRow(2) : r1;
+              const headerCells = [];
+              const dataCells = [];
+              for (let c = 1; c <= colCount; c++) {
+                const hc = r1.getCell(c);
+                const dc = r2.getCell(c);
+                headerCells.push({
+                  font: clonePlain(hc.font),
+                  fill: clonePlain(hc.fill),
+                  alignment: clonePlain(hc.alignment),
+                  border: clonePlain(hc.border)
+                });
+                dataCells.push({
+                  font: clonePlain(dc.font),
+                  fill: clonePlain(dc.fill),
+                  alignment: clonePlain(dc.alignment),
+                  border: clonePlain(dc.border),
+                  numFmt: dc.numFmt || ''
+                });
+              }
+              const tpl = {
+                colWidths,
+                headerHeight: r1 && r1.height ? Number(r1.height) : 0,
+                dataRowHeight: r2 && r2.height ? Number(r2.height) : 0,
+                headerCells,
+                dataCells
+              };
+              tplSheets[ews.name] = tpl;
+              if (!defaultTpl) defaultTpl = tpl;
+            });
+            if (defaultTpl) {
+              global._wbExcelStyleTemplates = global._wbExcelStyleTemplates || new Map();
+              global._wbExcelStyleTemplates.set(activeMod, { sheets: tplSheets, defaultSheet: defaultTpl, fileName: file.name });
+            }
+          } catch (_) { /* 非标准 xlsx 静默跳过样式吸取 */ }
+        })();
+      }
+
       return { sheetNames: wb.SheetNames, sheets, fileName: file.name, wb };
     },
 
     exportWorkbook(sheetConfigs, fileName) {
-      const wb = XLSX.utils.book_new();
-      const fmt = Format.get(global.WB && global.WB.activeModId);
-      const borderObj = fmt && fmt.border ? {
-        top: { style: 'thin', color: { rgb: 'BFBFBF' } },
-        bottom: { style: 'thin', color: { rgb: 'BFBFBF' } },
-        left: { style: 'thin', color: { rgb: 'BFBFBF' } },
-        right: { style: 'thin', color: { rgb: 'BFBFBF' } }
-      } : undefined;
+      const modId = global.WB && global.WB.activeModId;
+      const fmt = Format.get(modId);
+      const tplPack = global._wbExcelStyleTemplates && global._wbExcelStyleTemplates.get(modId);
 
+      // 优先使用本地化 ExcelJS 导出（完整保留原表字体/田字格框线/固定行高/列宽/底色/对齐 + 编码前导0锁定）
+      if (global.ExcelJS) {
+        (async () => {
+          try {
+            const ejWb = new global.ExcelJS.Workbook();
+            const thinBorder = {
+              top: { style: 'thin', color: { argb: 'FF000000' } },
+              bottom: { style: 'thin', color: { argb: 'FF000000' } },
+              left: { style: 'thin', color: { argb: 'FF000000' } },
+              right: { style: 'thin', color: { argb: 'FF000000' } }
+            };
+            const visualLen = s => {
+              let n = 0;
+              const str = String(s ?? '');
+              for (let i = 0; i < str.length; i++) n += str.charCodeAt(i) > 127 ? 2 : 1;
+              return n;
+            };
+            const toArgb = hex => {
+              if (!hex) return undefined;
+              const clean = String(hex).replace('#', '').trim().toUpperCase();
+              return clean.length === 6 ? 'FF' + clean : (clean.length === 8 ? clean : undefined);
+            };
+
+            sheetConfigs.forEach(cfg => {
+              const sheetName = String(cfg.name || 'Sheet1').slice(0, 31);
+              const ws = ejWb.addWorksheet(sheetName);
+              const tpl = tplPack ? (tplPack.sheets[cfg.name] || tplPack.defaultSheet) : null;
+              const headers = Array.isArray(cfg.headers) ? cfg.headers : [];
+              const rows = Array.isArray(cfg.rows) ? cfg.rows : [];
+              const textCols = new Set(cfg.textCols || []);
+              const numCols = new Set(cfg.numCols || []);
+              const colCount = headers.length;
+
+              // 计算并设置列宽（优先：显式 colWidths > 原表列宽 > 智能自适应列宽）
+              const autoWidths = new Array(colCount).fill(10);
+              for (let c = 0; c < colCount; c++) {
+                autoWidths[c] = Math.max(autoWidths[c], Math.min(visualLen(headers[c]) + 4, 36));
+              }
+              const sampleLen = Math.min(rows.length, 200);
+              for (let r = 0; r < sampleLen; r++) {
+                const row = rows[r] || [];
+                for (let c = 0; c < colCount; c++) {
+                  const len = visualLen(row[c]) + 3;
+                  if (len > autoWidths[c]) autoWidths[c] = Math.min(len, 42);
+                }
+              }
+              ws.columns = headers.map((_, c) => {
+                let w = autoWidths[c];
+                if (cfg.colWidths && cfg.colWidths[c]) w = cfg.colWidths[c];
+                else if (tpl && tpl.colWidths && tpl.colWidths[c] > 0) w = tpl.colWidths[c];
+                return { width: Math.max(8, Math.min(w, 48)) };
+              });
+
+              const hdrHeight = (fmt && fmt.enabled && Number(fmt.rowHeight) > 0)
+                ? Number(fmt.rowHeight)
+                : ((tpl && tpl.headerHeight > 0) ? tpl.headerHeight : 22);
+              const dataHeight = (fmt && fmt.enabled && Number(fmt.rowHeight) > 0)
+                ? Number(fmt.rowHeight)
+                : ((tpl && tpl.dataRowHeight > 0) ? tpl.dataRowHeight : 20);
+
+              // 写入表头行
+              const hdrRow = ws.addRow(headers.map(h => String(h ?? '')));
+              hdrRow.height = hdrHeight;
+              for (let c = 0; c < colCount; c++) {
+                const cell = hdrRow.getCell(c + 1);
+                const tHdr = tpl && tpl.headerCells && tpl.headerCells[c];
+                if (fmt && fmt.enabled) {
+                  cell.font = {
+                    name: fmt.fontName || '宋体',
+                    size: Number(fmt.fontSize) || 11,
+                    bold: true,
+                    color: toArgb(fmt.color) ? { argb: toArgb(fmt.color) } : undefined
+                  };
+                  cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: false };
+                  cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEEF2FF' } };
+                  cell.border = fmt.border === false ? undefined : thinBorder;
+                } else if (tHdr && (tHdr.font || tHdr.fill || tHdr.border)) {
+                  cell.font = tHdr.font || { name: '宋体', size: 11, bold: true };
+                  if (tHdr.fill) cell.fill = tHdr.fill;
+                  else cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEEF2FF' } };
+                  cell.alignment = tHdr.alignment || { horizontal: 'center', vertical: 'middle', wrapText: false };
+                  cell.border = tHdr.border || thinBorder;
+                } else {
+                  cell.font = { name: '宋体', size: 11, bold: true };
+                  cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: false };
+                  cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEEF2FF' } };
+                  cell.border = thinBorder;
+                }
+              }
+
+              // 写入数据行
+              for (let r = 0; r < rows.length; r++) {
+                const rawRow = rows[r] || [];
+                const vals = [];
+                for (let c = 0; c < colCount; c++) {
+                  const v = rawRow[c] ?? '';
+                  const s = String(v);
+                  if (textCols.has(c) || /^0\d+$/.test(s.trim())) {
+                    vals.push(s);
+                  } else if (numCols.has(c) && s.trim() !== '' && !isNaN(Number(s))) {
+                    vals.push(Number(s));
+                  } else {
+                    vals.push(v);
+                  }
+                }
+                const exRow = ws.addRow(vals);
+                exRow.height = dataHeight;
+                for (let c = 0; c < colCount; c++) {
+                  const cell = exRow.getCell(c + 1);
+                  const tData = tpl && tpl.dataCells && tpl.dataCells[c];
+                  const cFmt = (fmt && fmt.enabled && Array.isArray(fmt.colStyles) && fmt.colStyles[c]) ? fmt.colStyles[c] : fmt;
+                  if (fmt && fmt.enabled) {
+                    cell.font = {
+                      name: (cFmt && cFmt.fontName) || fmt.fontName || '宋体',
+                      size: Number((cFmt && cFmt.fontSize) || fmt.fontSize) || 11,
+                      bold: !!(cFmt && cFmt.bold),
+                      color: toArgb(cFmt && cFmt.color) ? { argb: toArgb(cFmt.color) } : undefined
+                    };
+                    cell.alignment = {
+                      horizontal: (cFmt && cFmt.align) || fmt.align || 'left',
+                      vertical: 'middle',
+                      wrapText: (cFmt && cFmt.wrapText === true) ? true : false
+                    };
+                    if (cFmt && cFmt.bgColor && toArgb(cFmt.bgColor)) {
+                      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: toArgb(cFmt.bgColor) } };
+                    }
+                    const wantB = (cFmt && typeof cFmt.border === 'boolean') ? cFmt.border : (fmt.border !== false);
+                    if (wantB) cell.border = thinBorder;
+                  } else if (tData && (tData.font || tData.alignment || tData.border || tData.fill)) {
+                    cell.font = tData.font || { name: '宋体', size: 11 };
+                    cell.alignment = tData.alignment
+                      ? { ...tData.alignment, vertical: tData.alignment.vertical || 'middle', wrapText: !!tData.alignment.wrapText }
+                      : { horizontal: 'left', vertical: 'middle', wrapText: false };
+                    if (tData.fill) cell.fill = tData.fill;
+                    cell.border = tData.border || thinBorder;
+                  } else {
+                    cell.font = { name: '宋体', size: 11 };
+                    cell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: false };
+                    cell.border = thinBorder;
+                  }
+                  const sVal = String(rawRow[c] ?? '').trim();
+                  if (textCols.has(c) || /^0\d+$/.test(sVal)) {
+                    cell.numFmt = '@';
+                  }
+                }
+              }
+            });
+
+            const outBuf = await ejWb.xlsx.writeBuffer();
+            const blob = new Blob([outBuf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = fileName;
+            document.body.appendChild(a);
+            a.click();
+            setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 1500);
+          } catch (err) {
+            console.warn('[ExcelJS export fallback]', err);
+            // 极端异常时回退 SheetJS 保底
+            const wb = XLSX.utils.book_new();
+            sheetConfigs.forEach(cfg => {
+              const ws = XLSX.utils.aoa_to_sheet([cfg.headers, ...cfg.rows]);
+              XLSX.utils.book_append_sheet(wb, ws, cfg.name.slice(0, 31));
+            });
+            XLSX.writeFile(wb, fileName);
+          }
+        })();
+        return;
+      }
+
+      const wb = XLSX.utils.book_new();
       sheetConfigs.forEach(cfg => {
         const aoa = [cfg.headers, ...cfg.rows];
         const ws = XLSX.utils.aoa_to_sheet(aoa);
         const textCols = new Set(cfg.textCols || []);
         const numCols = new Set(cfg.numCols || []);
-        for (let r = 0; r < aoa.length; r++) {
+        for (let r = 1; r < aoa.length; r++) {
           for (let c = 0; c < cfg.headers.length; c++) {
             const addr = XLSX.utils.encode_cell({ r, c });
             const cell = ws[addr];
             if (!cell) continue;
-            if (r > 0) {
-              if (textCols.has(c)) {
-                cell.t = 's';
-                cell.v = String(cell.v ?? '');
-                cell.z = '@';
-              } else if (numCols.has(c) && cell.v !== '' && !isNaN(Number(cell.v))) {
-                cell.t = 'n';
-                cell.v = Number(cell.v);
-              }
-            }
-            if (fmt && fmt.enabled) {
-              const isHeader = r === 0;
-              const cFmt = (!isHeader && Array.isArray(fmt.colStyles) && fmt.colStyles[c]) ? fmt.colStyles[c] : fmt;
-              const cBorder = cFmt.border ? {
-                top: { style: 'thin', color: { rgb: 'BFBFBF' } },
-                bottom: { style: 'thin', color: { rgb: 'BFBFBF' } },
-                left: { style: 'thin', color: { rgb: 'BFBFBF' } },
-                right: { style: 'thin', color: { rgb: 'BFBFBF' } }
-              } : borderObj;
-              cell.s = {
-                font: {
-                  name: cFmt.fontName || fmt.fontName || '宋体',
-                  sz: Number(cFmt.fontSize) || Number(fmt.fontSize) || 11,
-                  bold: isHeader ? true : !!cFmt.bold,
-                  color: cFmt.color ? { rgb: cFmt.color.replace('#', '') } : undefined
-                },
-                alignment: {
-                  horizontal: isHeader ? 'center' : (cFmt.align || fmt.align || 'left'),
-                  vertical: 'center'
-                },
-                border: cBorder
-              };
-              if (isHeader) {
-                cell.s.fill = { fgColor: { rgb: 'F1F5F9' } };
-              }
-              if (r > 0 && textCols.has(c)) {
-                cell.s.numFmt = '@';
-              }
-            }
+            if (textCols.has(c)) { cell.t = 's'; cell.v = String(cell.v ?? ''); cell.z = '@'; }
+            else if (numCols.has(c) && cell.v !== '' && !isNaN(Number(cell.v))) { cell.t = 'n'; cell.v = Number(cell.v); }
           }
         }
         if (cfg.colWidths) ws['!cols'] = cfg.colWidths.map(w => ({ wch: w }));
