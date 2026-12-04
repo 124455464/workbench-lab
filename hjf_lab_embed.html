@@ -2718,23 +2718,16 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
       subject = "660246";
     }
   } else if (deptCfg.type === "admin") {
+    // 铁律：食堂物资(660246)仅限食堂，医疗物资(660247)仅限诊所；后勤维修/其他行政部门绝不串出这两类
     if (isLiving) {
       usage = "后勤生活物资";
       subject = "660248";
-    } else if (isCanteenItem) {
-      usage = "食堂物资";
-      subject = "660246";
     } else if (isLabor) {
       usage = "劳保用品";
       subject = "660224";
     } else if (isOffice) {
       usage = "办公用品";
       subject = "66020101";
-    } else if (isMedical) {
-      usage = "医疗物资";
-      subject = "660247";
-      project = "HF99999999999SSED";
-      line = "无生产线";
     } else {
       usage = "其他综合物资";
       subject = "660206";
