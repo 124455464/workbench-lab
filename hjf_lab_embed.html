@@ -4110,57 +4110,91 @@ function getHjfSavedFormatCfg() {
   } catch { return null; }
 }
 
-async function copyMatrixWithHjfFormat(matrix, colOffset = 0) {
+function buildHjfCopyPayload(matrix, colOffset = 0) {
   const plainText = matrix.map(row => row.map(v => String(v ?? "").replace(/[\t\r\n]+/g, " ")).join("\t")).join("\n");
   const fmt = getHjfSavedFormatCfg();
   const useFmt = !!fmt;
+  const buildStyle = (cFmt) => [
+    `font-family:'${cFmt.fontName || fmt.fontName || "宋体"}',sans-serif`,
+    `font-size:${Number(cFmt.fontSize) || Number(fmt.fontSize) || 11}pt`,
+    cFmt.bold ? "font-weight:bold" : "font-weight:normal",
+    `text-align:${cFmt.align || fmt.align || "left"}`,
+    "vertical-align:middle",
+    cFmt.wrapText === true ? "white-space:normal" : (cFmt.wrapText === false ? "white-space:nowrap" : ""),
+    cFmt.color ? `color:${cFmt.color}` : "",
+    cFmt.bgColor ? `background-color:${cFmt.bgColor}` : "",
+    cFmt.border ? "border:0.5pt solid #8c8c8c" : "",
+    "padding:2px 4px"
+  ].filter(Boolean).join(";");
+
+  const hasCols = useFmt && Array.isArray(fmt.colStyles) && fmt.colStyles.length > 0;
+  const defaultStyle = useFmt ? buildStyle(fmt) : "";
+  const rowHtPt = useFmt && Number(fmt.rowHeight) > 0 ? Number(fmt.rowHeight) : 0;
+  const trAttr = rowHtPt ? ` style="height:${rowHtPt}pt;mso-height-source:userset" height="${Math.round(rowHtPt * 96 / 72)}"` : "";
+  const parts = ['<html><head><meta charset="utf-8"></head><body><table style="border-collapse:collapse;">'];
+  for (const row of matrix) {
+    parts.push(`<tr${trAttr}>` + row.map((v, cIdx) => {
+      const s = String(v ?? "");
+      const cFmt = (hasCols && fmt.colStyles[cIdx + colOffset]) ? fmt.colStyles[cIdx + colOffset] : fmt;
+      const tdStyle = useFmt ? (hasCols ? buildStyle(cFmt) : defaultStyle) : "";
+      const tTrim = s.trim();
+      const needsText = tTrim !== "" && (/^0\d+$/.test(tTrim) || !/^-?\d+(?:\.\d+)?$/.test(tTrim));
+      const forceText = needsText ? (tdStyle ? ";mso-number-format:'\\@'" : "mso-number-format:'\\@'") : "";
+      const styleAttr = (tdStyle || forceText) ? ` style="${tdStyle}${forceText}"` : "";
+      return `<td${styleAttr}>${escapeHtml(s)}</td>`;
+    }).join("") + "</tr>");
+  }
+  parts.push("</table></body></html>");
+  return { plainText, htmlText: parts.join("") };
+}
+
+function copyPayloadSyncExec(plainText, htmlText) {
+  let handled = false;
+  const onCopy = ev => {
+    try {
+      ev.preventDefault();
+      if (ev.clipboardData) {
+        ev.clipboardData.setData("text/plain", plainText);
+        if (htmlText) ev.clipboardData.setData("text/html", htmlText);
+        handled = true;
+      }
+    } catch (_) {}
+  };
+  document.addEventListener("copy", onCopy, true);
+  try {
+    const ok = document.execCommand("copy");
+    if (ok && handled) return true;
+  } catch (_) {
+  } finally {
+    document.removeEventListener("copy", onCopy, true);
+  }
+  return false;
+}
+
+async function copyMatrixWithHjfFormat(matrix, colOffset = 0) {
+  const { plainText, htmlText } = buildHjfCopyPayload(matrix, colOffset);
+  // 1. 优先同步走浏览器原生 copy 事件写入（iframe 下 100% 同步成功，不丢用户手势权限，同时保留前导0与格式）
+  if (copyPayloadSyncExec(plainText, htmlText)) {
+    return true;
+  }
+  // 2. 其次走现代异步 Clipboard API
   if (typeof ClipboardItem !== "undefined" && navigator.clipboard && navigator.clipboard.write) {
     try {
-      const buildStyle = (cFmt) => [
-        `font-family:'${cFmt.fontName || fmt.fontName || "宋体"}',sans-serif`,
-        `font-size:${Number(cFmt.fontSize) || Number(fmt.fontSize) || 11}pt`,
-        cFmt.bold ? "font-weight:bold" : "font-weight:normal",
-        `text-align:${cFmt.align || fmt.align || "left"}`,
-        "vertical-align:middle",
-        cFmt.wrapText === true ? "white-space:normal" : (cFmt.wrapText === false ? "white-space:nowrap" : ""),
-        cFmt.color ? `color:${cFmt.color}` : "",
-        cFmt.bgColor ? `background-color:${cFmt.bgColor}` : "",
-        cFmt.border ? "border:0.5pt solid #8c8c8c" : "",
-        "padding:2px 4px"
-      ].filter(Boolean).join(";");
-
-      const hasCols = useFmt && Array.isArray(fmt.colStyles) && fmt.colStyles.length > 0;
-      const defaultStyle = useFmt ? buildStyle(fmt) : "";
-      const rowHtPt = useFmt && Number(fmt.rowHeight) > 0 ? Number(fmt.rowHeight) : 0;
-      const trAttr = rowHtPt ? ` style="height:${rowHtPt}pt;mso-height-source:userset" height="${Math.round(rowHtPt * 96 / 72)}"` : "";
-      const parts = ['<html><head><meta charset="utf-8"></head><body><table style="border-collapse:collapse;">'];
-      for (const row of matrix) {
-        parts.push(`<tr${trAttr}>` + row.map((v, cIdx) => {
-          const s = String(v ?? "");
-          const cFmt = (hasCols && fmt.colStyles[cIdx + colOffset]) ? fmt.colStyles[cIdx + colOffset] : fmt;
-          const tdStyle = useFmt ? (hasCols ? buildStyle(cFmt) : defaultStyle) : "";
-          const tTrim = s.trim();
-          const needsText = tTrim !== "" && (/^0\d+$/.test(tTrim) || !/^-?\d+(?:\.\d+)?$/.test(tTrim));
-          const forceText = needsText ? (tdStyle ? ";mso-number-format:'\\@'" : "mso-number-format:'\\@'") : "";
-          const styleAttr = (tdStyle || forceText) ? ` style="${tdStyle}${forceText}"` : "";
-          return `<td${styleAttr}>${escapeHtml(s)}</td>`;
-        }).join("") + "</tr>");
-      }
-      parts.push("</table></body></html>");
-      const htmlBlob = new Blob([parts.join("")], { type: "text/html" });
+      const htmlBlob = new Blob([htmlText], { type: "text/html" });
       const textBlob = new Blob([plainText], { type: "text/plain" });
       await navigator.clipboard.write([new ClipboardItem({ "text/html": htmlBlob, "text/plain": textBlob })]);
-      return;
+      return true;
     } catch (e) {
       console.warn("[HJF RichCopy fallback]", e);
     }
   }
   copyTextToClipboard(plainText);
+  return true;
 }
 
-function copySelectedRange(grid) {
+function getMatrixForGridSelection(grid) {
   const b = getSelBounds(grid);
-  if (!b) return showToast("请先点击或框选要复制的单元格");
+  if (!b) return null;
   const rows = getGridRows(grid);
   const keys = getGridKeys(grid);
   const matrix = [];
@@ -4173,8 +4207,14 @@ function copySelectedRange(grid) {
     }
     matrix.push(cols);
   }
-  copyMatrixWithHjfFormat(matrix, b.cMin);
-  showToast(`已复制选中的 ${b.rMax - b.rMin + 1} 行 × ${b.cMax - b.cMin + 1} 列区域`);
+  return { matrix, b };
+}
+
+function copySelectedRange(grid) {
+  const res = getMatrixForGridSelection(grid);
+  if (!res) return showToast("请先点击或框选要复制的单元格");
+  copyMatrixWithHjfFormat(res.matrix, res.b.cMin);
+  showToast(`已复制选中的 ${res.b.rMax - res.b.rMin + 1} 行 × ${res.b.cMax - res.b.cMin + 1} 列区域`);
 }
 
 function copyWorkTable() {
@@ -4191,6 +4231,38 @@ function copyMasterTable() {
   showToast(`已复制当前底表 ${masterViewRows.length} 行（14列格式，可直接粘贴至 Excel）`);
 }
 
+// 原生 copy 事件兜底：确保在 iframe 中直接按 Ctrl+C（即使焦点在表格任意区域）也能 100% 同步写入剪贴板
+document.addEventListener("copy", e => {
+  const tag = (document.activeElement?.tagName || "").toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select") return;
+  const grid = activeGrid;
+  const selRes = getMatrixForGridSelection(grid);
+  if (selRes && selRes.matrix.length && e.clipboardData) {
+    const { plainText, htmlText } = buildHjfCopyPayload(selRes.matrix, selRes.b.cMin);
+    e.preventDefault();
+    e.clipboardData.setData("text/plain", plainText);
+    e.clipboardData.setData("text/html", htmlText);
+    showToast(`已复制选中的 ${selRes.b.rMax - selRes.b.rMin + 1} 行 × ${selRes.b.cMax - selRes.b.cMin + 1} 列区域`);
+    return;
+  }
+  if (window.getSelection()?.toString().trim()) return;
+  if (grid === "work" && workRows.length > 0 && e.clipboardData) {
+    const matrix = workRows.map(r => COLS_14.map(k => r[k] ?? ""));
+    const { plainText, htmlText } = buildHjfCopyPayload(matrix, 0);
+    e.preventDefault();
+    e.clipboardData.setData("text/plain", plainText);
+    e.clipboardData.setData("text/html", htmlText);
+    showToast(`已复制工作台全部 ${workRows.length} 行（14列格式）`);
+  } else if (grid === "master" && masterViewRows.length > 0 && e.clipboardData) {
+    const matrix = masterViewRows.map(r => COLS_14.map(k => r[k] ?? ""));
+    const { plainText, htmlText } = buildHjfCopyPayload(matrix, 0);
+    e.preventDefault();
+    e.clipboardData.setData("text/plain", plainText);
+    e.clipboardData.setData("text/html", htmlText);
+    showToast(`已复制当前底表 ${masterViewRows.length} 行（14列格式）`);
+  }
+});
+
 document.addEventListener("keydown", e => {
   const tag = (document.activeElement?.tagName || "").toLowerCase();
   if (tag === "input" || tag === "textarea" || tag === "select") return;
@@ -4201,11 +4273,13 @@ document.addEventListener("keydown", e => {
   const keys = getGridKeys(grid);
 
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") {
-    if (window.getSelection()?.toString()) return;
     if (getSelBounds(grid)) {
       e.preventDefault();
       copySelectedRange(grid);
-    } else if (grid === "work" && workRows.length > 0) {
+      return;
+    }
+    if (window.getSelection()?.toString().trim()) return;
+    if (grid === "work" && workRows.length > 0) {
       e.preventDefault();
       copyWorkTable();
     } else if (grid === "master" && masterViewRows.length > 0) {
