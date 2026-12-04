@@ -30,6 +30,7 @@
 
   const unrecPreviewCache = new Map(); // id -> { thumbUrl, fullUrl }
   const docPreviewCache = new Map();   // doc or pageLabel -> { thumbUrl, fullUrl, pageLabel }
+  const rawXlsxMeta = { hjf: null, ost: null, off: null }; // 原样无损回填导出所需的原 .xlsx 缓存
 
   function loadSavedPaddleMode() {
     try {
@@ -170,7 +171,7 @@
   }
 
   async function hydrateState() {
-    if (state.scanning || state._hydrated) return;
+    if (state.scanning || (state._hydrated && !(WB.Undo && WB.Undo.applying))) return;
     const saved = await WB.Store.load('mod_yellow_slip');
     if (saved && !state.scanning) {
       state.rows = saved.rows || [];
@@ -234,6 +235,9 @@
     }
 
     const rows16 = [];
+    const origRowIndices = [];
+    let origRecCol = 14;
+    const baseExcelRow = hdrIdx >= 0 ? hdrIdx + 2 : 1; // 1-indexed first data row in Excel
     if (hdrIdx >= 0) {
       const h = aoa[hdrIdx].map(v => U.cleanStr(v));
       const idxMap = [
@@ -254,8 +258,11 @@
         findCol(h, ['欠请购单']),
         findCol(h, ['货位编码', '货位'])
       ];
-      for (const r of dataRows) {
+      origRecCol = idxMap[13] >= 0 ? idxMap[13] + 1 : 14;
+      for (let ri = 0; ri < dataRows.length; ri++) {
+        const r = dataRows[ri];
         if (r.every(v => !U.cleanStr(v))) continue;
+        origRowIndices.push(baseExcelRow + ri);
         rows16.push([
           idxMap[0] >= 0 ? U.cleanStr(r[idxMap[0]]) : '',
           idxMap[1] >= 0 ? U.cleanStr(r[idxMap[1]]) : '',
@@ -276,8 +283,10 @@
         ]);
       }
     } else {
-      for (const r of dataRows) {
+      for (let ri = 0; ri < dataRows.length; ri++) {
+        const r = dataRows[ri];
         if (r.every(v => !U.cleanStr(v))) continue;
+        origRowIndices.push(baseExcelRow + ri);
         rows16.push([
           U.cleanStr(r[0]), U.cleanStr(r[1]), U.formatDate(r[2]), U.cleanStr(r[3]),
           U.cleanStr(r[4]), U.cleanStr(r[5]), U.formatCode(r[6]), U.cleanStr(r[7]),
@@ -286,7 +295,7 @@
         ]);
       }
     }
-    return { rows16, hasHeader: hdrIdx >= 0 };
+    return { rows16, hasHeader: hdrIdx >= 0, origRowIndices, origRecCol, hdrRow1: hdrIdx >= 0 ? hdrIdx + 1 : 0 };
   }
 
   function detectTableSystem(aoa, fileName) {
@@ -437,14 +446,21 @@
       }
     }
 
-    let dataRows = hdrIdx >= 0 ? aoa.slice(hdrIdx + 1) : aoa.slice(0);
-    while (dataRows.length > 0) {
-      const last = dataRows[dataRows.length - 1];
+    const rawSlice = hdrIdx >= 0 ? aoa.slice(hdrIdx + 1) : aoa.slice(0);
+    const baseExcelRow = hdrIdx >= 0 ? hdrIdx + 2 : 1;
+    while (rawSlice.length > 0) {
+      const last = rawSlice[rawSlice.length - 1];
       const firstCell = U.cleanStr(last[0]);
-      if (firstCell === '合计' || firstCell === '总计' || last.every(v => !U.cleanStr(v))) dataRows.pop();
+      if (firstCell === '合计' || firstCell === '总计' || last.every(v => !U.cleanStr(v))) rawSlice.pop();
       else break;
     }
-    dataRows = dataRows.filter(r => !r.every(v => !U.cleanStr(v)));
+    const dataRows = [];
+    const offOrigRowIndices = [];
+    for (let ri = 0; ri < rawSlice.length; ri++) {
+      if (rawSlice[ri].every(v => !U.cleanStr(v))) continue;
+      dataRows.push(rawSlice[ri]);
+      offOrigRowIndices.push(baseExcelRow + ri);
+    }
 
     const maxCols = Math.max(
       hdrIdx >= 0 ? aoa[hdrIdx].length : 0,
@@ -457,6 +473,7 @@
 
     const detected = detectOffTableColumns(headers, dataRows);
     let { docCol, codeCol, dateCol, deptCol, nameCol, qtyCol, unitCol, delivCol, recCol } = detected;
+    const recColAppended = recCol < 0;
 
     // 如果原表没有回收列，自动在末尾追加「黄单是否回收」列
     if (recCol < 0) {
@@ -472,6 +489,22 @@
       });
       return arr;
     });
+
+    if (file && /\.xlsx$/i.test(file.name)) {
+      try {
+        rawXlsxMeta.off = {
+          buf: (await file.arrayBuffer()).slice(0),
+          fileName: file.name,
+          sheetName: sn,
+          origRowIndices: offOrigRowIndices,
+          origRecCol: recCol + 1,
+          hdrRow1: hdrIdx >= 0 ? hdrIdx + 1 : 0,
+          recColAppended
+        };
+      } catch (_) { rawXlsxMeta.off = null; }
+    } else {
+      rawXlsxMeta.off = null;
+    }
 
     state.offTableHeaders = headers;
     state.offTableRows = normRows;
@@ -505,14 +538,30 @@
       return;
     }
 
-    const { rows16, hasHeader } = parseRows16FromAoa(aoa);
+    const { rows16, hasHeader, origRowIndices, origRecCol, hdrRow1 } = parseRows16FromAoa(aoa);
+    let rawMeta = null;
+    if (file && /\.xlsx$/i.test(file.name)) {
+      try {
+        rawMeta = {
+          buf: (await file.arrayBuffer()).slice(0),
+          fileName: file.name,
+          sheetName: sn,
+          origRowIndices,
+          origRecCol,
+          hdrRow1,
+          recColAppended: false
+        };
+      } catch (_) {}
+    }
     if (target === 'ost') {
+      rawXlsxMeta.ost = rawMeta;
       state.ostRows = rows16;
       state.origRecOst = rows16.map(r => U.cleanStr(r[13]));
       state.ostHasHeader = hasHeader;
       state.ostSourceName = file.name;
       state.activeTab = 'ost';
     } else {
+      rawXlsxMeta.hjf = rawMeta;
       state.rows = rows16;
       state.origRecHjf = rows16.map(r => U.cleanStr(r[13]));
       state.hasHeaderInSource = hasHeader;
@@ -809,6 +858,7 @@
 
   // ===== 独立清空功能（支持清空任意单表 / 仅清空 PDF / 全部清空）=====
   function clearHjfTable() {
+    rawXlsxMeta.hjf = null;
     state.rows = [];
     state.origRecHjf = [];
     state.sourceName = '';
@@ -819,6 +869,7 @@
   }
 
   function clearOstTable() {
+    rawXlsxMeta.ost = null;
     state.ostRows = [];
     state.origRecOst = [];
     state.ostSourceName = '';
@@ -829,6 +880,7 @@
   }
 
   function clearOffTable() {
+    rawXlsxMeta.off = null;
     state.offTableHeaders = [];
     state.offTableRows = [];
     state.origRecOff = [];
@@ -860,6 +912,7 @@
 
   function clearEverything() {
     if (state.scanning) return U.toast('后台正在扫描 PDF，请稍候完成后再清空', 'warn');
+    rawXlsxMeta.hjf = null; rawXlsxMeta.ost = null; rawXlsxMeta.off = null;
     state.rows = []; state.origRecHjf = []; state.sourceName = '';
     state.ostRows = []; state.origRecOst = []; state.ostSourceName = '';
     state.offTableHeaders = []; state.offTableRows = []; state.origRecOff = []; state.offTableSourceName = '';
@@ -3343,7 +3396,64 @@
 
     const btnExp = root.querySelector('#y-exp');
     if (btnExp) {
-      btnExp.onclick = () => {
+      btnExp.onclick = async () => {
+        const activeMeta = rawXlsxMeta[state.activeTab];
+        const activeRows = state.activeTab === 'ost' ? state.ostRows : (state.activeTab === 'off' ? state.offTableRows : state.rows);
+        const activeRecIdx = state.activeTab === 'off' ? state.offTableMeta.recCol : 13;
+
+        // 优先原表 100% 无损回填：直接加载用户上传的原 .xlsx，仅改写「黄单是否回收」列单元格，保留原表头/合并/列宽/公式/配色/打印设置
+        if (window.ExcelJS && activeMeta && activeMeta.buf && activeRows.length && activeRows.length === activeMeta.origRowIndices.length) {
+          try {
+            const wb = new window.ExcelJS.Workbook();
+            await wb.xlsx.load(activeMeta.buf.slice(0));
+            const ws = wb.getWorksheet(activeMeta.sheetName) || wb.worksheets[0];
+            if (ws) {
+              const col1 = activeMeta.origRecCol;
+              if (activeMeta.recColAppended && activeMeta.hdrRow1 > 0) {
+                const hdrRow = ws.getRow(activeMeta.hdrRow1);
+                const hdrCell = hdrRow.getCell(col1);
+                hdrCell.value = '黄单是否回收';
+                if (col1 > 1) {
+                  const prevHdr = hdrRow.getCell(col1 - 1);
+                  if (prevHdr.style) hdrCell.style = JSON.parse(JSON.stringify(prevHdr.style));
+                }
+                const colObj = ws.getColumn(col1);
+                if (!colObj.width || colObj.width < 14) colObj.width = 14;
+              }
+              let patched = 0;
+              for (let i = 0; i < activeRows.length; i++) {
+                const excelRowNum = activeMeta.origRowIndices[i];
+                const newVal = U.cleanStr(activeRows[i][activeRecIdx]);
+                const rowObj = ws.getRow(excelRowNum);
+                const cell = rowObj.getCell(col1);
+                const oldVal = U.cleanStr(cell.value);
+                if (newVal !== oldVal || activeMeta.recColAppended) {
+                  cell.value = newVal || null;
+                  if (activeMeta.recColAppended && col1 > 1) {
+                    const prev = rowObj.getCell(col1 - 1);
+                    if (prev.style) cell.style = JSON.parse(JSON.stringify(prev.style));
+                  }
+                  patched++;
+                }
+              }
+              const outBuf = await wb.xlsx.writeBuffer();
+              const baseName = String(activeMeta.fileName || '黄单表').replace(/\.xlsx$/i, '');
+              const outName = `${baseName}_黄单核对结果.xlsx`;
+              const blob = new Blob([outBuf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+              const a = document.createElement('a');
+              a.href = URL.createObjectURL(blob);
+              a.download = outName;
+              document.body.appendChild(a);
+              a.click();
+              setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+              U.toast(`✅ 已在原表无损回填 ${patched} 处并导出：${outName}`, 'success');
+              return;
+            }
+          } catch (err) {
+            console.warn('[mod_yellow_slip] 原表无损回填失败，自动回退标准导出:', err);
+          }
+        }
+
         const sheets = [];
         if (state.rows.length) sheets.push({ name: 'HJF黄单核对结果', headers: HEADERS_16, rows: state.rows, textCols: [1, 2, 6, 15], numCols: [9], colWidths: COL_WIDTHS });
         if (state.ostRows.length) sheets.push({ name: 'OST黄单核对结果', headers: HEADERS_16, rows: state.ostRows, textCols: [1, 2, 6, 15], numCols: [9], colWidths: COL_WIDTHS });

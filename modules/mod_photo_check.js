@@ -218,7 +218,7 @@
   }
 
   async function hydrateState() {
-    if (state.scanning || state._hydrated) return;
+    if (state.scanning || (state._hydrated && !(WB.Undo && WB.Undo.applying))) return;
     const saved = await WB.Store.load('mod_photo_check');
     if (saved && saved.schemaVer === SCHEMA_VER && !state.scanning) {
       state.tickets = saved.tickets || [];

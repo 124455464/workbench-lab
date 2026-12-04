@@ -80,6 +80,11 @@
     consumeLog: []
   };
 
+  // 原表无损回填导出所需的原 .xlsx 二进制及各 Sheet 原始行列基线
+  let rawBaseXlsxBuf = null;
+  let rawBaseColCounts = {};
+  let rawBaseRowCounts = {};
+
   function persistState() {
     WB.Store.save('mod_stagnant', {
       schemaVer: SCHEMA_VER,
@@ -162,6 +167,26 @@
         rows: aoa.slice(1).map(r => r.map(v => U.cleanStr(v)))
       };
     });
+    if (file && /\.xlsx$/i.test(file.name)) {
+      try {
+        rawBaseXlsxBuf = (await file.arrayBuffer()).slice(0);
+        rawBaseColCounts = {};
+        rawBaseRowCounts = {};
+        names.forEach(sn => {
+          rawBaseColCounts[sn] = sheets[sn].headers.length;
+          rawBaseRowCounts[sn] = sheets[sn].rows.length;
+        });
+      } catch (_) {
+        rawBaseXlsxBuf = null;
+        rawBaseColCounts = {};
+        rawBaseRowCounts = {};
+      }
+    } else {
+      rawBaseXlsxBuf = null;
+      rawBaseColCounts = {};
+      rawBaseRowCounts = {};
+    }
+
     // 同时设为留存默认基线 + 当前工作表，并自动推算下一轮列名（如 第十一次出库数量）
     state.savedBaseSheets = deepCloneSheets(sheets);
     state.savedSheetNames = [...names];
@@ -196,6 +221,9 @@
   }
 
   function clearSavedBase() {
+    rawBaseXlsxBuf = null;
+    rawBaseColCounts = {};
+    rawBaseRowCounts = {};
     state.savedBaseSheets = {};
     state.savedSheetNames = [];
     state.savedBaseLabel = '';
@@ -497,41 +525,154 @@
       U.toast(ok ? `已复制 ${state.consumeLog.length} 行标准 9 列消耗量（含单位、固定HJF、退库负数）` : '复制失败', ok ? 'success' : 'error');
     };
 
-    root.querySelector('#s-exp').onclick = () => {
-      const cfgs = state.sheetNames.map(sn => {
-        const sh = state.baseSheets[sn];
-        if (sn.includes('消耗') || sn.includes('统计')) {
-          return { name: sn, headers: sh.headers, rows: sh.rows, textCols: [1, 4], numCols: [0, 7] };
-        }
-        const { codeCol } = detectCols(sh.headers);
-        return { name: sn, headers: sh.headers, rows: sh.rows, textCols: [codeCol] };
-      });
-      if (state.consumeLog.length) {
-        cfgs.push({
-          name: '本期消耗量统计',
-          headers: CONSUME_HEADERS_9,
-          rows: state.consumeLog,
-          textCols: [1, 4],
-          numCols: [0, 7],
-          colWidths: [8, 12, 10, 8, 15, 28, 8, 12, 16]
-        });
-      }
+    root.querySelector('#s-exp').onclick = async () => {
       const tag = state.periodLabel.trim() || detectNextRoundTitle(state.savedBaseSheets);
-      U.exportWorkbook(cfgs, `呆滞品核扣结果_${tag}.xlsx`);
+      const outName = `呆滞品核扣结果_${tag}.xlsx`;
+      let exportedInPlace = false;
+      let nextRawBuf = null;
+
+      // 优先原表 100% 无损回填：直接加载原呆滞品底表 .xlsx，仅顺延追加本轮新列与新消耗行，原所有列样式/宽度/公式/配色 100% 不动
+      if (window.ExcelJS && rawBaseXlsxBuf && state.sheetNames.length) {
+        try {
+          const wb = new window.ExcelJS.Workbook();
+          await wb.xlsx.load(rawBaseXlsxBuf.slice(0));
+          for (const sn of state.sheetNames) {
+            const ws = wb.getWorksheet(sn);
+            const sh = state.baseSheets[sn];
+            if (!ws || !sh) continue;
+            if (sn.includes('消耗') || sn.includes('统计')) {
+              const origRows = rawBaseRowCounts[sn] || 0;
+              for (let rIdx = origRows; rIdx < sh.rows.length; rIdx++) {
+                const excelRowNum = rIdx + 2;
+                const rowObj = ws.getRow(excelRowNum);
+                const prevRow = excelRowNum > 2 ? ws.getRow(excelRowNum - 1) : null;
+                if (prevRow && prevRow.height) rowObj.height = prevRow.height;
+                const rowVals = sh.rows[rIdx] || [];
+                for (let cIdx = 0; cIdx < sh.headers.length; cIdx++) {
+                  const cell = rowObj.getCell(cIdx + 1);
+                  const raw = rowVals[cIdx];
+                  if (cIdx === 0 || cIdx === 7) {
+                    const num = Number(raw);
+                    cell.value = (raw !== '' && raw != null && !isNaN(num)) ? num : (raw ?? null);
+                  } else {
+                    cell.value = raw !== '' && raw != null ? String(raw) : null;
+                    if (cIdx === 1 || cIdx === 4) cell.numFmt = '@';
+                  }
+                  if (prevRow) {
+                    const prevCell = prevRow.getCell(cIdx + 1);
+                    if (prevCell.style) cell.style = JSON.parse(JSON.stringify(prevCell.style));
+                    if (cIdx === 1 || cIdx === 4) cell.numFmt = '@';
+                  }
+                }
+              }
+            } else {
+              const origCols = rawBaseColCounts[sn] || sh.headers.length;
+              for (let cIdx = origCols; cIdx < sh.headers.length; cIdx++) {
+                const col1 = cIdx + 1;
+                const hdrRow = ws.getRow(1);
+                const hdrCell = hdrRow.getCell(col1);
+                hdrCell.value = sh.headers[cIdx];
+                if (col1 > 1) {
+                  const prevHdr = hdrRow.getCell(col1 - 1);
+                  if (prevHdr.style) hdrCell.style = JSON.parse(JSON.stringify(prevHdr.style));
+                }
+                const prevColW = col1 > 1 ? ws.getColumn(col1 - 1).width : 20;
+                ws.getColumn(col1).width = Math.max(20, prevColW || 20);
+                for (let rIdx = 0; rIdx < sh.rows.length; rIdx++) {
+                  const rowObj = ws.getRow(rIdx + 2);
+                  const cell = rowObj.getCell(col1);
+                  const val = U.cleanStr((sh.rows[rIdx] || [])[cIdx]);
+                  cell.value = val || null;
+                  if (col1 > 1) {
+                    const prevCell = rowObj.getCell(col1 - 1);
+                    if (prevCell.style) cell.style = JSON.parse(JSON.stringify(prevCell.style));
+                  }
+                }
+              }
+            }
+          }
+          if (state.consumeLog.length) {
+            const oldTmp = wb.getWorksheet('本期消耗量统计');
+            if (oldTmp) wb.removeWorksheet(oldTmp.id);
+            const cws = wb.addWorksheet('本期消耗量统计');
+            const thin = { style: 'thin', color: { argb: 'FFD1D5DB' } };
+            const border = { top: thin, left: thin, bottom: thin, right: thin };
+            const hdrRow = cws.addRow(CONSUME_HEADERS_9);
+            hdrRow.height = 24;
+            hdrRow.eachCell(cell => {
+              cell.font = { name: '微软雅黑', size: 10, bold: true, color: { argb: 'FF1E293B' } };
+              cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE8F0FE' } };
+              cell.alignment = { vertical: 'middle', horizontal: 'center' };
+              cell.border = border;
+            });
+            state.consumeLog.forEach(r => {
+              const dr = cws.addRow(r);
+              dr.height = 20;
+              dr.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+                cell.font = { name: '微软雅黑', size: 10 };
+                cell.border = border;
+                if (colNumber === 2 || colNumber === 5) cell.numFmt = '@';
+              });
+            });
+            [8, 12, 10, 8, 15, 28, 8, 12, 16].forEach((w, i) => { cws.getColumn(i + 1).width = w; });
+          }
+          const outBuf = await wb.xlsx.writeBuffer();
+          nextRawBuf = outBuf;
+          const blob = new Blob([outBuf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = outName;
+          document.body.appendChild(a);
+          a.click();
+          setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+          exportedInPlace = true;
+        } catch (err) {
+          console.warn('[mod_stagnant] 原表无损回填失败，自动回退标准导出:', err);
+        }
+      }
+
+      if (!exportedInPlace) {
+        const cfgs = state.sheetNames.map(sn => {
+          const sh = state.baseSheets[sn];
+          if (sn.includes('消耗') || sn.includes('统计')) {
+            return { name: sn, headers: sh.headers, rows: sh.rows, textCols: [1, 4], numCols: [0, 7] };
+          }
+          const { codeCol } = detectCols(sh.headers);
+          return { name: sn, headers: sh.headers, rows: sh.rows, textCols: [codeCol] };
+        });
+        if (state.consumeLog.length) {
+          cfgs.push({
+            name: '本期消耗量统计',
+            headers: CONSUME_HEADERS_9,
+            rows: state.consumeLog,
+            textCols: [1, 4],
+            numCols: [0, 7],
+            colWidths: [8, 12, 10, 8, 15, 28, 8, 12, 16]
+          });
+        }
+        U.exportWorkbook(cfgs, outName);
+      }
 
       // 导出后自动将本次定稿结果留存为下一次的默认底表，并自动顺延下一轮名称！
       if (state.autoSaveOnExport && state.hasPendingRun) {
         state.savedBaseSheets = deepCloneSheets(state.baseSheets);
         state.savedSheetNames = [...state.sheetNames];
+        if (exportedInPlace && nextRawBuf) {
+          rawBaseXlsxBuf = nextRawBuf.slice(0);
+          state.sheetNames.forEach(sn => {
+            rawBaseColCounts[sn] = state.baseSheets[sn].headers.length;
+            rawBaseRowCounts[sn] = state.baseSheets[sn].rows.length;
+          });
+        }
         const ts = new Date().toTimeString().slice(0, 5);
         state.savedBaseLabel = `上次导出留存（${tag} · ${ts}）`;
         state.hasPendingRun = false;
         state.periodLabel = detectNextRoundTitle(state.savedBaseSheets);
         persistState();
         renderModule(root);
-        U.toast(`已导出并留存为默认底表！下轮已自动顺延为【${state.periodLabel}】`, 'success');
+        U.toast(`✅ 已${exportedInPlace ? '在原表无损顺延' : ''}导出并留存为默认底表！下轮已自动顺延为【${state.periodLabel}】`, 'success');
       } else {
-        U.toast(`已导出呆滞品核扣结果_${tag}.xlsx`, 'success');
+        U.toast(`✅ 已${exportedInPlace ? '在原表无损顺延' : ''}导出 ${outName}`, 'success');
       }
     };
 

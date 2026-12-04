@@ -199,6 +199,7 @@
 
     /** 保存单个模块状态：优先直连 Cloudflare D1 后端，兼顾本机 IndexedDB 缓存与旧 Gist 兜底 */
     async save(modId, payload) {
+      if (Undo && !Undo.applying) Undo.record(modId, payload);
       const wrapped = { ...payload, _updatedAt: Date.now() };
       await idbSet(modId, wrapped);
 
@@ -288,6 +289,11 @@
 
     /** 加载单个模块状态：D1 后端优先，自动与本地 IndexedDB 对比取最新 */
     async load(modId) {
+      if (Undo && Undo._pendingRestore && Undo._pendingRestore.modId === modId) {
+        const restored = Undo._pendingRestore.data;
+        Undo._pendingRestore = null;
+        return restored;
+      }
       let best = await idbGet(modId);
 
       // 0. D1 后端直连读取
@@ -305,6 +311,7 @@
             }
           }
         } catch { /* ignore */ }
+        if (best && Undo) Undo.seed(modId, best);
         return best;
       }
 
@@ -343,6 +350,7 @@
           }
         } catch { /* ignore */ }
       }
+      if (best && Undo) Undo.seed(modId, best);
       return best;
     },
 
@@ -1564,14 +1572,113 @@
     }
   };
 
+  // 通用跨模块 Ctrl+Z 撤回 / Ctrl+Y 重做引擎（自动接管所有外层业务板块）
+  const Undo = {
+    stacks: new Map(),
+    restorers: new Map(),
+    applying: false,
+    maxSteps: 30,
+    register(modId, restoreFn) {
+      this.restorers.set(modId, restoreFn);
+    },
+    seed(modId, payload) {
+      if (!modId || !payload) return;
+      const cur = this.stacks.get(modId);
+      if (cur && cur.list.length > 0) return;
+      try {
+        const clean = { ...payload };
+        delete clean._updatedAt;
+        this.stacks.set(modId, { list: [JSON.stringify(clean)], idx: 0 });
+      } catch (_) {}
+    },
+    record(modId, payload) {
+      if (!modId || !payload || this.applying) return;
+      try {
+        const clean = { ...payload };
+        delete clean._updatedAt;
+        const snap = JSON.stringify(clean);
+        if (snap.length > 8000000) return; // 超大单快照保护
+        let st = this.stacks.get(modId);
+        if (!st) {
+          st = { list: [snap], idx: 0 };
+          this.stacks.set(modId, st);
+          return;
+        }
+        if (st.list[st.idx] === snap) return;
+        if (st.idx < st.list.length - 1) st.list = st.list.slice(0, st.idx + 1);
+        st.list.push(snap);
+        if (st.list.length > this.maxSteps) st.list.shift();
+        st.idx = st.list.length - 1;
+      } catch (_) {}
+    },
+    async applyDelta(modId, delta) {
+      const st = this.stacks.get(modId);
+      const restoreFn = this.restorers.get(modId);
+      if (!st || !restoreFn) return;
+      const nextIdx = st.idx + delta;
+      if (nextIdx < 0) {
+        Utils.toast('已到达最早记录，无法继续撤回', 'info');
+        return;
+      }
+      if (nextIdx >= st.list.length) {
+        Utils.toast('已是最新状态，无可重做操作', 'info');
+        return;
+      }
+      this.applying = true;
+      try {
+        const parsed = JSON.parse(st.list[nextIdx]);
+        st.idx = nextIdx;
+        this._pendingRestore = { modId, data: parsed };
+        await restoreFn(parsed);
+        this._pendingRestore = null;
+        await Store.save(modId, parsed);
+        if (delta < 0) {
+          Utils.toast(`↩ 已撤回上一步（还可撤回 ${st.idx} 步 · Ctrl+Y 可重做）`, 'success');
+        } else {
+          Utils.toast(`↪ 已重做下一步（剩余可重做 ${st.list.length - 1 - st.idx} 步）`, 'success');
+        }
+      } catch (err) {
+        this._pendingRestore = null;
+        console.warn('[WB.Undo]', err);
+      } finally {
+        this.applying = false;
+      }
+    },
+    undo(modId) { return this.applyDelta(modId || (global.WB && global.WB.activeModId), -1); },
+    redo(modId) { return this.applyDelta(modId || (global.WB && global.WB.activeModId), 1); }
+  };
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('keydown', e => {
+      const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || (document.activeElement && document.activeElement.isContentEditable)) return;
+      const modId = global.WB && global.WB.activeModId;
+      if (!modId || modId === 'mod_hjf_embed') return;
+      if (!Undo.restorers.has(modId)) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        Undo.undo(modId);
+      } else if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) {
+        e.preventDefault();
+        Undo.redo(modId);
+      }
+    });
+  }
+
   global.WB = {
     Utils,
     Store,
     Format,
+    Undo,
     activeModId: '',
     modules: {},
     register(mod) {
       this.modules[mod.id] = mod;
+      if (mod && mod.id && mod.id !== 'mod_hjf_embed' && typeof mod.mount === 'function') {
+        Undo.register(mod.id, async () => {
+          if (mod._root) await mod.mount(mod._root);
+        });
+      }
     }
   };
 })(window);
