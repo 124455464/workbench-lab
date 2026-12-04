@@ -56,6 +56,31 @@
   // --- 沙箱安全内存兜底（公司电脑禁用 localStorage/IndexedDB 时也 0 报错运行） ---
   let memCloudCfg = { gistId: DEFAULT_LAB_GIST_ID, token: '' };
 
+  function sanitizeCloudCfg(rawGistId, rawToken) {
+    let gistId = String(rawGistId || '').trim();
+    let token = String(rawToken || '').trim();
+    let fixed = false;
+    // 防误填：如果把 GitHub Token (ghp_/github_pat_/gho_) 填进了 Gist ID 框，自动移回 Token 框并恢复默认 Gist ID
+    if (/^(ghp_|github_pat_|gho_|ghu_|ghs_)/i.test(gistId)) {
+      if (!token) token = gistId;
+      gistId = DEFAULT_LAB_GIST_ID;
+      fixed = true;
+    }
+    // 支持直接粘贴完整 Gist 网址，自动提取尾部 20-40 位十六进制 ID
+    if (gistId.includes('/')) {
+      const m = gistId.match(/([a-f0-9]{20,40})(?:\/?$|[?#])/i);
+      if (m) {
+        gistId = m[1];
+        fixed = true;
+      }
+    }
+    if (!gistId || gistId === 'e0bcb71c5149d8d7b4467022047c2367' || !/^[a-f0-9]{20,40}$/i.test(gistId)) {
+      if (gistId !== DEFAULT_LAB_GIST_ID) fixed = true;
+      gistId = DEFAULT_LAB_GIST_ID;
+    }
+    return { gistId, token, fixed };
+  }
+
   function getCloudCfg() {
     try {
       const raw = localStorage.getItem(CFG_KEY);
@@ -66,28 +91,29 @@
         const savedId = parsed.gistId && parsed.gistId !== 'e0bcb71c5149d8d7b4467022047c2367'
           ? parsed.gistId
           : (hjfGist || DEFAULT_LAB_GIST_ID);
-        memCloudCfg = {
-          gistId: savedId,
-          token: parsed.token || hjfTok || ''
-        };
+        const clean = sanitizeCloudCfg(savedId, parsed.token || hjfTok || '');
+        memCloudCfg = { gistId: clean.gistId, token: clean.token };
+        if (clean.fixed) {
+          try { localStorage.setItem(CFG_KEY, JSON.stringify(memCloudCfg)); } catch {}
+        }
       } else {
-        memCloudCfg = {
-          gistId: hjfGist || DEFAULT_LAB_GIST_ID,
-          token: hjfTok || ''
-        };
+        const clean = sanitizeCloudCfg(hjfGist || DEFAULT_LAB_GIST_ID, hjfTok || '');
+        memCloudCfg = { gistId: clean.gistId, token: clean.token };
       }
     } catch { /* 公司沙箱禁用 localStorage 时自动使用内存态 */ }
     return { ...memCloudCfg };
   }
 
   function saveCloudCfg(cfg) {
+    const clean = sanitizeCloudCfg(cfg && cfg.gistId, cfg && cfg.token);
     memCloudCfg = {
-      gistId: (cfg.gistId || DEFAULT_LAB_GIST_ID).trim(),
-      token: (cfg.token || '').trim()
+      gistId: clean.gistId,
+      token: clean.token
     };
     try {
       localStorage.setItem(CFG_KEY, JSON.stringify(memCloudCfg));
     } catch { /* 沙箱无痕模式：仅保留在当前会话内存，不写公司磁盘 */ }
+    return { ...memCloudCfg, fixed: clean.fixed };
   }
 
   async function clearBrowserTraces() {
@@ -232,30 +258,50 @@
     /** 手动一键从云端拉取全部最新模块数据 */
     async pullAllFromCloud() {
       setSyncPill('🟡 正在从云端拉取最新数据...', 'syncing');
-      if (isLocalHost) {
-        const r = await fetch('/api/sync/pull', { method: 'POST' });
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        const j = await r.json();
-        setSyncPill(`🟢 已同步云端至本机硬盘 (${(j.updated || []).length}项更新)`, 'ok');
-        return j.updated || [];
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 25000) : null;
+      try {
+        if (isLocalHost) {
+          const r = await fetch('/api/sync/pull', { method: 'POST', signal: ctrl ? ctrl.signal : undefined });
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          const j = await r.json();
+          setSyncPill(`🟢 已同步云端至本机硬盘 (${(j.updated || []).length}项更新)`, 'ok');
+          return j.updated || [];
+        }
+        const { gistId, token } = getCloudCfg();
+        if (!token) throw new Error('请先在下方填写 GitHub Token（ghp_ 开头）');
+        if (!gistId) throw new Error('私有 Gist ID 为空');
+        const r = await fetch(`https://api.github.com/gists/${gistId}`, {
+          headers: { 'Authorization': `Bearer ${token}`, 'Accept': 'application/vnd.github+json' },
+          signal: ctrl ? ctrl.signal : undefined
+        });
+        if (!r.ok) {
+          if (r.status === 401) throw new Error('HTTP 401（GitHub Token 无效或已过期）');
+          if (r.status === 404) throw new Error('HTTP 404（Gist ID 不正确或该 Token 无 gist 权限）');
+          throw new Error(`HTTP ${r.status}`);
+        }
+        const gist = await r.json();
+        const updated = [];
+        for (const [fname, f] of Object.entries(gist.files || {})) {
+          if (!/^mod_[a-z0-9_]+\.json$/.test(fname)) continue;
+          const modId = fname.replace(/\.json$/, '');
+          const txt = f.truncated && f.raw_url
+            ? await (await fetch(f.raw_url, { signal: ctrl ? ctrl.signal : undefined })).text()
+            : f.content;
+          await idbSet(modId, JSON.parse(txt));
+          updated.push(modId);
+        }
+        setSyncPill(`🟢 已从私有云库拉取 ${updated.length} 个模块`, 'ok');
+        return updated;
+      } catch (err) {
+        const msg = err && err.name === 'AbortError'
+          ? '连接 GitHub 超时（请检查网络或代理）'
+          : (err && err.message ? err.message : '网络异常');
+        setSyncPill(`🔴 拉取失败: ${msg}`, 'err');
+        throw new Error(msg);
+      } finally {
+        if (timer) clearTimeout(timer);
       }
-      const { gistId, token } = getCloudCfg();
-      if (!gistId || !token) throw new Error('请先填写 GitHub Token');
-      const r = await fetch(`https://api.github.com/gists/${gistId}`, {
-        headers: { 'Authorization': `Bearer ${token}`, 'Accept': 'application/vnd.github+json' }
-      });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const gist = await r.json();
-      const updated = [];
-      for (const [fname, f] of Object.entries(gist.files || {})) {
-        if (!/^mod_[a-z0-9_]+\.json$/.test(fname)) continue;
-        const modId = fname.replace(/\.json$/, '');
-        const txt = f.truncated && f.raw_url ? await (await fetch(f.raw_url)).text() : f.content;
-        await idbSet(modId, JSON.parse(txt));
-        updated.push(modId);
-      }
-      setSyncPill(`🟢 已从私有云库拉取 ${updated.length} 个模块`, 'ok');
-      return updated;
     }
   };
 

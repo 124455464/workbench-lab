@@ -529,7 +529,7 @@
   <div id="wb-toast-box"></div>
 
   <!-- 核心公共库 -->
-  <script src="./core_utils.js?v=20261201d"></script>
+  <script src="./core_utils.js?v=20261203a"></script>
   <!-- 7 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
   <script src="./modules/mod_hjf_embed.js?v=20261201v"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261201f"></script>
@@ -1026,12 +1026,14 @@
       };
       document.getElementById('sync-btn-close').onclick = () => { syncModal.style.display = 'none'; };
       document.getElementById('sync-btn-save').onclick = () => {
-        WB.Store.saveCloudCfg({
+        const saved = WB.Store.saveCloudCfg({
           gistId: document.getElementById('sync-gist-id').value,
           token: document.getElementById('sync-token').value
         });
+        document.getElementById('sync-gist-id').value = saved.gistId;
+        document.getElementById('sync-token').value = saved.token;
         syncModal.style.display = 'none';
-        WB.Utils.toast('云端实时运输配置已保存', 'success');
+        WB.Utils.toast(saved.fixed ? '已自动修正 Gist ID 并保存云端配置' : '云端实时运输配置已保存', 'success');
       };
       document.getElementById('sync-btn-wipe').onclick = async () => {
         await WB.Store.clearBrowserTraces();
@@ -1039,6 +1041,14 @@
         WB.Utils.toast('已彻底清空当前浏览器本地痕迹（云端与个人电脑硬盘数据完好无损）', 'success');
       };
       document.getElementById('sync-btn-pull').onclick = async () => {
+        const pullBtn = document.getElementById('sync-btn-pull');
+        const saved = WB.Store.saveCloudCfg({
+          gistId: document.getElementById('sync-gist-id').value,
+          token: document.getElementById('sync-token').value
+        });
+        document.getElementById('sync-gist-id').value = saved.gistId;
+        document.getElementById('sync-token').value = saved.token;
+        if (pullBtn) { pullBtn.disabled = true; pullBtn.textContent = '⏳ 拉取中...'; }
         try {
           const updated = await WB.Store.pullAllFromCloud();
           syncModal.style.display = 'none';
@@ -1046,6 +1056,8 @@
           switchTab(activeId);
         } catch (err) {
           WB.Utils.toast('拉取失败：' + err.message, 'error');
+        } finally {
+          if (pullBtn) { pullBtn.disabled = false; pullBtn.textContent = '⬇️ 立即拉取'; }
         }
       };
 
