@@ -32,6 +32,92 @@
   const docPreviewCache = new Map();   // doc or pageLabel -> { thumbUrl, fullUrl, pageLabel }
   const rawXlsxMeta = { hjf: null, ost: null, off: null }; // 原样无损回填导出所需的原 .xlsx 缓存
 
+  // 本地独立 IndexedDB 照片预览缓存（不占 Cloudflare D1 5GB 额度，刷新页面不丢失原图预览）
+  let _imgDbPromise = null;
+  function openImgCacheDb() {
+    if (_imgDbPromise) return _imgDbPromise;
+    _imgDbPromise = new Promise(resolve => {
+      try {
+        const req = indexedDB.open('wb_yellow_img_cache_v1', 1);
+        req.onupgradeneeded = e => {
+          const db = e.target.result;
+          if (!db.objectStoreNames.contains('imgs')) db.createObjectStore('imgs');
+        };
+        req.onsuccess = e => resolve(e.target.result);
+        req.onerror = () => resolve(null);
+      } catch (_) { resolve(null); }
+    });
+    return _imgDbPromise;
+  }
+  function saveImgCacheToIdb(kind, key, val) {
+    openImgCacheDb().then(db => {
+      if (!db) return;
+      try {
+        const tx = db.transaction('imgs', 'readwrite');
+        tx.objectStore('imgs').put({ kind, key, val, ts: Date.now() }, `${kind}::${key}`);
+      } catch (_) {}
+    });
+  }
+  function deleteImgCacheFromIdb(kind, key) {
+    openImgCacheDb().then(db => {
+      if (!db) return;
+      try {
+        const tx = db.transaction('imgs', 'readwrite');
+        tx.objectStore('imgs').delete(`${kind}::${key}`);
+      } catch (_) {}
+    });
+  }
+  function clearImgCacheInIdb(kind = null) {
+    openImgCacheDb().then(db => {
+      if (!db) return;
+      try {
+        const tx = db.transaction('imgs', 'readwrite');
+        const store = tx.objectStore('imgs');
+        if (!kind) { store.clear(); return; }
+        const curReq = store.openCursor();
+        curReq.onsuccess = e => {
+          const cur = e.target.result;
+          if (!cur) return;
+          if (cur.value && cur.value.kind === kind) cur.delete();
+          cur.continue();
+        };
+      } catch (_) {}
+    });
+  }
+  async function loadImgCacheFromIdb() {
+    const db = await openImgCacheDb();
+    if (!db) return;
+    return new Promise(resolve => {
+      try {
+        const tx = db.transaction('imgs', 'readonly');
+        const req = tx.objectStore('imgs').getAll();
+        req.onsuccess = () => {
+          const all = req.result || [];
+          for (const rec of all) {
+            if (!rec || !rec.key || !rec.val) continue;
+            if (rec.kind === 'doc' && !docPreviewCache.has(rec.key) && docPreviewCache.size < 500) {
+              docPreviewCache.set(rec.key, rec.val);
+            } else if (rec.kind === 'unrec' && !unrecPreviewCache.has(rec.key) && unrecPreviewCache.size < 500) {
+              unrecPreviewCache.set(rec.key, rec.val);
+            }
+          }
+          resolve();
+        };
+        req.onerror = () => resolve();
+      } catch (_) { resolve(); }
+    });
+  }
+  function setDocPreview(key, val) {
+    if (!key || !val || docPreviewCache.size >= 500) return;
+    docPreviewCache.set(key, val);
+    saveImgCacheToIdb('doc', key, val);
+  }
+  function setUnrecPreview(key, val) {
+    if (!key || !val || unrecPreviewCache.size >= 500) return;
+    unrecPreviewCache.set(key, val);
+    saveImgCacheToIdb('unrec', key, val);
+  }
+
   function loadSavedPaddleMode() {
     try {
       const v = localStorage.getItem(PADDLE_MODE_KEY);
@@ -202,6 +288,7 @@
       state.pdfLog = saved.pdfLog || '';
       recomputePdfDateInfoFromSlips();
     }
+    await loadImgCacheFromIdb();
     state._hydrated = true;
   }
 
@@ -629,8 +716,8 @@
     return rows;
   }
 
-  async function loadYellowTableFromAoa(aoa, forcedTarget = 'auto', sourceName = '金山文档粘贴同步') {
-    if (!aoa || aoa.length === 0) throw new Error('未检测到有效表格行，请先在金山文档 Ctrl+A → Ctrl+C 复制后再粘贴');
+  async function loadYellowTableFromAoa(aoa, forcedTarget = 'auto', sourceName = '金山文档粘贴同步', mode = 'auto') {
+    if (!aoa || aoa.length === 0) throw new Error('未检测到有效表格行，请先在金山文档或 Excel 复制后再按 Ctrl+V');
     const target = forcedTarget === 'auto' ? detectTableSystem(aoa, sourceName) : forcedTarget;
     if (target === 'off') {
       const fakeFile = { name: sourceName };
@@ -638,9 +725,55 @@
       return;
     }
     const { rows16, hasHeader } = parseRows16FromAoa(aoa);
+    if (!rows16.length) throw new Error('未解析到有效数据行');
     const stamp = new Date().toTimeString().slice(0, 5);
     const labelName = `${sourceName} (${stamp})`;
-    if (target === 'ost') {
+    const isOst = target === 'ost';
+    const existingRows = isOst ? state.ostRows : state.rows;
+    const existingOrig = isOst ? state.origRecOst : state.origRecHjf;
+
+    // 智能判断：如果用户只复制了少量新增行（且大部分单号不在旧表里），自动增量追加并防重；整表复制则直接覆盖更新
+    let useAppend = mode === 'append';
+    if (mode === 'auto' && existingRows.length > 0 && rows16.length < existingRows.length * 0.6) {
+      const oldDocSet = new Set(existingRows.map(r => U.cleanStr(r[1]).toUpperCase()).filter(Boolean));
+      const newDocs = rows16.map(r => U.cleanStr(r[1]).toUpperCase()).filter(Boolean);
+      const overlap = newDocs.filter(d => oldDocSet.has(d)).length;
+      if (newDocs.length > 0 && overlap / newDocs.length < 0.35) useAppend = true;
+    }
+
+    let addedCnt = rows16.length;
+    let skippedDup = 0;
+    if (useAppend && existingRows.length > 0) {
+      const rowKey = r => `${U.cleanStr(r[1]).toUpperCase()}|${U.cleanStr(r[6]).toUpperCase()}|${U.parseNum(r[9])}|${U.cleanStr(r[15]).toUpperCase()}`;
+      const existingCount = new Map();
+      existingRows.forEach(r => { const k = rowKey(r); existingCount.set(k, (existingCount.get(k) || 0) + 1); });
+      const incomingSeen = new Map();
+      const toAdd = [];
+      const toAddOrig = [];
+      for (const r of rows16) {
+        const k = rowKey(r);
+        const seen = (incomingSeen.get(k) || 0) + 1;
+        incomingSeen.set(k, seen);
+        if (seen <= (existingCount.get(k) || 0)) {
+          skippedDup++;
+          continue;
+        }
+        toAdd.push(r);
+        toAddOrig.push(U.cleanStr(r[13]));
+      }
+      addedCnt = toAdd.length;
+      if (isOst) {
+        state.ostRows = [...existingRows, ...toAdd];
+        state.origRecOst = [...existingOrig, ...toAddOrig];
+        state.ostSourceName = labelName;
+        state.activeTab = 'ost';
+      } else {
+        state.rows = [...existingRows, ...toAdd];
+        state.origRecHjf = [...existingOrig, ...toAddOrig];
+        state.sourceName = labelName;
+        state.activeTab = 'hjf';
+      }
+    } else if (isOst) {
       state.ostRows = rows16;
       state.origRecOst = rows16.map(r => U.cleanStr(r[13]));
       state.ostHasHeader = hasHeader;
@@ -656,8 +789,12 @@
     state.page = 1;
     applyYellowAndReasons();
     persistState();
-    const label = target === 'ost' ? 'OST 台账' : 'HJF 台账';
-    U.toast(`✅ 已从金山文档同步【${label}】共 ${rows16.length} 行（已自动保留并重算黄单回收）`, 'success');
+    const label = isOst ? 'OST 台账' : 'HJF 台账';
+    if (useAppend && existingRows.length > 0) {
+      U.toast(`✅ 已追加到【${label}】：新增 ${addedCnt} 行${skippedDup ? `（跳过重复 ${skippedDup} 行）` : ''}，现共 ${(isOst ? state.ostRows : state.rows).length} 行`, 'success');
+    } else {
+      U.toast(`✅ 已同步【${label}】共 ${rows16.length} 行（已自动保留并重算黄单回收）`, 'success');
+    }
   }
 
   function applyYellowToRowList(rowList, origRecList) {
@@ -1191,7 +1328,7 @@
       dateHint: dateHint || ''
     });
     if (thumbUrl && unrecPreviewCache.size < 500) {
-      unrecPreviewCache.set(id, { thumbUrl, fullUrl: fullUrl || thumbUrl });
+      setUnrecPreview(id, { thumbUrl, fullUrl: fullUrl || thumbUrl });
     }
   }
 
@@ -1967,7 +2104,7 @@
                 const thumbUrl = makeThumbDataUrl(canvas, 340, 0.45);
                 const fullUrl = makeThumbDataUrl(canvas, 1100, 0.72);
                 res.matchedDocs.forEach(d => {
-                  if (!docPreviewCache.has(d)) docPreviewCache.set(d, { thumbUrl, fullUrl, pageLabel });
+                  if (!docPreviewCache.has(d)) setDocPreview(d, { thumbUrl, fullUrl, pageLabel });
                 });
               }
 
@@ -2037,7 +2174,7 @@
             if (item.pageLabel && docPreviewCache.size < 500) {
               const thumbUrl = makeThumbDataUrl(canvas, 340, 0.45);
               const fullUrl = makeThumbDataUrl(canvas, 1100, 0.72);
-              docPreviewCache.set(item.pageLabel, { thumbUrl, fullUrl, pageLabel: item.pageLabel });
+              setDocPreview(item.pageLabel, { thumbUrl, fullUrl, pageLabel: item.pageLabel });
             }
 
             if (item.name && /不在[账帐]?|借用|诊所/i.test(item.name)) donePages++;
@@ -2128,7 +2265,7 @@
                 if (item.pageLabel && docPreviewCache.size < 500) {
                   const thumbUrl = item.thumbUrl || makeThumbDataUrl(canvas, 340, 0.45);
                   const fullUrl = item.fullUrl || makeThumbDataUrl(canvas, 1100, 0.72);
-                  docPreviewCache.set(item.pageLabel, { thumbUrl, fullUrl, pageLabel: item.pageLabel });
+                  setDocPreview(item.pageLabel, { thumbUrl, fullUrl, pageLabel: item.pageLabel });
                 }
                 handled = true;
               }
@@ -3188,6 +3325,11 @@
               <option value="ost" ${defaultTarget === 'ost' ? 'selected' : ''}>🟩 OST 台账</option>
               <option value="off" ${defaultTarget === 'off' ? 'selected' : ''}>🟪 不在帐台账</option>
             </select>
+            <select id="y-pt-mode" style="padding:5px 8px;border:1px solid #cbd5e1;border-radius:6px;font-size:12px;">
+              <option value="auto" selected>🤖 智能（整表覆盖 / 新行追加）</option>
+              <option value="append">➕ 增量追加新行（自动防重）</option>
+              <option value="overwrite">🔄 覆盖更新整表</option>
+            </select>
             <button id="y-pt-read-clip" class="btn btn-success" style="margin-left:auto;padding:5px 12px;font-size:12px;">⚡ 一键读取剪贴板同步</button>
           </div>
           <textarea id="y-pt-area" rows="5" placeholder="也可以直接点击这里按 Ctrl + V 粘贴（粘贴后自动识别同步）..." style="width:100%;box-sizing:border-box;padding:8px 10px;border:1.5px dashed #3b82f6;border-radius:8px;font-size:12px;resize:vertical;background:#f8fafc;"></textarea>
@@ -3202,8 +3344,9 @@
       const doSync = async (plain, html) => {
         try {
           const target = wrap.querySelector('#y-pt-target').value || 'auto';
+          const mode = wrap.querySelector('#y-pt-mode').value || 'auto';
           const aoa = parseClipboardTableToAoa(plain, html);
-          await loadYellowTableFromAoa(aoa, target, '金山文档粘贴同步');
+          await loadYellowTableFromAoa(aoa, target, '金山文档粘贴同步', mode);
           close();
           renderModule(root);
         } catch (err) {
@@ -3623,6 +3766,32 @@
     };
     restoreScroll();
     requestAnimationFrame(restoreScroll);
+  }
+
+  // 支持在「黄单回收核对」页面空白处直接按 Ctrl + V 粘贴 WPS/金山文档/Excel 表格（自动识别整表覆盖或新行追加，不用每次导文件）
+  if (typeof document !== 'undefined' && !window.__wbYellowDirectPasteBound) {
+    window.__wbYellowDirectPasteBound = true;
+    document.addEventListener('paste', async e => {
+      if (WB.activeModId !== 'mod_yellow_slip') return;
+      if (document.querySelector('.modal-overlay, #y-paste-modal, #y-img-modal')) return;
+      const ae = document.activeElement;
+      const tag = (ae && ae.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || (ae && ae.isContentEditable)) return;
+      const plain = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
+      const html = e.clipboardData ? e.clipboardData.getData('text/html') : '';
+      // 仅当剪贴板是表格数据（含制表符或多列 HTML 表格）时拦截接管
+      const looksLikeTable = (plain && plain.includes('\t')) || (html && /<table[\s>]/i.test(html));
+      if (!looksLikeTable) return;
+      e.preventDefault();
+      try {
+        const aoa = parseClipboardTableToAoa(plain, html);
+        if (!aoa.length || (aoa[0] && aoa[0].length < 3)) return;
+        await loadYellowTableFromAoa(aoa, 'auto', 'Ctrl+V直贴同步', 'auto');
+        refreshIfVisible();
+      } catch (err) {
+        U.toast('直贴同步失败：' + err.message, 'error');
+      }
+    });
   }
 
   WB.register({
