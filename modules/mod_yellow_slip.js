@@ -200,6 +200,7 @@
       state.pdfDateInfo = saved.pdfDateInfo || { start: '', end: '', dates: [] };
       state.unrecReasons = saved.unrecReasons || {};
       state.pdfLog = saved.pdfLog || '';
+      recomputePdfDateInfoFromSlips();
     }
     state._hydrated = true;
   }
@@ -854,6 +855,7 @@
     applyYellowToRowList(state.rows, state.origRecHjf);
     applyYellowToRowList(state.ostRows, state.origRecOst);
     applyOffLedgerTableMatches();
+    recomputePdfDateInfoFromSlips();
   }
 
   // ===== 独立清空功能（支持清空任意单表 / 仅清空 PDF / 全部清空）=====
@@ -989,14 +991,18 @@
   }
 
   function extractDatesFromTextAndDocs(rawText, docs) {
-    const out = new Set();
+    const docDates = new Set();
     (docs || []).forEach(doc => {
       const m = String(doc || '').match(/(?:CCHF|CK)(20\d{2})(\d{2})(\d{2})/);
       if (m) {
         const valid = normalizeValidYearDate(m[1], m[2], m[3]);
-        if (valid) out.add(valid);
+        if (valid) docDates.add(valid);
       }
     });
+    // 若已从单据号（CCHF/CK）拿到 100% 精准日期，绝不再去抓 OCR 文本里的打印日期/模糊误读数字！
+    if (docDates.size > 0) return Array.from(docDates).sort();
+
+    const out = new Set();
     const textMatches = String(rawText || '').match(/(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})/g) || [];
     textMatches.forEach(s => {
       const m = s.match(/(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})/);
@@ -1017,29 +1023,69 @@
         const d = m ? normalizeValidYearDate(m[1], m[2], m[3]) : '';
         if (d) out.add(d);
       });
-      const mdRange = String(fn).match(/(\d{1,2})[.\-_月](\d{1,2})\s*[-~至到]\s*(\d{1,2})[.\-_月](\d{1,2})/);
+      const mdRange = String(fn).match(/(\d{1,2})[.\-月](\d{1,2})\s*[-~至到]\s*(\d{1,2})[.\-月](\d{1,2})/);
       if (mdRange) {
         const d1 = normalizeValidYearDate(curYear, mdRange[1], mdRange[2]);
         const d2 = normalizeValidYearDate(curYear, mdRange[3], mdRange[4]);
         if (d1) out.add(d1);
         if (d2) out.add(d2);
       } else {
-        const sameMRange = String(fn).match(/(\d{1,2})[.\-_月](\d{1,2})\s*[-~至到]\s*(\d{1,2})(?=[日号\D]|$)/);
-        if (sameMRange) {
-          const d1 = normalizeValidYearDate(curYear, sameMRange[1], sameMRange[2]);
-          const d2 = normalizeValidYearDate(curYear, sameMRange[1], sameMRange[3]);
+        // 仅识别明确带「月」字的单日期（如 11月25日），绝不把文件名序号 _11_3 / -11-3 误当成 11月3日
+        const cnMd = String(fn).match(/(\d{1,2})月(\d{1,2})日?/);
+        if (cnMd) {
+          const d1 = normalizeValidYearDate(curYear, cnMd[1], cnMd[2]);
           if (d1) out.add(d1);
-          if (d2) out.add(d2);
-        } else {
-          const singleMd = String(fn).match(/(?:^|[^\d])(\d{1,2})[.\-_月](\d{1,2})(?=[日号\D]|$)/);
-          if (singleMd) {
-            const d1 = normalizeValidYearDate(curYear, singleMd[1], singleMd[2]);
-            if (d1) out.add(d1);
-          }
         }
       }
     }
     return Array.from(out).sort();
+  }
+
+  /** 按已识别真实单据（HJF/OST/不在帐）反推每个日期及其对应单据明细，彻底剔除 OCR 杂音日期 */
+  function collectSlipDateBreakdown() {
+    const byDate = new Map(); // date -> [{ doc, source }]
+    const add = (dt, doc, source) => {
+      if (!/^20\d{2}-\d{2}-\d{2}$/.test(dt || '')) return;
+      if (!byDate.has(dt)) byDate.set(dt, []);
+      const list = byDate.get(dt);
+      if (!list.some(x => x.doc === doc && x.source === source)) list.push({ doc, source });
+    };
+    const dateFromDoc = d => {
+      const m = String(d || '').match(/(?:CCHF|CK)(20\d{2})(\d{2})(\d{2})/);
+      return m ? normalizeValidYearDate(m[1], m[2], m[3]) : '';
+    };
+    const rowDateMap = new Map();
+    for (const r of (state.rows || [])) {
+      const d = U.cleanStr(r[1]).toUpperCase();
+      const dt = U.formatDate(r[2]);
+      if (d && /^20\d{2}-\d{2}-\d{2}$/.test(dt)) rowDateMap.set(d, dt);
+    }
+    for (const r of (state.ostRows || [])) {
+      const d = U.cleanStr(r[1]).toUpperCase();
+      const dt = U.formatDate(r[2]);
+      if (d && /^20\d{2}-\d{2}-\d{2}$/.test(dt)) rowDateMap.set(d, dt);
+    }
+    for (const d of (state.recoveredSet || [])) {
+      const dt = dateFromDoc(d) || rowDateMap.get(String(d).toUpperCase()) || '';
+      if (dt) add(dt, d, 'HJF/CK');
+    }
+    for (const o of (state.ostRecoveredList || [])) {
+      const dt = dateFromDoc(o.doc) || o.date || '';
+      if (dt) add(dt, o.doc || o.pageLabel || 'OST单', 'OST');
+    }
+    for (const o of (state.offLedgerList || [])) {
+      const dt = dateFromDoc(o.doc) || o.date || '';
+      if (dt) add(dt, o.doc || o.dept || o.pageLabel || '不在帐', '不在帐');
+    }
+    return byDate;
+  }
+
+  function recomputePdfDateInfoFromSlips() {
+    const byDate = collectSlipDateBreakdown();
+    const dates = Array.from(byDate.keys()).sort();
+    if (dates.length > 0) {
+      state.pdfDateInfo = { start: dates[0], end: dates[dates.length - 1], dates };
+    }
   }
 
   function extractCkBorrowDocs(rawText) {
@@ -2950,7 +2996,7 @@
         ${state.pdfLog || (state.pdfDateInfo && state.pdfDateInfo.start) ? `
           <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:7px;font-size:12px;color:#1e3a8a;">
             <span id="y-pdf-status">${U.escHtml(state.pdfLog)}</span>
-            ${state.pdfDateInfo && state.pdfDateInfo.start ? `<span class="pill pill-blue">📅 PDF日期：${state.pdfDateInfo.start === state.pdfDateInfo.end ? state.pdfDateInfo.start : `${state.pdfDateInfo.start} 至 ${state.pdfDateInfo.end}`} (${(state.pdfDateInfo.dates || []).length}天)</span>` : ''}
+            ${state.pdfDateInfo && state.pdfDateInfo.start ? `<span id="y-date-breakdown-pill" class="pill pill-blue" style="cursor:pointer;" title="点击查看每个日期对应的具体单据号明细">📅 PDF日期：${state.pdfDateInfo.start === state.pdfDateInfo.end ? state.pdfDateInfo.start : `${state.pdfDateInfo.start} 至 ${state.pdfDateInfo.end}`} (${(state.pdfDateInfo.dates || []).length}天) ▾</span>` : ''}
           </div>
         ` : `<div id="y-pdf-status" style="display:none;"></div>`}
       </div>
@@ -2968,6 +3014,41 @@
     `;
 
     // ===== 事件绑定 =====
+    const datePill = root.querySelector('#y-date-breakdown-pill');
+    if (datePill) {
+      datePill.onclick = () => {
+        const byDate = collectSlipDateBreakdown();
+        const dates = Array.from(byDate.keys()).sort();
+        const old = document.getElementById('y-date-breakdown-modal');
+        if (old) old.remove();
+        const overlay = document.createElement('div');
+        overlay.id = 'y-date-breakdown-modal';
+        overlay.className = 'modal-overlay';
+        overlay.style.zIndex = '10025';
+        const rowsHtml = dates.length ? dates.map(dt => {
+          const items = byDate.get(dt) || [];
+          const samples = items.slice(0, 8).map(x => `<span class="pill" style="background:#f1f5f9;color:#334155;font-family:monospace;font-size:11px;">${U.escHtml(x.doc)}</span>`).join(' ');
+          const more = items.length > 8 ? `<span style="font-size:11px;color:#64748b;">…等共 ${items.length} 单</span>` : '';
+          return `<div style="padding:7px 10px;border:1px solid #e2e8f0;border-radius:7px;margin-bottom:6px;background:#fff;">
+            <div style="display:flex;justify-content:space-between;font-weight:700;font-size:12.5px;margin-bottom:4px;">
+              <span>📅 ${dt}</span><span style="color:#2563eb;">${items.length} 单</span>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;">${samples} ${more}</div>
+          </div>`;
+        }).join('') : `<div style="color:#64748b;padding:12px;">暂无已识别单据日期明细</div>`;
+        overlay.innerHTML = `<div class="modal-box" style="max-width:600px;width:92vw;max-height:80vh;display:flex;flex-direction:column;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <h3 style="margin:0;font-size:15px;">📅 已识别黄单日期明细（共 ${dates.length} 天）</h3>
+            <button type="button" id="y-db-close" class="btn-sm">✕</button>
+          </div>
+          <div style="font-size:12px;color:#64748b;margin-bottom:8px;">仅按真实单据号（CCHF / CK / 不在帐）统计，已自动剔除 OCR 模糊杂音与文件名序号误判：</div>
+          <div style="overflow:auto;flex:1;">${rowsHtml}</div>
+        </div>`;
+        document.body.appendChild(overlay);
+        overlay.querySelector('#y-db-close').onclick = () => overlay.remove();
+        overlay.onclick = e => { if (e.target === overlay) overlay.remove(); };
+      };
+    }
     root.querySelectorAll('.y-subtab').forEach(btn => {
       btn.onclick = () => {
         state.activeTab = btn.dataset.tab;
