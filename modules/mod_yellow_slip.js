@@ -2478,11 +2478,11 @@
       const hjfDocDateMap = new Map();
       const hjfDocSetInTable = new Set();
       state.rows.forEach(r => {
-        const d = U.cleanStr(r[0]);
+        const d = U.cleanStr(r[1]).toUpperCase();
         if (!d) return;
         hjfDocSetInTable.add(d);
         if (!hjfDocDateMap.has(d)) {
-          const dt = U.formatDate(r[1]);
+          const dt = U.formatDate(r[2]);
           if (dt) hjfDocDateMap.set(d, dt);
         }
       });
@@ -2787,9 +2787,9 @@
 
     // 汇总全部已上传照片（覆盖：核对成功 / 未核对成功 / 有问题未识别）
     const hjfDocSetAll = new Set();
-    state.rows.forEach(r => { const d = String(r[state.docColIdx] || '').trim().toUpperCase(); if (d) hjfDocSetAll.add(d); });
+    state.rows.forEach(r => { const d = U.cleanStr(r[1]).toUpperCase(); if (d) hjfDocSetAll.add(d); });
     const ostDocSetAll = new Set();
-    state.ostRows.forEach(r => { const d = String(r[state.ostDocColIdx] || '').trim().toUpperCase(); if (d) ostDocSetAll.add(d); });
+    state.ostRows.forEach(r => { const d = U.cleanStr(r[1]).toUpperCase(); if (d) ostDocSetAll.add(d); });
 
     const allUploadedPhotos = [];
     const seenPhotoKeys = new Set();
