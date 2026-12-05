@@ -2203,19 +2203,26 @@
       if (!map.has(doc)) {
         map.set(doc, {
           doc,
-          shortDoc: doc.length > 8 ? `…${doc.slice(-6)}` : doc,
+          shortDoc: doc,
           dept: U.cleanStr(row[5]) || '未知车间',
           wh: U.cleanStr(row[3]) || '未知仓',
           date: U.cleanStr(row[2]),
           existingText: '',
           rowIndices: [],
-          samples: []
+          samples: [],
+          headerNotes: [],
+          rowNotes: []
         });
       }
       const g = map.get(doc);
       if (nText && !g.existingText) g.existingText = nText;
       g.rowIndices.push(idx + 1);
-      if (g.samples.length < 4) g.samples.push(`${row[7]}(${row[9]}${row[8]})`);
+      const hNote = U.cleanStr(row[10]);
+      const rNote = U.cleanStr(row[11]);
+      if (hNote && !g.headerNotes.includes(hNote)) g.headerNotes.push(hNote);
+      if (rNote && !g.rowNotes.includes(rNote)) g.rowNotes.push(rNote);
+      const itemTxt = `${U.cleanStr(row[7])}(${row[9]}${U.cleanStr(row[8])})${rNote ? `[${rNote}]` : ''}`;
+      g.samples.push(itemTxt);
     });
 
     const list = Array.from(map.values());
@@ -2378,9 +2385,16 @@
                   <b style="font-size:13.5px;color:#0f172a;">${idx + 1}. ${U.escHtml(g.dept)}</b>
                   <span class="pill pill-blue">${U.escHtml(g.wh)}</span>
                   <span class="pill ${g.whTone}">${U.escHtml(g.whHint)}</span>
-                  <span style="color:#64748b;font-size:11.5px;" title="完整单据号：${g.doc}">${g.date || ''} · 单号${g.shortDoc} · ${rowSpan}</span>
+                  <span style="color:#0f172a;font-size:12px;font-family:monospace;font-weight:700;background:#f1f5f9;padding:1px 6px;border-radius:4px;user-select:all;" title="完整单据号">${U.escHtml(g.doc)}</span>
+                  <span style="color:#64748b;font-size:11.5px;">${g.date || ''} · ${rowSpan}</span>
                 </div>
-                <div style="font-size:12.5px;color:#1e293b;font-weight:600;margin-top:3px;">物品：${U.escHtml(g.samples.join('、'))}${g.rowIndices.length > 4 ? ' ...' : ''}</div>
+                ${(g.rowNotes && g.rowNotes.length) || (g.headerNotes && g.headerNotes.length) ? `
+                  <div style="font-size:12px;color:#92400e;background:#fef3c7;border:1px solid #fde68a;border-radius:5px;padding:3px 8px;margin-top:4px;display:flex;flex-wrap:wrap;gap:8px;">
+                    ${g.rowNotes && g.rowNotes.length ? `<span><b>📝 行备注：</b>${U.escHtml(g.rowNotes.join(' ｜ '))}</span>` : ''}
+                    ${g.headerNotes && g.headerNotes.length ? `<span><b>📌 备注：</b>${U.escHtml(g.headerNotes.join(' ｜ '))}</span>` : ''}
+                  </div>
+                ` : ''}
+                <div style="font-size:12px;color:#1e293b;font-weight:600;margin-top:4px;line-height:1.5;">物品（${g.samples.length}项）：${U.escHtml(g.samples.join('、'))}</div>
               </div>
               <div class="unrec-actions">
                 <button class="chip-btn y-mark-rec-btn" data-doc="${g.doc}" style="background:#dcfce7;border-color:#86efac;color:#166534;font-weight:700;">✔ 已回收</button>
