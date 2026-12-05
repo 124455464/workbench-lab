@@ -145,14 +145,18 @@
       const loc = iLoc >= 0 ? U.cleanStr(r[iLoc]) : '';
       const combined = `${rem} ${lrem}`;
 
-      const delivery = iDeliv >= 0 && U.cleanStr(r[iDeliv]) !== ''
-        ? U.cleanStr(r[iDeliv])
-        : (combined.includes('自取') || combined.includes('补单') ? '' : '是');
+      // 新增规则：领料部门为「施工管理部」，或行备注与「KP-J」「BJ-J」完全一致时，自动不配送（是否配送留空）且不计入自取
+      const forceNoDelivery = (dept === '施工管理部') || (lrem === 'KP-J') || (lrem === 'BJ-J');
+      const delivery = forceNoDelivery
+        ? ''
+        : (iDeliv >= 0 && U.cleanStr(r[iDeliv]) !== ''
+          ? U.cleanStr(r[iDeliv])
+          : (combined.includes('自取') || combined.includes('补单') ? '' : '是'));
       const yellow = iYellow >= 0 ? U.cleanStr(r[iYellow]) : '';
       const owe = iOwe >= 0 ? U.cleanStr(r[iOwe]) : '';
 
       const row16 = [org, docNo, dt, wh, ioType, dept, code, name, unit, qty, rem, lrem, delivery, yellow, owe, loc];
-      const isSelf = (wh === '通用仓' || wh === '综合仓') && combined.includes('自取') && !combined.includes('补单')
+      const isSelf = !forceNoDelivery && (wh === '通用仓' || wh === '综合仓') && combined.includes('自取') && !combined.includes('补单')
         && !EXCLUDE_LOCS.has(loc) && !isExcludedGasOrOil(name);
       allParsedMain.push(row16);
       allParsedSelfFlags.push(isSelf);
