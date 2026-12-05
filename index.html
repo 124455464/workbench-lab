@@ -1111,6 +1111,17 @@
 
         const preview = `Sheet: ${sheetNames.slice(0, 3).join(' / ') || '无'} (${maxCols}列) · ${previewCells.join(' | ') || '空表'}`;
 
+        const titleAndHdrStr = topRows.slice(0, 3).flat().map(v => WB.Utils.cleanStr(v)).filter(Boolean).join(' ');
+        const isExplicitHjf = /HJF/i.test(name) && !/OST/i.test(name);
+        const isExplicitOst = /OST|P9/i.test(name) && !/HJF/i.test(name);
+
+        // 0. 明确为 HJF 物资申报单 / 领料单（绝不能误跳 OST！）
+        const looksLikeReqSheet = (headStr.includes('领用数量') || headStr.includes('申领数量') || headStr.includes('申请数量') || headStr.includes('计划数量'))
+          && (headStr.includes('领料人') || headStr.includes('领料') || headStr.includes('仓库类型') || headStr.includes('存货名称') || headStr.includes('物资编码'));
+        if (isExplicitHjf && looksLikeReqSheet) {
+          return { file, target: 'mod_hjf_embed', confidence: 'medium', reason: '文件名含 HJF 且为物资申报/领料单（请在 HJF 出库核算页内上传）', preview, candidates: ['mod_hjf_embed', 'mod_16col_yellow', 'mod_ost'] };
+        }
+
         // 1. 呆滞品底表（极高区分度：结存主数量 / 呆滞消耗量统计）
         if (headStr.includes('结存主数量') || (headStr.includes('结存数量') && headStr.includes('出库数量')) || /呆滞|消耗量统计/.test(allSheetsStr)) {
           return { file, target: 'mod_stagnant', confidence: 'high', reason: '内容命中「结存主数量 / 呆滞品底表」特征', preview, candidates: ['mod_stagnant', 'mod_ost'] };
@@ -1122,25 +1133,25 @@
         }
 
         // 3. 劳保发放统计（劳保/纸巾/穿戴物资 + 领用人/姓名/部门）
-        const hasLaobaoItem = /劳保|纸巾|安全帽|劳保鞋|工作服|手套|护目镜|耳塞|雨衣|ID卡/.test(headStr + ' ' + allSheetsStr);
-        const hasLaobaoPerson = /领用人|姓名|工号|部门|车间|班组|岗位/.test(headStr + ' ' + allSheetsStr);
+        const hasLaobaoItem = /劳保|纸巾|安全帽|劳保鞋|工作服|手套|护目镜|耳塞|雨衣|ID卡/.test(titleAndHdrStr + ' ' + allSheetsStr);
+        const hasLaobaoPerson = /领用人|姓名|工号|部门|车间|班组|岗位/.test(titleAndHdrStr + ' ' + allSheetsStr);
         if ((hasLaobaoItem && hasLaobaoPerson) || /人员名单|空白表格|ID卡信息|劳保/.test(allSheetsStr + ' ' + name)) {
           return { file, target: 'mod_laobao', confidence: 'high', reason: '内容命中「劳保物资 / 人员名单」特征', preview, candidates: ['mod_laobao'] };
         }
 
-        // 4. OST P9 领料单 / OST 现存量 / OST 每日筛选
-        if (sheetNames.some(s => /横版|P9/i.test(s)) || headStr.includes('是否在账') || headStr.includes('子项号') || /OST|P9/i.test(headStr + ' ' + name)) {
+        // 4. OST P9 领料单 / OST 现存量 / OST 每日筛选（仅查文件名、Sheet名及前3行表头，绝不误扫数据行里的字符；且排除明确带 HJF 的文件）
+        if (!isExplicitHjf && (sheetNames.some(s => /横版|P9/i.test(s)) || titleAndHdrStr.includes('是否在账') || titleAndHdrStr.includes('子项号') || isExplicitOst || /\bOST\b|OST380|P9领料/i.test(titleAndHdrStr))) {
           return { file, target: 'mod_ost', confidence: 'high', reason: '内容命中「OST / P9 / 横版 / 子项号」特征', preview, candidates: ['mod_ost', 'mod_hjf_embed'] };
         }
-        if ((headStr.includes('现存量') || headStr.includes('可用量')) && (headStr.includes('物料编码') || headStr.includes('存货编码'))) {
-          if (/HJF/i.test(name) || /GD1|P3/.test(headStr)) {
+        if ((titleAndHdrStr.includes('现存量') || titleAndHdrStr.includes('可用量')) && (titleAndHdrStr.includes('物料编码') || titleAndHdrStr.includes('存货编码') || titleAndHdrStr.includes('材料编码'))) {
+          if (isExplicitHjf || /GD1|P3/.test(headStr)) {
             return { file, target: 'mod_hjf_embed', confidence: 'medium', reason: '检测到现存量表（含 HJF/GD1/P3 特征），可投入 HJF 或 OST', preview, candidates: ['mod_hjf_embed', 'mod_ost'] };
           }
           return { file, target: 'mod_ost', confidence: 'medium', reason: '检测到现存量表，请确认投入「OST 现存量」还是「HJF 出库核算」', preview, candidates: ['mod_ost', 'mod_hjf_embed'] };
         }
 
         // 5. ERP 标准材料出库单（多用途：16列精简 / 呆滞品出库流水 / 照片核对）
-        if ((headStr.includes('出入库类型') && headStr.includes('实发数量')) || (maxCols >= 20 && headStr.includes('实发数量') && headStr.includes('单据号'))) {
+        if (((headStr.includes('出入库类型') || headStr.includes('出库类别')) && headStr.includes('实发数量')) || (maxCols >= 20 && headStr.includes('实发数量') && (headStr.includes('单据号') || headStr.includes('出库单号')))) {
           if (activeId === 'mod_16col_yellow' || activeId === 'mod_stagnant' || activeId === 'mod_photo_check') {
             return { file, target: activeId, confidence: 'high', reason: `ERP 材料出库单 → 直接投入当前【${WB.modules[activeId].title}】`, preview, candidates: ['mod_16col_yellow', 'mod_stagnant', 'mod_photo_check'] };
           }
@@ -1148,8 +1159,8 @@
         }
 
         // 6. HJF 领料申报单特征
-        if ((headStr.includes('申领数量') || headStr.includes('申请数量') || headStr.includes('计划数量')) && (headStr.includes('领料') || headStr.includes('班组') || headStr.includes('用途') || headStr.includes('物料'))) {
-          return { file, target: 'mod_hjf_embed', confidence: 'medium', reason: '内容疑似「领料申报单」，可切至 HJF 出库核算或 OST 每日筛选', preview, candidates: ['mod_hjf_embed', 'mod_ost'] };
+        if (looksLikeReqSheet) {
+          return { file, target: 'mod_hjf_embed', confidence: 'medium', reason: '内容疑似「物资领料申报单」，请确认投入 HJF 出库核算 或 OST', preview, candidates: ['mod_hjf_embed', 'mod_ost', 'mod_16col_yellow'] };
         }
 
         // 7. 其余未明确命中 -> 弹出人工确认框
