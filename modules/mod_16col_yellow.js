@@ -113,10 +113,10 @@
     const iDoc = findCol(rawHeaders, ['单据号', '出库单号']);
     const iDate = findCol(rawHeaders, ['出库日期', '单据日期', '日期']);
     const iWh = findCol(rawHeaders, ['仓库', '仓库名称']);
-    const iType = findCol(rawHeaders, ['出入库类型', '出库类型']);
+    const iType = findCol(rawHeaders, ['出入库类型', '出库类型', '出库类别']);
     const iDept = findCol(rawHeaders, ['领料部门', '部门']);
-    const iCode = findCol(rawHeaders, ['物料编码', '存货编码']);
-    const iName = findCol(rawHeaders, ['物料名称', '存货名称']);
+    const iCode = findCol(rawHeaders, ['物料编码', '存货编码', '材料编码', '物资编码']);
+    const iName = findCol(rawHeaders, ['物料名称', '存货名称', '材料名称', '物资名称']);
     const iUnit = findCol(rawHeaders, ['单位', '主单位']);
     const iQty = findCol(rawHeaders, ['实发数量', '出库数量']);
     const iRem = findCol(rawHeaders, ['备注']);

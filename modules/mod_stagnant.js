@@ -262,11 +262,11 @@
     }
     const fh = aoa[hdrIdx].map(v => U.cleanStr(v));
     const iWh = fh.findIndex(h => h.includes('仓库'));
-    const iCode = fh.findIndex(h => /物料编码|存货编码|物资编码/.test(h));
+    const iCode = fh.findIndex(h => /物料编码|存货编码|材料编码|物资编码/.test(h));
     const iQty = fh.findIndex(h => /实发数量|出库主数量|出库数量|数量/.test(h));
     const iDate = fh.findIndex(h => /日期/.test(h));
-    const iName = fh.findIndex(h => /物料名称|存货名称|物资名称/.test(h)) >= 0
-      ? fh.findIndex(h => /物料名称|存货名称|物资名称/.test(h))
+    const iName = fh.findIndex(h => /物料名称|存货名称|材料名称|物资名称/.test(h)) >= 0
+      ? fh.findIndex(h => /物料名称|存货名称|材料名称|物资名称/.test(h))
       : fh.findIndex(h => /名称/.test(h) && !/仓库|部门|组织/.test(h));
     const iUnit = fh.findIndex(h => /^(主单位|主计量单位|计量单位|单位)$/.test(h)) >= 0
       ? fh.findIndex(h => /^(主单位|主计量单位|计量单位|单位)$/.test(h))

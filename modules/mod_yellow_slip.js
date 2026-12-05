@@ -308,7 +308,7 @@
     let hdrIdx = -1;
     for (let i = 0; i < Math.min(5, aoa.length); i++) {
       const line = aoa[i].map(v => U.cleanStr(v)).join(' ');
-      if ((line.includes('单据号') || line.includes('出库单号')) && (line.includes('物料编码') || line.includes('仓库') || line.includes('黄单'))) {
+      if ((line.includes('单据号') || line.includes('出库单号')) && (line.includes('物料编码') || line.includes('材料编码') || line.includes('存货编码') || line.includes('仓库') || line.includes('黄单'))) {
         hdrIdx = i;
         break;
       }
@@ -333,10 +333,10 @@
         findCol(h, ['单据号', '出库单号']),
         findCol(h, ['出库日期', '单据日期', '日期']),
         findCol(h, ['仓库', '仓库名称']),
-        findCol(h, ['出入库类型', '出库类型']),
+        findCol(h, ['出入库类型', '出库类型', '出库类别']),
         findCol(h, ['领料部门', '部门']),
-        findCol(h, ['物料编码', '存货编码']),
-        findCol(h, ['物料名称', '存货名称']),
+        findCol(h, ['物料编码', '存货编码', '材料编码', '物资编码']),
+        findCol(h, ['物料名称', '存货名称', '材料名称', '物资名称']),
         findCol(h, ['单位', '主单位']),
         findCol(h, ['实发数量', '出库数量']),
         findCol(h, ['备注']),
