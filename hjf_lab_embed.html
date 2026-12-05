@@ -125,23 +125,107 @@
       background-color: transparent !important;
     }
     #engineHealthBadge { display: none !important; }
-    /* 顶部标题栏与快捷栏尽量通透，不遮挡壁纸 */
+
+    /* ===== gemini-frontend-design 全端视觉重排（收敛配色 / 拉高壁纸清晰度 / 紧凑布局腾出表格视野）===== */
+    html { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
+    body {
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background-color: #eef2f6;
+      color: #0f172a;
+    }
+    .excel-grid { font-variant-numeric: tabular-nums; }
+    .hjf-top-banner {
+      background: linear-gradient(180deg, #0f172a 0%, #162238 100%) !important;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.22) !important;
+      padding-top: 10px !important;
+      padding-bottom: 10px !important;
+    }
+    .hjf-top-banner h1 { font-size: 16px !important; font-weight: 800 !important; letter-spacing: -0.02em; }
+
+    /* 收敛五颜六色按钮墙：统一克制岩灰/白底按键，仅保留主操作（钴蓝）与状态（翠绿）强调 */
+    .hjf-quick-bar {
+      padding-top: 7px !important;
+      padding-bottom: 7px !important;
+      background: #f8fafc !important;
+      border-bottom: 1px solid #e2e8f0 !important;
+    }
+    #pageWork button, #pageMaster button, #pageProc button, .hjf-quick-bar button, .hjf-quick-bar label {
+      transition: background-color 160ms cubic-bezier(.22, 1, .36, 1), border-color 160ms ease, color 160ms ease, transform 160ms cubic-bezier(.22, 1, .36, 1), box-shadow 160ms ease !important;
+    }
+    /* 次要动作按钮去高饱和紫/黑/橙实底，改为清爽白底+语义边框文字 */
+    .hjf-quick-bar .bg-amber-500, .hjf-quick-bar .bg-amber-600,
+    #pageWork .bg-amber-500, #pageWork .bg-amber-600 {
+      background: #fffbeb !important; color: #92400e !important; border: 1px solid #fcd34d !important;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, .05) !important;
+    }
+    .hjf-quick-bar .bg-amber-500:hover, #pageWork .bg-amber-500:hover { background: #fef3c7 !important; border-color: #f59e0b !important; }
+    .hjf-quick-bar .bg-indigo-600, .hjf-quick-bar .bg-purple-600, .hjf-quick-bar .bg-violet-600,
+    #pageWork .bg-indigo-600, #pageWork .bg-purple-600, #pageWork .bg-violet-600 {
+      background: #f8fafc !important; color: #1e293b !important; border: 1px solid #cbd5e1 !important;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, .05) !important;
+    }
+    .hjf-quick-bar .bg-indigo-600:hover, #pageWork .bg-purple-600:hover, #pageWork .bg-violet-600:hover {
+      background: #eff6ff !important; color: #1d4ed8 !important; border-color: #93c5fd !important;
+    }
+    #pageWork .bg-slate-800, #pageWork .bg-slate-900 {
+      background: #f1f5f9 !important; color: #334155 !important; border: 1px solid #cbd5e1 !important;
+    }
+    #pageWork .bg-slate-800:hover, #pageWork .bg-slate-900:hover { background: #e2e8f0 !important; color: #0f172a !important; }
+
+    /* 紧凑化导入表单区，腾出更大表格视野 */
+    #pageWork .p-5, #pageWork .p-4 { padding: 11px 14px !important; }
+    #pageWork .gap-4 { gap: 10px !important; }
+    #pageWork .mb-4 { margin-bottom: 10px !important; }
+    #pageWork input, #pageWork select {
+      border-color: #cbd5e1 !important;
+      border-radius: 8px !important;
+      color: #0f172a !important;
+    }
+    #pageWork input:focus, #pageWork select:focus {
+      outline: none !important;
+      border-color: #2563eb !important;
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, .15) !important;
+    }
+
+    /* 开启壁纸时大幅拉高表单卡片、输入框和文字的毛玻璃清晰度（彻底告别发虚透字） */
     body.has-wallpaper .hjf-top-banner {
-      background: linear-gradient(to right, rgba(30, 64, 175, 0.32), rgba(37, 99, 235, 0.24)) !important;
-      backdrop-filter: blur(6px);
-      border-bottom: 1px solid rgba(255, 255, 255, 0.22);
+      background: rgba(15, 23, 42, 0.84) !important;
+      backdrop-filter: blur(12px) !important;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.16) !important;
     }
     body.has-wallpaper .hjf-quick-bar {
-      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.72) * 0.30)) !important;
-      border-bottom-color: rgba(203, 213, 225, 0.35) !important;
+      background: rgba(255, 255, 255, calc(min(0.94, var(--wp-alpha, 0.72) + 0.16))) !important;
+      backdrop-filter: blur(12px) !important;
+      border-bottom: 1px solid rgba(203, 213, 225, 0.6) !important;
     }
-    body.has-wallpaper .hjf-quick-bar button,
-    body.has-wallpaper .hjf-quick-bar label {
-      opacity: 0.85;
+    body.has-wallpaper #hjfStickyTabBar {
+      background-color: rgba(248, 250, 252, calc(min(0.95, var(--wp-alpha, 0.72) + 0.18))) !important;
+      backdrop-filter: blur(12px) !important;
     }
-    body.has-wallpaper .hjf-quick-bar button:hover,
-    body.has-wallpaper .hjf-quick-bar label:hover {
-      opacity: 1;
+    body.has-wallpaper .bg-white,
+    body.has-wallpaper .bg-slate-50,
+    body.has-wallpaper .bg-slate-100\/95 {
+      background-color: rgba(255, 255, 255, calc(min(0.94, var(--wp-alpha, 0.72) + 0.18))) !important;
+      backdrop-filter: blur(12px) saturate(130%) !important;
+    }
+    body.has-wallpaper #pageWork input,
+    body.has-wallpaper #pageWork select {
+      background-color: rgba(255, 255, 255, 0.94) !important;
+      color: #0f172a !important;
+      border-color: rgba(148, 163, 184, 0.7) !important;
+    }
+    body.has-wallpaper #pageWork label {
+      color: #0f172a !important;
+      font-weight: 700 !important;
+    }
+    body.has-wallpaper .grid-scroll,
+    body.has-wallpaper #workTable,
+    body.has-wallpaper #masterTable,
+    body.has-wallpaper #procTable {
+      background-color: rgba(255, 255, 255, 0.94) !important;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
     }
   </style>
   <script>
