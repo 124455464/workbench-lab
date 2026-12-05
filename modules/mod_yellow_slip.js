@@ -358,7 +358,7 @@
           idxMap[3] >= 0 ? U.cleanStr(r[idxMap[3]]) : '',
           idxMap[4] >= 0 ? U.cleanStr(r[idxMap[4]]) : '',
           idxMap[5] >= 0 ? U.cleanStr(r[idxMap[5]]) : '',
-          idxMap[6] >= 0 ? U.formatCode(r[idxMap[6]]) : '',
+          idxMap[6] >= 0 ? U.formatCode(String(r[idxMap[6]] ?? '').replace(/^'+/, '')) : '',
           idxMap[7] >= 0 ? U.cleanStr(r[idxMap[7]]) : '',
           idxMap[8] >= 0 ? U.cleanStr(r[idxMap[8]]) : '',
           idxMap[9] >= 0 ? U.parseNum(r[idxMap[9]]) : 0,
@@ -371,16 +371,33 @@
         ]);
       }
     } else {
+      // 无表头直贴时自动判断：如果第1列直接是单据号（如 OST 13列：CK2026... 在第0列），自动右移对齐内部16列
+      let docAtCol0 = 0, docAtCol1 = 0;
+      for (const r of dataRows.slice(0, 30)) {
+        if (/^(?:CK|CCHF)\d{8,}/i.test(U.cleanStr(r[0]))) docAtCol0++;
+        if (/^(?:CK|CCHF)\d{8,}/i.test(U.cleanStr(r[1]))) docAtCol1++;
+      }
+      const is13ColNoOrg = docAtCol0 > docAtCol1;
+      if (is13ColNoOrg) origRecCol = 13;
       for (let ri = 0; ri < dataRows.length; ri++) {
         const r = dataRows[ri];
         if (r.every(v => !U.cleanStr(v))) continue;
         origRowIndices.push(baseExcelRow + ri);
-        rows16.push([
-          U.cleanStr(r[0]), U.cleanStr(r[1]), U.formatDate(r[2]), U.cleanStr(r[3]),
-          U.cleanStr(r[4]), U.cleanStr(r[5]), U.formatCode(r[6]), U.cleanStr(r[7]),
-          U.cleanStr(r[8]), U.parseNum(r[9]), U.cleanStr(r[10]), U.cleanStr(r[11]),
-          U.cleanStr(r[12]), U.cleanStr(r[13]), U.cleanStr(r[14]), U.cleanStr(r[15])
-        ]);
+        if (is13ColNoOrg) {
+          rows16.push([
+            '', U.cleanStr(r[0]), U.formatDate(r[1]), U.cleanStr(r[2]),
+            U.cleanStr(r[3]), U.cleanStr(r[4]), U.formatCode(String(r[5] ?? '').replace(/^'+/, '')), U.cleanStr(r[6]),
+            U.cleanStr(r[7]), U.parseNum(r[8]), U.cleanStr(r[9]), U.cleanStr(r[10]),
+            U.cleanStr(r[11]), U.cleanStr(r[12]), '', ''
+          ]);
+        } else {
+          rows16.push([
+            U.cleanStr(r[0]), U.cleanStr(r[1]), U.formatDate(r[2]), U.cleanStr(r[3]),
+            U.cleanStr(r[4]), U.cleanStr(r[5]), U.formatCode(String(r[6] ?? '').replace(/^'+/, '')), U.cleanStr(r[7]),
+            U.cleanStr(r[8]), U.parseNum(r[9]), U.cleanStr(r[10]), U.cleanStr(r[11]),
+            U.cleanStr(r[12]), U.cleanStr(r[13]), U.cleanStr(r[14]), U.cleanStr(r[15])
+          ]);
+        }
       }
     }
     return { rows16, hasHeader: hdrIdx >= 0, origRowIndices, origRecCol, hdrRow1: hdrIdx >= 0 ? hdrIdx + 1 : 0 };
@@ -3607,12 +3624,22 @@
         U.toast(ok ? `✅ 已复制 N 列（共 ${lines.length} 行，1:1 对齐原行序）` : '复制失败', ok ? 'success' : 'error');
       };
     }
+    const OST_HEADERS_13 = ['出库单号', '出库日期', '仓库', '出库类别', '部门', '材料编码', '材料名称', '单位', '实发数量', '备注', '行备注', '是否配送', '黄单是否回收'];
+    const isOst13Layout = rows => rows.length > 0 && rows.every(r => !U.cleanStr(r[0]) && !U.cleanStr(r[14]) && !U.cleanStr(r[15]));
+
     const btnCopyAll = root.querySelector('#y-copy-all');
     if (btnCopyAll) {
       btnCopyAll.onclick = async () => {
-        const activeRows = state.activeTab === 'ost' ? state.ostRows : state.rows;
-        const ok = await U.copyAsTSV(HEADERS_16, activeRows, false);
-        U.toast(ok ? `✅ 已复制 ${activeRows.length} 行原序数据` : '复制失败', ok ? 'success' : 'error');
+        const isOstTab = state.activeTab === 'ost';
+        const activeRows = isOstTab ? state.ostRows : state.rows;
+        if (isOstTab && isOst13Layout(activeRows)) {
+          const rows13 = activeRows.map(r => r.slice(1, 14));
+          const ok = await U.copyAsTSV(OST_HEADERS_13, rows13, false);
+          U.toast(ok ? `✅ 已按 OST 原表 13 列（A~M）复制 ${rows13.length} 行，粘贴回原表零错位` : '复制失败', ok ? 'success' : 'error');
+        } else {
+          const ok = await U.copyAsTSV(HEADERS_16, activeRows, false);
+          U.toast(ok ? `✅ 已复制 ${activeRows.length} 行原序数据` : '复制失败', ok ? 'success' : 'error');
+        }
       };
     }
     const btnCopyOffCol = root.querySelector('#y-copy-off-col');
@@ -3694,7 +3721,13 @@
 
         const sheets = [];
         if (state.rows.length) sheets.push({ name: 'HJF黄单核对结果', headers: HEADERS_16, rows: state.rows, textCols: [1, 2, 6, 15], numCols: [9], colWidths: COL_WIDTHS });
-        if (state.ostRows.length) sheets.push({ name: 'OST黄单核对结果', headers: HEADERS_16, rows: state.ostRows, textCols: [1, 2, 6, 15], numCols: [9], colWidths: COL_WIDTHS });
+        if (state.ostRows.length) {
+          if (isOst13Layout(state.ostRows)) {
+            sheets.push({ name: 'OST黄单核对结果', headers: OST_HEADERS_13, rows: state.ostRows.map(r => r.slice(1, 14)), textCols: [0, 1, 5], numCols: [8], colWidths: COL_WIDTHS.slice(1, 14) });
+          } else {
+            sheets.push({ name: 'OST黄单核对结果', headers: HEADERS_16, rows: state.ostRows, textCols: [1, 2, 6, 15], numCols: [9], colWidths: COL_WIDTHS });
+          }
+        }
         if (state.offTableRows.length) sheets.push({ name: '不在帐黄单核对结果', headers: state.offTableHeaders, rows: state.offTableRows, textCols: [state.offTableMeta.docCol, state.offTableMeta.codeCol, state.offTableMeta.dateCol].filter(i => i >= 0) });
         if (state.ostRecoveredList.length) sheets.push({ name: 'OST_CK分离单号', headers: ['OST单据号(CK)', '识别日期', '来源页', '状态'], rows: state.ostRecoveredList.map(o => [o.doc, o.date || '', o.pageLabel || '', '是']), textCols: [0, 1], colWidths: [24, 14, 28, 10] });
         if (state.offLedgerList.length) sheets.push({ name: '不在帐扫出清单', headers: ['单号/标记', '日期', '领料部门', '编码/物资', '来源页/备注', '状态'], rows: state.offLedgerList.map(o => [o.doc || '无单号', o.date || '', o.dept || '', (o.codes || []).join(', '), [o.note, o.pageLabel].filter(Boolean).join(' · '), '是']), textCols: [0, 1, 3], colWidths: [24, 14, 16, 28, 32, 10] });
@@ -3711,22 +3744,26 @@
     const tblBox = root.querySelector('#y-table-box');
     if (tblBox) {
       if (state.activeTab === 'hjf' || state.activeTab === 'ost') {
-        const activeRows = state.activeTab === 'ost' ? state.ostRows : state.rows;
+        const isOstTab = state.activeTab === 'ost';
+        const activeRows = isOstTab ? state.ostRows : state.rows;
+        const useOst13 = isOstTab && isOst13Layout(activeRows);
         let displayRows = activeRows;
         if (state.filterMode === 'delivery') displayRows = activeRows.filter(r => r[12] === '是');
         else if (state.filterMode === 'rec') displayRows = activeRows.filter(r => r[13] === '是');
         else if (state.filterMode === 'unrec') displayRows = activeRows.filter(r => r[12] === '是' && r[13] !== '是');
 
+        const recColIdx = useOst13 ? 12 : 13;
+        const delivColIdx = useOst13 ? 11 : 12;
         U.renderPagedTable(tblBox, {
-          headers: HEADERS_16,
-          rows: displayRows,
+          headers: useOst13 ? OST_HEADERS_13 : HEADERS_16,
+          rows: useOst13 ? displayRows.map(r => r.slice(1, 14)) : displayRows,
           page: state.page,
           pageSize: 100,
-          rowClassFn: row => (row[13] === '是' ? 'row-ok' : (row[12] === '是' && !row[13] ? 'row-warn' : '')),
+          rowClassFn: row => (row[recColIdx] === '是' ? 'row-ok' : (row[delivColIdx] === '是' && !row[recColIdx] ? 'row-warn' : '')),
           cellRenderFn: (val, row, absIdx, cIdx) => {
-            if (cIdx === 13 && val === '是') return `<span class="pill pill-green">是</span>`;
-            if (cIdx === 13 && val) return `<span class="pill pill-orange">${U.escHtml(val)}</span>`;
-            if (cIdx === 13 && row[12] === '是') return `<span style="color:#dc2626;font-weight:600;">待回收</span>`;
+            if (cIdx === recColIdx && val === '是') return `<span class="pill pill-green">是</span>`;
+            if (cIdx === recColIdx && val) return `<span class="pill pill-orange">${U.escHtml(val)}</span>`;
+            if (cIdx === recColIdx && row[delivColIdx] === '是') return `<span style="color:#dc2626;font-weight:600;">待回收</span>`;
             return U.escHtml(val);
           },
           onPageChange: pg => { state.page = pg; renderModule(root); }
