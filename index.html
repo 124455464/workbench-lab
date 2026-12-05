@@ -81,7 +81,7 @@
       border: 1.5px dashed rgba(96, 165, 250, .75);
       background: rgba(37, 99, 235, .16); color: #e0f2fe;
       border-radius: 10px; padding: 9px 18px; text-align: center; cursor: pointer;
-      transition: all .18s cubic-bezier(.4, 0, .2, 1); font-size: 13.5px; font-weight: 600;
+      transition: background-color 160ms cubic-bezier(.22,1,.36,1), border-color 160ms ease, color 160ms ease, transform 160ms cubic-bezier(.22,1,.36,1), box-shadow 160ms ease; font-size: 13.5px; font-weight: 600;
       box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08);
     }
     .global-drop:hover, .global-drop.dragover {
@@ -94,7 +94,7 @@
       background: linear-gradient(180deg, #2563eb 0%, #1d4ed8 100%);
       color: #eff6ff; border: 1px solid rgba(147, 197, 253, .55);
       font-size: 13.5px; font-weight: 700; white-space: nowrap;
-      transition: all .18s cubic-bezier(.4, 0, .2, 1);
+      transition: background-color 160ms cubic-bezier(.22,1,.36,1), border-color 160ms ease, color 160ms ease, transform 160ms cubic-bezier(.22,1,.36,1), box-shadow 160ms ease;
       box-shadow: 0 2px 8px rgba(37, 99, 235, .32), inset 0 1px 0 rgba(255, 255, 255, .18);
     }
     .global-search-btn:hover { background: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%); color: #fff; transform: translateY(-1px); box-shadow: 0 6px 16px rgba(37, 99, 235, .4); }
@@ -110,7 +110,7 @@
       border: 1px solid transparent; background: transparent;
       padding: 7px 14px; cursor: pointer; font-weight: 600; color: var(--muted);
       border-radius: 8px; display: flex; align-items: center; gap: 6px; white-space: nowrap;
-      font-size: 13px; transition: all .15s ease;
+      font-size: 13px; transition: background-color 160ms cubic-bezier(.22,1,.36,1), border-color 160ms ease, color 160ms ease, transform 160ms cubic-bezier(.22,1,.36,1), box-shadow 160ms ease;
     }
     .nav-tab:hover { background: #f1f5f9; color: var(--text); }
     .nav-tab.active {
@@ -142,7 +142,7 @@
       display: inline-flex; align-items: center; gap: 5px;
       padding: 6px 11px; border-radius: 8px; cursor: pointer;
       background: rgba(255, 255, 255, .08); color: #e2e8f0; border: 1px solid rgba(148, 163, 184, .28);
-      font-size: 12px; font-weight: 600; transition: all .15s ease;
+      font-size: 12px; font-weight: 600; transition: background-color 160ms cubic-bezier(.22,1,.36,1), border-color 160ms ease, color 160ms ease, transform 160ms cubic-bezier(.22,1,.36,1), box-shadow 160ms ease;
     }
     .wb-side-toggle:hover { background: rgba(255, 255, 255, .16); color: #fff; border-color: #60a5fa; }
     .wb-group-hdr {
@@ -160,7 +160,7 @@
       border: 1px solid transparent; background: transparent; width: 100%; text-align: left;
       padding: 8px 11px; border-radius: 8px; cursor: pointer;
       display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--text-secondary);
-      transition: all .14s ease;
+      transition: background-color 160ms cubic-bezier(.22,1,.36,1), border-color 160ms ease, color 160ms ease, transform 160ms cubic-bezier(.22,1,.36,1), box-shadow 160ms ease;
     }
     .wb-side-item:hover { background: #f1f5f9; color: var(--text); transform: translateX(2px); }
     .wb-side-item.active {
@@ -254,7 +254,7 @@
       border: 1px solid var(--border-strong); background: #fff; color: var(--text);
       padding: 7px 14px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 12.5px;
       display: inline-flex; align-items: center; gap: 5px;
-      transition: all .15s cubic-bezier(.4, 0, .2, 1);
+      transition: background-color 160ms cubic-bezier(.22,1,.36,1), border-color 160ms ease, color 160ms ease, transform 160ms cubic-bezier(.22,1,.36,1), box-shadow 160ms ease;
       box-shadow: var(--shadow-xs);
     }
     .btn:hover:not(:disabled) { background: #f8fafc; border-color: #94a3b8; transform: translateY(-1px); box-shadow: 0 3px 8px rgba(15, 23, 42, .08); }
@@ -279,7 +279,7 @@
     .btn-sm {
       border: 1px solid var(--border-strong); background: #fff; padding: 4px 10px; border-radius: 6px;
       cursor: pointer; font-size: 12px; font-weight: 600; color: var(--text-secondary);
-      transition: all .14s ease; display: inline-flex; align-items: center; gap: 4px;
+      transition: background-color 160ms cubic-bezier(.22,1,.36,1), border-color 160ms ease, color 160ms ease, transform 160ms cubic-bezier(.22,1,.36,1), box-shadow 160ms ease; display: inline-flex; align-items: center; gap: 4px;
     }
     .btn-sm:hover:not(:disabled) { background: #f8fafc; border-color: #94a3b8; color: var(--text); }
     .btn-sm:disabled { opacity: .45; cursor: not-allowed; }
@@ -349,7 +349,7 @@
     }
     .chip-btn {
       border: 1px solid #fcd34d; background: #fef3c7; color: #92400e; border-radius: 999px;
-      padding: 5px 12px; font-size: 12px; cursor: pointer; font-weight: 600; transition: all .14s ease;
+      padding: 5px 12px; font-size: 12px; cursor: pointer; font-weight: 600; transition: background-color 160ms cubic-bezier(.22,1,.36,1), border-color 160ms ease, color 160ms ease, transform 160ms cubic-bezier(.22,1,.36,1), box-shadow 160ms ease;
     }
     .chip-btn:hover { background: #fde68a; transform: translateY(-1px); }
 
@@ -357,14 +357,14 @@
     @media (max-width: 960px) { .split-grid { grid-template-columns: 1fr; } }
     .photo-card {
       border: 1px solid var(--border); border-radius: var(--radius-md); padding: 10px 12px; margin-bottom: 8px;
-      background: #fff; transition: all .15s ease; cursor: pointer; box-shadow: var(--shadow-xs);
+      background: #fff; transition: background-color 160ms cubic-bezier(.22,1,.36,1), border-color 160ms ease, color 160ms ease, transform 160ms cubic-bezier(.22,1,.36,1), box-shadow 160ms ease; cursor: pointer; box-shadow: var(--shadow-xs);
     }
     .photo-card:hover { border-color: #93c5fd; transform: translateY(-1px); box-shadow: 0 4px 10px rgba(15, 23, 42, .06); }
     .photo-card.checked { background: #f0fdf4; border-color: #86efac; opacity: .82; }
     .photo-card.missing { border-left: 4px solid #ef4444; }
     .dropzone {
       border: 2px dashed #cbd5e1; border-radius: var(--radius-md); padding: 16px; text-align: center;
-      color: var(--muted); cursor: pointer; background: #f8fafc; transition: all .16s ease; font-weight: 600;
+      color: var(--muted); cursor: pointer; background: #f8fafc; transition: background-color 160ms cubic-bezier(.22,1,.36,1), border-color 160ms ease, color 160ms ease, transform 160ms cubic-bezier(.22,1,.36,1), box-shadow 160ms ease; font-weight: 600;
     }
     .dropzone:hover, .dropzone.dragover { border-color: var(--primary); background: #eff6ff; color: var(--primary); }
     .error-banner {
@@ -479,9 +479,25 @@
     .wp-swatch {
       height: 44px; border-radius: 8px; cursor: pointer; border: 2px solid transparent;
       display: flex; align-items: flex-end; padding: 4px 7px; font-size: 11px; font-weight: 700;
-      box-shadow: inset 0 0 0 1px rgba(15,23,42,.08); transition: transform .12s;
+      box-shadow: inset 0 0 0 1px rgba(15,23,42,.08); transition: transform 160ms cubic-bezier(.22, 1, .36, 1), border-color 160ms ease;
     }
     .wp-swatch:hover { transform: scale(1.03); border-color: #2563eb; }
+    .brand { font-size: 16px; font-weight: 800; letter-spacing: -0.02em; }
+    .top-util-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .top-util-btn {
+      cursor: pointer; padding: 5px 11px; border-radius: 8px; font-size: 12.5px; font-weight: 600;
+      background: rgba(255, 255, 255, .07); color: #e2e8f0; border: 1px solid rgba(148, 163, 184, .22);
+      display: inline-flex; align-items: center; gap: 4px; text-decoration: none; white-space: nowrap;
+      transition: background-color 160ms cubic-bezier(.22, 1, .36, 1), border-color 160ms ease, color 160ms ease, transform 160ms cubic-bezier(.22, 1, .36, 1);
+    }
+    .top-util-btn:hover { background: rgba(255, 255, 255, .15); border-color: rgba(147, 197, 253, .55); color: #fff; transform: translateY(-1px); }
+    .top-util-btn.sync-ok { background: rgba(16, 185, 129, .16); border-color: rgba(52, 211, 153, .38); color: #d1fae5; }
+    .top-util-btn.admin-btn { background: rgba(245, 158, 11, .18); border-color: rgba(251, 191, 36, .42); color: #fef3c7; }
+    .top-util-btn.logout-btn { background: rgba(239, 68, 68, .16); border-color: rgba(248, 113, 113, .38); color: #fecaca; }
+    .kpi-card { box-shadow: none; }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+    }
   </style>
 </head>
 <body>
@@ -490,32 +506,24 @@
       <button type="button" id="wb-side-toggle" class="wb-side-toggle" title="隐藏 / 展开左侧大模块分栏">☰ 分栏</button>
       <span>🏭 HJF / OST 仓储可视化工作台</span>
     </div>
-    <div style="display:flex;align-items:center;gap:10px;flex:1;max-width:740px;min-width:320px;">
+    <div style="display:flex;align-items:center;gap:10px;flex:1;max-width:720px;min-width:300px;">
       <div id="global-drop" class="global-drop">
         ⚡ 拖入 Excel / PDF / 照片
         <input id="global-file-input" type="file" multiple class="hidden-input" />
       </div>
       <span id="wb-search-pill" class="global-search-btn" title="全站全局搜索 (Ctrl+K)：搜编码/名称/领料人/单号查遍所有板块">
-        🔍 全局搜索 <span style="font-size:11px;opacity:.85;font-weight:500;">(Ctrl+K)</span>
+        🔍 全局搜索 <span style="font-size:12px;opacity:.88;font-weight:500;">(Ctrl+K)</span>
       </span>
     </div>
-    <div style="display:flex;align-items:center;gap:8px;">
-      <span id="wb-bg-pill" title="点击跳转查看后台识别结果" style="display:none;cursor:pointer;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;background:#1d4ed8;color:#dbeafe;"></span>
-      <span id="wb-wp-pill" title="自定义网页壁纸 / 护眼主题与透明度" style="cursor:pointer;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;background:#475569;color:#f8fafc;">
-        🖼️ 换壁纸
-      </span>
-      <span id="wb-layout-pill" title="调整页面大小、位置、字体大小、模块顺序与页内功能顺序" style="cursor:pointer;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;background:#0369a1;color:#e0f2fe;">
-        🎛️ 调整模式
-      </span>
-      <span id="wb-fmt-pill" title="粘贴原表格1个单元格即可自动吸取本板块专属格式（复制与导出同步生效，各板块互不影响）" style="cursor:pointer;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;background:#334155;color:#e2e8f0;">
-        🖌️ 格式刷：默认
-      </span>
-      <span id="wb-sync-pill" title="点击配置跨电脑实时云同步（Cloudflare D1 后端）" style="cursor:pointer;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;background:#166534;color:#dcfce7;">
-        ☁️ 实时运输已就绪
-      </span>
-      <a id="wb-admin-link" href="/admin.html" style="display:none;text-decoration:none;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:700;background:#b45309;color:#fef3c7;">🛡️ 后台管理</a>
-      <span id="wb-user-pill" style="display:none;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;background:#1e293b;color:#e2e8f0;border:1px solid #475569;"></span>
-      <span id="wb-logout-btn" title="退出登录" style="display:none;cursor:pointer;padding:4px 9px;border-radius:999px;font-size:11.5px;font-weight:600;background:#7f1d1d;color:#fecaca;">退出</span>
+    <div class="top-util-group">
+      <span id="wb-bg-pill" class="top-util-btn" title="点击跳转查看后台识别结果" style="display:none;background:rgba(37,99,235,.32);border-color:rgba(147,197,253,.5);color:#eff6ff;"></span>
+      <span id="wb-wp-pill" class="top-util-btn" title="自定义网页壁纸 / 护眼主题与透明度">🖼️ 换壁纸</span>
+      <span id="wb-layout-pill" class="top-util-btn" title="调整页面大小、位置、字体大小、模块顺序与页内功能顺序">🎛️ 调整模式</span>
+      <span id="wb-fmt-pill" class="top-util-btn" title="粘贴原表格1个单元格即可自动吸取本板块专属格式（复制与导出同步生效，各板块互不影响）">🖌️ 格式刷：默认</span>
+      <span id="wb-sync-pill" class="top-util-btn sync-ok" title="点击配置跨电脑实时云同步（Cloudflare D1 后端）">☁️ 实时运输已就绪</span>
+      <a id="wb-admin-link" href="/admin.html" class="top-util-btn admin-btn" style="display:none;">🛡️ 后台管理</a>
+      <span id="wb-user-pill" class="top-util-btn" style="display:none;cursor:default;"></span>
+      <span id="wb-logout-btn" class="top-util-btn logout-btn" title="退出登录" style="display:none;">退出</span>
     </div>
   </header>
 
