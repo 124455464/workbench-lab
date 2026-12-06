@@ -7647,8 +7647,66 @@ window.addEventListener("DOMContentLoaded", () => {
 });
 
 // =========================================================================
-// 16. HJF 物资出库截图识别 → 可填空任务弹窗 → 一键自动生成 14 列核算表
+// 16. HJF 物资截图 / 物料管制卡识别 → 可填空任务弹窗 → 一键自动生成 14 列核算表
 // =========================================================================
+function bradleyPreprocessHjfCanvas(img, crop = null, targetWidth = 1500) {
+  const sx = crop ? Math.floor(img.width * crop.x) : 0;
+  const sy = crop ? Math.floor(img.height * crop.y) : 0;
+  const sw0 = crop ? Math.max(1, Math.floor(img.width * crop.w)) : img.width;
+  const sh0 = crop ? Math.max(1, Math.floor(img.height * crop.h)) : img.height;
+  const scale = Math.min(3.0, Math.max(1.2, targetWidth / Math.max(sw0, 260)));
+  const sw = Math.min(2200, Math.max(1, Math.round(sw0 * scale)));
+  const sh = Math.min(2200, Math.max(1, Math.round(sh0 * scale)));
+  const pad = 24;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = sw + pad * 2;
+  canvas.height = sh + pad * 2;
+  const ctx = canvas.getContext("2d");
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, sx, sy, sw0, sh0, pad, pad, sw, sh);
+
+  const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const d = imgData.data;
+  const w = canvas.width, h = canvas.height;
+  const gray = new Uint8Array(w * h);
+  for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+    gray[p] = (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) | 0;
+  }
+
+  const integral = new Uint32Array((w + 1) * (h + 1));
+  for (let y = 0; y < h; y++) {
+    let rowSum = 0;
+    const gOff = y * w, iOff = (y + 1) * (w + 1), prevOff = y * (w + 1);
+    for (let x = 0; x < w; x++) {
+      rowSum += gray[gOff + x];
+      integral[iOff + x + 1] = integral[prevOff + x + 1] + rowSum;
+    }
+  }
+
+  const halfWin = Math.max(12, Math.min(32, Math.floor(Math.min(w, h) / 24)));
+  const factor = 0.86;
+  for (let y = 0; y < h; y++) {
+    const y1 = Math.max(0, y - halfWin), y2 = Math.min(h - 1, y + halfWin);
+    const r1 = y1 * (w + 1), r2 = (y2 + 1) * (w + 1);
+    for (let x = 0; x < w; x++) {
+      const x1 = Math.max(0, x - halfWin), x2 = Math.min(w - 1, x + halfWin);
+      const area = (x2 - x1 + 1) * (y2 - y1 + 1);
+      const sum = integral[r2 + x2 + 1] - integral[r1 + x2 + 1] - integral[r2 + x1] + integral[r1 + x1];
+      const p = y * w + x;
+      const v = ((gray[p] * area) < (sum * factor) && gray[p] < 175) ? 0 : 255;
+      const di = p * 4;
+      d[di] = d[di + 1] = d[di + 2] = v;
+      d[di + 3] = 255;
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+  return canvas;
+}
+
 function preprocessHjfMaterialShotCanvas(img) {
   const scale = Math.min(3.5, Math.max(2.0, 1600 / Math.max(img.width || 400, 320)));
   const sw = Math.min(2600, Math.max(1, Math.round(img.width * scale)));
@@ -7710,22 +7768,43 @@ function matchHjfDeptFromText(txt) {
   return "";
 }
 
+function formatHjfStockRichHit(code, st, fuzzyTag = "") {
+  const qtyVal = st.baseQty != null ? st.baseQty : (st.qty != null ? st.qty : "");
+  return {
+    code,
+    name: st.name || "",
+    spec: st.spec || (hjfSpecMap?.get(code) || ""),
+    unit: st.unit || "",
+    warehouse: st.warehouses || "",
+    hint: `${fuzzyTag ? "✨ 纠偏命中" : "✅ HJF在账"} ${qtyVal}${st.warehouses ? ` · ${st.warehouses}` : ""}`.trim()
+  };
+}
+
 function lookupHjfStockRichByCode(rawCode) {
   const c = normalizeMaterialCode(rawCode || "");
   if (!c) return null;
   const st = hjfStockMap?.get(c);
-  if (st) {
-    return {
-      name: st.name || "",
-      spec: st.spec || "",
-      unit: st.unit || "",
-      warehouse: st.warehouses || "",
-      hint: `✅ HJF在账 ${st.qty != null ? st.qty : ""}${st.warehouses ? ` · ${st.warehouses}` : ""}`.trim()
-    };
+  if (st) return formatHjfStockRichHit(c, st);
+  // 手写编码 1 位容错纠偏（同长度 + 同前 2 位，仅差 1 位时自动精准纠偏）
+  if (c.length >= 7 && hjfStockMap && hjfStockMap.size) {
+    let bestCode = "", bestSt = null, matchCnt = 0;
+    for (const [k, v] of hjfStockMap.entries()) {
+      if (k.length !== c.length || k.slice(0, 2) !== c.slice(0, 2)) continue;
+      let diff = 0;
+      for (let i = 2; i < c.length; i++) {
+        if (k[i] !== c[i] && ++diff > 1) break;
+      }
+      if (diff === 1) {
+        bestCode = k; bestSt = v;
+        if (++matchCnt > 1) break;
+      }
+    }
+    if (matchCnt === 1 && bestCode && bestSt) return formatHjfStockRichHit(bestCode, bestSt, "fuzzy");
   }
   const ex = lookupExactMaterialByCode(c);
   if (ex) {
     return {
+      code: c,
       name: ex.name || "",
       spec: "",
       unit: ex.unit || "",
@@ -7734,6 +7813,133 @@ function lookupHjfStockRichByCode(rawCode) {
     };
   }
   return null;
+}
+
+function searchHjfStockByName(nameQuery) {
+  const q = String(nameQuery || "").trim().toLowerCase();
+  if (!q || q.length < 2 || !Array.isArray(hjfStockBase) || !hjfStockBase.length) return [];
+  const tokens = q.split(/\s+/).filter(t => t.length >= 2);
+  if (!tokens.length) return [];
+  const out = [];
+  for (let i = 0; i < hjfStockBase.length; i++) {
+    const b = hjfStockBase[i];
+    const hay = `${b.name || ""} ${b.spec || ""}`.toLowerCase();
+    if (tokens.some(t => hay.includes(t))) {
+      out.push(formatHjfStockRichHit(b.code, b));
+      if (out.length >= 5) break;
+    }
+  }
+  return out;
+}
+
+function extractHjfCodesFromText(text) {
+  const cleaned = String(text || "").replace(/[｜│┃]/g, " ");
+  const cands = [];
+  const push = s => { if (s && !cands.includes(s)) cands.push(s); };
+  const strict = cleaned.match(/\b(?:1001P\d{2,}|100P\d{2,}|0\d{6,11}|[1-9]\d{6,11})\b/gi) || [];
+  strict.forEach(m => push(m.toUpperCase()));
+  for (const line of cleaned.split(/\r?\n/)) {
+    const compact = line.replace(/(?<=[0-9OoDdQqIil|SsBbZz])\s+(?=[0-9OoDdQqIil|SsBbZz])/g, "");
+    const tokens = compact.match(/[0-9OoDdQqIil|SsBbZzP]{7,13}/g) || [];
+    for (const tok of tokens) {
+      const digitCount = (tok.match(/\d/g) || []).length;
+      if (digitCount < 5) continue;
+      const fixed = tok.replace(/[OoDdQq]/g, "0").replace(/[Iil|]/g, "1").replace(/[Zz]/g, "2").replace(/[Ss]/g, "5").replace(/[Bb]/g, "8").replace(/[^0-9]/g, "");
+      if (fixed.length >= 7 && fixed.length <= 12 && !/^202\d{5}$/.test(fixed)) push(fixed);
+    }
+  }
+  return cands;
+}
+
+function isHjfControlCardText(text) {
+  const s = String(text || "");
+  let score = 0;
+  if (/Material\s*Control\s*Card/i.test(s)) score += 3;
+  if (/物[资料性].{0,2}[管艾]制卡|管制卡/.test(s)) score += 3;
+  if (/Nama\s*Produk/i.test(s)) score += 2;
+  if (/Kode\s*Bahan/i.test(s)) score += 2;
+  if (/Lokasi\s*kargo|Spesifikasi/i.test(s)) score += 2;
+  if (/入库\s*Masuk|出库\s*Keluar|结存\s*Remainder/i.test(s)) score += 2;
+  if (/物资名称[\s\S]{0,60}物资编码/.test(s)) score += 2;
+  return score >= 2;
+}
+
+function parseHjfControlCardFields(topText, codeBandText) {
+  const lines = String(topText || "").split(/\r?\n/).map(l => l.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const codeCands = [...extractHjfCodesFromText(codeBandText), ...extractHjfCodesFromText(topText)];
+  let code = "";
+  let stockHit = null;
+  for (const c of codeCands) {
+    const hit = lookupHjfStockRichByCode(c);
+    if (hit) { code = hit.code || c; stockHit = hit; break; }
+  }
+  if (!code && codeCands.length) {
+    code = codeCands.find(c => c.startsWith("0") && c.length >= 8) || codeCands[0];
+  }
+
+  let name = "";
+  const stripLabel = s => String(s || "")
+    .replace(/^(?:物资名称|物料名称|Nama\s*Produk|Nama|Produk|名称)\s*[:：;；.]*\s*/i, "")
+    .replace(/(?:货位|Lokasi\s*kargo|规格|Spesifikasi|Revisi|Tanggal|referensi).*$/i, "")
+    .replace(/^[:：;；.\-\s_|]+|[:：;；.\-\s_|]+$/g, "")
+    .trim();
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (/(?:Nama\s*Produk|物资名称|物料名称)/i.test(l)) {
+      const v = stripLabel(l);
+      if (v && v.length >= 2 && !/^(?:货位|规格|物资编码|Kode|Bahan)$/i.test(v)) { name = v; break; }
+      if (lines[i + 1] && !/(?:物资编码|Kode\s*Bahan|入库|Masuk|Tahun)/i.test(lines[i + 1])) {
+        const nv = stripLabel(lines[i + 1]);
+        if (nv && nv.length >= 2 && !/^\d{6,}$/.test(nv)) { name = nv; break; }
+      }
+    }
+  }
+
+  let spec = "";
+  for (const l of lines) {
+    const sm = l.match(/(?:Spesifikasi|规\s*格)\s*[:：]\s*([^\n]{2,30})/i);
+    if (sm && sm[1].trim() && !/^(?:货位|Lokasi|Kode|Nama)$/i.test(sm[1].trim())) { spec = sm[1].trim(); break; }
+  }
+
+  let unit = "", warehouse = "", stockHint = "", candidates = [];
+  if (stockHit) {
+    if (stockHit.name) name = stockHit.name;
+    if (stockHit.spec) spec = stockHit.spec;
+    if (stockHit.unit) unit = stockHit.unit;
+    if (stockHit.warehouse) warehouse = stockHit.warehouse;
+    stockHint = stockHit.hint;
+  } else if (name) {
+    candidates = searchHjfStockByName(name);
+    if (candidates.length === 1 && !code) {
+      const only = candidates[0];
+      code = only.code || "";
+      name = only.name || name;
+      spec = only.spec || spec;
+      unit = only.unit || "";
+      warehouse = only.warehouse || "";
+      stockHint = only.hint || "✅ 按品名命中现存量";
+      candidates = [];
+    }
+  }
+
+  // 物料管制卡严格只输出 1 行：保留编码 + 物资，数量/部门/备注留空由用户自己填
+  return {
+    isControlCard: true,
+    meta: { date: "", dept: "", person: "", warehouse: "" },
+    rows: [{ code, name, spec, unit, qty: "", remark: "", dept: "", warehouse, stockHint, candidates }],
+    rawText: `[物料管制卡模式]\n--- 表头识别 ---\n${topText || ""}\n--- 编码区精扫 ---\n${codeBandText || ""}`
+  };
+}
+
+function isHjfOcrNoiseLine(line) {
+  const s = String(line || "").trim();
+  if (!s || s.length < 2) return true;
+  const core = s.replace(/[\s\-_=~—–|｜.,，。:：;；!?()\[\]{}'"<>\/\\+*#]+/g, "");
+  if (core.length < 2) return true;
+  if (!/\d{4,}/.test(core) && !/[\u4e00-\u9fa5]{2,}/.test(core) && core.length <= 7 && /^[A-Za-z0-9\u4e00-\u9fa5]{1,7}$/.test(core)) {
+    return true;
+  }
+  return false;
 }
 
 function parseHjfMaterialShotText(rawText) {
@@ -7779,7 +7985,7 @@ function parseHjfMaterialShotText(rawText) {
 
   const rows = [];
   for (const line of allLines) {
-    if (isHeaderJunk(line)) continue;
+    if (isHeaderJunk(line) || isHjfOcrNoiseLine(line)) continue;
     if (/^(?:日期|单据日期|领料部门|领用部门|部门|车间|领料人|领用人|仓库)\s*[:：]/.test(line) && !/\b\d{6,12}\b/.test(line)) continue;
 
     let work = line.replace(/^\s*\|?\s*\d{1,3}\s*\|?\s+/, "");
@@ -7851,10 +8057,11 @@ function parseHjfMaterialShotText(rawText) {
       work = work.replace(specM[0], " ").replace(/\s+/g, " ").trim();
     }
     name = work.replace(/^[\s\-_.,，、|:：]+|[\s\-_.,，、|:：]+$/g, "").trim();
-    if (!code && !name && !qty && !remark) continue;
+    if (!code && !qty && !remark && (!name || isHjfOcrNoiseLine(name))) continue;
 
     const hit = code ? lookupHjfStockRichByCode(code) : null;
     if (hit) {
+      if (hit.code) code = hit.code;
       if (hit.name) name = hit.name;
       if (hit.spec) spec = hit.spec;
       if (hit.unit && !unit) unit = hit.unit;
@@ -7865,14 +8072,15 @@ function parseHjfMaterialShotText(rawText) {
       code, name, spec, unit, qty, remark,
       dept: dept || "",
       warehouse: warehouse || "",
-      stockHint: hit ? hit.hint : ""
+      stockHint: hit ? hit.hint : "",
+      candidates: []
     });
   }
 
   if (!rows.length && joined.trim()) {
-    rows.push({ code: "", name: joined.slice(0, 60), spec: "", unit: "", qty: "", remark: "", dept: "", warehouse: "", stockHint: "" });
+    rows.push({ code: "", name: "", spec: "", unit: "", qty: "", remark: "", dept: "", warehouse: "", stockHint: "", candidates: [] });
   }
-  return { meta: { date: globalDate, dept: globalDept, person: globalPerson, warehouse: globalWh }, rows, rawText: rawText || "" };
+  return { isControlCard: false, meta: { date: globalDate, dept: globalDept, person: globalPerson, warehouse: globalWh }, rows, rawText: rawText || "" };
 }
 
 function openHjfScreenshotTaskModal(initialFiles = []) {
@@ -7899,16 +8107,22 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
   let taskRows = [];
   let rawLogs = [];
   let thumbUrls = [];
+  let ocrMode = "auto"; // 'auto' | 'card' | 'table'
 
   overlay.innerHTML = `
-    <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-[1080px] max-h-[90vh] flex flex-col overflow-hidden">
+    <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-[1180px] max-h-[90vh] flex flex-col overflow-hidden">
       <div class="px-5 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 flex-wrap">
         <div>
-          <h3 class="text-sm sm:text-base font-bold text-slate-900">📷 HJF 截图识别出库物资 · 可填空任务窗</h3>
-          <p class="text-[11.5px] text-slate-500 mt-0.5">放入物资截图自动识别编码/名称/数量/备注/部门；橙框空缺项自己补填，自动按 14 列规则核算生成</p>
+          <h3 class="text-sm sm:text-base font-bold text-slate-900">📷 HJF 截图 / 物料管制卡识单 · 可填空任务窗</h3>
+          <p class="text-[11.5px] text-slate-500 mt-0.5">自动区分「📊 表格截图」与「📇 物料管制卡」（管制卡仅识别编码+物资，数量与部门留空自填）</p>
         </div>
-        <div class="flex items-center gap-2">
-          <button type="button" id="hjfShotPickBtn" class="px-3 py-1.5 text-xs font-bold rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-300">📂 选择/追加截图</button>
+        <div class="flex items-center gap-2 flex-wrap">
+          <div id="hjfShotModeBar" class="inline-flex bg-slate-200/80 p-0.5 rounded-lg border border-slate-300 text-[11.5px]">
+            <button type="button" class="hs-mode px-2.5 py-1 rounded-md font-bold bg-blue-600 text-white" data-m="auto">✨ 自动识别</button>
+            <button type="button" class="hs-mode px-2.5 py-1 rounded-md font-semibold text-slate-700" data-m="card">📇 物料管制卡</button>
+            <button type="button" class="hs-mode px-2.5 py-1 rounded-md font-semibold text-slate-700" data-m="table">📊 表格截图</button>
+          </div>
+          <button type="button" id="hjfShotPickBtn" class="px-3 py-1.5 text-xs font-bold rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-300">📂 选择/追加图片</button>
           <input type="file" id="hjfShotFileIn" accept="image/*" multiple class="hidden" />
           <button type="button" id="hjfShotCloseBtn" class="px-2.5 py-1 text-xs font-semibold rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700">✕ ESC</button>
         </div>
@@ -7919,12 +8133,12 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
           <div class="flex items-center gap-3 flex-1 min-w-[240px]">
             <div id="hjfShotThumbs" class="flex gap-1.5 flex-wrap"></div>
             <div id="hjfShotStatus" class="text-xs font-semibold text-blue-800">
-              📋 直接按 <b>Ctrl+V</b> 粘贴截图，或把物资截图拖进这里（支持连续追加多张截图）
+              📋 直接按 <b>Ctrl+V</b> 粘贴表格截图或物料管制卡照片，或拖进这里（支持连续追加多张）
             </div>
           </div>
           <details class="text-[11.5px] text-slate-600">
             <summary class="cursor-pointer font-semibold">查看 OCR 原文</summary>
-            <pre id="hjfShotRaw" class="mt-1.5 max-w-[400px] max-h-28 overflow-auto bg-white border border-slate-200 rounded p-2 text-[11px] whitespace-pre-wrap text-slate-700">（尚未识别截图）</pre>
+            <pre id="hjfShotRaw" class="mt-1.5 max-w-[440px] max-h-28 overflow-auto bg-white border border-slate-200 rounded p-2 text-[11px] whitespace-pre-wrap text-slate-700">（尚未识别图片）</pre>
           </details>
         </div>
 
@@ -7939,7 +8153,7 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
           </div>
           <div>
             <label class="block font-bold text-slate-700 mb-1">领料部门/车间 <span class="text-rose-600">*</span></label>
-            <input id="hjfShotDept" type="text" list="hjfShotDeptList" value="${escapeHtml(curDeptVal)}" placeholder="没识别到时自己填" class="w-full h-8 px-2 rounded-lg border text-xs ${curDeptVal ? "border-slate-300 bg-white" : "border-amber-400 bg-amber-50"}" />
+            <input id="hjfShotDept" type="text" list="hjfShotDeptList" value="${escapeHtml(curDeptVal)}" placeholder="管制卡/截图无此项时自己填" class="w-full h-8 px-2 rounded-lg border text-xs ${curDeptVal ? "border-slate-300 bg-white" : "border-amber-400 bg-amber-50"}" />
             <datalist id="hjfShotDeptList">${deptListHtml}</datalist>
           </div>
           <div>
@@ -7963,17 +8177,17 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
 
         <!-- 可填空物资明细表格 -->
         <div class="border border-slate-300 rounded-xl overflow-auto bg-white flex-1 min-h-[190px] max-h-[42vh]">
-          <table class="w-full border-collapse text-xs">
-            <thead class="bg-slate-100 sticky top-0 z-10 text-slate-700">
+          <table class="w-full min-w-[1040px] border-collapse text-xs">
+            <thead class="bg-slate-100 sticky top-0 z-10 text-slate-700 whitespace-nowrap">
               <tr class="text-left">
                 <th class="p-2 border-b border-slate-300 w-9 text-center">#</th>
-                <th class="p-2 border-b border-slate-300 w-32">物料编码</th>
-                <th class="p-2 border-b border-slate-300 min-w-[165px]">物资名称 <span class="text-rose-600">*</span></th>
-                <th class="p-2 border-b border-slate-300 min-w-[115px]">规格型号</th>
+                <th class="p-2 border-b border-slate-300 w-36">物料编码</th>
+                <th class="p-2 border-b border-slate-300 min-w-[195px]">物资名称 <span class="text-rose-600">*</span></th>
+                <th class="p-2 border-b border-slate-300 min-w-[125px]">规格型号</th>
                 <th class="p-2 border-b border-slate-300 w-16">单位</th>
                 <th class="p-2 border-b border-slate-300 w-20">数量 <span class="text-rose-600">*</span></th>
                 <th class="p-2 border-b border-slate-300 min-w-[145px]">备注 / 单号</th>
-                <th class="p-2 border-b border-slate-300 w-24">行级部门</th>
+                <th class="p-2 border-b border-slate-300 w-28">行级部门</th>
                 <th class="p-2 border-b border-slate-300 w-24">仓库</th>
                 <th class="p-2 border-b border-slate-300 w-10 text-center">删</th>
               </tr>
@@ -8013,6 +8227,18 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
   const fileIn = overlay.querySelector("#hjfShotFileIn");
   const dropEl = overlay.querySelector("#hjfShotDrop");
 
+  overlay.querySelectorAll(".hs-mode").forEach(btn => {
+    btn.onclick = () => {
+      ocrMode = btn.dataset.m || "auto";
+      overlay.querySelectorAll(".hs-mode").forEach(b => {
+        const act = b === btn;
+        b.className = act
+          ? "hs-mode px-2.5 py-1 rounded-md font-bold bg-blue-600 text-white"
+          : "hs-mode px-2.5 py-1 rounded-md font-semibold text-slate-700";
+      });
+    };
+  });
+
   const markReq = (el, req) => {
     if (!el) return;
     const emp = !String(el.value || "").trim();
@@ -8024,17 +8250,24 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
 
   function renderRows() {
     if (!taskRows.length) {
-      tbody.innerHTML = `<tr><td colspan="10" class="py-7 text-center text-slate-400">暂无识别记录 — 直接按 <b>Ctrl+V</b> 粘贴截图、拖入图片或点「➕ 手动加一行」</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="10" class="py-7 text-center text-slate-400">暂无识别记录 — 直接按 <b>Ctrl+V</b> 粘贴表格截图/物料管制卡、拖入图片或点「➕ 手动加一行」</td></tr>`;
       return;
     }
     tbody.innerHTML = taskRows.map((r, i) => `
       <tr data-idx="${i}" class="border-b border-slate-100">
         <td class="p-1.5 text-center font-bold text-slate-500">${i + 1}</td>
         <td class="p-1">
-          <input data-f="code" value="${escapeHtml(r.code || "")}" placeholder="输编码反查" class="w-full px-1.5 py-1 border border-slate-300 rounded font-mono text-xs" />
+          <input data-f="code" value="${escapeHtml(r.code || "")}" placeholder="输入编码反查" class="w-full px-1.5 py-1 border border-slate-300 rounded font-mono text-xs" />
           <div class="hs-hint text-[10px] mt-0.5 leading-tight ${r.stockHint ? "text-emerald-700" : "text-slate-400"}">${escapeHtml(r.stockHint || "")}</div>
         </td>
-        <td class="p-1"><input data-f="name" value="${escapeHtml(r.name || "")}" placeholder="必填：物资名称" class="w-full px-1.5 py-1 border rounded text-xs ${r.name ? "border-slate-300 bg-white" : "border-amber-400 bg-amber-50"}" /></td>
+        <td class="p-1">
+          <input data-f="name" value="${escapeHtml(r.name || "")}" placeholder="必填：物资名称" class="w-full px-1.5 py-1 border rounded text-xs ${r.name ? "border-slate-300 bg-white" : "border-amber-400 bg-amber-50"}" />
+          ${r.candidates && r.candidates.length ? `
+            <div class="flex flex-wrap gap-1 mt-1">
+              ${r.candidates.slice(0, 4).map((c, ci) => `<button type="button" class="hs-cand px-1.5 py-0.5 rounded bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[10.5px] font-semibold" data-ridx="${i}" data-cidx="${ci}" title="点击一键选填此现存量物资">${escapeHtml(c.code)} · ${escapeHtml((c.name || "").slice(0, 14))}</button>`).join("")}
+            </div>
+          ` : ""}
+        </td>
         <td class="p-1"><input data-f="spec" value="${escapeHtml(r.spec || "")}" placeholder="规格型号" class="w-full px-1.5 py-1 border border-slate-300 rounded text-xs" /></td>
         <td class="p-1"><input data-f="unit" value="${escapeHtml(r.unit || "")}" placeholder="单位" class="w-full px-1.5 py-1 border border-slate-300 rounded text-xs" /></td>
         <td class="p-1"><input data-f="qty" value="${escapeHtml(r.qty || "")}" placeholder="必填" class="w-full px-1.5 py-1 border rounded text-xs font-bold ${r.qty ? "border-slate-300 bg-white" : "border-amber-400 bg-amber-50"}" /></td>
@@ -8044,6 +8277,22 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
         <td class="p-1 text-center"><button type="button" class="hs-del px-2 py-0.5 rounded bg-rose-100 hover:bg-rose-200 text-rose-700 font-bold" data-idx="${i}">×</button></td>
       </tr>
     `).join("");
+
+    tbody.querySelectorAll(".hs-cand").forEach(btn => {
+      btn.onclick = () => {
+        const ri = Number(btn.dataset.ridx), ci = Number(btn.dataset.cidx);
+        const pick = taskRows[ri]?.candidates?.[ci];
+        if (!pick) return;
+        taskRows[ri].code = pick.code || taskRows[ri].code;
+        taskRows[ri].name = pick.name || taskRows[ri].name;
+        taskRows[ri].spec = pick.spec || taskRows[ri].spec;
+        taskRows[ri].unit = pick.unit || taskRows[ri].unit;
+        taskRows[ri].warehouse = pick.warehouse || taskRows[ri].warehouse;
+        taskRows[ri].stockHint = pick.hint || "✅ 已选现存量";
+        taskRows[ri].candidates = [];
+        renderRows();
+      };
+    });
 
     tbody.querySelectorAll("tr[data-idx]").forEach(tr => {
       const idx = Number(tr.dataset.idx);
@@ -8058,7 +8307,8 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
             const hit = lookupHjfStockRichByCode(inp.value.trim());
             const hintEl = tr.querySelector(".hs-hint");
             if (hit) {
-              if (hit.name && !taskRows[idx].name) {
+              if (hit.code) { taskRows[idx].code = hit.code; inp.value = hit.code; }
+              if (hit.name) {
                 taskRows[idx].name = hit.name;
                 const ni = tr.querySelector('input[data-f="name"]');
                 if (ni) { ni.value = hit.name; markReq(ni, true); }
@@ -8096,7 +8346,7 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
 
   async function ingestImages(files) {
     const imgs = Array.from(files || []).filter(f => f && ((f.type && f.type.startsWith("image/")) || /\.(png|jpe?g|webp|bmp)$/i.test(f.name || "")));
-    if (!imgs.length) return showToast("请放入 PNG / JPG / WebP 图片截图");
+    if (!imgs.length) return showToast("请放入 PNG / JPG / WebP 截图或管制卡照片");
 
     for (let k = 0; k < imgs.length; k++) {
       const f = imgs[k];
@@ -8110,22 +8360,60 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
       thumbsEl.appendChild(im);
 
       try {
-        statusEl.textContent = `[${k + 1}/${imgs.length}] ⏳ 正在加载 OCR 引擎并优化截图清晰度...`;
+        statusEl.textContent = `[${k + 1}/${imgs.length}] ⏳ 正在加载 OCR 引擎并分析图像类型...`;
         const [Tesseract, img] = await Promise.all([ensureTesseractLoaded(), loadImageFromFile(f)]);
-        const canvas = preprocessHjfMaterialShotCanvas(img);
-        statusEl.textContent = `[${k + 1}/${imgs.length}] ⏳ 正在识别编码、名称、数量、备注与部门...`;
-        const res = await Tesseract.recognize(canvas, "chi_sim+eng");
-        const parsed = parseHjfMaterialShotText(res?.data?.text || "");
-        rawLogs.push(parsed.rawText.trim());
-        rawEl.textContent = rawLogs.filter(Boolean).join("\n--- 下一张截图 ---\n") || "（未识别到文字）";
+        const isPortraitPhoto = (img.height >= img.width * 0.92 && img.width >= 360);
+        let parsed = null;
 
-        if (parsed.meta.date && !dateIn.value) { dateIn.value = parsed.meta.date; markReq(dateIn, true); }
-        if (parsed.meta.dept && !deptIn.value) { deptIn.value = parsed.meta.dept; markReq(deptIn, true); }
-        if (parsed.meta.person && !personIn.value) personIn.value = parsed.meta.person;
+        if (ocrMode === "card" || (ocrMode === "auto" && isPortraitPhoto)) {
+          statusEl.textContent = `[${k + 1}/${imgs.length}] ⏳ 正在按纸质实拍自适应去阴影扫描表头（1/2）...`;
+          const topCanvas = bradleyPreprocessHjfCanvas(img, { x: 0, y: 0, w: 1, h: 0.52 }, 1500);
+          const topRes = await Tesseract.recognize(topCanvas, "chi_sim+eng");
+          const topText = topRes?.data?.text || "";
+          if (ocrMode === "card" || isHjfControlCardText(topText)) {
+            statusEl.textContent = `[${k + 1}/${imgs.length}] 📇 识别为【物料管制卡】→ 正在精扫手写物料编码区（2/2）...`;
+            let codeCrop = { x: 0.14, y: 0.24, w: 0.62, h: 0.20 };
+            const ocrLines = Array.isArray(topRes?.data?.lines) ? topRes.data.lines : [];
+            const hitLine = ocrLines.find(ln => /(?:Kode\s*Bahan|物资编码|物料编码)/i.test(ln.text || ""));
+            if (hitLine && hitLine.bbox && topCanvas.height > 0) {
+              const padPx = 24;
+              const y0Norm = Math.max(0, ((hitLine.bbox.y0 - padPx) / (topCanvas.height - padPx * 2)) * 0.52 - 0.03);
+              const y1Norm = Math.min(0.55, ((hitLine.bbox.y1 - padPx) / (topCanvas.height - padPx * 2)) * 0.52 + 0.05);
+              if (y1Norm > y0Norm + 0.03) {
+                codeCrop = { x: 0.12, y: y0Norm, w: 0.70, h: Math.min(0.22, y1Norm - y0Norm) };
+              }
+            }
+            const codeCanvas = bradleyPreprocessHjfCanvas(img, codeCrop, 1500);
+            const codeRes = await Tesseract.recognize(codeCanvas, "eng");
+            parsed = parseHjfControlCardFields(topText, codeRes?.data?.text || "");
+          } else {
+            parsed = parseHjfMaterialShotText(topText);
+          }
+        } else {
+          const canvas = preprocessHjfMaterialShotCanvas(img);
+          statusEl.textContent = `[${k + 1}/${imgs.length}] ⏳ 正在识别表格截图中的编码、名称、数量、备注与部门...`;
+          const res = await Tesseract.recognize(canvas, "chi_sim+eng");
+          const txt = res?.data?.text || "";
+          parsed = (ocrMode === "auto" && isHjfControlCardText(txt))
+            ? parseHjfControlCardFields(txt, txt)
+            : parseHjfMaterialShotText(txt);
+        }
+
+        rawLogs.push((parsed.rawText || "").trim());
+        rawEl.textContent = rawLogs.filter(Boolean).join("\n--- 下一张图片 ---\n") || "（未识别到文字）";
+
+        // 物料管制卡：只填编码与物资，绝不自动乱填日期/部门/数量！
+        if (!parsed.isControlCard) {
+          if (parsed.meta.date && !dateIn.value) { dateIn.value = parsed.meta.date; markReq(dateIn, true); }
+          if (parsed.meta.dept && !deptIn.value) { deptIn.value = parsed.meta.dept; markReq(deptIn, true); }
+          if (parsed.meta.person && !personIn.value) personIn.value = parsed.meta.person;
+        }
 
         parsed.rows.forEach(r => taskRows.push(r));
         renderRows();
-        statusEl.innerHTML = `<span class="text-emerald-700">✅ 识别完成（共 ${taskRows.length} 条任务）— 橙框空缺项自己补填，点右下角自动生成 14 列</span>`;
+        statusEl.innerHTML = parsed.isControlCard
+          ? `<span class="text-emerald-700">📇 已按【物料管制卡】提取编码与物资（共 ${taskRows.length} 条）— 请自行补填橙框中的「数量」与「部门」后生成</span>`
+          : `<span class="text-emerald-700">✅ 识别完成（共 ${taskRows.length} 条任务）— 橙框空缺项自己补填，点右下角自动生成 14 列</span>`;
       } catch (err) {
         statusEl.innerHTML = `<span class="text-rose-600">❌ 识别失败：${escapeHtml(err.message)}（也可直接点「➕ 手动加一行」录入）</span>`;
       }
@@ -8167,7 +8455,7 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
   fileIn.onchange = e => { if (e.target.files?.length) ingestImages(e.target.files); e.target.value = ""; };
   overlay.querySelector("#hjfShotTodayBtn").onclick = () => { dateIn.value = todayStr; markReq(dateIn, true); };
   overlay.querySelector("#hjfShotAddRowBtn").onclick = () => {
-    taskRows.push({ code: "", name: "", spec: "", unit: "", qty: "", remark: "", dept: "", warehouse: "", stockHint: "" });
+    taskRows.push({ code: "", name: "", spec: "", unit: "", qty: "", remark: "", dept: "", warehouse: "", stockHint: "", candidates: [] });
     renderRows();
   };
 
@@ -8220,7 +8508,7 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
     renderWorkTable();
     renderMasterTable();
     if (typeof renderHjfStockBadge === "function") renderHjfStockBadge();
-    setStatusBox("ok", `📷 截图识单完成！已按 HJF 14 列规则自动生成 <b>${generated.length}</b> 条出库物资并同步写入历史底表。`);
+    setStatusBox("ok", `📷 识单完成！已按 HJF 14 列规则自动生成 <b>${generated.length}</b> 条出库物资并同步写入历史底表。`);
     showToast(`✅ 已自动生成 ${generated.length} 条 HJF 14 列核算记录`);
     cleanup();
   };

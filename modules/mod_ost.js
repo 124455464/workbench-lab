@@ -683,22 +683,63 @@
     U.toast(`P9 核对完成：有 ${hasAccCnt} 条 | 未入库开手工单 ${manualCnt} 条 | 无编码跳过 ${skippedCnt} 条（备注零改动）`, 'success');
   }
 
-  function lookupOstStockByCode(rawCode) {
-    const c = U.formatCode(rawCode || '');
-    if (!c || !state.stockMap.has(c)) return null;
-    const allHits = state.stockMap.get(c) || [];
+  function formatOstStockHit(code, allHits, fuzzyTag = '') {
     const posHits = allHits.filter(h => h.qty > 0);
     const hits = posHits.length ? posHits : allHits;
     const first = hits[0] || {};
     const totalQty = hits.reduce((s, h) => s + (Number(h.qty) || 0), 0);
     const locs = [...new Set(hits.map(h => U.cleanStr(h.loc)).filter(Boolean))].slice(0, 3).join('/');
     return {
+      code,
       name: U.cleanStr(first.name || ''),
       spec: U.cleanStr(first.spec || ''),
       unit: U.cleanStr(first.unit || ''),
       warehouse: U.cleanStr(first.wh || ''),
-      hint: `✅ 在账 ${totalQty}${locs ? ` · ${locs}` : ''}`
+      hint: `${fuzzyTag ? '✨ 纠偏命中' : '✅ 在账'} ${totalQty}${locs ? ` · ${locs}` : ''}`
     };
+  }
+
+  function lookupOstStockByCode(rawCode) {
+    const c = U.formatCode(rawCode || '');
+    if (!c) return null;
+    if (state.stockMap.has(c)) return formatOstStockHit(c, state.stockMap.get(c) || []);
+    // 手写编码 1 位容错纠偏（同长度 + 同前 2 位，仅差 1 位时自动精准纠偏）
+    if (c.length >= 7) {
+      let bestCode = '';
+      let bestHits = null;
+      let matchCnt = 0;
+      for (const [k, hits] of state.stockMap.entries()) {
+        if (k.length !== c.length || k.slice(0, 2) !== c.slice(0, 2)) continue;
+        let diff = 0;
+        for (let i = 2; i < c.length; i++) {
+          if (k[i] !== c[i] && ++diff > 1) break;
+        }
+        if (diff === 1) {
+          bestCode = k;
+          bestHits = hits;
+          if (++matchCnt > 1) break;
+        }
+      }
+      if (matchCnt === 1 && bestCode) return formatOstStockHit(bestCode, bestHits, 'fuzzy');
+    }
+    return null;
+  }
+
+  function searchOstStockByName(nameQuery) {
+    const q = U.cleanStr(nameQuery || '').toLowerCase();
+    if (!q || q.length < 2 || !state.stockMap.size) return [];
+    const tokens = q.split(/\s+/).filter(t => t.length >= 2);
+    if (!tokens.length) return [];
+    const out = [];
+    for (const [code, hits] of state.stockMap.entries()) {
+      const first = (hits && hits[0]) || {};
+      const hay = `${first.name || ''} ${first.spec || ''}`.toLowerCase();
+      if (tokens.some(t => hay.includes(t))) {
+        out.push(formatOstStockHit(code, hits));
+        if (out.length >= 5) break;
+      }
+    }
+    return out;
   }
 
   function openOstShotModal(initialFiles, root) {
@@ -711,8 +752,8 @@
     )].slice(0, 30);
 
     WB.ScreenshotOcr.openTaskModal({
-      title: 'OST 截图识别出库物资 · 可填空任务窗',
-      personLabel: '领料人 / 部门（截图无此项时自己填）',
+      title: 'OST 截图 / 物料管制卡识单 · 可填空任务窗',
+      personLabel: '领料人 / 部门（管制卡无此项时自己填）',
       submitLabel: '自动生成 OST 筛选出库单',
       defaultDate: state.dailyTargetDate || (state.dailyAvailDates && state.dailyAvailDates[0]) || '',
       defaultPerson: '',
@@ -721,6 +762,7 @@
       deptSuggestions: existingPersons,
       initialFiles: initialFiles || [],
       lookupByCode: lookupOstStockByCode,
+      searchStockByName: searchOstStockByName,
       onConfirm(payload) {
         if (WB.Undo) WB.Undo.push('mod_ost');
         const useAppend = payload.append && state.dailyRawRows.length > 0 && state.dailyRawHeaders.length > 0;
