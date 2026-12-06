@@ -66,23 +66,23 @@
 
     .topbar {
       background: linear-gradient(180deg, #0f172a 0%, #131c31 100%);
-      color: #fff; padding: 10px 18px;
+      color: #fff; padding: 8px 16px; min-height: 52px;
       border-bottom: 1px solid rgba(148, 163, 184, .18);
       box-shadow: 0 4px 18px rgba(15, 23, 42, .18);
-      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
-      position: relative; z-index: 30;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: nowrap;
+      position: sticky; top: 0; z-index: 9700;
     }
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; letter-spacing: .2px; }
+    .brand { display: flex; align-items: center; gap: 9px; font-weight: 800; font-size: 15px; letter-spacing: -0.02em; white-space: nowrap; flex: 0 0 auto; }
     .brand .badge {
       background: #1e40af; color: #dbeafe; font-size: 11px; padding: 2px 8px; border-radius: 999px; font-weight: 600;
     }
     .global-drop {
-      flex: 1; min-width: 280px; max-width: 560px;
-      border: 1.5px dashed rgba(96, 165, 250, .75);
-      background: rgba(37, 99, 235, .16); color: #e0f2fe;
-      border-radius: 10px; padding: 9px 18px; text-align: center; cursor: pointer;
-      transition: background-color 160ms cubic-bezier(.22,1,.36,1), border-color 160ms ease, color 160ms ease, transform 160ms cubic-bezier(.22,1,.36,1), box-shadow 160ms ease; font-size: 13.5px; font-weight: 600;
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08);
+      flex: 1; min-width: 200px; max-width: 560px;
+      border: 1.5px dashed rgba(96, 165, 250, .72);
+      background: rgba(37, 99, 235, .15); color: #e0f2fe;
+      border-radius: 9px; padding: 7px 16px; text-align: center; cursor: pointer;
+      transition: background-color 160ms cubic-bezier(.22,1,.36,1), border-color 160ms ease, color 160ms ease, transform 160ms cubic-bezier(.22,1,.36,1), box-shadow 160ms ease; font-size: 13px; font-weight: 600;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
     .global-drop:hover, .global-drop.dragover {
       background: rgba(37, 99, 235, .32); border-color: #93c5fd; color: #fff;
@@ -90,66 +90,77 @@
     }
     .global-search-btn {
       display: inline-flex; align-items: center; gap: 6px;
-      padding: 9px 16px; border-radius: 10px; cursor: pointer;
+      padding: 7px 14px; border-radius: 9px; cursor: pointer;
       background: linear-gradient(180deg, #2563eb 0%, #1d4ed8 100%);
       color: #eff6ff; border: 1px solid rgba(147, 197, 253, .55);
-      font-size: 13.5px; font-weight: 700; white-space: nowrap;
+      font-size: 13px; font-weight: 700; white-space: nowrap; flex: 0 0 auto;
       transition: background-color 160ms cubic-bezier(.22,1,.36,1), border-color 160ms ease, color 160ms ease, transform 160ms cubic-bezier(.22,1,.36,1), box-shadow 160ms ease;
       box-shadow: 0 2px 8px rgba(37, 99, 235, .32), inset 0 1px 0 rgba(255, 255, 255, .18);
     }
     .global-search-btn:hover { background: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%); color: #fff; transform: translateY(-1px); box-shadow: 0 6px 16px rgba(37, 99, 235, .4); }
     .global-search-btn:active { transform: translateY(0); }
 
-    .nav-tabs {
-      background: rgba(255, 255, 255, .94); border-bottom: 1px solid var(--border);
-      display: none; flex-wrap: wrap; gap: 6px; padding: 8px 18px;
-      backdrop-filter: blur(10px);
-    }
-    body.wb-sidebar-hidden .nav-tabs { display: flex; }
+    /* 顶部横向旧标签栏默认永久隐藏（统一由左侧悬停弹窗分栏 + ⚡快捷指令导航） */
+    .nav-tabs { display: none !important; }
     .nav-tab {
       border: 1px solid transparent; background: transparent;
       padding: 7px 14px; cursor: pointer; font-weight: 600; color: var(--muted);
       border-radius: 8px; display: flex; align-items: center; gap: 6px; white-space: nowrap;
-      font-size: 13px; transition: background-color 160ms cubic-bezier(.22,1,.36,1), border-color 160ms ease, color 160ms ease, transform 160ms cubic-bezier(.22,1,.36,1), box-shadow 160ms ease;
+      font-size: 13px;
     }
-    .nav-tab:hover { background: #f1f5f9; color: var(--text); }
-    .nav-tab.active {
-      background: #eff6ff; color: var(--primary); border-color: #bfdbfe;
-      box-shadow: 0 1px 3px rgba(37, 99, 235, .12);
-    }
-    .nav-tab .dot { width: 7px; height: 7px; border-radius: 50%; background: #10b981; }
-    .nav-tab .dot.err { background: #ef4444; }
-    .nav-tab[draggable="true"] { cursor: grab; user-select: none; }
-    .nav-tab.dragging { opacity: 0.45; cursor: grabbing; }
-    .nav-tab.drag-over { box-shadow: inset 3px 0 0 #2563eb; background: #eff6ff; color: #1d4ed8; }
 
-    /* 左侧大模块分栏布局（支持一键隐藏/展开） */
-    .wb-shell { display: flex; align-items: stretch; min-height: calc(100vh - 58px); }
-    .wb-sidebar {
-      width: 232px; flex: 0 0 232px;
-      background: rgba(255, 255, 255, .96); border-right: 1px solid var(--border);
-      display: flex; flex-direction: column; justify-content: space-between;
-      padding: 12px 10px 14px; transition: width .18s ease, opacity .18s ease;
-      position: sticky; top: 0; max-height: calc(100vh - 58px); overflow-y: auto;
-      box-shadow: 2px 0 12px rgba(15, 23, 42, .03);
+    /* 左侧弹窗式悬停分栏（鼠标划到左边缘自动丝滑弹出，移开自动收起，不挤占主工作区） */
+    .wb-shell { display: flex; align-items: stretch; min-height: calc(100vh - 52px); }
+    .wb-side-edge-zone {
+      position: fixed; left: 0; top: 52px; bottom: 0; width: 14px; z-index: 9790;
+      display: flex; align-items: center; justify-content: flex-start; cursor: pointer;
     }
-    body.wb-sidebar-hidden .wb-sidebar { display: none; }
+    .wb-side-edge-handle {
+      width: 14px; height: 68px; border-radius: 0 8px 8px 0;
+      background: rgba(15, 23, 42, .62); color: #e2e8f0;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 11px; font-weight: 700; border: 1px solid rgba(148, 163, 184, .35); border-left: none;
+      box-shadow: 2px 2px 10px rgba(15, 23, 42, .2);
+      transition: width 160ms cubic-bezier(.22,1,.36,1), background-color 160ms ease, opacity 160ms ease;
+    }
+    .wb-side-edge-zone:hover .wb-side-edge-handle { width: 20px; background: #2563eb; color: #fff; }
+    body.wb-side-open .wb-side-edge-handle,
+    body.wb-side-pinned .wb-side-edge-handle { opacity: 0; pointer-events: none; }
+
+    .wb-sidebar {
+      position: fixed; left: 10px; top: 62px; bottom: 14px; width: 256px; z-index: 9850;
+      background: rgba(255, 255, 255, .97); border: 1px solid var(--border-strong); border-radius: 14px;
+      display: flex; flex-direction: column; justify-content: space-between;
+      padding: 12px 10px 12px; overflow-y: auto;
+      box-shadow: 0 20px 50px -12px rgba(15, 23, 42, .32), 0 4px 14px rgba(15, 23, 42, .1);
+      transform: translateX(calc(-100% - 24px)); opacity: 0; pointer-events: none;
+      transition: transform 200ms cubic-bezier(.22, 1, .36, 1), opacity 180ms ease;
+    }
+    body.wb-side-open .wb-sidebar {
+      transform: translateX(0); opacity: 1; pointer-events: auto;
+    }
+    body.wb-side-pinned .wb-sidebar {
+      position: sticky; left: 0; top: 52px; bottom: auto; max-height: calc(100vh - 52px);
+      width: 236px; flex: 0 0 236px; border-radius: 0; border-top: none; border-bottom: none; border-left: none;
+      transform: none; opacity: 1; pointer-events: auto;
+      box-shadow: 2px 0 12px rgba(15, 23, 42, .05);
+    }
     body.has-wallpaper .wb-sidebar {
-      background: rgba(255, 255, 255, calc(min(0.94, var(--wp-alpha, 0.78) + 0.12)));
-      backdrop-filter: blur(14px) saturate(140%); -webkit-backdrop-filter: blur(14px) saturate(140%);
+      background: rgba(255, 255, 255, 0.94);
+      backdrop-filter: blur(16px) saturate(140%); -webkit-backdrop-filter: blur(16px) saturate(140%);
     }
     .wb-side-toggle {
       display: inline-flex; align-items: center; gap: 5px;
-      padding: 6px 11px; border-radius: 8px; cursor: pointer;
-      background: rgba(255, 255, 255, .08); color: #e2e8f0; border: 1px solid rgba(148, 163, 184, .28);
-      font-size: 12px; font-weight: 600; transition: background-color 160ms cubic-bezier(.22,1,.36,1), border-color 160ms ease, color 160ms ease, transform 160ms cubic-bezier(.22,1,.36,1), box-shadow 160ms ease;
+      padding: 6px 10px; border-radius: 8px; cursor: pointer;
+      background: rgba(255, 255, 255, .09); color: #e2e8f0; border: 1px solid rgba(148, 163, 184, .28);
+      font-size: 13px; font-weight: 700; transition: background-color 160ms cubic-bezier(.22,1,.36,1), border-color 160ms ease, color 160ms ease;
     }
-    .wb-side-toggle:hover { background: rgba(255, 255, 255, .16); color: #fff; border-color: #60a5fa; }
+    .wb-side-toggle:hover { background: rgba(37, 99, 235, .36); color: #fff; border-color: #60a5fa; }
     .wb-group-hdr {
       display: flex; align-items: center; justify-content: space-between;
       padding: 8px 10px; border-radius: 8px; cursor: pointer; user-select: none;
       font-weight: 700; font-size: 12.5px; color: #1e293b; background: #f1f5f9;
-      margin-bottom: 5px; transition: background .15s ease; letter-spacing: .2px;
+      margin-bottom: 5px; transition: background-color 150ms ease; letter-spacing: .2px;
     }
     .wb-group-hdr:hover { background: #e2e8f0; }
     .wb-group-hdr .chev { font-size: 10px; color: #64748b; transition: transform .18s ease; }
@@ -160,7 +171,7 @@
       border: 1px solid transparent; background: transparent; width: 100%; text-align: left;
       padding: 8px 11px; border-radius: 8px; cursor: pointer;
       display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--text-secondary);
-      transition: background-color 160ms cubic-bezier(.22,1,.36,1), border-color 160ms ease, color 160ms ease, transform 160ms cubic-bezier(.22,1,.36,1), box-shadow 160ms ease;
+      transition: background-color 160ms cubic-bezier(.22,1,.36,1), border-color 160ms ease, color 160ms ease, transform 160ms cubic-bezier(.22,1,.36,1);
     }
     .wb-side-item:hover { background: #f1f5f9; color: var(--text); transform: translateX(2px); }
     .wb-side-item.active {
@@ -177,12 +188,13 @@
       border-top: 1px solid var(--border); padding-top: 10px; margin-top: 8px;
       display: flex; flex-direction: column; gap: 6px;
     }
+    .wb-side-footer #wb-sync-pill { display: block; text-align: center; }
     .wb-content-wrap { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 
     .mod-pane { display: none; }
     .mod-pane.active { display: flex; flex-direction: column; }
     .main-container {
-      padding: var(--wb-top-pad, 16px) 20px 32px;
+      padding: var(--wb-top-pad, 14px) 22px 32px;
       max-width: var(--wb-max-w, 1680px);
       width: 100%;
       margin: 0 auto;
@@ -551,24 +563,21 @@
 <body>
   <header class="topbar">
     <div class="brand">
-      <button type="button" id="wb-side-toggle" class="wb-side-toggle" title="隐藏 / 展开左侧大模块分栏">☰ 分栏</button>
-      <span>🏭 HJF / OST 仓储平台</span>
-      <span class="wb-role-pill" id="wb-active-role-pill">📋 开单岗位</span>
+      <button type="button" id="wb-side-toggle" class="wb-side-toggle" title="鼠标划过左侧边缘或点此弹出模块分栏">☰ 导航</button>
+      <span>🏭 HJF / OST</span>
     </div>
-    <div style="display:flex;align-items:center;gap:10px;flex:1;max-width:680px;min-width:280px;">
+    <div style="display:flex;align-items:center;gap:8px;flex:1;max-width:740px;min-width:220px;">
       <div id="global-drop" class="global-drop">
         ⚡ 拖入 Excel / PDF / 照片
         <input id="global-file-input" type="file" multiple class="hidden-input" />
       </div>
       <span id="wb-search-pill" class="global-search-btn" title="全站全局搜索 (Ctrl+K)：搜编码/名称/领料人/单号查遍所有板块">
-        🔍 全局搜索 <span style="font-size:12px;opacity:.88;font-weight:500;">(Ctrl+K)</span>
+        🔍 全局搜索 <span style="font-size:11.5px;opacity:.85;font-weight:500;">(Ctrl+K)</span>
       </span>
     </div>
-    <div class="top-util-group">
+    <div class="top-util-group" style="flex-wrap:nowrap;flex:0 0 auto;">
       <span id="wb-bg-pill" class="top-util-btn" title="点击跳转查看后台识别结果" style="display:none;background:rgba(37,99,235,.32);border-color:rgba(147,197,253,.5);color:#eff6ff;"></span>
-      <button type="button" id="wb-cmd-btn" class="top-util-btn cmd-btn" title="打开按钮式快捷指令面板 (Alt+Q)">⚡ 快捷指令</button>
-      <span id="wb-sync-pill" class="top-util-btn sync-ok" title="点击配置跨电脑实时云同步（Cloudflare D1 后端）">☁️ 实时运输已就绪</span>
-      <button type="button" id="wb-settings-btn" class="top-util-btn" title="换壁纸 / 调整模式 / 格式刷 / 存储空间 / 账号管理">⚙️ 设置</button>
+      <button type="button" id="wb-settings-btn" class="top-util-btn" title="壁纸 / 调整模式 / 格式刷 / 同步 / 账号设置">⚙️</button>
     </div>
   </header>
 
@@ -800,12 +809,20 @@
     </div>
   </div>
 
+  <!-- 左侧边缘隐形悬停触发区（鼠标划过去自动弹出模块导航） -->
+  <div id="wb-side-edge-zone" class="wb-side-edge-zone" title="鼠标划入展开模块导航">
+    <div class="wb-side-edge-handle">›</div>
+  </div>
+
   <div class="wb-shell">
     <aside id="wb-sidebar" class="wb-sidebar">
       <div id="wb-side-groups"></div>
       <div class="wb-side-footer">
-        <button type="button" id="wb-mem-btn" class="btn-sm" style="width:100%;justify-content:center;background:#f8fafc;border-color:#cbd5e1;color:#334155;font-weight:600;">🧹 存储空间 / 清内存</button>
-        <button type="button" id="wb-side-hide-btn" class="btn-sm" style="width:100%;justify-content:center;background:#fff;border-color:#e2e8f0;color:#64748b;">◀ 隐藏左侧分栏</button>
+        <span id="wb-sync-pill" class="btn-sm" title="点击配置跨电脑实时云同步（Cloudflare D1 后端）" style="width:100%;justify-content:center;background:#ecfdf5;border-color:#6ee7b7;color:#047857;cursor:pointer;">☁️ 实时运输已就绪</span>
+        <div style="display:flex;gap:6px;">
+          <button type="button" id="wb-mem-btn" class="btn-sm" style="flex:1;justify-content:center;background:#f8fafc;border-color:#cbd5e1;color:#334155;">🧹 内存</button>
+          <button type="button" id="wb-side-pin-btn" class="btn-sm" style="flex:1;justify-content:center;background:#fff;border-color:#cbd5e1;color:#475569;" title="固定侧栏常驻或改为鼠标划过弹出">📌 固定</button>
+        </div>
       </div>
     </aside>
     <div class="wb-content-wrap">
@@ -876,26 +893,67 @@
         try { localStorage.setItem(TAB_ORDER_KEY, JSON.stringify(tabOrder)); } catch {}
       }
 
-      // 左侧大模块分组配置（后续新增大流程如「入库流程」「盘点流程」直接在此追加即可）
-      const SIDEBAR_HIDDEN_KEY = 'wb_sidebar_hidden_v1';
+      // 左侧弹窗式悬停分栏（默认鼠标划到左边缘自动弹出、移开自动收起，可选点「📌 固定」常驻）
+      const SIDEBAR_PIN_KEY = 'wb_sidebar_pinned_v2';
       const GROUP_COLLAPSE_KEY = 'wb_group_collapsed_v1';
       let collapsedGroups = {};
       try { collapsedGroups = JSON.parse(localStorage.getItem(GROUP_COLLAPSE_KEY) || '{}') || {}; } catch {}
 
-      function applySidebarState(hidden) {
-        document.body.classList.toggle('wb-sidebar-hidden', !!hidden);
-        const topBtn = document.getElementById('wb-side-toggle');
-        if (topBtn) topBtn.textContent = hidden ? '☰ 显示分栏' : '☰ 隐藏分栏';
-        try { localStorage.setItem(SIDEBAR_HIDDEN_KEY, hidden ? '1' : '0'); } catch {}
+      let sideHoverCloseTimer = null;
+      function openHoverSidebar() {
+        clearTimeout(sideHoverCloseTimer);
+        if (!document.body.classList.contains('wb-side-pinned')) {
+          document.body.classList.add('wb-side-open');
+        }
       }
-      try {
-        applySidebarState(localStorage.getItem(SIDEBAR_HIDDEN_KEY) === '1');
-      } catch { applySidebarState(false); }
+      function scheduleCloseHoverSidebar(delay = 240) {
+        clearTimeout(sideHoverCloseTimer);
+        if (document.body.classList.contains('wb-side-pinned')) return;
+        sideHoverCloseTimer = setTimeout(() => {
+          document.body.classList.remove('wb-side-open');
+        }, delay);
+      }
+      function applySidebarPin(pinned) {
+        document.body.classList.toggle('wb-side-pinned', !!pinned);
+        if (pinned) document.body.classList.remove('wb-side-open');
+        const pinBtn = document.getElementById('wb-side-pin-btn');
+        if (pinBtn) {
+          pinBtn.textContent = pinned ? '📌 取消固定' : '📌 固定';
+          pinBtn.style.background = pinned ? '#eff6ff' : '#fff';
+          pinBtn.style.color = pinned ? '#1d4ed8' : '#475569';
+          pinBtn.style.borderColor = pinned ? '#93c5fd' : '#cbd5e1';
+        }
+        try { localStorage.setItem(SIDEBAR_PIN_KEY, pinned ? '1' : '0'); } catch {}
+      }
+      try { applySidebarPin(localStorage.getItem(SIDEBAR_PIN_KEY) === '1'); } catch { applySidebarPin(false); }
 
       const sideToggleBtn = document.getElementById('wb-side-toggle');
-      const sideHideBtn = document.getElementById('wb-side-hide-btn');
-      if (sideToggleBtn) sideToggleBtn.onclick = () => applySidebarState(!document.body.classList.contains('wb-sidebar-hidden'));
-      if (sideHideBtn) sideHideBtn.onclick = () => applySidebarState(true);
+      const sideEdgeZone = document.getElementById('wb-side-edge-zone');
+      const sidebarEl = document.getElementById('wb-sidebar');
+      const sidePinBtn = document.getElementById('wb-side-pin-btn');
+
+      if (sideEdgeZone) {
+        sideEdgeZone.addEventListener('mouseenter', openHoverSidebar);
+        sideEdgeZone.addEventListener('click', openHoverSidebar);
+      }
+      if (sideToggleBtn) {
+        sideToggleBtn.addEventListener('mouseenter', openHoverSidebar);
+        sideToggleBtn.addEventListener('mouseleave', () => scheduleCloseHoverSidebar(260));
+        sideToggleBtn.onclick = () => {
+          if (document.body.classList.contains('wb-side-pinned')) {
+            applySidebarPin(false);
+          } else {
+            document.body.classList.toggle('wb-side-open');
+          }
+        };
+      }
+      if (sidebarEl) {
+        sidebarEl.addEventListener('mouseenter', openHoverSidebar);
+        sidebarEl.addEventListener('mouseleave', () => scheduleCloseHoverSidebar(240));
+      }
+      if (sidePinBtn) {
+        sidePinBtn.onclick = () => applySidebarPin(!document.body.classList.contains('wb-side-pinned'));
+      }
 
       function renderTabs() {
         const nav = document.getElementById('nav-tabs');
@@ -1026,7 +1084,10 @@
             item.dataset.modId = id;
             item.title = '点击切换子模块｜上下拖拽可调整顺序';
             item.innerHTML = `<span class="dot ${modErrors[id] ? 'err' : ''}"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${mod.icon} ${mod.title}</span>`;
-            item.onclick = () => switchTab(id);
+            item.onclick = () => {
+              document.body.classList.remove('wb-side-open');
+              switchTab(id);
+            };
 
             item.ondragstart = e => {
               draggingTabId = id;
@@ -1284,55 +1345,69 @@
         overlay.style.zIndex = '10024';
 
         const sysCmds = [
-          { title: '🔍 全站全局搜索', desc: '快捷键 Ctrl+K 搜编码/名称', cls: 'primary', run: () => { const b = document.getElementById('wb-search-pill'); if (b) b.click(); } },
-          { title: '↩ 撤回上一步', desc: '快捷键 Ctrl+Z 撤回误操作', run: () => { if (activeId === 'mod_hjf_embed') sendHjfCmd('undo'); else if (WB.Undo) WB.Undo.undo(activeId); } },
-          { title: '↪ 重做下一步', desc: '快捷键 Ctrl+Y 恢复撤回', run: () => { if (activeId === 'mod_hjf_embed') sendHjfCmd('redo'); else if (WB.Undo) WB.Undo.redo(activeId); } },
-          { title: '☁️ 云端同步设置', desc: '检查 D1 实时同步状态', run: () => { const s = document.getElementById('wb-sync-pill'); if (s) s.click(); } },
-          { title: '🧹 存储与内存管理', desc: '看 5GB 占用 / 释放内存', run: () => openMemoryManagerModal() },
-          { title: '⚙️ 平台设置与账号', desc: '壁纸 / 调整模式 / 格式刷', run: () => openSettingsModal() }
+          { title: '🔍 搜索 (Ctrl+K)', run: () => { const b = document.getElementById('wb-search-pill'); if (b) b.click(); } },
+          { title: '↩ 撤回', run: () => { if (activeId === 'mod_hjf_embed') sendHjfCmd('undo'); else if (WB.Undo) WB.Undo.undo(activeId); } },
+          { title: '↪ 重做', run: () => { if (activeId === 'mod_hjf_embed') sendHjfCmd('redo'); else if (WB.Undo) WB.Undo.redo(activeId); } },
+          { title: '☁️ 云同步', run: () => { const s = document.getElementById('wb-sync-pill'); if (s) s.click(); } },
+          { title: '🧹 清内存', run: () => openMemoryManagerModal() },
+          { title: '⚙️ 平台设置', run: () => openSettingsModal() }
         ];
 
-        const jumpOrder = [
-          { id: 'mod_hjf_embed', tag: '1.日常开单' },
-          { id: 'mod_ost', tag: '1.日常开单' },
-          { id: 'mod_16col_yellow', tag: '2.制表整理' },
-          { id: 'mod_yellow_slip', tag: '3.单据核销' },
-          { id: 'mod_photo_check', tag: '3.单据核销' },
-          { id: 'mod_stagnant', tag: '4.专项台账' },
-          { id: 'mod_laobao', tag: '4.专项台账' }
-        ].filter(x => WB.modules[x.id]);
+        const roleGroups = [
+          { title: '📝 1. 日常开单', items: [
+            { id: 'mod_hjf_embed', desc: '14列出库核算 / 现存量 / 请购' },
+            { id: 'mod_ost', desc: 'OST 每日筛选与 P9 核对' }
+          ]},
+          { title: '📊 2. 制表整理', items: [
+            { id: 'mod_16col_yellow', desc: 'ERP 74列精简 16列与自取' }
+          ]},
+          { title: '✅ 3. 单据核销', items: [
+            { id: 'mod_yellow_slip', desc: '黄单 PDF 识别与三表回填' },
+            { id: 'mod_photo_check', desc: '出库实发照片核对防漏单' }
+          ]},
+          { title: '📁 4. 专项台账', items: [
+            { id: 'mod_stagnant', desc: '呆滞品多轮核扣与消耗统计' },
+            { id: 'mod_laobao', desc: '劳保发放与问题人员核对' }
+          ]}
+        ];
 
         overlay.innerHTML = `
-          <div class="modal-box" style="max-width:740px;width:94vw;max-height:85vh;display:flex;flex-direction:column;">
+          <div class="modal-box" style="max-width:780px;width:95vw;max-height:88vh;display:flex;flex-direction:column;">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-              <div>
-                <h3 style="margin:0;font-size:16px;color:#0f172a;">⚡ 快捷指令中心 <span style="font-size:12px;font-weight:500;color:#64748b;">(快捷键 Alt+Q)</span></h3>
-              </div>
+              <h3 style="margin:0;font-size:16px;color:#0f172a;">⚡ 快捷指令中心 <span style="font-size:12px;font-weight:500;color:#64748b;">(Alt+Q)</span></h3>
               <button type="button" id="wb-cmd-close" class="btn-sm">✕ ESC</button>
             </div>
             <div style="overflow-y:auto;display:flex;flex-direction:column;gap:14px;padding-right:2px;">
+              <div>
+                <div style="font-size:13px;font-weight:800;color:#0f172a;margin-bottom:8px;">📋 开单岗位功能导航</div>
+                <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:9px;">
+                  ${roleGroups.flatMap(g => g.items.filter(x => WB.modules[x.id]).map(x => {
+                    const m = WB.modules[x.id];
+                    const isAct = x.id === activeId;
+                    return `<button type="button" class="wb-cmd-tile wb-cmd-jump ${isAct ? 'primary' : ''}" data-mid="${x.id}" style="padding:12px 14px;${isAct ? 'border-width:2px;box-shadow:0 4px 12px rgba(37,99,235,.16);' : ''}">
+                      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;width:100%;">
+                        <b style="font-size:14.5px;">${m.icon} ${WB.Utils.escHtml(m.title)}</b>
+                        <span style="font-size:10.5px;padding:1px 6px;border-radius:999px;background:${isAct ? '#2563eb' : '#f1f5f9'};color:${isAct ? '#fff' : '#64748b'};font-weight:700;">${g.title.replace(/^[^\d]+/, '')}</span>
+                      </div>
+                      <span style="font-size:11.5px;margin-top:2px;">${x.desc}</span>
+                    </button>`;
+                  })).join('')}
+                </div>
+              </div>
+
               ${modCmds.length ? `
-                <div>
-                  <div style="font-size:12px;font-weight:700;color:#1e40af;margin-bottom:7px;">🎯 当前板块常用指令（${curMod.icon} ${WB.Utils.escHtml(curMod.title)}）</div>
+                <div style="padding-top:10px;border-top:1px solid #e2e8f0;">
+                  <div style="font-size:12.5px;font-weight:700;color:#1e40af;margin-bottom:7px;">🎯 当前板块常用操作（${curMod.icon} ${WB.Utils.escHtml(curMod.title)}）</div>
                   <div class="wb-cmd-grid" id="wb-cmd-mod-grid">
-                    ${modCmds.map((c, i) => `<button type="button" class="wb-cmd-tile ${c.cls || ''}" data-mcmd="${i}"><b>${c.title}</b><span>${c.desc}</span></button>`).join('')}
+                    ${modCmds.map((c, i) => `<button type="button" class="wb-cmd-tile ${c.cls || ''}" data-mcmd="${i}" style="padding:8px 11px;"><b style="font-size:12.5px;">${c.title}</b><span style="font-size:11px;">${c.desc}</span></button>`).join('')}
                   </div>
                 </div>
               ` : ''}
-              <div>
-                <div style="font-size:12px;font-weight:700;color:#334155;margin-bottom:7px;">🧭 开单岗位 4 步子模块秒切</div>
-                <div style="display:flex;flex-wrap:wrap;gap:6px;">
-                  ${jumpOrder.map(x => {
-                    const m = WB.modules[x.id];
-                    const isAct = x.id === activeId;
-                    return `<button type="button" class="btn-sm wb-cmd-jump" data-mid="${x.id}" style="${isAct ? 'background:#2563eb;color:#fff;border-color:#2563eb;' : ''}">${m.icon} ${WB.Utils.escHtml(m.title)} <span style="opacity:.7;font-size:10.5px;">(${x.tag})</span></button>`;
-                  }).join('')}
-                </div>
-              </div>
-              <div>
-                <div style="font-size:12px;font-weight:700;color:#334155;margin-bottom:7px;">🛠️ 全站平台指令</div>
-                <div class="wb-cmd-grid" id="wb-cmd-sys-grid">
-                  ${sysCmds.map((c, i) => `<button type="button" class="wb-cmd-tile ${c.cls || ''}" data-scmd="${i}"><b>${c.title}</b><span>${c.desc}</span></button>`).join('')}
+
+              <div style="padding-top:9px;border-top:1px solid #e2e8f0;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;">
+                <span style="font-size:11.5px;font-weight:700;color:#64748b;">🛠️ 系统：</span>
+                <div style="display:flex;flex-wrap:wrap;gap:6px;flex:1;">
+                  ${sysCmds.map((c, i) => `<button type="button" class="btn-sm" data-scmd="${i}" style="font-size:11.5px;padding:3px 9px;background:#f8fafc;">${c.title}</button>`).join('')}
                 </div>
               </div>
             </div>
