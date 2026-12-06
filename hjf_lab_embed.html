@@ -187,32 +187,55 @@
       box-shadow: 0 0 0 3px rgba(37, 99, 235, .15) !important;
     }
 
-    /* 开启壁纸时大幅拉高表单卡片、输入框和文字的毛玻璃清晰度（彻底告别发虚透字） */
+    /* 开启壁纸时：外层大画布完全透明（绝不糊白雾遮挡壁纸），仅内层功能卡片保留通透轻磨砂 */
     body.has-wallpaper .hjf-top-banner {
-      background: rgba(15, 23, 42, 0.84) !important;
-      backdrop-filter: blur(12px) !important;
+      background: rgba(15, 23, 42, 0.74) !important;
+      backdrop-filter: blur(6px) !important;
       border-bottom: 1px solid rgba(255, 255, 255, 0.16) !important;
     }
     body.has-wallpaper .hjf-quick-bar {
-      background: rgba(255, 255, 255, calc(min(0.94, var(--wp-alpha, 0.72) + 0.16))) !important;
-      backdrop-filter: blur(12px) !important;
-      border-bottom: 1px solid rgba(203, 213, 225, 0.6) !important;
+      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.68) * 0.84)) !important;
+      backdrop-filter: blur(4px) !important;
+      border-bottom: 1px solid rgba(203, 213, 225, 0.48) !important;
     }
     body.has-wallpaper #hjfStickyTabBar {
-      background-color: rgba(248, 250, 252, calc(min(0.95, var(--wp-alpha, 0.72) + 0.18))) !important;
-      backdrop-filter: blur(12px) !important;
+      background-color: rgba(248, 250, 252, calc(var(--wp-alpha, 0.68) * 0.86)) !important;
+      backdrop-filter: blur(4px) !important;
     }
     body.has-wallpaper .bg-white,
     body.has-wallpaper .bg-slate-50,
     body.has-wallpaper .bg-slate-100\/95 {
-      background-color: rgba(255, 255, 255, calc(min(0.94, var(--wp-alpha, 0.72) + 0.18))) !important;
-      backdrop-filter: blur(12px) saturate(130%) !important;
+      background-color: rgba(255, 255, 255, calc(var(--wp-alpha, 0.68) * 0.80)) !important;
+      backdrop-filter: blur(3px) !important;
+      -webkit-backdrop-filter: blur(3px) !important;
+    }
+    /* 内嵌子卡片不再重复叠高不透明度，防止两层叠成纯白挡死壁纸 */
+    body.has-wallpaper .bg-white .bg-white,
+    body.has-wallpaper .bg-white .bg-slate-50 {
+      background-color: rgba(255, 255, 255, calc(var(--wp-alpha, 0.68) * 0.55)) !important;
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
+    }
+    /* 最外层画布容器强制 100% 透明无模糊（必须写在 .bg-white 之后，彻底放行壁纸！） */
+    body.has-wallpaper > div.max-w-7xl,
+    body.has-wallpaper > div.max-w-\[1680px\],
+    body.has-wallpaper #pageWork,
+    body.has-wallpaper #pageMaster,
+    body.has-wallpaper #pageProc {
+      background: transparent !important;
+      background-color: transparent !important;
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
+      box-shadow: none !important;
+      border-color: transparent !important;
     }
     body.has-wallpaper #pageWork input,
-    body.has-wallpaper #pageWork select {
-      background-color: rgba(255, 255, 255, 0.94) !important;
+    body.has-wallpaper #pageWork select,
+    body.has-wallpaper #pageProc input,
+    body.has-wallpaper #pageProc select {
+      background-color: rgba(255, 255, 255, calc(min(0.95, var(--wp-alpha, 0.68) + 0.14))) !important;
       color: #0f172a !important;
-      border-color: rgba(148, 163, 184, 0.7) !important;
+      border-color: rgba(148, 163, 184, 0.65) !important;
     }
     body.has-wallpaper #pageWork label {
       color: #0f172a !important;
@@ -222,7 +245,22 @@
     body.has-wallpaper #workTable,
     body.has-wallpaper #masterTable,
     body.has-wallpaper #procTable {
-      background-color: rgba(255, 255, 255, 0.94) !important;
+      background-color: rgba(255, 255, 255, calc(min(0.90, var(--wp-alpha, 0.68) * 0.90))) !important;
+    }
+    /* 所有模态框/弹窗仍保持 100% 纯实底不透明，绝不透字 */
+    body.has-wallpaper .fixed.inset-0 .bg-white,
+    body.has-wallpaper [id*="Modal"] .bg-white,
+    body.has-wallpaper [id*="modal"] .bg-white,
+    body.has-wallpaper [role="dialog"] .bg-white {
+      background-color: #ffffff !important;
+      backdrop-filter: none !important;
+    }
+    body.has-wallpaper .fixed.inset-0 .bg-slate-50,
+    body.has-wallpaper [id*="Modal"] .bg-slate-50,
+    body.has-wallpaper [id*="modal"] .bg-slate-50,
+    body.has-wallpaper [role="dialog"] .bg-slate-50 {
+      background-color: #f8fafc !important;
+      backdrop-filter: none !important;
     }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
@@ -231,7 +269,7 @@
   <script>
     (function () {
       function applyParentWp(active, alpha) {
-        const a = Math.min(95, Math.max(20, Number(alpha || 72)));
+        const a = Math.min(95, Math.max(10, Number(alpha || 72)));
         document.documentElement.style.setProperty('--wp-alpha', (a / 100).toFixed(2));
         document.documentElement.classList.toggle('has-wallpaper', !!active);
         if (document.body) document.body.classList.toggle('has-wallpaper', !!active);
@@ -267,10 +305,30 @@
         const show = typeof forceOpen === 'boolean' ? forceOpen : m.classList.contains('hidden');
         m.classList.toggle('hidden', !show);
       };
+      // 把无冲突快捷键从 HJF iframe 实时透传给父工作台，彻底解决焦点在 iframe 内时按键没反应
       document.addEventListener('keydown', e => {
+        if (e.key === 'F2' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+          e.preventDefault();
+          try { window.parent && window.parent !== window && window.parent.postMessage({ type: 'wb-shortcut', action: 'quickCmd' }, '*'); } catch {}
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === '/' || e.code === 'Slash')) {
+          e.preventDefault();
+          try { window.parent && window.parent !== window && window.parent.postMessage({ type: 'wb-shortcut', action: 'quickCmd' }, '*'); } catch {}
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'k') {
+          e.preventDefault();
+          try { window.parent && window.parent !== window && window.parent.postMessage({ type: 'wb-shortcut', action: 'globalSearch' }, '*'); } catch {}
+          return;
+        }
         if (e.key === 'Escape') {
           const m = document.getElementById('hjfToolsModal');
-          if (m && !m.classList.contains('hidden')) m.classList.add('hidden');
+          if (m && !m.classList.contains('hidden')) {
+            m.classList.add('hidden');
+          } else {
+            try { window.parent && window.parent !== window && window.parent.postMessage({ type: 'wb-shortcut', action: 'esc' }, '*'); } catch {}
+          }
         }
       });
       document.addEventListener('DOMContentLoaded', () => {

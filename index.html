@@ -449,37 +449,39 @@
     body.has-wallpaper .nav-tab:hover { color: #ffffff; background: rgba(255, 255, 255, 0.14); }
     body.has-wallpaper .nav-tab.active { background: #ffffff; color: #1d4ed8; border-color: #ffffff; }
     body.has-wallpaper .wb-intro-bar {
-      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.72) * 0.36)) !important;
+      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.68) * 0.48)) !important;
+      backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px);
     }
     body.has-wallpaper .panel,
     body.has-wallpaper .unrec-box {
-      background: rgba(255, 255, 255, calc(min(0.95, var(--wp-alpha, 0.72) * 0.88 + 0.08))) !important;
-      backdrop-filter: blur(12px) saturate(130%); -webkit-backdrop-filter: blur(12px) saturate(130%);
-      border-color: rgba(255, 255, 255, 0.55);
+      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.68) * 0.78)) !important;
+      backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
+      border-color: rgba(255, 255, 255, 0.42);
     }
     body.has-wallpaper .kpi-card,
     body.has-wallpaper .dropzone {
-      background: rgba(255, 255, 255, calc(min(0.94, var(--wp-alpha, 0.72) * 0.84 + 0.08))) !important;
-      backdrop-filter: blur(8px);
+      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.68) * 0.72)) !important;
+      backdrop-filter: blur(3px);
     }
-    /* 工作内容区（表格/分页条/快填卡片/照片核对卡）高可读毛玻璃 */
+    /* 工作内容区（表格/分页条/快填卡片/照片核对卡）轻通透，清晰透出壁纸同时保证文字可读 */
     body.has-wallpaper .table-wrap,
     body.has-wallpaper .unrec-item,
     body.has-wallpaper .photo-card {
-      background: rgba(255, 255, 255, calc(min(0.95, var(--wp-alpha, 0.72) + 0.18)));
-      backdrop-filter: blur(10px);
+      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.68) * 0.86));
+      backdrop-filter: blur(3px);
     }
     body.has-wallpaper .data-table th {
-      background: rgba(241, 245, 249, 0.96);
+      background: rgba(241, 245, 249, calc(min(0.92, var(--wp-alpha, 0.68) + 0.14)));
     }
     body.has-wallpaper .pager-bar {
-      background: rgba(255, 255, 255, 0.92);
-      backdrop-filter: blur(8px);
+      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.68) * 0.85));
+      backdrop-filter: blur(3px);
       color: #0f172a;
-      border-color: rgba(203, 213, 225, 0.8);
+      border-color: rgba(203, 213, 225, 0.7);
     }
     body.has-wallpaper .data-table td,
     body.has-wallpaper .data-table tbody tr { background: transparent; }
+    body.has-wallpaper .hjf-iframe-shell { background: transparent !important; border-color: transparent !important; }
     body.has-wallpaper iframe { background: transparent !important; }
     /* 外层所有模态框/弹窗一律保持实底不透明 */
     body.has-wallpaper [id$="-modal"] .panel,
@@ -616,8 +618,8 @@
     </div>
   </div>
 
-  <!-- 悬浮快捷指令入口 -->
-  <button type="button" id="wb-cmd-fab" class="wb-cmd-fab" title="打开快捷指令面板 (Alt+Q)">⚡ 快捷指令</button>
+  <!-- 悬浮快捷指令入口（点此或按 F2 / Ctrl+/，零浏览器冲突） -->
+  <button type="button" id="wb-cmd-fab" class="wb-cmd-fab" title="打开快捷指令中心 (F2 或 Ctrl+/)">⚡ 快捷指令</button>
 
   <!-- 全站全局搜索弹窗 (Ctrl+K) -->
   <div id="gsearch-modal" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.62);backdrop-filter:blur(4px);z-index:10020;align-items:flex-start;justify-content:center;padding-top:5vh;">
@@ -654,10 +656,10 @@
       </div>
       <div style="margin-bottom:14px;font-size:12px;">
         <label style="display:flex;justify-content:space-between;font-weight:600;color:#334155;margin-bottom:4px;">
-          <span>卡片毛玻璃不透明度（越低壁纸越清晰，越高文字对比越强）</span>
-          <span id="wp-alpha-val">72%</span>
+          <span>卡片不透明度（越低壁纸越清晰透亮，越高文字对比越强）</span>
+          <span id="wp-alpha-val">68%</span>
         </label>
-        <input id="wp-alpha-range" type="range" min="20" max="95" value="72" style="width:100%;" />
+        <input id="wp-alpha-range" type="range" min="10" max="95" value="68" style="width:100%;" />
       </div>
       <div style="display:flex;gap:8px;justify-content:flex-end;align-items:center;">
         <button class="btn btn-danger" id="wp-btn-reset" style="margin-right:auto;">🔄 恢复默认</button>
@@ -1253,18 +1255,39 @@
       const memBtnTop = document.getElementById('wb-mem-btn-top');
       if (memBtnTop) memBtnTop.onclick = () => { closeSettingsModal(); openMemoryManagerModal(); };
 
-      // ⚡ 方案 B：独立按钮式「快捷指令弹窗」(点击顶栏/悬浮球 或按 Alt+Q)
+      // ⚡ 独立按钮式「快捷指令中心」(点悬浮球 或按 F2 / Ctrl+/，彻底规避浏览器快捷键冲突)
       function sendHjfCmd(cmd) {
         const ifr = document.getElementById('wb-hjf-iframe');
-        if (ifr && ifr.contentWindow) {
-          ifr.contentWindow.postMessage({ type: 'wb-hjf-cmd', cmd }, '*');
+        const cw = ifr && ifr.contentWindow;
+        if (!cw) {
+          WB.Utils.toast('HJF 页面正在加载中，请稍候再试', 'info');
+          return;
         }
+        // 优先同源同步直调（保留浏览器 User Activation，防止选文件弹窗/剪贴板被安全策略静默拦截）
+        try {
+          if (cmd === 'runAudit' && typeof cw.runAudit === 'function') { cw.runAudit(); return; }
+          if (cmd === 'quickPick' && typeof cw.triggerQuickPickAndAudit === 'function') { cw.triggerQuickPickAndAudit(); return; }
+          if (cmd === 'openStock' && typeof cw.openHjfStockModal === 'function') { cw.openHjfStockModal(); return; }
+          if (cmd === 'exportLedger' && typeof cw.exportWorkbookWithLedger === 'function') { cw.exportWorkbookWithLedger(); return; }
+          if (cmd === 'syncNow' && typeof cw.syncGistNow === 'function') { cw.syncGistNow(true); return; }
+          if (cmd === 'openDept' && typeof cw.openDeptModal === 'function') { cw.openDeptModal(); return; }
+          if (cmd === 'openTools' && typeof cw.toggleHjfToolsModal === 'function') { cw.toggleHjfToolsModal(true); return; }
+          if (cmd === 'switchWork' && typeof cw.switchPage === 'function') { cw.switchPage('work'); return; }
+          if (cmd === 'switchMaster' && typeof cw.switchPage === 'function') { cw.switchPage('master'); return; }
+          if (cmd === 'switchProc' && typeof cw.switchPage === 'function') { cw.switchPage('proc'); return; }
+          if (cmd === 'sendProc' && typeof cw.openSendSelectedToProcModal === 'function') { cw.openSendSelectedToProcModal(); return; }
+          if (cmd === 'undo' && typeof cw.undoHjfAction === 'function') { cw.undoHjfAction(); return; }
+          if (cmd === 'redo' && typeof cw.redoHjfAction === 'function') { cw.redoHjfAction(); return; }
+        } catch {}
+        try { cw.postMessage({ type: 'wb-hjf-cmd', cmd }, '*'); } catch {}
       }
       function clickInActivePane(selector) {
         const pane = mountedPanes[activeId];
         if (!pane) return false;
-        const el = pane.querySelector(selector);
-        if (el && !el.disabled) { el.click(); return true; }
+        const nodes = Array.from(pane.querySelectorAll(selector));
+        // 优先点击当前可见且未禁用的按钮（避免多子页签共享选择器时误点隐藏按钮无反应）
+        const target = nodes.find(el => !el.disabled && el.offsetParent !== null) || nodes.find(el => !el.disabled);
+        if (target) { target.click(); return true; }
         WB.Utils.toast('当前暂无可执行数据或按钮未就绪', 'info');
         return false;
       }
@@ -1374,7 +1397,7 @@
         overlay.innerHTML = `
           <div class="modal-box" style="max-width:780px;width:95vw;max-height:88vh;display:flex;flex-direction:column;">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-              <h3 style="margin:0;font-size:16px;color:#0f172a;">⚡ 快捷指令中心 <span style="font-size:12px;font-weight:500;color:#64748b;">(Alt+Q)</span></h3>
+              <h3 style="margin:0;font-size:16px;color:#0f172a;">⚡ 快捷指令中心 <span style="font-size:12px;font-weight:500;color:#64748b;">(F2 或 Ctrl+/)</span></h3>
               <button type="button" id="wb-cmd-close" class="btn-sm">✕ ESC</button>
             </div>
             <div style="overflow-y:auto;display:flex;flex-direction:column;gap:14px;padding-right:2px;">
@@ -1435,10 +1458,31 @@
       const cmdFab = document.getElementById('wb-cmd-fab');
       if (cmdBtn) cmdBtn.onclick = openQuickCommandsModal;
       if (cmdFab) cmdFab.onclick = openQuickCommandsModal;
+      // 彻底取消易冲突的 Alt+Q，改用全浏览器/输入法零冲突的 F2 或 Ctrl+/，并同时接收 HJF iframe 内透传的按键
       document.addEventListener('keydown', e => {
-        if (e.altKey && e.key.toLowerCase() === 'q') {
+        if (e.key === 'F2' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
           e.preventDefault();
           openQuickCommandsModal();
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === '/' || e.code === 'Slash')) {
+          e.preventDefault();
+          openQuickCommandsModal();
+        }
+      });
+      window.addEventListener('message', e => {
+        if (!e.data || e.data.type !== 'wb-shortcut') return;
+        if (e.data.action === 'quickCmd') openQuickCommandsModal();
+        else if (e.data.action === 'globalSearch') {
+          const b = document.getElementById('wb-search-pill');
+          if (b) b.click();
+        } else if (e.data.action === 'esc') {
+          const cmdM = document.getElementById('wb-cmd-modal');
+          if (cmdM) { cmdM.remove(); return; }
+          ['wp-modal', 'layout-modal', 'fmt-modal', 'sync-modal', 'wb-settings-modal', 'gsearch-modal'].forEach(mid => {
+            const el = document.getElementById(mid);
+            if (el && el.style.display !== 'none') el.style.display = 'none';
+          });
         }
       });
 
@@ -2370,8 +2414,8 @@
           });
         };
         const applyWp = (cfg) => {
-          curCfg = cfg || { mode: 'default', value: '', alpha: 72 };
-          const a = Math.min(95, Math.max(20, Number(curCfg.alpha || 72)));
+          curCfg = cfg || { mode: 'default', value: '', alpha: 68 };
+          const a = Math.min(95, Math.max(10, Number(curCfg.alpha || 68)));
           document.documentElement.style.setProperty('--wp-alpha', (a / 100).toFixed(2));
           if (alphaRange) alphaRange.value = String(a);
           if (alphaVal) alphaVal.textContent = `${a}%`;
