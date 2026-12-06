@@ -7936,9 +7936,8 @@ function isHjfOcrNoiseLine(line) {
   if (!s || s.length < 2) return true;
   const core = s.replace(/[\s\-_=~—–|｜.,，。:：;；!?()\[\]{}'"<>\/\\+*#]+/g, "");
   if (core.length < 2) return true;
-  if (!/\d{4,}/.test(core) && !/[\u4e00-\u9fa5]{2,}/.test(core) && core.length <= 7 && /^[A-Za-z0-9\u4e00-\u9fa5]{1,7}$/.test(core)) {
-    return true;
-  }
+  if (/[\u4e00-\u9fa5]{2,}/.test(core) || /\d+/.test(core)) return false;
+  if (core.length <= 8) return true;
   return false;
 }
 
@@ -8366,7 +8365,7 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
         let parsed = null;
 
         if (ocrMode === "card" || (ocrMode === "auto" && isPortraitPhoto)) {
-          statusEl.textContent = `[${k + 1}/${imgs.length}] ⏳ 正在按纸质实拍自适应去阴影扫描表头（1/2）...`;
+          statusEl.textContent = `[${k + 1}/${imgs.length}] ⏳ 正在检测是否为物料管制卡（1/2）...`;
           const topCanvas = bradleyPreprocessHjfCanvas(img, { x: 0, y: 0, w: 1, h: 0.52 }, 1500);
           const topRes = await Tesseract.recognize(topCanvas, "chi_sim+eng");
           const topText = topRes?.data?.text || "";
@@ -8386,12 +8385,12 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
             const codeCanvas = bradleyPreprocessHjfCanvas(img, codeCrop, 1500);
             const codeRes = await Tesseract.recognize(codeCanvas, "eng");
             parsed = parseHjfControlCardFields(topText, codeRes?.data?.text || "");
-          } else {
-            parsed = parseHjfMaterialShotText(topText);
           }
-        } else {
+        }
+        // 凡是非管制卡的所有表格截图（横版/竖版 Excel、微信、ERP）一律走全图 100% 自动识别（自动提取数量、备注、部门）
+        if (!parsed) {
           const canvas = preprocessHjfMaterialShotCanvas(img);
-          statusEl.textContent = `[${k + 1}/${imgs.length}] ⏳ 正在识别表格截图中的编码、名称、数量、备注与部门...`;
+          statusEl.textContent = `[${k + 1}/${imgs.length}] ⏳ 正在全图识别表格中的编码、名称、数量、备注与部门...`;
           const res = await Tesseract.recognize(canvas, "chi_sim+eng");
           const txt = res?.data?.text || "";
           parsed = (ocrMode === "auto" && isHjfControlCardText(txt))

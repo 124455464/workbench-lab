@@ -2057,13 +2057,12 @@
     function isOcrNoiseLine(line) {
       const s = String(line || '').trim();
       if (!s || s.length < 2) return true;
-      // 去掉标点/横线/空格后几乎无有效中英文或数字
       const core = s.replace(/[\s\-_=~—–|｜.,，。:：;；!?()\[\]{}'"<>\/\\+*#]+/g, '');
       if (core.length < 2) return true;
-      // 纯短碎片乱码（如 "EPE", "EEC SEE", "ER 到"）且无 4 位以上数字/编码
-      if (!/\d{4,}/.test(core) && !/[\u4e00-\u9fa5]{2,}/.test(core) && core.length <= 7 && /^[A-Za-z0-9\u4e00-\u9fa5]{1,7}$/.test(core)) {
-        return true;
-      }
+      // 若包含 >=2 个汉字，或包含有效数字（数量/编码），绝不过滤
+      if (/[\u4e00-\u9fa5]{2,}/.test(core) || /\d+/.test(core)) return false;
+      // 纯无数字、无双汉字的短字母乱码（如 "EPE---", "EEC SEE", "ER --到"）才过滤
+      if (core.length <= 8) return true;
       return false;
     }
 
@@ -2289,13 +2288,13 @@
           const codeText = (codeRes && codeRes.data && codeRes.data.text) ? codeRes.data.text : '';
           return parseControlCardFields(topText, codeText, opts);
         }
-        // 非管制卡但仍是竖拍表格截图，继续走表格解析
-        return parseOcrText(topText, opts);
+        // 非管制卡（如竖版长表格截图 / 微信聊天截图 / ERP 单据截图）→ 继续走全图 100% 表格识别，自动提取全部行、数量、备注与部门！
+        onStatus('⏳ 非管制卡，正在切换全图表格模式识别全部行、数量、备注与部门...');
       }
 
-      // 情况 B：表格截图（Excel / 微信 / ERP 截图）
+      // 情况 B：所有非管制卡表格截图（Excel / 微信 / ERP 截图，含竖版长表）→ 全图识别并自动提取数量/备注/部门
       const canvas = preprocessCanvas(img);
-      onStatus('⏳ 正在识别表格截图中的编码、名称、数量、备注与部门...');
+      onStatus('⏳ 正在全图识别表格中的编码、名称、数量、备注与部门...');
       const res = await Tesseract.recognize(canvas, 'chi_sim+eng');
       const rawText = (res && res.data && res.data.text) ? res.data.text : '';
       if (mode === 'auto' && isControlCardText(rawText)) {
