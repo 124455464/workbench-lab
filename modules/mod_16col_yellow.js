@@ -233,9 +233,16 @@
           <div class="kpi-card green"><div class="kpi-label">自取物资</div><div class="kpi-val">${state.selfRows.length}</div></div>
           <div class="kpi-card ${state.lastSkippedCount ? 'orange' : ''}"><div class="kpi-label">防重已跳过</div><div class="kpi-val">${state.lastSkippedCount}</div></div>
         </div>
-        <div class="toolbar">
-          <button class="btn btn-primary" id="btn-up-xlsx">📂 上传 74 列材料出库单 (.xlsx)</button>
+        <div class="toolbar" style="margin-bottom:0;">
+          <button class="btn btn-primary" id="btn-up-xlsx">📂 上传 74 列材料出库单</button>
           <input type="file" id="in-up-xlsx" accept=".xlsx,.xls,.csv" class="hidden-input" />
+          <span class="pill ${state.dedupEnabled ? 'pill-green' : ''}" style="font-size:11.5px;">🛡️ 防重：${state.dedupEnabled ? '开' : '关'}</span>
+          <span style="flex:1"></span>
+          <button class="btn btn-success" id="btn-copy-tsv" ${!mainRows.length ? 'disabled' : ''}>📋 复制当前表</button>
+          <button class="btn" id="btn-exp-xlsx" ${!mainRows.length ? 'disabled' : ''}>💾 导出双表 (.xlsx)</button>
+          <button class="btn" id="m1-tools-btn">⚙️ 工具</button>
+        </div>
+        <div id="m1-tools-vault" style="display:none;">
           <button class="btn" id="btn-toggle-dedup" style="${state.dedupEnabled ? 'background:#0f766e;color:#fff;border-color:#0f766e;' : 'background:#f1f5f9;color:#475569;border-color:#cbd5e1;'}" title="开启后当天二次导入同一份材料出库单，仅输出额外新增物资">
             🛡️ 自动防重：${state.dedupEnabled ? '已开启' : '已关闭'}
           </button>
@@ -243,9 +250,6 @@
             🧹 重置防重 (${seenTotal})
           </button>
           <button class="btn btn-danger" id="btn-clear-table" ${!mainRows.length ? 'disabled' : ''} title="清空当前已导入的 16 列出库表与自取表">🗑️ 清空当前表</button>
-          <span style="flex:1"></span>
-          <button class="btn btn-success" id="btn-copy-tsv" ${!mainRows.length ? 'disabled' : ''}>📋 复制当前表</button>
-          <button class="btn" id="btn-exp-xlsx" ${!mainRows.length ? 'disabled' : ''}>💾 导出 16 列双表 (.xlsx)</button>
         </div>
       </div>
 
@@ -260,6 +264,7 @@
       </div>
     `;
 
+    U.wireToolsTrigger(root, '#m1-tools-btn', '#m1-tools-vault', '16列精简 · 工具箱', '防重开关、防重库重置与清空当前表');
     const inXlsx = root.querySelector('#in-up-xlsx');
     root.querySelector('#btn-up-xlsx').onclick = () => inXlsx.click();
     inXlsx.onchange = async e => {

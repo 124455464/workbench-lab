@@ -865,19 +865,10 @@
           <div class="kpi-card" id="p-kpi-notissued" style="cursor:pointer;border-color:#cbd5e1;"><div class="kpi-label">🚫 已标不开</div><div class="kpi-val" style="color:#475569;">${notIssuedDone}</div></div>
           <div class="kpi-card ${missing.length ? 'red' : 'green'}" id="p-kpi-unmatched" style="cursor:pointer;"><div class="kpi-label">🔴 待核对</div><div class="kpi-val">${missing.length}</div></div>
         </div>
-        <div class="toolbar">
-          <button class="btn btn-primary" id="p-sync-hjf">🔄 1. 同步 HJF 底表</button>
-          <button class="btn" id="p-up-csv">📂 导入 HJF 总账 (.xlsx)</button>
-          <input type="file" id="p-in-csv" accept=".csv,.xlsx,.xls" class="hidden-input" />
-          <button class="btn btn-warning" id="p-up-pdf">📄 2. 导入出库 PDF</button>
-          <input type="file" id="p-in-pdf" accept=".pdf" multiple class="hidden-input" />
-          <span class="pill pill-blue">${U.escHtml(state.sourceLabel || '待同步底表')}</span>
-          <span style="flex:1"></span>
-          <button class="btn btn-danger" id="p-clear-tickets" ${!state.tickets.length ? 'disabled' : ''} title="清空当前载入的 HJF 底表单据">🗑️ 清空底表</button>
-          <button class="btn btn-danger" id="p-clear-pdfs" ${!state.pdfPages.length ? 'disabled' : ''} title="清空全部已导入的出库 PDF">🗑️ 清空PDF</button>
-        </div>
         <div class="toolbar" style="margin-bottom:4px;">
-          <span style="font-weight:600;color:#334155;">📅 日期：</span>
+          <button class="btn btn-primary" id="p-sync-hjf">🔄 同步 HJF 底表</button>
+          <button class="btn btn-warning" id="p-up-pdf">📄 导入出库 PDF</button>
+          <input type="file" id="p-in-pdf" accept=".pdf" multiple class="hidden-input" />
           <select id="p-date-start" title="起始日期">
             <option value="">全部开始</option>
             ${state.availDates.map(d => `<option value="${d}" ${d === state.startDate ? 'selected' : ''}>${d}</option>`).join('')}
@@ -889,6 +880,14 @@
           </select>
           <span style="flex:1"></span>
           <button class="btn btn-success" id="p-copy-missing" ${!missing.length ? 'disabled' : ''}>📋 复制缺单 (${missing.length})</button>
+          <button class="btn" id="p-tools-btn">⚙️ 工具</button>
+        </div>
+        <div id="p-tools-vault" style="display:none;">
+          <button class="btn" id="p-up-csv">📂 手动导入 HJF 总账 (.xlsx)</button>
+          <input type="file" id="p-in-csv" accept=".csv,.xlsx,.xls" class="hidden-input" />
+          <span class="pill pill-blue">${U.escHtml(state.sourceLabel || '待同步底表')}</span>
+          <button class="btn btn-danger" id="p-clear-tickets" ${!state.tickets.length ? 'disabled' : ''} title="清空当前载入的 HJF 底表单据">🗑️ 清空底表</button>
+          <button class="btn btn-danger" id="p-clear-pdfs" ${!state.pdfPages.length ? 'disabled' : ''} title="清空全部已导入的出库 PDF">🗑️ 清空PDF</button>
         </div>
         <div id="p-scan-log" style="font-size:12px;color:#0369a1;margin-top:2px;">${U.escHtml(state.scanLog)}</div>
         ${state.pdfPages.length > 0 ? (() => {
@@ -1011,6 +1010,7 @@
       </div>
     `;
 
+    U.wireToolsTrigger(root, '#p-tools-btn', '#p-tools-vault', '出库 PDF 核对 · 工具箱', '手动导入总账与清空底表/PDF 记录');
     root.querySelector('#p-sync-hjf').onclick = async () => {
       await syncFromHjfLedger(false);
       renderModule(root);

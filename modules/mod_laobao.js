@@ -1247,6 +1247,30 @@
         </div>
 
         <div class="toolbar">
+          <button class="btn btn-primary" id="l-up-ws">📂 导入车间劳保表</button>
+          <input type="file" id="l-in-ws" accept=".xlsx,.xls,.csv" multiple class="hidden-input" />
+          ${state.workshops.length > 0 ? `
+            <select id="l-ws-filter">
+              <option value="ALL" ${state.workshopFilter === 'ALL' ? 'selected' : ''}>全部汇总 (${state.workshops.length} 份)</option>
+              ${state.workshops.map(w => `<option value="${U.escHtml(w.fileName)}" ${w.fileName === state.workshopFilter ? 'selected' : ''}>${U.escHtml(w.fileName)}</option>`).join('')}
+            </select>
+            ${state.workshopFilter !== 'ALL' ? `<button class="btn" id="l-del-cur-ws" style="color:#dc2626;border-color:#fca5a5;background:#fef2f2;">✕ 移除当前表</button>` : ''}
+            ${canSwitchSheet ? `
+              <select id="l-sheet-switch" title="切换工作表">
+                <option value="">自动 (${U.escHtml(activeSingleWs.sheetName)})</option>
+                ${activeSingleWs.availableSheets.map(sn => `<option value="${U.escHtml(sn)}" ${sn === activeSingleWs.sheetName ? 'selected' : ''}>${U.escHtml(sn)}</option>`).join('')}
+              </select>
+            ` : ''}
+          ` : ''}
+          <span class="pill ${state.cnRosterCount && state.idRosterCount ? 'pill-green' : 'pill-orange'}" style="font-size:11.5px;">
+            名单：中${state.cnRosterCount || 0} / 印${state.idRosterCount || 0}${state.idResignCount ? ` / 离${state.idResignCount}` : ''}
+          </span>
+          <span style="flex:1"></span>
+          <button class="btn btn-success" id="l-exp" ${!state.workshops.length ? 'disabled' : ''}>💾 导出汇总 (.xlsx)</button>
+          <button class="btn" id="l-tools-btn">⚙️ 名单与工具</button>
+        </div>
+
+        <div id="l-tools-vault" style="display:none;">
           <button class="btn" id="l-up-cn">📚 1. 导入中方名单 (.xlsx)</button>
           <input type="file" id="l-in-cn" accept=".xlsx,.xls" class="hidden-input" />
           <span class="pill ${state.cnRosterCount ? 'pill-green' : 'pill-orange'}">
@@ -1262,27 +1286,7 @@
           <span class="pill ${state.idResignCount ? 'pill-red' : ''}" style="${state.idResignCount ? '' : 'background:#f1f5f9;color:#64748b;'}display:inline-flex;align-items:center;gap:4px;">
             ${state.idResignCount ? `印方离职：${state.idResignCount} 人 <button type="button" id="l-clear-id-resign" title="清空" style="border:none;background:transparent;color:inherit;cursor:pointer;font-weight:700;padding:0 2px;line-height:1;">×</button>` : '未导入印方离职名单'}
           </span>
-        </div>
-
-        <div class="toolbar">
-          <button class="btn btn-primary" id="l-up-ws">📂 4. 导入车间劳保表</button>
-          <input type="file" id="l-in-ws" accept=".xlsx,.xls,.csv" multiple class="hidden-input" />
-          ${state.workshops.length > 0 ? `
-            <select id="l-ws-filter">
-              <option value="ALL" ${state.workshopFilter === 'ALL' ? 'selected' : ''}>全部汇总 (${state.workshops.length} 份)</option>
-              ${state.workshops.map(w => `<option value="${U.escHtml(w.fileName)}" ${w.fileName === state.workshopFilter ? 'selected' : ''}>${U.escHtml(w.fileName)}</option>`).join('')}
-            </select>
-            ${state.workshopFilter !== 'ALL' ? `<button class="btn" id="l-del-cur-ws" style="color:#dc2626;border-color:#fca5a5;background:#fef2f2;">✕ 移除当前表</button>` : ''}
-            ${canSwitchSheet ? `
-              <select id="l-sheet-switch" title="切换工作表">
-                <option value="">自动 (${U.escHtml(activeSingleWs.sheetName)})</option>
-                ${activeSingleWs.availableSheets.map(sn => `<option value="${U.escHtml(sn)}" ${sn === activeSingleWs.sheetName ? 'selected' : ''}>${U.escHtml(sn)}</option>`).join('')}
-              </select>
-            ` : ''}
-          ` : ''}
-          <span style="flex:1"></span>
-          <button class="btn btn-success" id="l-exp" ${!state.workshops.length ? 'disabled' : ''}>💾 导出汇总 (.xlsx)</button>
-          ${state.workshops.length > 0 ? `<button class="btn btn-danger" id="l-clear-ws">🗑️ 全部清空</button>` : ''}
+          ${state.workshops.length > 0 ? `<button class="btn btn-danger" id="l-clear-ws">🗑️ 全部清空车间表</button>` : ''}
         </div>
 
         ${state.workshops.length > 0 ? `
@@ -1310,13 +1314,14 @@
       <div class="panel">
         ${state.workshops.length > 0 && (!state.cnRosterCount || !state.idRosterCount) ? `
           <div style="background:#fffbeb;border:1px solid #f59e0b;color:#92400e;border-radius:8px;padding:9px 12px;margin-bottom:10px;font-size:12.5px;">
-            ⚠️ 尚未导入${!state.cnRosterCount && !state.idRosterCount ? '【中方人员名单】与【印方人员名单】' : (!state.cnRosterCount ? '【中方人员名单】' : '【印方人员名单】')}，未导入侧的问题人员无法核对！请先点上方按钮导入名单（导入后会自动重核已载入的 ${state.workshops.length} 份车间表）。
+            ⚠️ 尚未导入${!state.cnRosterCount && !state.idRosterCount ? '【中方人员名单】与【印方人员名单】' : (!state.cnRosterCount ? '【中方人员名单】' : '【印方人员名单】')}，未导入侧的问题人员无法核对！请点右上「⚙️ 名单与工具」导入名单。
           </div>
         ` : ''}
         <div id="l-table-box"></div>
       </div>
     `;
 
+    U.wireToolsTrigger(root, '#l-tools-btn', '#l-tools-vault', '劳保发放统计 · 名单底库与工具箱', '导入/更新中方、印方、离职人员底库名单及清空车间表');
     const inCn = root.querySelector('#l-in-cn');
     root.querySelector('#l-up-cn').onclick = () => inCn.click();
     inCn.onchange = async e => {

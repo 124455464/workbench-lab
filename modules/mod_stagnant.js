@@ -431,29 +431,15 @@
     const hasSavedBase = state.savedSheetNames.length > 0;
 
     root.innerHTML = `
-      <div class="panel" style="background:#f0f9ff;border-color:#7dd3fc;">
-        <div class="panel-title" style="margin-bottom:6px;">
-          <span>📌 留存底表</span>
-          <span class="pill ${hasSavedBase ? 'pill-green' : 'pill-orange'}">
-            ${hasSavedBase ? `${U.escHtml(state.savedBaseLabel || '已留存底表')}` : '未留存底表'}
-          </span>
-        </div>
-        <div class="toolbar" style="margin-bottom:0;">
-          <button class="btn" id="s-up-base">📂 ${hasSavedBase ? '更换底表' : '导入初始底表 (.xlsx)'}</button>
-          <input type="file" id="s-in-base" accept=".xlsx,.xls" class="hidden-input" />
-          ${state.hasPendingRun ? `<button class="btn btn-warning" id="s-reset-base">↩️ 还原底表</button>` : ''}
-          <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:#0369a1;cursor:pointer;margin-left:6px;">
-            <input type="checkbox" id="s-autosave-exp" ${state.autoSaveOnExport ? 'checked' : ''} />
-            导出时自动更新底表
-          </label>
-          ${hasSavedBase ? `<button class="btn btn-danger" id="s-clear-base" style="margin-left:auto;">🗑️ 清空底表</button>` : ''}
-        </div>
-      </div>
-
       <div class="panel">
         <div class="panel-title">
           <span>🧱 呆滞品出库核扣</span>
-          <span class="pill pill-blue">${state.hasPendingRun ? `${U.escHtml(state.flowFileName)}` : (hasSavedBase ? '就绪' : '待导入底表')}</span>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            <span class="pill ${hasSavedBase ? 'pill-green' : 'pill-orange'}">
+              底表：${hasSavedBase ? `${U.escHtml(state.savedBaseLabel || '已留存')}` : '未留存'}
+            </span>
+            <span class="pill pill-blue">${state.hasPendingRun ? `${U.escHtml(state.flowFileName)}` : (hasSavedBase ? '就绪' : '待导入底表')}</span>
+          </div>
         </div>
         <div class="kpi-grid">
           <div class="kpi-card blue"><div class="kpi-label">当前表行数</div><div class="kpi-val">${cur ? cur.rows.length : 0}</div></div>
@@ -461,13 +447,25 @@
           <div class="kpi-card green"><div class="kpi-label">命中核扣</div><div class="kpi-val">${state.matchedCount}</div></div>
           <div class="kpi-card orange"><div class="kpi-label">本期消耗量</div><div class="kpi-val">${state.consumeLog.length}</div></div>
         </div>
-        <div class="toolbar">
-          <input type="text" id="s-period" value="${U.escHtml(state.periodLabel)}" placeholder="轮次名称" style="width:200px;" />
-          <button class="btn btn-primary" id="s-up-flow">📥 导入材料出库单</button>
+        <div class="toolbar" style="margin-bottom:0;">
+          ${!hasSavedBase ? `<button class="btn btn-primary" id="s-up-base">📂 导入初始底表 (.xlsx)</button>` : ''}
+          <input type="text" id="s-period" value="${U.escHtml(state.periodLabel)}" placeholder="轮次名称" style="width:180px;" />
+          <button class="btn ${hasSavedBase ? 'btn-primary' : ''}" id="s-up-flow">📥 导入材料出库单</button>
           <input type="file" id="s-in-flow" accept=".xlsx,.xls,.csv" class="hidden-input" />
           <span style="flex:1"></span>
-          <button class="btn" id="s-copy-consume" ${!state.consumeLog.length ? 'disabled' : ''}>📋 复制本期消耗量 (9列)</button>
+          <button class="btn" id="s-copy-consume" ${!state.consumeLog.length ? 'disabled' : ''}>📋 复制消耗量</button>
           <button class="btn btn-success" id="s-exp" ${!state.sheetNames.length ? 'disabled' : ''}>💾 导出核扣总表 (.xlsx)</button>
+          <button class="btn" id="s-tools-btn">⚙️ 工具</button>
+        </div>
+        <div id="s-tools-vault" style="display:none;">
+          ${hasSavedBase ? `<button class="btn" id="s-up-base">📂 更换呆滞品底表 (.xlsx)</button>` : ''}
+          <input type="file" id="s-in-base" accept=".xlsx,.xls" class="hidden-input" />
+          ${state.hasPendingRun ? `<button class="btn btn-warning" id="s-reset-base">↩️ 还原到留存底表</button>` : ''}
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:#0369a1;cursor:pointer;padding:6px 10px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:8px;">
+            <input type="checkbox" id="s-autosave-exp" ${state.autoSaveOnExport ? 'checked' : ''} />
+            导出后自动更新默认底表
+          </label>
+          ${hasSavedBase ? `<button class="btn btn-danger" id="s-clear-base">🗑️ 清空留存底表</button>` : ''}
         </div>
       </div>
 
@@ -480,6 +478,7 @@
       </div>
     `;
 
+    U.wireToolsTrigger(root, '#s-tools-btn', '#s-tools-vault', '呆滞品核扣 · 底表与工具箱', '更换呆滞品初始底表、还原底表、自动留存开关与清空操作');
     root.querySelector('#s-period').oninput = e => { state.periodLabel = e.target.value; };
     root.querySelector('#s-autosave-exp').onchange = e => {
       state.autoSaveOnExport = e.target.checked;

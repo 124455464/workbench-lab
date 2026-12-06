@@ -1648,6 +1648,79 @@
     redo(modId) { return this.applyDelta(modId || (global.WB && global.WB.activeModId), 1); }
   };
 
+  /** 通用「⚙️ 本页工具弹窗」：将隐藏工具仓 DOM 无损迁入居中弹窗，关闭时原样归位，保留全部事件与文件上传控件 */
+  Utils.openToolsModal = function (title, vaultEl, subtitle = '以下为本板块次要维护、防重、底表更换与清空功能') {
+    if (!vaultEl) return;
+    const old = document.getElementById('wb-mod-tools-modal');
+    if (old && old._restoreVault) old._restoreVault();
+    if (old) old.remove();
+
+    const parent = vaultEl.parentNode;
+    const nextSib = vaultEl.nextSibling;
+    const overlay = document.createElement('div');
+    overlay.id = 'wb-mod-tools-modal';
+    overlay.className = 'modal-overlay';
+    overlay.style.zIndex = '10022';
+
+    const box = document.createElement('div');
+    box.className = 'modal-box';
+    box.style.cssText = 'max-width:640px;width:94vw;max-height:82vh;display:flex;flex-direction:column;';
+    box.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+        <h3 style="margin:0;font-size:15.5px;color:#0f172a;">⚙️ ${Utils.escHtml(title || '本页工具箱')}</h3>
+        <button type="button" class="btn-sm wb-tm-close">✕ ESC</button>
+      </div>
+      <div style="font-size:12px;color:#64748b;margin-bottom:12px;">${Utils.escHtml(subtitle)}</div>
+      <div class="wb-tm-body" style="overflow-y:auto;display:flex;flex-direction:column;gap:10px;"></div>
+      <div style="display:flex;justify-content:flex-end;margin-top:14px;padding-top:10px;border-top:1px solid #e2e8f0;">
+        <button type="button" class="btn btn-primary wb-tm-done">完成</button>
+      </div>
+    `;
+    overlay.appendChild(box);
+    const body = box.querySelector('.wb-tm-body');
+    const prevDisplay = vaultEl.style.display;
+    vaultEl.style.display = 'flex';
+    vaultEl.style.flexWrap = 'wrap';
+    vaultEl.style.alignItems = 'center';
+    vaultEl.style.gap = '8px';
+    body.appendChild(vaultEl);
+
+    const restore = () => {
+      if (overlay._closed) return;
+      overlay._closed = true;
+      document.removeEventListener('keydown', onEsc);
+      vaultEl.style.display = prevDisplay || 'none';
+      if (parent && parent.isConnected) {
+        if (nextSib && nextSib.parentNode === parent) parent.insertBefore(vaultEl, nextSib);
+        else parent.appendChild(vaultEl);
+      }
+      overlay.remove();
+    };
+    overlay._restoreVault = restore;
+    const onEsc = e => { if (e.key === 'Escape') restore(); };
+    document.addEventListener('keydown', onEsc);
+    box.querySelector('.wb-tm-close').onclick = restore;
+    box.querySelector('.wb-tm-done').onclick = restore;
+    overlay.onclick = e => { if (e.target === overlay) restore(); };
+    // 点击弹窗内破坏性/重置按钮后自动收起弹窗（留给文件上传与开关切换继续操作）
+    vaultEl.addEventListener('click', ev => {
+      const btn = ev.target && ev.target.closest ? ev.target.closest('button') : null;
+      if (btn && (btn.classList.contains('btn-danger') || btn.classList.contains('btn-warning'))) {
+        setTimeout(() => { if (!overlay._closed) restore(); }, 120);
+      }
+    }, { once: false });
+
+    document.body.appendChild(overlay);
+  };
+
+  Utils.wireToolsTrigger = function (root, btnSelector, vaultSelector, title, subtitle) {
+    const btn = root.querySelector(btnSelector);
+    const vault = root.querySelector(vaultSelector);
+    if (btn && vault) {
+      btn.onclick = () => Utils.openToolsModal(title, vault, subtitle);
+    }
+  };
+
   if (typeof document !== 'undefined') {
     document.addEventListener('keydown', e => {
       const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();

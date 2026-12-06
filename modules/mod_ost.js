@@ -713,7 +713,7 @@
             </span>
           </div>
           <div class="toolbar">
-            <button class="btn btn-primary" id="o-up-daily">📂 导入 OST 申报单 (.xlsx)</button>
+            <button class="btn btn-primary" id="o-up-daily">📂 导入 OST 申报单</button>
             <input type="file" id="o-in-daily" accept=".xls,.xlsx,.csv" class="hidden-input" />
             ${state.dailySheetNames.length > 1 ? `
               <select id="o-daily-sheet" title="切换工作表">
@@ -724,13 +724,16 @@
               <option value="">全部日期 (${state.dailyRawRows.length} 行)</option>
               ${state.dailyAvailDates.map(d => `<option value="${d}" ${d === state.dailyTargetDate ? 'selected' : ''}>${d}</option>`).join('')}
             </select>
-            <button class="btn" id="o-daily-dedup-toggle" style="${state.dailyDedupEnabled ? 'background:#0f766e;color:#fff;border-color:#0f766e;' : 'background:#f1f5f9;color:#475569;border-color:#cbd5e1;'}" title="开启后复制/导出过的数据会自动记入防重库，当天二次导入仅输出新增行">
-              🛡️ 防重：${state.dailyDedupEnabled ? '开' : '关'}${state.dailySkippedCount ? ` (已滤${state.dailySkippedCount})` : ''}
-            </button>
-            <button class="btn" id="o-daily-dedup-clear" ${!Object.keys(state.dailySeenCounts || {}).length ? 'disabled' : ''} title="重置 OST 防重记录">🧹 重置防重</button>
             <span style="flex:1"></span>
             <button class="btn btn-success" id="o-daily-copy" ${!state.dailyFilteredRows.length ? 'disabled' : ''}>📋 复制结果</button>
             <button class="btn" id="o-daily-exp" ${!state.dailyFilteredRows.length ? 'disabled' : ''}>💾 导出 (.xlsx)</button>
+            <button class="btn" id="o-tools-btn">⚙️ 工具</button>
+          </div>
+          <div id="o-tools-vault" style="display:none;">
+            <button class="btn" id="o-daily-dedup-toggle" style="${state.dailyDedupEnabled ? 'background:#0f766e;color:#fff;border-color:#0f766e;' : 'background:#f1f5f9;color:#475569;border-color:#cbd5e1;'}" title="开启后复制/导出过的数据会自动记入防重库，当天二次导入仅输出新增行">
+              🛡️ 防重：${state.dailyDedupEnabled ? '已开启' : '已关闭'}${state.dailySkippedCount ? ` (已滤${state.dailySkippedCount})` : ''}
+            </button>
+            <button class="btn" id="o-daily-dedup-clear" ${!Object.keys(state.dailySeenCounts || {}).length ? 'disabled' : ''} title="重置 OST 防重记录">🧹 重置防重</button>
           </div>
           <div id="o-daily-table"></div>
         </div>
@@ -749,19 +752,20 @@
             <div class="kpi-card orange"><div class="kpi-label">无编码</div><div class="kpi-val">${st.skipped}</div></div>
           </div>
           <div class="toolbar">
-            <button class="btn btn-warning" id="o-up-req">📋 导入 P9 清单</button>
+            <button class="btn btn-primary" id="o-up-req">📋 导入 P9 清单</button>
             <input type="file" id="o-in-req" accept=".xls,.xlsx" class="hidden-input" />
             <button class="btn ${state.p9ViewMode === 'backfill' ? 'btn-primary' : ''}" id="o-p9-v-backfill">📄 原表回填</button>
             <button class="btn ${state.p9ViewMode === 'audit' ? 'btn-primary' : ''}" id="o-p9-v-audit">🔍 10列详单</button>
             <span style="flex:1"></span>
             <button class="btn" id="o-p9-copy-col" ${!state.p9BackfillRows.length ? 'disabled' : ''}>📋 复制「是否在账」列</button>
-            <button class="btn btn-success" id="o-exp" ${!state.p9BackfillRows.length && !state.auditRows.length ? 'disabled' : ''}>💾 导出双表 (.xlsx)</button>
+            <button class="btn btn-success" id="o-exp" ${!state.p9BackfillRows.length && !state.auditRows.length ? 'disabled' : ''}>💾 导出原表回填 (.xlsx)</button>
           </div>
           <div id="o-p9-table"></div>
         </div>
       `}
     `;
 
+    U.wireToolsTrigger(root, '#o-tools-btn', '#o-tools-vault', 'OST 每日筛选 · 工具箱', '防重开关与防重底库重置');
     root.querySelector('#ost-sub-daily').onclick = () => { state.subTab = 'daily'; renderModule(root); };
     root.querySelector('#ost-sub-p9').onclick = () => { state.subTab = 'p9'; renderModule(root); };
 

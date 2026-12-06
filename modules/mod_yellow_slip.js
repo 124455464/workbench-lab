@@ -3114,23 +3114,27 @@
         </div>
 
         <div class="toolbar" style="margin-bottom:8px;">
-          <button class="btn btn-danger" id="y-clr-all" ${!hasAnyData ? 'disabled' : ''} title="一键清空 HJF/OST/不在帐表格与 PDF 记录">🗑️ 清空全部</button>
-          <span style="width:1px;height:20px;background:#cbd5e1;margin:0 2px;"></span>
           <button class="btn btn-primary" id="y-up-xlsx">📂 导 HJF 表</button>
           <input type="file" id="y-in-xlsx" accept=".xlsx,.xls,.csv" class="hidden-input" />
-          <button class="btn" id="y-up-ost-xlsx" style="border-color:#0284c7;color:#0369a1;background:#f0f9ff;">📂 导 OST 表</button>
+          <button class="btn" id="y-up-ost-xlsx">📂 导 OST 表</button>
           <input type="file" id="y-in-ost-xlsx" accept=".xlsx,.xls,.csv" class="hidden-input" />
-          <button class="btn" id="y-up-off-xlsx" style="border-color:#7c3aed;color:#6b21a8;background:#faf5ff;">📂 导不在帐表</button>
+          <button class="btn" id="y-up-off-xlsx">📂 导不在帐表</button>
           <input type="file" id="y-in-off-xlsx" accept=".xlsx,.xls,.csv" class="hidden-input" />
           <button class="btn btn-warning" id="y-up-pdf">📄 导入黄单 PDF</button>
           <input type="file" id="y-in-pdf" accept=".pdf" multiple class="hidden-input" />
+          <button class="btn btn-success" id="y-paste-table" title="在 WPS 金山文档按 Ctrl+A → Ctrl+C 后点此直接粘贴更新台账（或直接按 Ctrl+V）">📋 粘贴同步表格</button>
+          <span style="flex:1"></span>
+          <button class="btn" id="y-tools-btn">⚙️ 工具</button>
+        </div>
+        <div id="y-tools-vault" style="display:none;">
+          <label style="font-size:12px;font-weight:600;color:#475569;">识别引擎：</label>
           <select id="y-paddle-mode" title="皱纸黄单识别引擎">
             <option value="auto" ${state.paddleMode === 'auto' ? 'selected' : ''}>🧠 混合补刀（推荐）</option>
             <option value="off" ${state.paddleMode === 'off' ? 'selected' : ''}>⚡ 极速纯本地</option>
             <option value="always" ${state.paddleMode === 'always' ? 'selected' : ''}>🔥 全程深度精扫</option>
           </select>
-          <button class="btn" id="y-paste-docs">📋 粘贴单号</button>
-          <button class="btn btn-success" id="y-paste-table" title="在 WPS 金山文档按 Ctrl+A → Ctrl+C 后点此直接粘贴更新台账">📋 粘贴同步金山文档</button>
+          <button class="btn" id="y-paste-docs">📋 手动粘贴单号补录</button>
+          <button class="btn btn-danger" id="y-clr-all" ${!hasAnyData ? 'disabled' : ''} title="一键清空 HJF/OST/不在帐表格与 PDF 记录">🗑️ 清空全部数据</button>
         </div>
 
         ${(state.rows.length || state.ostRows.length || state.offTableRows.length) ? `
@@ -3305,6 +3309,7 @@
         e.target.value = '';
       };
     };
+    U.wireToolsTrigger(root, '#y-tools-btn', '#y-tools-vault', '黄单回收核对 · 工具箱', '选择 OCR 识别引擎、手动粘贴单号补录或一键清空全部数据');
     bindUpload('#y-up-xlsx', '#y-in-xlsx', 'hjf');
     bindUpload('#y-up-ost-xlsx', '#y-in-ost-xlsx', 'ost');
     bindUpload('#y-up-off-xlsx', '#y-in-off-xlsx', 'off');

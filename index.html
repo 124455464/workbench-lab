@@ -494,6 +494,54 @@
     .top-util-btn.sync-ok { background: rgba(16, 185, 129, .16); border-color: rgba(52, 211, 153, .38); color: #d1fae5; }
     .top-util-btn.admin-btn { background: rgba(245, 158, 11, .18); border-color: rgba(251, 191, 36, .42); color: #fef3c7; }
     .top-util-btn.logout-btn { background: rgba(239, 68, 68, .16); border-color: rgba(248, 113, 113, .38); color: #fecaca; }
+    .top-util-btn.cmd-btn {
+      background: linear-gradient(180deg, rgba(245, 158, 11, .28) 0%, rgba(217, 119, 6, .24) 100%);
+      border-color: rgba(251, 191, 36, .55); color: #fef3c7; font-weight: 700;
+    }
+    .top-util-btn.cmd-btn:hover { background: rgba(245, 158, 11, .42); border-color: #fcd34d; color: #fff; }
+    .wb-role-pill {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 3px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 700;
+      background: rgba(37, 99, 235, .28); border: 1px solid rgba(96, 165, 250, .45); color: #dbeafe;
+    }
+    .wb-cmd-fab {
+      position: fixed; right: 20px; bottom: 20px; z-index: 9900;
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 10px 16px; border-radius: 999px; cursor: pointer;
+      background: linear-gradient(180deg, #0f172a 0%, #1e293b 100%);
+      color: #f8fafc; border: 1px solid rgba(148, 163, 184, .35);
+      font-size: 13px; font-weight: 700;
+      box-shadow: 0 10px 28px rgba(15, 23, 42, .32);
+      transition: transform 160ms cubic-bezier(.22, 1, .36, 1), background-color 160ms ease, border-color 160ms ease;
+    }
+    .wb-cmd-fab:hover { transform: translateY(-2px); border-color: #60a5fa; background: #1e3a8a; }
+    .wb-cmd-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 8px;
+    }
+    .wb-cmd-tile {
+      border: 1px solid var(--border-strong); background: #fff; color: var(--text);
+      padding: 10px 12px; border-radius: 10px; cursor: pointer; text-align: left;
+      display: flex; flex-direction: column; gap: 3px;
+      transition: background-color 140ms ease, border-color 140ms ease, transform 140ms cubic-bezier(.22, 1, .36, 1);
+    }
+    .wb-cmd-tile:hover { background: #eff6ff; border-color: #3b82f6; transform: translateY(-1px); }
+    .wb-cmd-tile b { font-size: 13px; color: #0f172a; }
+    .wb-cmd-tile span { font-size: 11px; color: #64748b; }
+    .wb-cmd-tile.primary { background: #eff6ff; border-color: #93c5fd; }
+    .wb-cmd-tile.primary b { color: #1d4ed8; }
+    .wb-cmd-tile.success { background: #ecfdf5; border-color: #6ee7b7; }
+    .wb-cmd-tile.success b { color: #047857; }
+    .wb-cmd-tile.danger { background: #fef2f2; border-color: #fca5a5; }
+    .wb-cmd-tile.danger b { color: #b91c1c; }
+    .wb-role-bar {
+      display: flex; gap: 4px; padding: 4px; background: #f1f5f9; border-radius: 9px; margin-bottom: 10px;
+    }
+    .wb-role-tab {
+      flex: 1; border: none; background: transparent; padding: 6px 8px; border-radius: 7px;
+      font-size: 12px; font-weight: 700; color: #475569; cursor: pointer; text-align: center;
+      transition: background-color 140ms ease, color 140ms ease;
+    }
+    .wb-role-tab.active { background: #fff; color: #1d4ed8; box-shadow: 0 1px 3px rgba(15, 23, 42, .08); }
     .kpi-card { box-shadow: none; }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
@@ -504,9 +552,10 @@
   <header class="topbar">
     <div class="brand">
       <button type="button" id="wb-side-toggle" class="wb-side-toggle" title="隐藏 / 展开左侧大模块分栏">☰ 分栏</button>
-      <span>🏭 HJF / OST 仓储可视化工作台</span>
+      <span>🏭 HJF / OST 仓储平台</span>
+      <span class="wb-role-pill" id="wb-active-role-pill">📋 开单岗位</span>
     </div>
-    <div style="display:flex;align-items:center;gap:10px;flex:1;max-width:720px;min-width:300px;">
+    <div style="display:flex;align-items:center;gap:10px;flex:1;max-width:680px;min-width:280px;">
       <div id="global-drop" class="global-drop">
         ⚡ 拖入 Excel / PDF / 照片
         <input id="global-file-input" type="file" multiple class="hidden-input" />
@@ -517,15 +566,49 @@
     </div>
     <div class="top-util-group">
       <span id="wb-bg-pill" class="top-util-btn" title="点击跳转查看后台识别结果" style="display:none;background:rgba(37,99,235,.32);border-color:rgba(147,197,253,.5);color:#eff6ff;"></span>
-      <span id="wb-wp-pill" class="top-util-btn" title="自定义网页壁纸 / 护眼主题与透明度">🖼️ 换壁纸</span>
-      <span id="wb-layout-pill" class="top-util-btn" title="调整页面大小、位置、字体大小、模块顺序与页内功能顺序">🎛️ 调整模式</span>
-      <span id="wb-fmt-pill" class="top-util-btn" title="粘贴原表格1个单元格即可自动吸取本板块专属格式（复制与导出同步生效，各板块互不影响）">🖌️ 格式刷：默认</span>
+      <button type="button" id="wb-cmd-btn" class="top-util-btn cmd-btn" title="打开按钮式快捷指令面板 (Alt+Q)">⚡ 快捷指令</button>
       <span id="wb-sync-pill" class="top-util-btn sync-ok" title="点击配置跨电脑实时云同步（Cloudflare D1 后端）">☁️ 实时运输已就绪</span>
-      <a id="wb-admin-link" href="/admin.html" class="top-util-btn admin-btn" style="display:none;">🛡️ 后台管理</a>
-      <span id="wb-user-pill" class="top-util-btn" style="display:none;cursor:default;"></span>
-      <span id="wb-logout-btn" class="top-util-btn logout-btn" title="退出登录" style="display:none;">退出</span>
+      <button type="button" id="wb-settings-btn" class="top-util-btn" title="换壁纸 / 调整模式 / 格式刷 / 存储空间 / 账号管理">⚙️ 设置</button>
     </div>
   </header>
+
+  <!-- 统一平台设置与账号弹窗（收口顶栏零散按钮，保留全部原有功能与 ID） -->
+  <div id="wb-settings-modal" class="modal-overlay" style="display:none;z-index:10018;">
+    <div class="modal-box" style="max-width:520px;width:94vw;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <h3 style="margin:0;font-size:16px;color:#0f172a;">⚙️ 平台设置与账号中心</h3>
+        <button type="button" id="wb-settings-close" class="btn-sm">✕ ESC</button>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px;">
+        <button type="button" id="wb-wp-pill" class="wb-cmd-tile" title="自定义网页壁纸 / 护眼主题与透明度">
+          <b>🖼️ 换壁纸与护眼主题</b>
+          <span>上传壁纸、调毛玻璃透明度</span>
+        </button>
+        <button type="button" id="wb-layout-pill" class="wb-cmd-tile" title="调整页面大小、位置、字体大小、模块顺序与页内功能顺序">
+          <b>🎛️ 界面调整模式</b>
+          <span>字号缩放、板块与列排序</span>
+        </button>
+        <button type="button" id="wb-fmt-pill" class="wb-cmd-tile" title="粘贴原表格1个单元格即可自动吸取本板块专属格式">
+          <b>🖌️ 格式刷：默认</b>
+          <span>吸取原表字体/边框/列宽</span>
+        </button>
+        <button type="button" id="wb-mem-btn-top" class="wb-cmd-tile" title="查看全平台 5GB D1 占用并一键释放浏览器运行内存">
+          <b>🧹 存储空间 / 清内存</b>
+          <span>查看各板块占用与释放内存</span>
+        </button>
+      </div>
+      <div style="border-top:1px solid #e2e8f0;padding-top:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <span id="wb-user-pill" class="pill pill-blue" style="display:none;font-size:12px;"></span>
+          <a id="wb-admin-link" href="/admin.html" class="btn-sm" style="display:none;text-decoration:none;background:#fef3c7;border-color:#f59e0b;color:#92400e;">🛡️ 后台管理</a>
+        </div>
+        <button type="button" id="wb-logout-btn" class="btn-sm" style="display:none;background:#fef2f2;border-color:#fca5a5;color:#b91c1c;">🚪 退出登录</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 悬浮快捷指令入口 -->
+  <button type="button" id="wb-cmd-fab" class="wb-cmd-fab" title="打开快捷指令面板 (Alt+Q)">⚡ 快捷指令</button>
 
   <!-- 全站全局搜索弹窗 (Ctrl+K) -->
   <div id="gsearch-modal" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.62);backdrop-filter:blur(4px);z-index:10020;align-items:flex-start;justify-content:center;padding-top:5vh;">
@@ -737,15 +820,15 @@
   <!-- Excel 样式保留导出引擎 (ExcelJS 本地托管) -->
   <script defer src="./vendor/exceljs.min.js"></script>
   <!-- 核心公共库 -->
-  <script src="./core_utils.js?v=20261204a"></script>
+  <script src="./core_utils.js?v=20261205g"></script>
   <!-- 7 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
-  <script src="./modules/mod_hjf_embed.js?v=20261205f"></script>
-  <script src="./modules/mod_16col_yellow.js?v=20261205e"></script>
-  <script src="./modules/mod_yellow_slip.js?v=20261205d"></script>
-  <script src="./modules/mod_photo_check.js?v=20261204a"></script>
-  <script src="./modules/mod_stagnant.js?v=20261205c"></script>
-  <script src="./modules/mod_ost.js?v=20261204b"></script>
-  <script src="./modules/mod_laobao.js?v=20261201f"></script>
+  <script src="./modules/mod_hjf_embed.js?v=20261205g"></script>
+  <script src="./modules/mod_16col_yellow.js?v=20261205g"></script>
+  <script src="./modules/mod_yellow_slip.js?v=20261205g"></script>
+  <script src="./modules/mod_photo_check.js?v=20261205g"></script>
+  <script src="./modules/mod_stagnant.js?v=20261205g"></script>
+  <script src="./modules/mod_ost.js?v=20261205g"></script>
+  <script src="./modules/mod_laobao.js?v=20261205g"></script>
 
   <script>
     window.addEventListener('error', function (ev) {
@@ -863,18 +946,60 @@
           nav.appendChild(btn);
         });
 
-        // 同步渲染左侧大模块分栏
+        // 同步渲染左侧「大板块(岗位) → 4大子分组」平台导航树
         const sideGroups = document.getElementById('wb-side-groups');
         if (!sideGroups) return;
         sideGroups.innerHTML = '';
 
-        const groups = [
-          { id: 'billing_flow', icon: '📋', title: '开单流程', modIds: tabOrder },
-          { id: 'future_flows', icon: '➕', title: '后续大模块（预留）', modIds: [], placeholder: '后续新增入库 / 盘点 / 采购等大流程将独立分组于此，与开单流程完全隔离。' }
-        ];
+        // 岗位大模块切换头（开单岗位 + 后续岗位预留）
+        const roleBar = document.createElement('div');
+        roleBar.className = 'wb-role-bar';
+        roleBar.innerHTML = `
+          <button type="button" class="wb-role-tab active" data-role="billing">📋 开单岗位</button>
+          <button type="button" class="wb-role-tab" data-role="future" title="后续可按岗位扩展入库 / 盘点 / 采购大模块">➕ 后续岗位</button>
+        `;
+        sideGroups.appendChild(roleBar);
 
-        groups.forEach(g => {
-          const isCollapsed = g.placeholder ? (collapsedGroups[g.id] !== false) : !!collapsedGroups[g.id];
+        const futureBox = document.createElement('div');
+        futureBox.style.cssText = 'display:none;font-size:12px;color:#475569;padding:12px;line-height:1.6;background:#f8fafc;border-radius:10px;border:1px dashed #cbd5e1;margin-bottom:8px;';
+        futureBox.innerHTML = `
+          <b style="color:#0f172a;display:block;margin-bottom:4px;">🧩 后续岗位大模块（预留扩展区）</b>
+          当前已独立规划扩展槽位，未来可平行接入：<br/>
+          • 📥 <b>入库岗位</b>（到货验收 / 上架登记）<br/>
+          • 📊 <b>盘点岗位</b>（月度盘点 / 差异核查）<br/>
+          • 🛒 <b>采购跟单</b>（请购进度 / 催货台账）<br/>
+          <span style="color:#64748b;font-size:11px;">各岗位数据物理隔离，共用 5GB D1 云端与全局搜索。</span>
+        `;
+        sideGroups.appendChild(futureBox);
+
+        const billingTree = document.createElement('div');
+        sideGroups.appendChild(billingTree);
+
+        roleBar.querySelectorAll('.wb-role-tab').forEach(btn => {
+          btn.onclick = () => {
+            const isFuture = btn.dataset.role === 'future';
+            roleBar.querySelectorAll('.wb-role-tab').forEach(b => b.classList.toggle('active', b === btn));
+            billingTree.style.display = isFuture ? 'none' : 'block';
+            futureBox.style.display = isFuture ? 'block' : 'none';
+            const rp = document.getElementById('wb-active-role-pill');
+            if (rp) rp.textContent = isFuture ? '🧩 后续岗位（预留）' : '📋 开单岗位';
+          };
+        });
+
+        const BILLING_GROUPS = [
+          { id: 'g_daily_billing', icon: '📝', title: '1. 日常开单', ids: ['mod_hjf_embed', 'mod_ost'] },
+          { id: 'g_sheet_prep',    icon: '📊', title: '2. 制表整理', ids: ['mod_16col_yellow'] },
+          { id: 'g_doc_verify',    icon: '✅', title: '3. 单据核销', ids: ['mod_yellow_slip', 'mod_photo_check'] },
+          { id: 'g_special_ledg',  icon: '📁', title: '4. 专项台账', ids: ['mod_stagnant', 'mod_laobao'] }
+        ];
+        // 自动兜底：以后新增未显式归类的模块自动收入「4. 专项台账」
+        const assignedIds = new Set(BILLING_GROUPS.flatMap(g => g.ids));
+        tabOrder.forEach(id => { if (!assignedIds.has(id)) BILLING_GROUPS[3].ids.push(id); });
+
+        BILLING_GROUPS.forEach(g => {
+          const orderedIds = g.ids.filter(id => WB.modules[id]).sort((a, b) => tabOrder.indexOf(a) - tabOrder.indexOf(b));
+          if (!orderedIds.length) return;
+          const isCollapsed = !!collapsedGroups[g.id];
           const wrap = document.createElement('div');
           wrap.className = `wb-group ${isCollapsed ? 'collapsed' : ''}`;
           wrap.style.marginBottom = '6px';
@@ -892,56 +1017,51 @@
 
           const list = document.createElement('div');
           list.className = 'wb-group-list';
-          if (g.placeholder) {
-            list.innerHTML = `<div style="font-size:11.5px;color:#64748b;padding:6px 10px;line-height:1.5;background:#f8fafc;border-radius:6px;border:1px dashed #cbd5e1;">${g.placeholder}</div>`;
-          } else {
-            g.modIds.forEach(id => {
-              const mod = WB.modules[id];
-              if (!mod) return;
-              const item = document.createElement('button');
-              item.type = 'button';
-              item.className = `wb-side-item ${id === activeId ? 'active' : ''}`;
-              item.draggable = true;
-              item.dataset.modId = id;
-              item.title = '点击切换板块｜上下拖拽可调整顺序';
-              item.innerHTML = `<span class="dot ${modErrors[id] ? 'err' : ''}"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${mod.icon} ${mod.title}</span>`;
-              item.onclick = () => switchTab(id);
+          orderedIds.forEach(id => {
+            const mod = WB.modules[id];
+            const item = document.createElement('button');
+            item.type = 'button';
+            item.className = `wb-side-item ${id === activeId ? 'active' : ''}`;
+            item.draggable = true;
+            item.dataset.modId = id;
+            item.title = '点击切换子模块｜上下拖拽可调整顺序';
+            item.innerHTML = `<span class="dot ${modErrors[id] ? 'err' : ''}"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${mod.icon} ${mod.title}</span>`;
+            item.onclick = () => switchTab(id);
 
-              item.ondragstart = e => {
-                draggingTabId = id;
-                item.classList.add('dragging');
-                try { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', id); } catch {}
-              };
-              item.ondragend = () => {
-                draggingTabId = null;
-                sideGroups.querySelectorAll('.wb-side-item').forEach(el => el.classList.remove('dragging', 'drag-over'));
-              };
-              item.ondragover = e => {
-                if (!draggingTabId || draggingTabId === id) return;
-                e.preventDefault();
-                sideGroups.querySelectorAll('.wb-side-item.drag-over').forEach(el => { if (el !== item) el.classList.remove('drag-over'); });
-                item.classList.add('drag-over');
-              };
-              item.ondragleave = () => item.classList.remove('drag-over');
-              item.ondrop = e => {
-                if (!draggingTabId || draggingTabId === id) return;
-                e.preventDefault();
-                e.stopPropagation();
-                const fromIdx = tabOrder.indexOf(draggingTabId);
-                const toIdx = tabOrder.indexOf(id);
-                if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
-                  const [moved] = tabOrder.splice(fromIdx, 1);
-                  tabOrder.splice(toIdx, 0, moved);
-                  saveTabOrder();
-                  renderTabs();
-                  if (WB.Utils && WB.Utils.toast) WB.Utils.toast('已调整板块顺序（自动记住）', 'info');
-                }
-              };
-              list.appendChild(item);
-            });
-          }
+            item.ondragstart = e => {
+              draggingTabId = id;
+              item.classList.add('dragging');
+              try { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', id); } catch {}
+            };
+            item.ondragend = () => {
+              draggingTabId = null;
+              sideGroups.querySelectorAll('.wb-side-item').forEach(el => el.classList.remove('dragging', 'drag-over'));
+            };
+            item.ondragover = e => {
+              if (!draggingTabId || draggingTabId === id) return;
+              e.preventDefault();
+              sideGroups.querySelectorAll('.wb-side-item.drag-over').forEach(el => { if (el !== item) el.classList.remove('drag-over'); });
+              item.classList.add('drag-over');
+            };
+            item.ondragleave = () => item.classList.remove('drag-over');
+            item.ondrop = e => {
+              if (!draggingTabId || draggingTabId === id) return;
+              e.preventDefault();
+              e.stopPropagation();
+              const fromIdx = tabOrder.indexOf(draggingTabId);
+              const toIdx = tabOrder.indexOf(id);
+              if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
+                const [moved] = tabOrder.splice(fromIdx, 1);
+                tabOrder.splice(toIdx, 0, moved);
+                saveTabOrder();
+                renderTabs();
+                if (WB.Utils && WB.Utils.toast) WB.Utils.toast('已调整板块顺序（自动记住）', 'info');
+              }
+            };
+            list.appendChild(item);
+          });
           wrap.appendChild(list);
-          sideGroups.appendChild(wrap);
+          billingTree.appendChild(wrap);
         });
       }
 
@@ -1054,8 +1174,201 @@
       const memBtn = document.getElementById('wb-mem-btn');
       if (memBtn) memBtn.onclick = openMemoryManagerModal;
 
+      // ⚙️ 平台设置与账号中心弹窗
+      const settingsModal = document.getElementById('wb-settings-modal');
+      const openSettingsModal = () => { if (settingsModal) settingsModal.style.display = 'flex'; };
+      const closeSettingsModal = () => { if (settingsModal) settingsModal.style.display = 'none'; };
+      const settingsBtn = document.getElementById('wb-settings-btn');
+      const settingsClose = document.getElementById('wb-settings-close');
+      if (settingsBtn) settingsBtn.onclick = openSettingsModal;
+      if (settingsClose) settingsClose.onclick = closeSettingsModal;
+      if (settingsModal) {
+        settingsModal.addEventListener('click', e => { if (e.target === settingsModal) closeSettingsModal(); });
+        ['wb-wp-pill', 'wb-layout-pill', 'wb-fmt-pill'].forEach(cid => {
+          const el = document.getElementById(cid);
+          if (el) el.addEventListener('click', () => closeSettingsModal());
+        });
+      }
+      const memBtnTop = document.getElementById('wb-mem-btn-top');
+      if (memBtnTop) memBtnTop.onclick = () => { closeSettingsModal(); openMemoryManagerModal(); };
+
+      // ⚡ 方案 B：独立按钮式「快捷指令弹窗」(点击顶栏/悬浮球 或按 Alt+Q)
+      function sendHjfCmd(cmd) {
+        const ifr = document.getElementById('wb-hjf-iframe');
+        if (ifr && ifr.contentWindow) {
+          ifr.contentWindow.postMessage({ type: 'wb-hjf-cmd', cmd }, '*');
+        }
+      }
+      function clickInActivePane(selector) {
+        const pane = mountedPanes[activeId];
+        if (!pane) return false;
+        const el = pane.querySelector(selector);
+        if (el && !el.disabled) { el.click(); return true; }
+        WB.Utils.toast('当前暂无可执行数据或按钮未就绪', 'info');
+        return false;
+      }
+
+      function getActiveModuleQuickCommands() {
+        switch (activeId) {
+          case 'mod_hjf_embed':
+            return [
+              { title: '📂 选单自动核算', desc: '选择申报单立即核算', cls: 'primary', run: () => sendHjfCmd('quickPick') },
+              { title: '▶ 一键核算', desc: '执行当前工作台核算', cls: 'primary', run: () => sendHjfCmd('runAudit') },
+              { title: '🔍 查看实时现存量', desc: '打开 7000+ 实时库存明细', run: () => sendHjfCmd('openStock') },
+              { title: '💾 导出总账 .xlsx', desc: '导出当前 14 列与历史底表', cls: 'success', run: () => sendHjfCmd('exportLedger') },
+              { title: '📨 选中行询问请购', desc: '将选中行送入请购审批', run: () => sendHjfCmd('sendProc') },
+              { title: '⚙️ 打开 HJF 工具箱', desc: '同步/人员维护/更新三现存量', run: () => sendHjfCmd('openTools') },
+              { title: '📋 切 2.历史出库底表', desc: '查看已开单出库历史', run: () => sendHjfCmd('switchMaster') },
+              { title: '📌 切 3.请购/未开单', desc: '管理待审批与未开单', run: () => sendHjfCmd('switchProc') }
+            ];
+          case 'mod_ost':
+            return [
+              { title: '📅 切每日物资筛选', desc: '自然日切片与分仓排序', cls: 'primary', run: () => clickInActivePane('#ost-sub-daily') },
+              { title: '🔍 切 OST P9 核对', desc: 'P9 清单核对与原表回填', cls: 'primary', run: () => clickInActivePane('#ost-sub-p9') },
+              { title: '📚 导入现存量表', desc: '更新 OST 现存量底表', run: () => clickInActivePane('#o-up-stock') },
+              { title: '📋 复制当前结果', desc: '复制每日筛选或是否在账列', cls: 'success', run: () => clickInActivePane('#o-daily-copy, #o-p9-copy-col') },
+              { title: '💾 导出原表回填', desc: '无损导出 .xlsx 结果', cls: 'success', run: () => clickInActivePane('#o-exp, #o-daily-exp') },
+              { title: '⚙️ 打开本页工具箱', desc: '防重开关与重置防重库', run: () => clickInActivePane('#o-tools-btn') }
+            ];
+          case 'mod_16col_yellow':
+            return [
+              { title: '📂 上传 74 列材料出库单', desc: '精简转 16 列并筛出自取', cls: 'primary', run: () => clickInActivePane('#btn-up-xlsx') },
+              { title: '📋 复制当前表', desc: '复制 16 列或自取物资', cls: 'success', run: () => clickInActivePane('#btn-copy-tsv') },
+              { title: '💾 导出双表 .xlsx', desc: '导出材料出库单+自取物资', cls: 'success', run: () => clickInActivePane('#btn-exp-xlsx') },
+              { title: '⚙️ 打开防重/清空工具', desc: '开关防重、重置防重或清空', run: () => clickInActivePane('#m1-tools-btn') }
+            ];
+          case 'mod_yellow_slip':
+            return [
+              { title: '📋 粘贴同步金山文档', desc: '自动识别整表覆盖/新行追加', cls: 'primary', run: () => clickInActivePane('#y-paste-table') },
+              { title: '📄 导入黄单 PDF', desc: '后台自动 OCR 扫单回填', cls: 'primary', run: () => clickInActivePane('#y-up-pdf') },
+              { title: '📋 复制 N 列回收结果', desc: '1:1 对齐原表行序贴回', cls: 'success', run: () => clickInActivePane('#y-copy-col, #y-copy-off-col') },
+              { title: '💾 原表无损回填导出', desc: '仅改写回收列导出原 .xlsx', cls: 'success', run: () => clickInActivePane('#y-exp') },
+              { title: '📷 看全部照片总览', desc: '四状态查看全部黄单照片', run: () => clickInActivePane('.y-subtab[data-tab="photos"]') },
+              { title: '⚙️ 打开引擎/清空工具', desc: '切换 OCR 引擎/补录/清空', run: () => clickInActivePane('#y-tools-btn') }
+            ];
+          case 'mod_photo_check':
+            return [
+              { title: '🔄 同步 HJF 底表', desc: '拉取最新 HJF 历史出库单', cls: 'primary', run: () => clickInActivePane('#p-sync-hjf') },
+              { title: '📄 导入出库 PDF', desc: '扫描实发照片排查漏单', cls: 'primary', run: () => clickInActivePane('#p-up-pdf') },
+              { title: '📋 复制缺单清单', desc: '一键复制未核对漏单', cls: 'success', run: () => clickInActivePane('#p-copy-missing') },
+              { title: '⚙️ 打开导入/清空工具', desc: '手动导总账或清空底表/PDF', run: () => clickInActivePane('#p-tools-btn') }
+            ];
+          case 'mod_stagnant':
+            return [
+              { title: '📥 导入材料出库单', desc: '自动按三级回溯扣减呆滞品', cls: 'primary', run: () => clickInActivePane('#s-up-flow') },
+              { title: '💾 原表无损导出总表', desc: '保留原样式顺延追加本轮列', cls: 'success', run: () => clickInActivePane('#s-exp') },
+              { title: '📋 复制本期消耗量', desc: '复制 9 列标准消耗量明细', run: () => clickInActivePane('#s-copy-consume') },
+              { title: '⚙️ 底表管理与工具箱', desc: '更换/还原/清空留存底表', run: () => clickInActivePane('#s-tools-btn') }
+            ];
+          case 'mod_laobao':
+            return [
+              { title: '📂 导入车间劳保表', desc: '支持多表合并汇总与查错', cls: 'primary', run: () => clickInActivePane('#l-up-ws') },
+              { title: '💾 导出汇总 .xlsx', desc: '保留样式导出劳保统计表', cls: 'success', run: () => clickInActivePane('#l-exp') },
+              { title: '⚠️ 查看问题人员', desc: '切换至离职/异常人员核对', run: () => clickInActivePane('#l-v-issues') },
+              { title: '⚙️ 名单底库与工具箱', desc: '更新中/印/离职名单或清空', run: () => clickInActivePane('#l-tools-btn') }
+            ];
+          default:
+            return [];
+        }
+      }
+
+      function openQuickCommandsModal() {
+        const old = document.getElementById('wb-cmd-modal');
+        if (old) { old.remove(); return; }
+        const curMod = WB.modules[activeId] || { icon: '📋', title: '当前板块' };
+        const modCmds = getActiveModuleQuickCommands();
+
+        const overlay = document.createElement('div');
+        overlay.id = 'wb-cmd-modal';
+        overlay.className = 'modal-overlay';
+        overlay.style.zIndex = '10024';
+
+        const sysCmds = [
+          { title: '🔍 全站全局搜索', desc: '快捷键 Ctrl+K 搜编码/名称', cls: 'primary', run: () => { const b = document.getElementById('wb-search-pill'); if (b) b.click(); } },
+          { title: '↩ 撤回上一步', desc: '快捷键 Ctrl+Z 撤回误操作', run: () => { if (activeId === 'mod_hjf_embed') sendHjfCmd('undo'); else if (WB.Undo) WB.Undo.undo(activeId); } },
+          { title: '↪ 重做下一步', desc: '快捷键 Ctrl+Y 恢复撤回', run: () => { if (activeId === 'mod_hjf_embed') sendHjfCmd('redo'); else if (WB.Undo) WB.Undo.redo(activeId); } },
+          { title: '☁️ 云端同步设置', desc: '检查 D1 实时同步状态', run: () => { const s = document.getElementById('wb-sync-pill'); if (s) s.click(); } },
+          { title: '🧹 存储与内存管理', desc: '看 5GB 占用 / 释放内存', run: () => openMemoryManagerModal() },
+          { title: '⚙️ 平台设置与账号', desc: '壁纸 / 调整模式 / 格式刷', run: () => openSettingsModal() }
+        ];
+
+        const jumpOrder = [
+          { id: 'mod_hjf_embed', tag: '1.日常开单' },
+          { id: 'mod_ost', tag: '1.日常开单' },
+          { id: 'mod_16col_yellow', tag: '2.制表整理' },
+          { id: 'mod_yellow_slip', tag: '3.单据核销' },
+          { id: 'mod_photo_check', tag: '3.单据核销' },
+          { id: 'mod_stagnant', tag: '4.专项台账' },
+          { id: 'mod_laobao', tag: '4.专项台账' }
+        ].filter(x => WB.modules[x.id]);
+
+        overlay.innerHTML = `
+          <div class="modal-box" style="max-width:740px;width:94vw;max-height:85vh;display:flex;flex-direction:column;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+              <div>
+                <h3 style="margin:0;font-size:16px;color:#0f172a;">⚡ 快捷指令中心 <span style="font-size:12px;font-weight:500;color:#64748b;">(快捷键 Alt+Q)</span></h3>
+              </div>
+              <button type="button" id="wb-cmd-close" class="btn-sm">✕ ESC</button>
+            </div>
+            <div style="overflow-y:auto;display:flex;flex-direction:column;gap:14px;padding-right:2px;">
+              ${modCmds.length ? `
+                <div>
+                  <div style="font-size:12px;font-weight:700;color:#1e40af;margin-bottom:7px;">🎯 当前板块常用指令（${curMod.icon} ${WB.Utils.escHtml(curMod.title)}）</div>
+                  <div class="wb-cmd-grid" id="wb-cmd-mod-grid">
+                    ${modCmds.map((c, i) => `<button type="button" class="wb-cmd-tile ${c.cls || ''}" data-mcmd="${i}"><b>${c.title}</b><span>${c.desc}</span></button>`).join('')}
+                  </div>
+                </div>
+              ` : ''}
+              <div>
+                <div style="font-size:12px;font-weight:700;color:#334155;margin-bottom:7px;">🧭 开单岗位 4 步子模块秒切</div>
+                <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                  ${jumpOrder.map(x => {
+                    const m = WB.modules[x.id];
+                    const isAct = x.id === activeId;
+                    return `<button type="button" class="btn-sm wb-cmd-jump" data-mid="${x.id}" style="${isAct ? 'background:#2563eb;color:#fff;border-color:#2563eb;' : ''}">${m.icon} ${WB.Utils.escHtml(m.title)} <span style="opacity:.7;font-size:10.5px;">(${x.tag})</span></button>`;
+                  }).join('')}
+                </div>
+              </div>
+              <div>
+                <div style="font-size:12px;font-weight:700;color:#334155;margin-bottom:7px;">🛠️ 全站平台指令</div>
+                <div class="wb-cmd-grid" id="wb-cmd-sys-grid">
+                  ${sysCmds.map((c, i) => `<button type="button" class="wb-cmd-tile ${c.cls || ''}" data-scmd="${i}"><b>${c.title}</b><span>${c.desc}</span></button>`).join('')}
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+        document.body.appendChild(overlay);
+        const close = () => { document.removeEventListener('keydown', onEsc); overlay.remove(); };
+        const onEsc = e => { if (e.key === 'Escape') close(); };
+        document.addEventListener('keydown', onEsc);
+        overlay.querySelector('#wb-cmd-close').onclick = close;
+        overlay.onclick = e => { if (e.target === overlay) close(); };
+
+        overlay.querySelectorAll('[data-mcmd]').forEach(btn => {
+          btn.onclick = () => { const c = modCmds[Number(btn.dataset.mcmd)]; close(); if (c && c.run) c.run(); };
+        });
+        overlay.querySelectorAll('[data-scmd]').forEach(btn => {
+          btn.onclick = () => { const c = sysCmds[Number(btn.dataset.scmd)]; close(); if (c && c.run) c.run(); };
+        });
+        overlay.querySelectorAll('.wb-cmd-jump').forEach(btn => {
+          btn.onclick = () => { const id = btn.dataset.mid; close(); switchTab(id); };
+        });
+      }
+
+      const cmdBtn = document.getElementById('wb-cmd-btn');
+      const cmdFab = document.getElementById('wb-cmd-fab');
+      if (cmdBtn) cmdBtn.onclick = openQuickCommandsModal;
+      if (cmdFab) cmdFab.onclick = openQuickCommandsModal;
+      document.addEventListener('keydown', e => {
+        if (e.altKey && e.key.toLowerCase() === 'q') {
+          e.preventDefault();
+          openQuickCommandsModal();
+        }
+      });
+
       // 弹窗支持点击遮罩或按 Esc 立即关闭
-      ['wp-modal', 'layout-modal', 'fmt-modal', 'sync-modal'].forEach(mid => {
+      ['wp-modal', 'layout-modal', 'fmt-modal', 'sync-modal', 'wb-settings-modal'].forEach(mid => {
         const el = document.getElementById(mid);
         if (el) {
           el.addEventListener('click', e => {
@@ -1065,7 +1378,7 @@
       });
       document.addEventListener('keydown', e => {
         if (e.key === 'Escape') {
-          ['wp-modal', 'layout-modal', 'fmt-modal', 'sync-modal'].forEach(mid => {
+          ['wp-modal', 'layout-modal', 'fmt-modal', 'sync-modal', 'wb-settings-modal'].forEach(mid => {
             const el = document.getElementById(mid);
             if (el && el.style.display !== 'none') el.style.display = 'none';
           });
@@ -1075,20 +1388,21 @@
       function updateFmtPill() {
         const pill = document.getElementById('wb-fmt-pill');
         if (!pill || !WB.Format) return;
+        const b = pill.querySelector('b');
         const fmt = WB.Format.get(activeId);
+        let label = '🖌️ 格式刷：默认';
         if (fmt && fmt.enabled) {
-          pill.style.background = '#7c3aed';
-          pill.style.color = '#f5f3ff';
+          pill.classList.add('primary');
           if (Array.isArray(fmt.colStyles) && fmt.colStyles.length >= 2) {
-            pill.textContent = `🖌️ 逐列格式 (${fmt.colStyles.length}列)`;
+            label = `🖌️ 逐列格式 (${fmt.colStyles.length}列)`;
           } else {
-            pill.textContent = `🖌️ 格式：${fmt.fontName} ${fmt.fontSize}pt${fmt.border ? ' 框' : ''}`;
+            label = `🖌️ 格式：${fmt.fontName} ${fmt.fontSize}pt${fmt.border ? ' 框' : ''}`;
           }
         } else {
-          pill.style.background = '#334155';
-          pill.style.color = '#e2e8f0';
-          pill.textContent = '🖌️ 格式刷：默认';
+          pill.classList.remove('primary');
         }
+        if (b) b.textContent = label;
+        else pill.textContent = label;
       }
 
       async function switchTab(id, autoFiles = null) {
