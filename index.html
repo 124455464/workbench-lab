@@ -631,9 +631,17 @@
         <button class="btn-sm" id="gsearch-close">✕ ESC</button>
       </div>
       <div id="gsearch-status" style="padding:6px 16px;font-size:12px;color:#475569;background:#fff;border-bottom:1px solid #f1f5f9;flex:0 0 auto;">
-        按 Ctrl+K 随时唤出 · 支持一键搜遍 HJF（现存量/P3/GD1/历史底表/请购/钢材单重）、16列、黄单、呆滞品、OST、劳保
+        按 Ctrl+K 随时唤出 · 全量索引全站 7 大板块全部数据（HJF/OST 现存量、出库台账、16列、黄单三表、照片核对、呆滞品、劳保）
       </div>
-      <div id="gsearch-results" style="flex:1 1 auto;min-height:0;max-height:calc(86vh - 110px);overflow-y:auto;overscroll-behavior:contain;padding:12px 16px;display:flex;flex-direction:column;gap:12px;background:#fff;"></div>
+      <div id="gsearch-scopes" style="padding:6px 16px;display:flex;gap:6px;flex-wrap:wrap;background:#f8fafc;border-bottom:1px solid #e2e8f0;flex:0 0 auto;">
+        <button type="button" class="btn-sm gsearch-scope active" data-scope="all" style="background:#2563eb;color:#fff;border-color:#2563eb;">🌐 全部数据</button>
+        <button type="button" class="btn-sm gsearch-scope" data-scope="hjf_stock">🏭 HJF现存量</button>
+        <button type="button" class="btn-sm gsearch-scope" data-scope="ost_stock">⚡ OST现存量</button>
+        <button type="button" class="btn-sm gsearch-scope" data-scope="outbound">📋 出库与16列</button>
+        <button type="button" class="btn-sm gsearch-scope" data-scope="verify">📄 黄单与照片</button>
+        <button type="button" class="btn-sm gsearch-scope" data-scope="special">🧱 呆滞与劳保</button>
+      </div>
+      <div id="gsearch-results" style="flex:1 1 auto;min-height:0;max-height:calc(86vh - 152px);overflow-y:auto;overscroll-behavior:contain;padding:12px 16px;display:flex;flex-direction:column;gap:12px;background:#fff;"></div>
     </div>
   </div>
 
@@ -846,7 +854,7 @@
   <script src="./modules/mod_yellow_slip.js?v=20261205g"></script>
   <script src="./modules/mod_photo_check.js?v=20261205g"></script>
   <script src="./modules/mod_stagnant.js?v=20261205g"></script>
-  <script src="./modules/mod_ost.js?v=20261206b"></script>
+  <script src="./modules/mod_ost.js?v=20261206c"></script>
   <script src="./modules/mod_laobao.js?v=20261205g"></script>
 
   <script>
@@ -1310,7 +1318,8 @@
           case 'mod_ost':
             return [
               { title: '📷 截图识单录出库', desc: '贴物资截图自动填空生成OST单', cls: 'primary', run: () => clickInActivePane('#o-shot-daily') },
-              { title: '📅 切每日物资筛选', desc: '自然日切片与分仓排序', cls: 'primary', run: () => clickInActivePane('#ost-sub-daily') },
+              { title: '🔍 查看/搜索 OST 现存量', desc: '搜 OST 编码/名称/规格/仓库/货位', cls: 'primary', run: () => clickInActivePane('#o-search-stock') },
+              { title: '📅 切每日物资筛选', desc: '自然日切片与分仓排序', run: () => clickInActivePane('#ost-sub-daily') },
               { title: '🔍 切 OST P9 核对', desc: 'P9 清单核对与原表回填', run: () => clickInActivePane('#ost-sub-p9') },
               { title: '📚 导入现存量表', desc: '更新 OST 现存量底表', run: () => clickInActivePane('#o-up-stock') },
               { title: '📋 复制当前结果', desc: '复制每日筛选或是否在账列', cls: 'success', run: () => clickInActivePane('#o-daily-copy, #o-p9-copy-col') },
@@ -2144,15 +2153,18 @@
         }
       };
 
-      // 全站全局搜索引擎 (Ctrl+K)：一键搜遍 HJF + 外层全部板块（只读检索，绝不串改各板块独立台账）
+      // 全站全量全局搜索引擎 (Ctrl+K)：100% 索引全部 7 大板块 / 16 份业务数据（只读检索，绝不串改任何台账）
       (function initGlobalSearch() {
         const modal = document.getElementById('gsearch-modal');
         const input = document.getElementById('gsearch-input');
         const statusEl = document.getElementById('gsearch-status');
         const resultsEl = document.getElementById('gsearch-results');
+        const scopesEl = document.getElementById('gsearch-scopes');
         if (!modal || !input) return;
 
         let indexCache = null;
+        let activeScope = 'all';
+        let lastGroups = [];
 
         function readHjfLocalIdb() {
           return new Promise(resolve => {
@@ -2167,6 +2179,7 @@
                 const db = req.result;
                 if (!db.objectStoreNames.contains('kv')) { resolve(null); return; }
                 const keys = [
+                  ['workRows', 'hjf_work_rows_v292'],
                   ['masterRecords', 'hjf_master_records_v292'],
                   ['hjfStockBase', 'hjf_stock_base_v1'],
                   ['p3Items', 'hjf_p3_items_v292'],
@@ -2189,10 +2202,10 @@
         }
 
         async function loadHjfDataForSearch() {
-          // 优先直读本机 HJF IndexedDB（兼容 GitHub Pages 与 Cloudflare Pages，秒读 7000+ 实时现存量）
           const localHjf = await readHjfLocalIdb();
           const localHasData = localHjf && (
             (localHjf.hjfStockBase || []).length ||
+            (localHjf.workRows || []).length ||
             (localHjf.masterRecords || []).length ||
             (localHjf.p3Items || []).length ||
             (localHjf.gd1Items || []).length ||
@@ -2213,28 +2226,135 @@
 
         async function buildSearchIndex(force = false) {
           if (indexCache && !force) return indexCache;
-          statusEl.textContent = '⏳ 正在加载全站各板块数据...';
-          const [hjf, m16, mYel, mStag, mOst, mLao] = await Promise.all([
+          statusEl.textContent = '⏳ 正在全量加载 7 大板块全部数据（HJF/OST现存量、出库台账、16列、黄单、照片核对、呆滞品、劳保）...';
+          const [hjf, m16, mYel, mPhoto, mStag, mOst, mLao] = await Promise.all([
             loadHjfDataForSearch(),
             WB.Store.load('mod_16col_yellow').catch(() => null),
             WB.Store.load('mod_yellow_slip').catch(() => null),
+            WB.Store.load('mod_photo_check').catch(() => null),
             WB.Store.load('mod_stagnant').catch(() => null),
             WB.Store.load('mod_ost').catch(() => null),
             WB.Store.load('mod_laobao').catch(() => null)
           ]);
-          indexCache = { hjf, m16, mYel, mStag, mOst, mLao };
+
+          // 预展平 OST 现存量 + 每日全表，加速万级秒搜
+          const ostStockFlat = [];
+          if (mOst && Array.isArray(mOst.stockEntries)) {
+            mOst.stockEntries.forEach(([code, arr]) => {
+              (arr || []).forEach(rec => {
+                ostStockFlat.push({
+                  code: rec.code || code || '',
+                  name: rec.name || '',
+                  spec: rec.spec || '',
+                  wh: rec.wh || '',
+                  loc: rec.loc || '',
+                  locName: rec.locName || '',
+                  catCode: rec.catCode || '',
+                  catName: rec.catName || '',
+                  qty: rec.qty ?? 0,
+                  _hay: `${rec.code || code || ''} ${rec.name || ''} ${rec.spec || ''} ${rec.wh || ''} ${rec.loc || ''} ${rec.locName || ''} ${rec.catCode || ''} ${rec.catName || ''}`.toLowerCase()
+                });
+              });
+            });
+          }
+
+          const ostDailyFlat = [];
+          if (mOst) {
+            const sheets = mOst.dailySheets || {};
+            const snList = Object.keys(sheets);
+            if (snList.length) {
+              snList.forEach(sn => {
+                const rows = (sheets[sn] && sheets[sn].rows) || [];
+                rows.forEach(r => {
+                  const arr = Array.isArray(r) ? r : [];
+                  if (arr.some(v => v !== '' && v != null)) {
+                    ostDailyFlat.push({ sn, arr, _hay: `${sn} ${arr.join(' ')}`.toLowerCase() });
+                  }
+                });
+              });
+            } else if (Array.isArray(mOst.dailyRawRows)) {
+              mOst.dailyRawRows.forEach(r => {
+                const arr = Array.isArray(r) ? r : [];
+                if (arr.some(v => v !== '' && v != null)) {
+                  ostDailyFlat.push({ sn: mOst.dailyActiveSheet || '每日筛选', arr, _hay: arr.join(' ').toLowerCase() });
+                }
+              });
+            }
+          }
+
+          // 预计算 HJF 实时扣减字典
+          const hjfUsedMap = new Map();
+          if (hjf && Array.isArray(hjf.masterRecords)) {
+            hjf.masterRecords.forEach(r => {
+              if (!r || r._isBlank || !r.code) return;
+              const c = String(r.code).trim().toUpperCase();
+              const q = parseFloat(r.qty) || 0;
+              if (q) hjfUsedMap.set(c, (hjfUsedMap.get(c) || 0) + q);
+            });
+          }
+
+          // 预展平呆滞品底表所有 Sheet
+          const stagFlat = [];
+          if (mStag) {
+            const sheetsObj = (mStag.baseSheets && Object.keys(mStag.baseSheets).length) ? mStag.baseSheets : (mStag.savedBaseSheets || {});
+            Object.keys(sheetsObj).forEach(sn => {
+              const rows = (sheetsObj[sn] && sheetsObj[sn].rows) || [];
+              rows.forEach(r => {
+                const arr = Array.isArray(r) ? r : [];
+                if (arr.some(v => v !== '' && v != null)) {
+                  stagFlat.push({ sn, arr, _hay: `${sn} ${arr.join(' ')}`.toLowerCase() });
+                }
+              });
+            });
+          }
+
+          // 预展平劳保所有车间明细与问题人员
+          const laoFlat = [];
+          if (mLao && Array.isArray(mLao.workshops)) {
+            mLao.workshops.forEach(ws => {
+              const fname = ws.fileName || ws.sheetName || '车间劳保';
+              (ws.details || []).forEach(d => {
+                const text = Array.isArray(d) ? d.join(' ') : Object.values(d || {}).filter(v => v != null && typeof v !== 'object').join(' ');
+                if (text.trim()) laoFlat.push({ tag: '发放明细', fname, text, _hay: `${fname} ${text}`.toLowerCase() });
+              });
+              (ws.issues || []).forEach(iss => {
+                const text = Array.isArray(iss) ? iss.join(' ') : Object.values(iss || {}).filter(v => v != null && typeof v !== 'object').join(' ');
+                if (text.trim()) laoFlat.push({ tag: '问题人员', fname, text, _hay: `${fname} 问题人员 ${text}`.toLowerCase() });
+              });
+              if (!(ws.details && ws.details.length) && Array.isArray(ws.people)) {
+                ws.people.forEach(p => {
+                  const text = Object.values(p || {}).filter(v => v != null && typeof v !== 'object').join(' ');
+                  if (text.trim()) laoFlat.push({ tag: '领用人员', fname, text, _hay: `${fname} ${text}`.toLowerCase() });
+                });
+              }
+            });
+          }
+
+          indexCache = { hjf, hjfUsedMap, m16, mYel, mPhoto, mStag, stagFlat, mOst, ostStockFlat, ostDailyFlat, mLao, laoFlat };
+
           const stats = [];
           if (hjf) {
-            const stockCnt = (hjf.hjfStockBase || []).length;
-            const p3gdCnt = (hjf.p3Items || []).length + (hjf.gd1Items || []).length;
-            stats.push(`HJF(现存${stockCnt}${p3gdCnt ? `/P3GD1:${p3gdCnt}` : ''}/底表${(hjf.masterRecords || []).length}/请购${(hjf.procApprovals || []).length})`);
+            const sCnt = (hjf.hjfStockBase || []).length;
+            const pgCnt = (hjf.p3Items || []).length + (hjf.gd1Items || []).length;
+            const wCnt = (hjf.workRows || []).filter(r => r && !r._isBlank).length;
+            const mCnt = (hjf.masterRecords || []).filter(r => r && !r._isBlank).length;
+            stats.push(`HJF(现存${sCnt}${pgCnt ? `/P3GD1:${pgCnt}` : ''}/工作台${wCnt}/底表${mCnt}/请购${(hjf.procApprovals || []).length})`);
           }
-          if (mYel && (mYel.rows || []).length) stats.push(`黄单(${mYel.rows.length})`);
-          if (m16 && ((m16.mainRows || m16.rows || []).length)) stats.push(`16列(${(m16.mainRows || m16.rows).length})`);
-          if (mStag) stats.push('呆滞品');
-          if (mOst) stats.push('OST');
-          if (mLao) stats.push('劳保');
-          statusEl.textContent = `✅ 索引就绪：${stats.length ? stats.join(' · ') : '暂无数据'}（支持空格多词搜索，滚轮可上下滚动）`;
+          if (ostStockFlat.length || ostDailyFlat.length || (mOst && ((mOst.auditRows || []).length || (mOst.p9BackfillRows || []).length))) {
+            stats.push(`OST(现存${ostStockFlat.length}/每日${ostDailyFlat.length}/P9:${(mOst.auditRows || []).length})`);
+          }
+          if (m16 && ((m16.mainRows || []).length || (m16.selfRows || []).length)) {
+            stats.push(`16列(${(m16.mainRows || []).length}+自取${(m16.selfRows || []).length})`);
+          }
+          if (mYel) {
+            const yCnt = (mYel.rows || []).length + (mYel.ostRows || []).length + (mYel.offTableRows || []).length;
+            if (yCnt) stats.push(`黄单三表(${yCnt})`);
+          }
+          if (mPhoto && (mPhoto.tickets || []).length) stats.push(`照片核对(${mPhoto.tickets.length}单)`);
+          if (stagFlat.length || (mStag && (mStag.consumeLog || []).length)) stats.push(`呆滞品(${stagFlat.length}行)`);
+          if (laoFlat.length) stats.push(`劳保(${laoFlat.length}条)`);
+
+          statusEl.textContent = `✅ 全站全量索引就绪：${stats.length ? stats.join(' · ') : '暂无数据'}（支持空格多词搜索 · 滚轮上下滚动）`;
           return indexCache;
         }
 
@@ -2243,105 +2363,40 @@
           return terms.every(t => hay.includes(t));
         }
 
-        function runSearch() {
-          const q = input.value.trim();
-          if (!q) {
-            resultsEl.innerHTML = '<div style="text-align:center;color:#94a3b8;padding:30px 10px;font-size:13px;">输入物料编码、名称、规格、领料人、车间或单号即可全站秒查</div>';
+        function renderGroupCards() {
+          const filteredGroups = activeScope === 'all' ? lastGroups : lastGroups.filter(g => g.scope === activeScope);
+          if (!filteredGroups.length) {
+            const q = input.value.trim();
+            resultsEl.innerHTML = `<div style="text-align:center;color:#94a3b8;padding:30px 10px;font-size:13px;">${activeScope === 'all' ? `全站未搜到「<b>${WB.Utils.escHtml(q)}</b>」相关记录` : `当前分类下未搜到「<b>${WB.Utils.escHtml(q)}</b>」，可切回「🌐 全部数据」查看`}</div>`;
             return;
           }
-          if (!indexCache) return;
-          const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
-          const groups = [];
-          const { hjf, m16, mYel, mStag, mOst, mLao } = indexCache;
 
-          if (hjf) {
-            const stockHits = (hjf.hjfStockBase || []).filter(s => matchAll(`${s.code} ${s.name} ${s.spec} ${s.warehouses} ${s.requester || ''}`, terms)).slice(0, 40);
-            if (stockHits.length) {
-              groups.push({
-                title: '🏭 HJF 实时现存量', modId: 'mod_hjf_embed',
-                items: stockHits.map(s => `<b>${WB.Utils.escHtml(s.code)}</b> · ${WB.Utils.escHtml(s.name)} ${s.spec ? `<span style="color:#475569;">(${WB.Utils.escHtml(s.spec)})</span>` : ''} · 账面 <b>${s.baseQty}</b> ${WB.Utils.escHtml(s.unit || '')} · ${WB.Utils.escHtml(s.warehouses || '')}`)
-              });
-            }
-            const p3gdAll = [...(hjf.p3Items || []).map(x => ({ ...x, _src: 'P3' })), ...(hjf.gd1Items || []).map(x => ({ ...x, _src: 'GD1' }))];
-            const p3gdHits = p3gdAll.filter(s => matchAll(`${s.code} ${s.name} ${s.spec} ${s.warehouse} ${s.loc}`, terms)).slice(0, 25);
-            if (p3gdHits.length) {
-              groups.push({
-                title: '🏭 HJF P3 / GD1 现存量', modId: 'mod_hjf_embed',
-                items: p3gdHits.map(s => `<span class="pill pill-blue">${s._src}</span> <b>${WB.Utils.escHtml(s.code || '')}</b> · ${WB.Utils.escHtml(s.name || '')} · 库存 <b>${s.qty ?? ''}</b> · ${WB.Utils.escHtml(s.warehouse || '')} ${WB.Utils.escHtml(s.loc || '')}`)
-              });
-            }
-            const masterHits = (hjf.masterRecords || []).filter(r => !r._isBlank && matchAll(`${r.date} ${r.dept} ${r.person} ${r.warehouse} ${r.code} ${r.name} ${r.project}`, terms)).slice(0, 25);
-            if (masterHits.length) {
-              groups.push({
-                title: '🏭 HJF 历史出库底表', modId: 'mod_hjf_embed',
-                items: masterHits.map(r => `<span class="pill pill-blue">${WB.Utils.escHtml(r.date || '')}</span> <b>${WB.Utils.escHtml(r.code || '')}</b> ${WB.Utils.escHtml(r.name || '')} × <b>${r.qty}</b> ${WB.Utils.escHtml(r.unit || '')} · ${WB.Utils.escHtml(r.dept || '')} / ${WB.Utils.escHtml(r.person || '')} (${WB.Utils.escHtml(r.warehouse || '')})`)
-              });
-            }
-            const procHits = (hjf.procApprovals || []).filter(p => matchAll(`${p.dept} ${p.warehouse} ${p.status} ${(p.items || []).map(x => `${x.code} ${x.name}`).join(' ')}`, terms)).slice(0, 15);
-            if (procHits.length) {
-              groups.push({
-                title: '🏭 HJF 请购审批 / 未开单', modId: 'mod_hjf_embed',
-                items: procHits.map(p => `<span class="pill pill-orange">${WB.Utils.escHtml(p.status || '待审')}</span> <b>${WB.Utils.escHtml(p.dept || '')}</b> (${WB.Utils.escHtml(p.warehouse || '')}) · ${(p.items || []).slice(0, 3).map(x => `${WB.Utils.escHtml(x.name || x.code)}×${x.qty}`).join('、')}`)
-              });
-            }
-            const steelHits = (hjf.hjfSteelWeights || []).filter(s => matchAll(`${s.code} ${s.name}`, terms)).slice(0, 15);
-            if (steelHits.length) {
-              groups.push({
-                title: '⚖️ HJF 钢材单重库', modId: 'mod_hjf_embed',
-                items: steelHits.map(s => `<b>${WB.Utils.escHtml(s.code)}</b> · ${WB.Utils.escHtml(s.name)} · 单重 <b>${s.unitWeight}</b> kg / ${WB.Utils.escHtml(s.mainUnit || '件')}`)
-              });
-            }
-          }
+          resultsEl.innerHTML = filteredGroups.map((g, gi) => {
+            const limit = g._expanded ? g.items.length : Math.min(g.items.length, 30);
+            const shown = g.items.slice(0, limit);
+            const rest = g.items.length - shown.length;
+            return `
+              <div style="border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
+                <div style="padding:7px 12px;background:#f8fafc;border-bottom:1px solid #e2e8f0;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <b style="font-size:12.5px;color:#0f172a;">${g.title}（共命中 ${g.items.length} 条${rest > 0 ? `，当前显示前 ${shown.length} 条` : ''}）</b>
+                  <div style="display:flex;gap:6px;align-items:center;">
+                    ${rest > 0 ? `<button type="button" class="btn-sm gsearch-expand" data-gidx="${gi}" style="color:#047857;border-color:#6ee7b7;background:#ecfdf5;">展开全部 ${g.items.length} 条</button>` : ''}
+                    <button type="button" class="btn-sm gsearch-jump" data-mod="${g.modId}" style="color:#1d4ed8;border-color:#93c5fd;background:#eff6ff;">跳转该板块 →</button>
+                  </div>
+                </div>
+                <div style="padding:8px 12px;display:flex;flex-direction:column;gap:6px;font-size:12px;color:#1e293b;">
+                  ${shown.map(html => `<div style="padding-bottom:5px;border-bottom:1px dashed #f1f5f9;word-break:break-word;">${html}</div>`).join('')}
+                </div>
+              </div>
+            `;
+          }).join('');
 
-          if (mYel) {
-            const yRows = (mYel.rows || []).filter(r => matchAll(Array.isArray(r) ? r.join(' ') : JSON.stringify(r), terms)).slice(0, 20);
-            if (yRows.length) {
-              groups.push({
-                title: '📄 黄单回收核对（HJF 台账）', modId: 'mod_yellow_slip',
-                items: yRows.map(r => {
-                  const arr = Array.isArray(r) ? r : [];
-                  const rec = arr[mYel.recColIdx >= 0 ? mYel.recColIdx : 13] || '未填';
-                  return `<span class="pill ${String(rec).includes('是') ? 'pill-green' : 'pill-orange'}">黄单:${WB.Utils.escHtml(rec)}</span> ${WB.Utils.escHtml(arr.filter(Boolean).slice(0, 7).join(' · '))}`;
-                })
-              });
-            }
-          }
-
-          const genericMods = [
-            { data: m16, title: '📦 16列精简与自取', modId: 'mod_16col_yellow' },
-            { data: mStag, title: '🧱 呆滞品核扣', modId: 'mod_stagnant' },
-            { data: mOst, title: '⚡ OST 每日筛选与P9', modId: 'mod_ost' },
-            { data: mLao, title: '🧤 劳保发放统计', modId: 'mod_laobao' }
-          ];
-          genericMods.forEach(gm => {
-            if (!gm.data) return;
-            const arr = Array.isArray(gm.data.rows) ? gm.data.rows
-              : (Array.isArray(gm.data.outRows) ? gm.data.outRows
-              : (Array.isArray(gm.data.records) ? gm.data.records : []));
-            const hits = arr.filter(r => matchAll(Array.isArray(r) ? r.join(' ') : JSON.stringify(r), terms)).slice(0, 15);
-            if (hits.length) {
-              groups.push({
-                title: gm.title, modId: gm.modId,
-                items: hits.map(r => WB.Utils.escHtml((Array.isArray(r) ? r.filter(Boolean).slice(0, 7).join(' · ') : Object.values(r || {}).filter(v => v && typeof v !== 'object').slice(0, 7).join(' · '))))
-              });
-            }
+          resultsEl.querySelectorAll('.gsearch-expand').forEach(btn => {
+            btn.onclick = () => {
+              const g = filteredGroups[Number(btn.dataset.gidx)];
+              if (g) { g._expanded = true; renderGroupCards(); }
+            };
           });
-
-          if (!groups.length) {
-            resultsEl.innerHTML = `<div style="text-align:center;color:#94a3b8;padding:30px 10px;font-size:13px;">全站未搜到「<b>${WB.Utils.escHtml(q)}</b>」相关记录</div>`;
-            return;
-          }
-          resultsEl.innerHTML = groups.map(g => `
-            <div style="border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
-              <div style="padding:7px 12px;background:#f8fafc;border-bottom:1px solid #e2e8f0;display:flex;justify-content:space-between;align-items:center;">
-                <b style="font-size:12.5px;color:#0f172a;">${g.title}（命中 ${g.items.length}${g.items.length >= 25 ? '+' : ''} 条）</b>
-                <button class="btn-sm gsearch-jump" data-mod="${g.modId}" style="color:#1d4ed8;border-color:#93c5fd;background:#eff6ff;">跳转该板块 →</button>
-              </div>
-              <div style="padding:8px 12px;display:flex;flex-direction:column;gap:6px;font-size:12px;color:#1e293b;">
-                ${g.items.map(html => `<div style="padding-bottom:5px;border-bottom:1px dashed #f1f5f9;">${html}</div>`).join('')}
-              </div>
-            </div>
-          `).join('');
           resultsEl.querySelectorAll('.gsearch-jump').forEach(btn => {
             btn.onclick = () => {
               modal.style.display = 'none';
@@ -2350,11 +2405,216 @@
           });
         }
 
+        function runSearch() {
+          const q = input.value.trim();
+          if (!q) {
+            lastGroups = [];
+            resultsEl.innerHTML = '<div style="text-align:center;color:#94a3b8;padding:30px 10px;font-size:13px;">输入物料编码、名称、规格、货位、领料人、车间或单号即可搜遍全站全部数据</div>';
+            return;
+          }
+          if (!indexCache) return;
+          const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
+          const groups = [];
+          const { hjf, hjfUsedMap, m16, mYel, mPhoto, mStag, stagFlat, mOst, ostStockFlat, ostDailyFlat, mLao, laoFlat } = indexCache;
+
+          // 1. HJF 全部 6 大数据表
+          if (hjf) {
+            const stockHits = (hjf.hjfStockBase || []).filter(s => matchAll(`${s.code} ${s.name} ${s.spec} ${s.warehouses} ${s.requester || ''}`, terms));
+            if (stockHits.length) {
+              groups.push({
+                title: '🏭 HJF 实时现存量', modId: 'mod_hjf_embed', scope: 'hjf_stock',
+                items: stockHits.map(s => {
+                  const used = hjfUsedMap.get(String(s.code || '').trim().toUpperCase()) || 0;
+                  const live = Math.round(((Number(s.baseQty) || 0) - used) * 1e6) / 1e6;
+                  return `<b>${WB.Utils.escHtml(s.code)}</b> · ${WB.Utils.escHtml(s.name)} ${s.spec ? `<span style="color:#475569;">(${WB.Utils.escHtml(s.spec)})</span>` : ''} · 实时 <b style="color:${live > 0 ? '#047857' : '#dc2626'};">${live}</b>${used > 0 ? ` <span style="color:#dc2626;font-size:11px;">(原${s.baseQty} 扣${used})</span>` : ''} ${WB.Utils.escHtml(s.unit || '')} · ${WB.Utils.escHtml(s.warehouses || '')}`;
+                })
+              });
+            }
+            const p3gdAll = [...(hjf.p3Items || []).map(x => ({ ...x, _src: 'P3' })), ...(hjf.gd1Items || []).map(x => ({ ...x, _src: 'GD1' }))];
+            const p3gdHits = p3gdAll.filter(s => matchAll(`${s.code} ${s.name} ${s.spec} ${s.warehouse} ${s.loc}`, terms));
+            if (p3gdHits.length) {
+              groups.push({
+                title: '🏭 HJF P3 / GD1 现存量', modId: 'mod_hjf_embed', scope: 'hjf_stock',
+                items: p3gdHits.map(s => `<span class="pill pill-blue">${s._src}</span> <b>${WB.Utils.escHtml(s.code || '')}</b> · ${WB.Utils.escHtml(s.name || '')} · 库存 <b>${s.qty ?? ''}</b> · ${WB.Utils.escHtml(s.warehouse || '')} ${WB.Utils.escHtml(s.loc || '')}`)
+              });
+            }
+            const workHits = (hjf.workRows || []).filter(r => r && !r._isBlank && matchAll(`${r.date} ${r.dept} ${r.person} ${r.warehouse} ${r.code} ${r.name} ${r.project} ${r.remark}`, terms));
+            if (workHits.length) {
+              groups.push({
+                title: '🏭 HJF 当前核算工作台（14列）', modId: 'mod_hjf_embed', scope: 'outbound',
+                items: workHits.map(r => `<span class="pill pill-green">${WB.Utils.escHtml(r.date || '当前')}</span> <b>${WB.Utils.escHtml(r.code || '')}</b> ${WB.Utils.escHtml(r.name || '')} × <b>${r.qty}</b> ${WB.Utils.escHtml(r.unit || '')} · ${WB.Utils.escHtml(r.dept || '')} / ${WB.Utils.escHtml(r.person || '')} (${WB.Utils.escHtml(r.warehouse || '')}) ${r.remark ? `<span style="color:#64748b;">[${WB.Utils.escHtml(r.remark)}]</span>` : ''}`)
+              });
+            }
+            const masterHits = (hjf.masterRecords || []).filter(r => r && !r._isBlank && matchAll(`${r.date} ${r.dept} ${r.person} ${r.warehouse} ${r.code} ${r.name} ${r.project} ${r.remark}`, terms));
+            if (masterHits.length) {
+              groups.push({
+                title: '🏭 HJF 历史出库底表', modId: 'mod_hjf_embed', scope: 'outbound',
+                items: masterHits.map(r => `<span class="pill pill-blue">${WB.Utils.escHtml(r.date || '')}</span> <b>${WB.Utils.escHtml(r.code || '')}</b> ${WB.Utils.escHtml(r.name || '')} × <b>${r.qty}</b> ${WB.Utils.escHtml(r.unit || '')} · ${WB.Utils.escHtml(r.dept || '')} / ${WB.Utils.escHtml(r.person || '')} (${WB.Utils.escHtml(r.warehouse || '')}) ${r.remark ? `<span style="color:#64748b;">[${WB.Utils.escHtml(r.remark)}]</span>` : ''}`)
+              });
+            }
+            const procHits = (hjf.procApprovals || []).filter(p => matchAll(`${p.dept} ${p.warehouse} ${p.status} ${p.remark || ''} ${(p.items || []).map(x => `${x.code} ${x.name} ${x.remark || ''}`).join(' ')}`, terms));
+            if (procHits.length) {
+              groups.push({
+                title: '🏭 HJF 请购审批 / 未开单', modId: 'mod_hjf_embed', scope: 'outbound',
+                items: procHits.map(p => `<span class="pill pill-orange">${WB.Utils.escHtml(p.status || '待审')}</span> <b>${WB.Utils.escHtml(p.dept || '')}</b> (${WB.Utils.escHtml(p.warehouse || '')}) · ${(p.items || []).slice(0, 4).map(x => `${WB.Utils.escHtml(x.name || x.code)}×${x.qty}`).join('、')}`)
+              });
+            }
+            const steelHits = (hjf.hjfSteelWeights || []).filter(s => matchAll(`${s.code} ${s.name}`, terms));
+            if (steelHits.length) {
+              groups.push({
+                title: '⚖️ HJF 钢材单重库', modId: 'mod_hjf_embed', scope: 'hjf_stock',
+                items: steelHits.map(s => `<b>${WB.Utils.escHtml(s.code)}</b> · ${WB.Utils.escHtml(s.name)} · 单重 <b>${s.unitWeight}</b> kg / ${WB.Utils.escHtml(s.mainUnit || '件')}`)
+              });
+            }
+          }
+
+          // 2. OST 全部数据（现存量库 + 每日申报全表 + P9 核对）
+          if (ostStockFlat.length) {
+            const oStockHits = ostStockFlat.filter(s => terms.every(t => s._hay.includes(t)));
+            if (oStockHits.length) {
+              groups.push({
+                title: '⚡ OST 现存量底表', modId: 'mod_ost', scope: 'ost_stock',
+                items: oStockHits.map(s => `<b>${WB.Utils.escHtml(s.code)}</b> · ${WB.Utils.escHtml(s.name)} ${s.spec ? `<span style="color:#475569;">(${WB.Utils.escHtml(s.spec)})</span>` : ''} · 库存 <b style="color:${s.qty > 0 ? '#047857' : '#94a3b8'};">${s.qty}</b> · <span style="color:#1d4ed8;">${WB.Utils.escHtml(s.wh)}</span> ${s.loc ? `<span class="pill pill-green">${WB.Utils.escHtml(s.loc)}</span>` : ''} ${WB.Utils.escHtml(s.locName || '')}`)
+              });
+            }
+          }
+          if (ostDailyFlat.length) {
+            const oDailyHits = ostDailyFlat.filter(x => terms.every(t => x._hay.includes(t)));
+            if (oDailyHits.length) {
+              groups.push({
+                title: '⚡ OST 每日申报单', modId: 'mod_ost', scope: 'outbound',
+                items: oDailyHits.map(x => `<span class="pill pill-blue">${WB.Utils.escHtml(x.sn)}</span> ${WB.Utils.escHtml(x.arr.filter(Boolean).slice(0, 8).join(' · '))}`)
+              });
+            }
+          }
+          if (mOst) {
+            const p9Arr = (mOst.auditRows && mOst.auditRows.length) ? mOst.auditRows : (mOst.p9BackfillRows || []);
+            const p9Hits = p9Arr.filter(r => matchAll(Array.isArray(r) ? r.join(' ') : JSON.stringify(r), terms));
+            if (p9Hits.length) {
+              groups.push({
+                title: '⚡ OST P9 核对清单', modId: 'mod_ost', scope: 'outbound',
+                items: p9Hits.map(r => WB.Utils.escHtml((Array.isArray(r) ? r.filter(Boolean).slice(0, 9).join(' · ') : String(r))))
+              });
+            }
+          }
+
+          // 3. 16 列材料出库单（主表 + 自取表）
+          if (m16) {
+            const m16Main = (m16.mainRows || []).filter(r => matchAll(Array.isArray(r) ? r.join(' ') : JSON.stringify(r), terms));
+            if (m16Main.length) {
+              groups.push({
+                title: '📦 16 列材料出库单', modId: 'mod_16col_yellow', scope: 'outbound',
+                items: m16Main.map(r => WB.Utils.escHtml((Array.isArray(r) ? r.filter(Boolean).slice(0, 9).join(' · ') : String(r))))
+              });
+            }
+            const m16Self = (m16.selfRows || []).filter(r => matchAll(Array.isArray(r) ? r.join(' ') : JSON.stringify(r), terms));
+            if (m16Self.length) {
+              groups.push({
+                title: '📦 16 列自取物资', modId: 'mod_16col_yellow', scope: 'outbound',
+                items: m16Self.map(r => `<span class="pill pill-orange">自取</span> ${WB.Utils.escHtml((Array.isArray(r) ? r.filter(Boolean).slice(0, 9).join(' · ') : String(r)))}`)
+              });
+            }
+          }
+
+          // 4. 黄单回收核对（HJF + OST + 不在帐三路台账全搜）
+          if (mYel) {
+            const yHjf = (mYel.rows || []).filter(r => matchAll(Array.isArray(r) ? r.join(' ') : JSON.stringify(r), terms));
+            if (yHjf.length) {
+              groups.push({
+                title: '📄 黄单回收（HJF 台账）', modId: 'mod_yellow_slip', scope: 'verify',
+                items: yHjf.map(r => {
+                  const arr = Array.isArray(r) ? r : [];
+                  const rec = arr[13] || '未填';
+                  return `<span class="pill ${String(rec).includes('是') ? 'pill-green' : 'pill-orange'}">黄单:${WB.Utils.escHtml(rec)}</span> ${WB.Utils.escHtml(arr.filter(Boolean).slice(0, 8).join(' · '))}`;
+                })
+              });
+            }
+            const yOst = (mYel.ostRows || []).filter(r => matchAll(Array.isArray(r) ? r.join(' ') : JSON.stringify(r), terms));
+            if (yOst.length) {
+              groups.push({
+                title: '📄 黄单回收（OST 台账）', modId: 'mod_yellow_slip', scope: 'verify',
+                items: yOst.map(r => {
+                  const arr = Array.isArray(r) ? r : [];
+                  const rec = arr[13] || arr[12] || '未填';
+                  return `<span class="pill ${String(rec).includes('是') ? 'pill-green' : 'pill-orange'}">OST黄单:${WB.Utils.escHtml(rec)}</span> ${WB.Utils.escHtml(arr.filter(Boolean).slice(0, 8).join(' · '))}`;
+                })
+              });
+            }
+            const yOff = (mYel.offTableRows || []).filter(r => matchAll(Array.isArray(r) ? r.join(' ') : JSON.stringify(r), terms));
+            if (yOff.length) {
+              groups.push({
+                title: '📄 黄单回收（不在帐台账）', modId: 'mod_yellow_slip', scope: 'verify',
+                items: yOff.map(r => WB.Utils.escHtml((Array.isArray(r) ? r.filter(Boolean).slice(0, 8).join(' · ') : String(r))))
+              });
+            }
+          }
+
+          // 5. 出库照片核对
+          if (mPhoto && Array.isArray(mPhoto.tickets)) {
+            const pHits = mPhoto.tickets.filter(t => matchAll(`${t.date} ${t.dept} ${t.rec || ''} ${t.wh} ${t.tag || ''} ${(t.items || []).map(x => `${x.code || ''} ${x.name || ''} ${x.qty || ''}`).join(' ')}`, terms));
+            if (pHits.length) {
+              groups.push({
+                title: '📸 出库照片核对单据', modId: 'mod_photo_check', scope: 'verify',
+                items: pHits.map(t => `<span class="pill ${t.matched ? 'pill-green' : 'pill-orange'}">${t.matched ? '已核对' : '待核对'}</span> <span class="pill pill-blue">${WB.Utils.escHtml(t.date || '')}</span> <b>${WB.Utils.escHtml(t.dept || '')}</b> (${WB.Utils.escHtml(t.wh || '')}) · ${(t.items || []).slice(0, 4).map(x => `${WB.Utils.escHtml(x.name || x.code)}×${x.qty}`).join('、')}`)
+              });
+            }
+          }
+
+          // 6. 呆滞品留存底表 + 消耗记录
+          if (stagFlat.length) {
+            const sHits = stagFlat.filter(x => terms.every(t => x._hay.includes(t)));
+            if (sHits.length) {
+              groups.push({
+                title: '🧱 呆滞品留存底表', modId: 'mod_stagnant', scope: 'special',
+                items: sHits.map(x => `<span class="pill pill-blue">${WB.Utils.escHtml(x.sn)}</span> ${WB.Utils.escHtml(x.arr.filter(Boolean).slice(0, 8).join(' · '))}`)
+              });
+            }
+          }
+          if (mStag && Array.isArray(mStag.consumeLog) && mStag.consumeLog.length) {
+            const cHits = mStag.consumeLog.filter(r => matchAll(Array.isArray(r) ? r.join(' ') : JSON.stringify(r), terms));
+            if (cHits.length) {
+              groups.push({
+                title: '🧱 呆滞品消耗记录', modId: 'mod_stagnant', scope: 'special',
+                items: cHits.map(r => WB.Utils.escHtml((Array.isArray(r) ? r.filter(Boolean).slice(0, 8).join(' · ') : Object.values(r || {}).filter(v => v != null && typeof v !== 'object').slice(0, 8).join(' · '))))
+              });
+            }
+          }
+
+          // 7. 劳保发放统计（车间明细 + 人员 + 问题人员）
+          if (laoFlat.length) {
+            const lHits = laoFlat.filter(x => terms.every(t => x._hay.includes(t)));
+            if (lHits.length) {
+              groups.push({
+                title: '🧤 劳保发放统计与问题人员', modId: 'mod_laobao', scope: 'special',
+                items: lHits.map(x => `<span class="pill ${x.tag === '问题人员' ? 'pill-orange' : 'pill-blue'}">${x.tag}</span> <b>${WB.Utils.escHtml(x.fname)}</b> · ${WB.Utils.escHtml(x.text.slice(0, 140))}`)
+              });
+            }
+          }
+
+          lastGroups = groups;
+          renderGroupCards();
+        }
+
+        if (scopesEl) {
+          scopesEl.querySelectorAll('.gsearch-scope').forEach(btn => {
+            btn.onclick = () => {
+              activeScope = btn.dataset.scope || 'all';
+              scopesEl.querySelectorAll('.gsearch-scope').forEach(b => {
+                const act = b === btn;
+                b.style.background = act ? '#2563eb' : '';
+                b.style.color = act ? '#fff' : '';
+                b.style.borderColor = act ? '#2563eb' : '';
+              });
+              renderGroupCards();
+            };
+          });
+        }
+
         async function openSearch() {
           modal.style.display = 'flex';
           input.focus();
           input.select();
-          await buildSearchIndex(false);
+          await buildSearchIndex(true);
           runSearch();
         }
 

@@ -781,6 +781,183 @@
     });
   }
 
+  function openOstStockModal() {
+    const old = document.getElementById('ost-stock-modal');
+    if (old) old.remove();
+    if (!state.stockMap || state.stockMap.size === 0) {
+      U.toast('当前未导入 OST 现存量表，请先点击「📚 导入现存量表」', 'info');
+      return;
+    }
+
+    const allRows = [];
+    const whSet = new Set();
+    state.stockMap.forEach((arr, code) => {
+      (arr || []).forEach(rec => {
+        const wh = U.cleanStr(rec.wh || '');
+        if (wh) whSet.add(wh);
+        allRows.push({
+          code: U.cleanStr(rec.code || code),
+          name: U.cleanStr(rec.name || ''),
+          spec: U.cleanStr(rec.spec || ''),
+          wh,
+          loc: U.cleanStr(rec.loc || ''),
+          locName: U.cleanStr(rec.locName || ''),
+          catCode: U.cleanStr(rec.catCode || ''),
+          catName: U.cleanStr(rec.catName || ''),
+          qty: Number(rec.qty) || 0,
+          _hay: `${rec.code || code} ${rec.name || ''} ${rec.spec || ''} ${wh} ${rec.loc || ''} ${rec.locName || ''} ${rec.catCode || ''} ${rec.catName || ''}`.toLowerCase()
+        });
+      });
+    });
+    const whList = Array.from(whSet).sort((a, b) => a.localeCompare(b, 'zh-CN'));
+
+    const overlay = document.createElement('div');
+    overlay.id = 'ost-stock-modal';
+    overlay.className = 'modal-overlay';
+    overlay.style.zIndex = '10032';
+    overlay.innerHTML = `
+      <div class="modal-box" style="max-width:1180px;width:96vw;height:86vh;display:flex;flex-direction:column;padding:0;overflow:hidden;">
+        <div style="padding:12px 16px;background:linear-gradient(135deg,#0f172a,#1e3a8a);color:#fff;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div>
+            <h3 style="margin:0;font-size:15px;color:#fff;">📦 OST 现存量底表实时查询</h3>
+            <div style="font-size:11.5px;color:#cbd5e1;margin-top:2px;">共 ${allRows.length} 条记录 / ${state.stockMap.size} 个唯一编码 · 支持空格多词组合搜编码/名称/规格/仓库/货位，点击编码或货位可一键复制</div>
+          </div>
+          <button type="button" id="ost-sm-close" class="btn-sm" style="background:rgba(255,255,255,.15);color:#fff;border-color:rgba(255,255,255,.3);">✕ ESC</button>
+        </div>
+
+        <div style="padding:10px 14px;background:#f8fafc;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <input id="ost-sm-q" type="text" placeholder="🔍 输入存货编码 / 名称 / 规格 / 仓库 / 货位编码 / 货位名称（空格多词组合）..." style="flex:1;min-width:240px;height:34px;padding:0 11px;border:1px solid #93c5fd;border-radius:8px;font-size:13px;outline:none;background:#fff;" />
+          <select id="ost-sm-wh" style="height:34px;padding:0 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:12.5px;background:#fff;">
+            <option value="">全部仓库 (${whList.length})</option>
+            ${whList.map(w => `<option value="${U.escHtml(w)}">${U.escHtml(w)}</option>`).join('')}
+          </select>
+          <label style="display:inline-flex;align-items:center;gap:5px;font-size:12.5px;font-weight:600;color:#334155;cursor:pointer;white-space:nowrap;">
+            <input type="checkbox" id="ost-sm-pos" />
+            <span>仅看正库存 (&gt;0)</span>
+          </label>
+          <button type="button" id="ost-sm-exp" class="btn-sm" style="height:34px;background:#ecfdf5;color:#047857;border-color:#6ee7b7;font-weight:700;">💾 导出当前筛选</button>
+          <span id="ost-sm-stat" style="font-size:12px;color:#475569;font-weight:700;margin-left:auto;white-space:nowrap;"></span>
+        </div>
+
+        <div id="ost-sm-wrap" style="flex:1;min-height:0;overflow:auto;background:#fff;">
+          <table style="width:100%;border-collapse:collapse;font-size:12px;">
+            <thead style="position:sticky;top:0;z-index:2;background:#1e293b;color:#fff;">
+              <tr>
+                <th style="padding:8px 10px;text-align:center;white-space:nowrap;">存货编码</th>
+                <th style="padding:8px 10px;text-align:left;white-space:nowrap;">存货名称</th>
+                <th style="padding:8px 10px;text-align:left;white-space:nowrap;">规格型号</th>
+                <th style="padding:8px 10px;text-align:center;white-space:nowrap;">仓库</th>
+                <th style="padding:8px 10px;text-align:center;white-space:nowrap;">货位编码</th>
+                <th style="padding:8px 10px;text-align:left;white-space:nowrap;">货位名称</th>
+                <th style="padding:8px 10px;text-align:left;white-space:nowrap;">存货分类</th>
+                <th style="padding:8px 10px;text-align:right;white-space:nowrap;">现存数量</th>
+              </tr>
+            </thead>
+            <tbody id="ost-sm-tbody"></tbody>
+          </table>
+          <div id="ost-sm-more-box" style="padding:10px;text-align:center;display:none;">
+            <button type="button" id="ost-sm-more-btn" class="btn-sm" style="background:#eff6ff;color:#1d4ed8;border-color:#93c5fd;font-weight:700;"></button>
+          </div>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+
+    const qIn = overlay.querySelector('#ost-sm-q');
+    const whSel = overlay.querySelector('#ost-sm-wh');
+    const posChk = overlay.querySelector('#ost-sm-pos');
+    const statEl = overlay.querySelector('#ost-sm-stat');
+    const tbody = overlay.querySelector('#ost-sm-tbody');
+    const moreBox = overlay.querySelector('#ost-sm-more-box');
+    const moreBtn = overlay.querySelector('#ost-sm-more-btn');
+
+    let curMatched = [];
+    let renderLimit = 300;
+
+    function filterAndRender(resetLimit = true) {
+      if (resetLimit) renderLimit = 300;
+      const kw = (qIn.value || '').trim().toLowerCase();
+      const terms = kw ? kw.split(/\s+/).filter(Boolean) : [];
+      const whFilter = whSel.value;
+      const onlyPos = !!posChk.checked;
+
+      curMatched = [];
+      const uniqCodes = new Set();
+      for (let i = 0; i < allRows.length; i++) {
+        const r = allRows[i];
+        if (onlyPos && r.qty <= 0) continue;
+        if (whFilter && r.wh !== whFilter) continue;
+        if (terms.length && !terms.every(t => r._hay.includes(t))) continue;
+        curMatched.push(r);
+        uniqCodes.add(r.code);
+      }
+
+      const shown = Math.min(curMatched.length, renderLimit);
+      statEl.textContent = `匹配 ${curMatched.length} 条 (${uniqCodes.size} 编码) / 共 ${allRows.length} 条 · 显示 ${shown} 条`;
+
+      if (!curMatched.length) {
+        tbody.innerHTML = '<tr><td colspan="8" style="padding:36px;text-align:center;color:#94a3b8;">暂无匹配的 OST 现存量记录</td></tr>';
+        moreBox.style.display = 'none';
+        return;
+      }
+
+      tbody.innerHTML = curMatched.slice(0, renderLimit).map(r => `
+        <tr style="border-bottom:1px solid #f1f5f9;">
+          <td class="ost-sm-copy" data-copy="${U.escHtml(r.code)}" title="点击复制编码" style="padding:7px 10px;text-align:center;font-family:monospace;font-weight:700;color:#1e293b;cursor:pointer;white-space:nowrap;">${U.escHtml(r.code)}</td>
+          <td style="padding:7px 10px;color:#0f172a;">${U.escHtml(r.name)}</td>
+          <td style="padding:7px 10px;color:#475569;min-width:120px;">${r.spec ? U.escHtml(r.spec) : '<span style="color:#cbd5e1;">-</span>'}</td>
+          <td style="padding:7px 10px;text-align:center;color:#1d4ed8;font-weight:600;white-space:nowrap;">${U.escHtml(r.wh || '-')}</td>
+          <td class="ost-sm-copy" data-copy="${U.escHtml(r.loc)}" title="${r.loc ? '点击复制货位编码' : ''}" style="padding:7px 10px;text-align:center;font-family:monospace;color:#0f766e;font-weight:600;cursor:${r.loc ? 'pointer' : 'default'};white-space:nowrap;">${U.escHtml(r.loc || '-')}</td>
+          <td style="padding:7px 10px;color:#475569;">${U.escHtml(r.locName || '-')}</td>
+          <td style="padding:7px 10px;color:#64748b;white-space:nowrap;">${U.escHtml([r.catCode, r.catName].filter(Boolean).join(' ') || '-')}</td>
+          <td style="padding:7px 10px;text-align:right;font-family:monospace;font-weight:700;white-space:nowrap;color:${r.qty > 0 ? '#047857' : (r.qty < 0 ? '#dc2626' : '#94a3b8')};">${r.qty}</td>
+        </tr>
+      `).join('');
+
+      if (curMatched.length > renderLimit) {
+        moreBox.style.display = 'block';
+        moreBtn.textContent = `展开更多 (+300 条，剩余 ${curMatched.length - renderLimit} 条)`;
+      } else {
+        moreBox.style.display = 'none';
+      }
+    }
+
+    tbody.onclick = e => {
+      const td = e.target.closest('.ost-sm-copy');
+      if (!td) return;
+      const val = td.dataset.copy || '';
+      if (!val) return;
+      U.copyText(val).then(() => U.toast(`📋 已复制：${val}`, 'success')).catch(() => {});
+    };
+
+    moreBtn.onclick = () => {
+      renderLimit += 300;
+      filterAndRender(false);
+    };
+
+    overlay.querySelector('#ost-sm-exp').onclick = () => {
+      if (!curMatched.length) return U.toast('当前无匹配记录可导出', 'info');
+      const headers = ['存货编码', '存货名称', '规格型号', '仓库', '货位编码', '货位名称', '分类编码', '分类名称', '现存数量'];
+      const rows = curMatched.map(r => [r.code, r.name, r.spec, r.wh, r.loc, r.locName, r.catCode, r.catName, r.qty]);
+      U.exportWorkbook([{ name: 'OST现存量筛选结果', headers, rows, textCols: [0, 4, 6], numCols: [8] }], 'OST_现存量查询结果.xlsx');
+      U.toast(`✅ 已导出 ${curMatched.length} 条 OST 现存量查询结果`, 'success');
+    };
+
+    let tmr = null;
+    qIn.addEventListener('input', () => { clearTimeout(tmr); tmr = setTimeout(() => filterAndRender(true), 120); });
+    whSel.onchange = () => filterAndRender(true);
+    posChk.onchange = () => filterAndRender(true);
+
+    const close = () => { document.removeEventListener('keydown', onEsc); overlay.remove(); };
+    const onEsc = e => { if (e.key === 'Escape') close(); };
+    document.addEventListener('keydown', onEsc);
+    overlay.querySelector('#ost-sm-close').onclick = close;
+    overlay.onclick = e => { if (e.target === overlay) close(); };
+
+    filterAndRender(true);
+    setTimeout(() => qIn.focus(), 40);
+  }
+
   function renderModule(root) {
     const st = state.p9Stats || { total: 0, hasAcc: 0, manual: 0, skipped: 0 };
 
@@ -796,7 +973,8 @@
         <div class="toolbar" style="margin-bottom:0;">
           <button class="btn" id="o-up-stock">📚 导入现存量表 (.xls/.xlsx)</button>
           <input type="file" id="o-in-stock" accept=".xls,.xlsx,.csv" class="hidden-input" />
-          <span class="pill ${state.stockMap.size ? 'pill-green' : 'pill-orange'}" style="display:inline-flex;align-items:center;gap:5px;">
+          <button class="btn" id="o-search-stock" ${!state.stockMap.size ? 'disabled' : ''} style="background:#eff6ff;color:#1d4ed8;border-color:#93c5fd;font-weight:700;" title="打开 OST 现存量实时搜索窗口（搜编码/名称/规格/仓库/货位）">🔍 查看/搜索现存量</button>
+          <span id="o-stock-pill" class="pill ${state.stockMap.size ? 'pill-green' : 'pill-orange'}" style="display:inline-flex;align-items:center;gap:5px;${state.stockMap.size ? 'cursor:pointer;' : ''}" title="${state.stockMap.size ? '点击直接打开 OST 现存量查询窗口' : ''}">
             ${state.stockMap.size ? `现存量：${state.stockCount} 条 / ${state.stockMap.size} 编码 <button id="o-clr-stock" type="button" title="清空现存量" style="border:none;background:none;color:inherit;cursor:pointer;font-weight:700;padding:0 2px;font-size:13px;">×</button>` : '未导入现存量'}
           </span>
         </div>
@@ -868,8 +1046,18 @@
     root.querySelector('#ost-sub-daily').onclick = () => { state.subTab = 'daily'; renderModule(root); };
     root.querySelector('#ost-sub-p9').onclick = () => { state.subTab = 'p9'; renderModule(root); };
 
+    const btnSearchStock = root.querySelector('#o-search-stock');
+    if (btnSearchStock) btnSearchStock.onclick = () => openOstStockModal();
+    const stockPill = root.querySelector('#o-stock-pill');
+    if (stockPill && state.stockMap.size) {
+      stockPill.onclick = e => {
+        if (e.target && e.target.id === 'o-clr-stock') return;
+        openOstStockModal();
+      };
+    }
     const btnClrStock = root.querySelector('#o-clr-stock');
-    if (btnClrStock) btnClrStock.onclick = () => {
+    if (btnClrStock) btnClrStock.onclick = e => {
+      e.stopPropagation();
       state.stockMap = new Map();
       state.stockCount = 0;
       persistState();
