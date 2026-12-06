@@ -839,14 +839,14 @@
   <!-- Excel 样式保留导出引擎 (ExcelJS 本地托管) -->
   <script defer src="./vendor/exceljs.min.js"></script>
   <!-- 核心公共库 -->
-  <script src="./core_utils.js?v=20261205g"></script>
+  <script src="./core_utils.js?v=20261206b"></script>
   <!-- 7 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
-  <script src="./modules/mod_hjf_embed.js?v=20261205g"></script>
+  <script src="./modules/mod_hjf_embed.js?v=20261206b"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261205g"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261205g"></script>
   <script src="./modules/mod_photo_check.js?v=20261205g"></script>
   <script src="./modules/mod_stagnant.js?v=20261205g"></script>
-  <script src="./modules/mod_ost.js?v=20261205g"></script>
+  <script src="./modules/mod_ost.js?v=20261206b"></script>
   <script src="./modules/mod_laobao.js?v=20261205g"></script>
 
   <script>
@@ -1272,6 +1272,7 @@
           if (cmd === 'syncNow' && typeof cw.syncGistNow === 'function') { cw.syncGistNow(true); return; }
           if (cmd === 'openDept' && typeof cw.openDeptModal === 'function') { cw.openDeptModal(); return; }
           if (cmd === 'openTools' && typeof cw.toggleHjfToolsModal === 'function') { cw.toggleHjfToolsModal(true); return; }
+          if (cmd === 'openShot' && typeof cw.openHjfScreenshotTaskModal === 'function') { cw.openHjfScreenshotTaskModal(); return; }
           if (cmd === 'switchWork' && typeof cw.switchPage === 'function') { cw.switchPage('work'); return; }
           if (cmd === 'switchMaster' && typeof cw.switchPage === 'function') { cw.switchPage('master'); return; }
           if (cmd === 'switchProc' && typeof cw.switchPage === 'function') { cw.switchPage('proc'); return; }
@@ -1297,7 +1298,8 @@
           case 'mod_hjf_embed':
             return [
               { title: '📂 选单自动核算', desc: '选择申报单立即核算', cls: 'primary', run: () => sendHjfCmd('quickPick') },
-              { title: '▶ 一键核算', desc: '执行当前工作台核算', cls: 'primary', run: () => sendHjfCmd('runAudit') },
+              { title: '📷 截图识单录出库', desc: '贴物资截图自动填空生成14列', cls: 'primary', run: () => sendHjfCmd('openShot') },
+              { title: '▶ 一键核算', desc: '执行当前工作台核算', run: () => sendHjfCmd('runAudit') },
               { title: '🔍 查看实时现存量', desc: '打开 7000+ 实时库存明细', run: () => sendHjfCmd('openStock') },
               { title: '💾 导出总账 .xlsx', desc: '导出当前 14 列与历史底表', cls: 'success', run: () => sendHjfCmd('exportLedger') },
               { title: '📨 选中行询问请购', desc: '将选中行送入请购审批', run: () => sendHjfCmd('sendProc') },
@@ -1307,8 +1309,9 @@
             ];
           case 'mod_ost':
             return [
+              { title: '📷 截图识单录出库', desc: '贴物资截图自动填空生成OST单', cls: 'primary', run: () => clickInActivePane('#o-shot-daily') },
               { title: '📅 切每日物资筛选', desc: '自然日切片与分仓排序', cls: 'primary', run: () => clickInActivePane('#ost-sub-daily') },
-              { title: '🔍 切 OST P9 核对', desc: 'P9 清单核对与原表回填', cls: 'primary', run: () => clickInActivePane('#ost-sub-p9') },
+              { title: '🔍 切 OST P9 核对', desc: 'P9 清单核对与原表回填', run: () => clickInActivePane('#ost-sub-p9') },
               { title: '📚 导入现存量表', desc: '更新 OST 现存量底表', run: () => clickInActivePane('#o-up-stock') },
               { title: '📋 复制当前结果', desc: '复制每日筛选或是否在账列', cls: 'success', run: () => clickInActivePane('#o-daily-copy, #o-p9-copy-col') },
               { title: '💾 导出原表回填', desc: '无损导出 .xlsx 结果', cls: 'success', run: () => clickInActivePane('#o-exp, #o-daily-exp') },
@@ -1594,12 +1597,15 @@
 
         if (isImg) {
           if (/黄单/i.test(name)) {
-            return { file, target: 'mod_yellow_slip', confidence: 'high', reason: '文件名含「黄单」图片', preview: '图片文件', candidates: ['mod_yellow_slip', 'mod_photo_check'] };
+            return { file, target: 'mod_yellow_slip', confidence: 'high', reason: '文件名含「黄单」图片', preview: '图片文件', candidates: ['mod_yellow_slip', 'mod_photo_check', 'mod_hjf_embed', 'mod_ost'] };
+          }
+          if (activeId === 'mod_hjf_embed' || activeId === 'mod_ost') {
+            return { file, target: activeId, confidence: 'high', reason: `当前位于【${WB.modules[activeId].title}】→ 直接打开物资截图识单任务窗`, preview: '物资截图', candidates: [activeId, activeId === 'mod_hjf_embed' ? 'mod_ost' : 'mod_hjf_embed', 'mod_photo_check', 'mod_yellow_slip'] };
           }
           if (activeId === 'mod_photo_check' || activeId === 'mod_yellow_slip') {
-            return { file, target: activeId, confidence: 'high', reason: `当前位于【${WB.modules[activeId].title}】直接接收图片`, preview: '图片文件', candidates: ['mod_photo_check', 'mod_yellow_slip'] };
+            return { file, target: activeId, confidence: 'high', reason: `当前位于【${WB.modules[activeId].title}】直接接收图片`, preview: '图片文件', candidates: ['mod_photo_check', 'mod_yellow_slip', 'mod_hjf_embed', 'mod_ost'] };
           }
-          return { file, target: 'mod_photo_check', confidence: 'medium', reason: '图片可投入「照片核对」或「黄单回收」，请确认', preview: '图片文件', candidates: ['mod_photo_check', 'mod_yellow_slip'] };
+          return { file, target: 'mod_photo_check', confidence: 'medium', reason: '图片可投入「HJF 截图识单」「OST 截图识单」「照片核对」或「黄单回收」，请确认', preview: '图片文件', candidates: ['mod_hjf_embed', 'mod_ost', 'mod_photo_check', 'mod_yellow_slip'] };
         }
 
         if (isPdf) {

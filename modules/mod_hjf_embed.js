@@ -16,13 +16,25 @@
             <b style="font-size:13px;">🏭 HJF 物资出库 14 列核算</b>
           </div>
           <div style="display:flex;gap:8px;">
-            <a href="./hjf_lab_embed.html?v=20261206a" target="_blank" class="btn-sm" style="text-decoration:none;">↗ 单独新标签全屏打开</a>
+            <a href="./hjf_lab_embed.html?v=20261206b" target="_blank" class="btn-sm" style="text-decoration:none;">↗ 单独新标签全屏打开</a>
           </div>
         </div>
         <div class="hjf-iframe-shell" style="background:transparent;border:1px solid rgba(203,213,225,0.55);border-radius:10px;overflow:hidden;height:calc(100vh - 175px);min-height:680px;">
-          <iframe id="wb-hjf-iframe" src="./hjf_lab_embed.html?v=20261206a" allow="clipboard-write; clipboard-read" allowtransparency="true" style="width:100%;height:100%;border:none;display:block;background:transparent;" title="HJF 物资出库 14 列核算"></iframe>
+          <iframe id="wb-hjf-iframe" src="./hjf_lab_embed.html?v=20261206b" allow="clipboard-write; clipboard-read" allowtransparency="true" style="width:100%;height:100%;border:none;display:block;background:transparent;" title="HJF 物资出库 14 列核算"></iframe>
         </div>
       `;
+    },
+    async handleIncomingFiles(files) {
+      const imgs = Array.from(files || []).filter(f => (f.type && f.type.startsWith('image/')) || /\.(png|jpe?g|webp|bmp)$/i.test(f.name || ''));
+      const excels = Array.from(files || []).filter(f => /\.(xlsx|xls|xlsm|csv)$/i.test(f.name || ''));
+      const ifr = document.getElementById('wb-hjf-iframe');
+      const cw = ifr && ifr.contentWindow;
+      if (!cw) return;
+      if (imgs.length && typeof cw.openHjfScreenshotTaskModal === 'function') {
+        cw.openHjfScreenshotTaskModal(imgs);
+      } else if (excels.length && typeof cw.handlePageDroppedExcelFiles === 'function') {
+        await cw.handlePageDroppedExcelFiles(excels);
+      }
     }
   });
 })();

@@ -683,6 +683,104 @@
     U.toast(`P9 核对完成：有 ${hasAccCnt} 条 | 未入库开手工单 ${manualCnt} 条 | 无编码跳过 ${skippedCnt} 条（备注零改动）`, 'success');
   }
 
+  function lookupOstStockByCode(rawCode) {
+    const c = U.formatCode(rawCode || '');
+    if (!c || !state.stockMap.has(c)) return null;
+    const allHits = state.stockMap.get(c) || [];
+    const posHits = allHits.filter(h => h.qty > 0);
+    const hits = posHits.length ? posHits : allHits;
+    const first = hits[0] || {};
+    const totalQty = hits.reduce((s, h) => s + (Number(h.qty) || 0), 0);
+    const locs = [...new Set(hits.map(h => U.cleanStr(h.loc)).filter(Boolean))].slice(0, 3).join('/');
+    return {
+      name: U.cleanStr(first.name || ''),
+      spec: U.cleanStr(first.spec || ''),
+      unit: U.cleanStr(first.unit || ''),
+      warehouse: U.cleanStr(first.wh || ''),
+      hint: `✅ 在账 ${totalQty}${locs ? ` · ${locs}` : ''}`
+    };
+  }
+
+  function openOstShotModal(initialFiles, root) {
+    if (!WB.ScreenshotOcr) {
+      U.toast('截图识别引擎未就绪，请 Ctrl+Shift+R 刷新页面', 'error');
+      return;
+    }
+    const existingPersons = [...new Set(
+      (state.dailyFilteredRows || []).map(r => U.cleanStr(r[1])).filter(Boolean)
+    )].slice(0, 30);
+
+    WB.ScreenshotOcr.openTaskModal({
+      title: 'OST 截图识别出库物资 · 可填空任务窗',
+      personLabel: '领料人 / 部门（截图无此项时自己填）',
+      submitLabel: '自动生成 OST 筛选出库单',
+      defaultDate: state.dailyTargetDate || (state.dailyAvailDates && state.dailyAvailDates[0]) || '',
+      defaultPerson: '',
+      defaultWh: '',
+      requireDate: false,
+      deptSuggestions: existingPersons,
+      initialFiles: initialFiles || [],
+      lookupByCode: lookupOstStockByCode,
+      onConfirm(payload) {
+        if (WB.Undo) WB.Undo.push('mod_ost');
+        const useAppend = payload.append && state.dailyRawRows.length > 0 && state.dailyRawHeaders.length > 0;
+        if (!useAppend) {
+          state.dailyRawHeaders = [...DAILY_STD_HEADERS];
+          state.dailyRawRows = [];
+          state.dailySheets = {};
+          state.dailySheetNames = [];
+          state.dailyActiveSheet = '';
+          state.dailyFileName = '📷 截图识别录单';
+        } else if (!state.dailyFileName) {
+          state.dailyFileName = '📷 截图识别录单';
+        }
+
+        const rawH = state.dailyRawHeaders;
+        const iDate = rawH.findIndex(h => h.includes('日期'));
+        const iPerson = rawH.findIndex(h => /领料人|领用人|申请人|姓名/.test(h));
+        const iCode = rawH.findIndex(h => h.includes('编码') && !h.includes('货位') && !h.includes('用途'));
+        const iName = rawH.findIndex(h => /存货名|物料名|物资名|名称/.test(h) && !/仓库|货位/.test(h));
+        const iSpec = rawH.findIndex(h => /规格|型号/.test(h));
+        const iUnit = rawH.findIndex(h => /单位/.test(h));
+        const iQty = rawH.findIndex(h => /数量/.test(h));
+        const iWh = rawH.findIndex(h => h.includes('仓库'));
+        const iRem = rawH.findIndex(h => /备注|用途|说明/.test(h));
+
+        payload.rows.forEach(item => {
+          const row = new Array(rawH.length).fill('');
+          if (iDate >= 0) row[iDate] = payload.date || '';
+          if (iPerson >= 0) row[iPerson] = item.dept || payload.person || '';
+          if (iWh >= 0) row[iWh] = item.warehouse || payload.warehouse || '';
+          if (iCode >= 0) row[iCode] = U.formatCode(item.code || '');
+          if (iName >= 0) row[iName] = item.name || '';
+          if (iSpec >= 0) row[iSpec] = item.spec || '';
+          if (iUnit >= 0) row[iUnit] = item.unit || '';
+          if (iQty >= 0) row[iQty] = item.qty || '';
+          if (iRem >= 0) row[iRem] = item.remark || '';
+          state.dailyRawRows.push(row);
+        });
+
+        if (payload.date) {
+          if (!state.dailyAvailDates.includes(payload.date)) {
+            state.dailyAvailDates = [payload.date, ...state.dailyAvailDates].sort().reverse();
+          }
+          if (!useAppend || (state.dailyTargetDate && state.dailyTargetDate !== payload.date)) {
+            state.dailyTargetDate = payload.date;
+          }
+        } else if (!useAppend) {
+          state.dailyTargetDate = '';
+        }
+
+        state.subTab = 'daily';
+        state.dailyPage = 1;
+        rebuildDailyOutput();
+        persistState();
+        if (root) renderModule(root);
+        U.toast(`✅ 已通过截图自动生成 ${payload.rows.length} 条 OST 出库物资（已自动补全货位与排序）`, 'success');
+      }
+    });
+  }
+
   function renderModule(root) {
     const st = state.p9Stats || { total: 0, hasAcc: 0, manual: 0, skipped: 0 };
 
@@ -709,12 +807,13 @@
           <div class="panel-title">
             <span>📅 OST 每日物资筛选</span>
             <span class="pill pill-blue" style="display:inline-flex;align-items:center;gap:5px;">
-              ${state.dailyFileName ? `${U.escHtml(state.dailyFileName)} <button id="o-clr-daily" type="button" title="清空已导入申报单" style="border:none;background:none;color:#1d4ed8;cursor:pointer;font-weight:700;padding:0 2px;font-size:13px;">×</button>` : '待导入申报单'}
+              ${state.dailyFileName ? `${U.escHtml(state.dailyFileName)} <button id="o-clr-daily" type="button" title="清空已导入申报单" style="border:none;background:none;color:#1d4ed8;cursor:pointer;font-weight:700;padding:0 2px;font-size:13px;">×</button>` : '待导入申报单或截图'}
             </span>
           </div>
           <div class="toolbar">
             <button class="btn btn-primary" id="o-up-daily">📂 导入 OST 申报单</button>
             <input type="file" id="o-in-daily" accept=".xls,.xlsx,.csv" class="hidden-input" />
+            <button class="btn" id="o-shot-daily" style="background:#eff6ff;color:#1d4ed8;border-color:#93c5fd;" title="粘贴/拖入物资截图自动识别编码、数量、备注、部门，弹窗补填缺失项并自动生成">📷 截图识单</button>
             ${state.dailySheetNames.length > 1 ? `
               <select id="o-daily-sheet" title="切换工作表">
                 ${state.dailySheetNames.map(sn => `<option value="${U.escHtml(sn)}" ${sn === state.dailyActiveSheet ? 'selected' : ''}>工作表：${U.escHtml(sn)}</option>`).join('')}
@@ -823,6 +922,8 @@
     };
 
     if (state.subTab === 'daily') {
+      const btnShot = root.querySelector('#o-shot-daily');
+      if (btnShot) btnShot.onclick = () => openOstShotModal([], root);
       const inDaily = root.querySelector('#o-in-daily');
       root.querySelector('#o-up-daily').onclick = () => inDaily.click();
       inDaily.onchange = async e => {
@@ -1079,9 +1180,45 @@
       renderModule(container);
       await hydrateState();
       renderModule(container);
+      if (!this._pasteBound) {
+        this._pasteBound = true;
+        document.addEventListener('paste', e => {
+          if (WB.activeModId !== 'mod_ost' || state.subTab !== 'daily') return;
+          if (document.getElementById('wb-shot-task-modal')) return;
+          const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
+          if (tag === 'input' || tag === 'textarea') return;
+          const items = e.clipboardData && e.clipboardData.items;
+          if (!items) return;
+          const imgs = [];
+          for (const it of items) {
+            if (it.type && it.type.startsWith('image/')) {
+              const f = it.getAsFile();
+              if (f) imgs.push(f);
+            }
+          }
+          if (imgs.length) {
+            e.preventDefault();
+            openOstShotModal(imgs, this._root);
+          }
+        });
+      }
     },
     async handleIncomingFiles(files) {
+      const imgFiles = [];
+      const docFiles = [];
       for (const f of files) {
+        if ((f.type && f.type.startsWith('image/')) || /\.(png|jpe?g|webp|bmp)$/i.test(f.name || '')) {
+          imgFiles.push(f);
+        } else {
+          docFiles.push(f);
+        }
+      }
+      if (imgFiles.length) {
+        state.subTab = 'daily';
+        if (this._root) renderModule(this._root);
+        openOstShotModal(imgFiles, this._root);
+      }
+      for (const f of docFiles) {
         let kind = '';
         if (/现存量/i.test(f.name)) kind = 'stock';
         else if (/P9|横版|箱件|清单/i.test(f.name)) kind = 'p9';
@@ -1099,7 +1236,7 @@
         else if (kind === 'p9') { state.subTab = 'p9'; await auditRequisitionFile(f); }
         else { state.subTab = 'daily'; await loadDailyFile(f); }
       }
-      if (this._root) renderModule(this._root);
+      if (docFiles.length && this._root) renderModule(this._root);
     }
   });
 })();
