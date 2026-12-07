@@ -1636,6 +1636,7 @@
 
         // 内容优先解析：读取 Sheet 名、前 10 行表头与列数
         let sheetNames = [];
+        let topRows = [];
         let headStr = '';
         let previewCells = [];
         let maxCols = 0;
@@ -1645,7 +1646,7 @@
           sheetNames = parsed.sheetNames || [];
           allSheetsStr = sheetNames.join(' ');
           const s0 = parsed.sheets[sheetNames[0]] || [];
-          const topRows = s0.slice(0, 10);
+          topRows = s0.slice(0, 10);
           maxCols = topRows.reduce((m, r) => Math.max(m, (r || []).length), 0);
           headStr = topRows.flat().map(v => WB.Utils.cleanStr(v)).filter(Boolean).join(' ');
           for (const r of topRows) {
@@ -1659,7 +1660,7 @@
 
         const preview = `Sheet: ${sheetNames.slice(0, 3).join(' / ') || '无'} (${maxCols}列) · ${previewCells.join(' | ') || '空表'}`;
 
-        const titleAndHdrStr = topRows.slice(0, 3).flat().map(v => WB.Utils.cleanStr(v)).filter(Boolean).join(' ');
+        const titleAndHdrStr = topRows.slice(0, 5).flat().map(v => WB.Utils.cleanStr(v)).filter(Boolean).join(' ');
         const isExplicitHjf = /HJF/i.test(name) && !/OST/i.test(name);
         const isExplicitOst = /OST|P9/i.test(name) && !/HJF/i.test(name);
 
@@ -1728,12 +1729,7 @@
         for (const [modId, modFiles] of groups.entries()) {
           const modTitle = (WB.modules[modId] && WB.modules[modId].title) || modId;
           summary.push(`${modFiles.length}个→【${modTitle}】`);
-          if (modId === 'mod_hjf_embed') {
-            await switchTab('mod_hjf_embed');
-            WB.Utils.toast(`已切换至【HJF 出库核算】，请在页面内对应上传区拖入 ${modFiles.map(f => f.name).join('、')}`, 'info');
-          } else {
-            await switchTab(modId, modFiles);
-          }
+          await switchTab(modId, modFiles);
         }
         if (summary.length) {
           WB.Utils.toast(`✅ 智能分流完成：${summary.join('，')}`, 'success');
@@ -1840,15 +1836,19 @@
       async function routeFiles(fileList) {
         const files = Array.from(fileList || []);
         if (!files.length) return;
-        const classified = [];
-        for (const f of files) {
-          classified.push(await classifySingleFile(f));
-        }
-        const allHigh = classified.every(it => it.confidence === 'high');
-        if (allHigh) {
-          await dispatchRouteItems(classified);
-        } else {
-          showRouteConfirmModal(classified);
+        try {
+          const classified = [];
+          for (const f of files) {
+            classified.push(await classifySingleFile(f));
+          }
+          const allHigh = classified.every(it => it.confidence === 'high');
+          if (allHigh) {
+            await dispatchRouteItems(classified);
+          } else {
+            showRouteConfirmModal(classified);
+          }
+        } catch (err) {
+          if (WB.Utils && WB.Utils.toast) WB.Utils.toast('文件识别或投递失败：' + (err && err.message || err), 'error');
         }
       }
 
