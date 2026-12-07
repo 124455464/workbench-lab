@@ -29,8 +29,8 @@
     dailyDedupEnabled: true,
     dailySeenCounts: {},
     dailySkippedCount: 0,
-    // OST P9 核对态（含箱件清单原表回填 + 10列现存量核对双视图）
-    p9ViewMode: 'backfill', // 'backfill' | 'audit'
+    // OST P9 核对态（含箱件清单原表回填 + 10列现存量核对 + 在账物资2105 三视图）
+    p9ViewMode: 'backfill', // 'backfill' | 'audit' | 'instock'
     p9FileName: '',
     p9SheetName: '',
     p9BackfillHeaders: [],
@@ -38,6 +38,8 @@
     p9InAccCol: -1,
     p9Stats: { total: 0, hasAcc: 0, manual: 0, skipped: 0 },
     auditRows: [],
+    p9InStockRows: [],
+    p9CellPatches: [],
     p9Page: 1,
     p9RawXlsxB64: ''
   };
@@ -102,6 +104,8 @@
       p9InAccCol: state.p9InAccCol,
       p9Stats: state.p9Stats,
       auditRows: state.auditRows,
+      p9InStockRows: state.p9InStockRows,
+      p9CellPatches: state.p9CellPatches,
       p9RawXlsxB64: state.p9RawXlsxB64 || ''
     });
   }
@@ -131,6 +135,9 @@
       state.p9InAccCol = typeof saved.p9InAccCol === 'number' ? saved.p9InAccCol : -1;
       state.p9Stats = saved.p9Stats || { total: 0, hasAcc: 0, manual: 0, skipped: 0 };
       state.auditRows = saved.auditRows || [];
+      state.p9InStockRows = saved.p9InStockRows || [];
+      state.p9CellPatches = saved.p9CellPatches || [];
+      p9CellPatches = state.p9CellPatches;
       state.p9RawXlsxB64 = saved.p9RawXlsxB64 || '';
       if (state.dailyRawRows.length) rebuildDailyOutput();
     }
@@ -636,6 +643,7 @@
 
     const boxStats = new Map(); // normBoxKey -> { hasAcc, manual, noCode }
     const pendingBoxTopRows = []; // 上半区无编码但有箱件号的整箱行，待下半区清单核对完毕后联动回填
+    const inStockRows = []; // 新建「在账物资」工作表明细：仅取在账编码明细行，末尾固定追加一列 '2105'
 
     for (let idx = 0; idx < dataSlice.length; idx++) {
       const r = dataSlice[idx];
@@ -710,6 +718,10 @@
       }
 
       rowCopy[iInAcc] = inAccText;
+      // 收入「在账物资(2105)」新建工作表：有箱件清单时取下半区明细（不与上半区整箱行重复），单表时取全部在账行，末尾固定追加 '2105'
+      if (matches.length > 0 && (detailStartIdx < 0 || isDetailZone)) {
+        inStockRows.push([...rowCopy, '2105']);
+      }
       if (!insertedInAcc) {
         p9CellPatches.push({
           r: origStartRow + hdrIdx + 2 + idx,
@@ -781,6 +793,8 @@
     state.p9SheetName = sn;
     state.p9BackfillHeaders = outHeaders;
     state.p9BackfillRows = backfillRows;
+    state.p9InStockRows = inStockRows;
+    state.p9CellPatches = p9CellPatches;
     state.p9InAccCol = iInAcc;
     state.p9Stats = { total: auditOut.length, hasAcc: hasAccCnt, manual: manualCnt, skipped: skippedCnt };
     state.auditRows = auditOut;
@@ -789,7 +803,7 @@
     const boxTip = (boxRolledAcc || boxRolledManual || boxMixedCnt)
       ? `；整箱按箱件号联动：全在账 ${boxRolledAcc} 箱 / 全未入库 ${boxRolledManual} 箱${boxMixedCnt ? ` / 混合箱 ${boxMixedCnt} 箱` : ''}`
       : '';
-    U.toast(`P9 核对完成：有 ${hasAccCnt} 条 | 未入库开手工单 ${manualCnt} 条 | 跳过 ${skippedCnt} 条${boxTip}（备注零改动）`, 'success');
+    U.toast(`P9 核对完成：有 ${hasAccCnt} 条 | 未入库开手工单 ${manualCnt} 条 | 跳过 ${skippedCnt} 条${boxTip}；已提取在账明细 ${inStockRows.length} 条(末尾列2105)`, 'success');
   }
 
   function formatOstStockHit(code, allHits, fuzzyTag = '') {
@@ -1183,10 +1197,12 @@
             <button class="btn btn-primary" id="o-up-req">📋 导入 P9 清单</button>
             <input type="file" id="o-in-req" accept=".xls,.xlsx" class="hidden-input" />
             <button class="btn ${state.p9ViewMode === 'backfill' ? 'btn-primary' : ''}" id="o-p9-v-backfill">📄 原表回填</button>
+            <button class="btn ${state.p9ViewMode === 'instock' ? 'btn-primary' : ''}" id="o-p9-v-instock">✅ 在账物资(2105) (${(state.p9InStockRows || []).length})</button>
             <button class="btn ${state.p9ViewMode === 'audit' ? 'btn-primary' : ''}" id="o-p9-v-audit">🔍 10列详单</button>
             <span style="flex:1"></span>
+            <button class="btn" id="o-p9-copy-instock" ${!(state.p9InStockRows || []).length ? 'disabled' : ''} title="复制全部在账物资明细（末尾已固定追加 2105 列，无表头可直接贴进新表）">📋 复制在账(含2105)</button>
             <button class="btn" id="o-p9-copy-col" ${!state.p9BackfillRows.length ? 'disabled' : ''}>📋 复制「是否在账」列</button>
-            <button class="btn btn-success" id="o-exp" ${!state.p9BackfillRows.length && !state.auditRows.length ? 'disabled' : ''}>💾 导出原表回填 (.xlsx)</button>
+            <button class="btn btn-success" id="o-exp" ${!state.p9BackfillRows.length && !state.auditRows.length ? 'disabled' : ''}>💾 导出三表 (.xlsx)</button>
           </div>
           <div id="o-p9-table"></div>
         </div>
@@ -1243,6 +1259,8 @@
       state.p9InAccCol = -1;
       state.p9Stats = { total: 0, hasAcc: 0, manual: 0, skipped: 0 };
       state.auditRows = [];
+      state.p9InStockRows = [];
+      state.p9CellPatches = [];
       state.p9RawXlsxB64 = '';
       state.p9Page = 1;
       persistState();
@@ -1351,7 +1369,15 @@
         e.target.value = '';
       };
       root.querySelector('#o-p9-v-backfill').onclick = () => { state.p9ViewMode = 'backfill'; state.p9Page = 1; renderModule(root); };
+      root.querySelector('#o-p9-v-instock').onclick = () => { state.p9ViewMode = 'instock'; state.p9Page = 1; renderModule(root); };
       root.querySelector('#o-p9-v-audit').onclick = () => { state.p9ViewMode = 'audit'; state.p9Page = 1; renderModule(root); };
+      root.querySelector('#o-p9-copy-instock').onclick = async () => {
+        const rows = state.p9InStockRows || [];
+        if (!rows.length) return;
+        const tsv = rows.map(r => r.map(v => String(v ?? '').replace(/[\t\r\n]+/g, ' ')).join('\t')).join('\n');
+        await U.copyText(tsv);
+        U.toast(`✅ 已复制 ${rows.length} 条在账物资明细（末尾固定列 2105，直接粘贴到新表即可）`, 'success');
+      };
       root.querySelector('#o-p9-copy-col').onclick = async () => {
         const colIdx = state.p9InAccCol;
         if (colIdx < 0 || !state.p9BackfillRows.length) return;
@@ -1360,72 +1386,69 @@
         U.toast(`已复制「是否在账」列（共 ${lines.length} 行，1:1 对齐原表行序，可直接粘贴回原表格）`, 'success');
       };
       root.querySelector('#o-exp').onclick = async () => {
-        // 100% 原文件无损回写：直接在上传的原 .xlsx 上仅改「是否在账」单元格，Logo/大标题/合并单元格/边框/签字行/附箱件清单/打印排版原封不动！
+        // 100% 原文件无损回写：直接在上传的原 .xlsx 上仅改「是否在账」单元格（含整箱按箱件号联动回填），并追加「现存量核对」与「在账物资(末尾列2105)」工作表！
         const rawBuf = p9RawXlsxBuffer || (state.p9RawXlsxB64 ? base64ToArrayBuffer(state.p9RawXlsxB64) : null);
+        const patches = (p9CellPatches && p9CellPatches.length) ? p9CellPatches : (state.p9CellPatches || []);
+        const inStockList = state.p9InStockRows || [];
         if (rawBuf && window.ExcelJS) {
           try {
             const ejWb = new window.ExcelJS.Workbook();
             await ejWb.xlsx.load(rawBuf.slice(0));
             const ws = ejWb.getWorksheet(state.p9SheetName) || ejWb.getWorksheet('横版') || ejWb.worksheets[0];
             if (ws) {
-              const cellStr = c => {
-                if (!c) return '';
-                const v = c.value;
-                if (v === null || v === undefined) return '';
-                if (typeof v === 'object') {
-                  if (Array.isArray(v.richText)) return v.richText.map(x => x.text || '').join('').trim();
-                  if (v.result !== undefined) return String(v.result).trim();
-                  if (v.text !== undefined) return String(v.text).trim();
-                  return '';
-                }
-                return String(v).trim();
-              };
-              let codeCol = -1;
-              let inAccCol = -1;
-              let hdrRowNo = -1;
-              for (let r = 1; r <= Math.min(35, ws.rowCount); r++) {
-                const row = ws.getRow(r);
-                let cCode = -1, cInAcc = -1, hasName = false;
-                for (let c = 1; c <= Math.min(20, ws.columnCount || 15); c++) {
-                  const t = cellStr(row.getCell(c));
-                  if (/编码|kode/i.test(t) && !/货位|用途/.test(t)) cCode = c;
-                  if (/名称|material/i.test(t)) hasName = true;
-                  if (/是否在账|在账|akun\s*apakah/i.test(t)) cInAcc = c;
-                }
-                if (cCode > 0 && hasName) {
-                  codeCol = cCode;
-                  inAccCol = cInAcc;
-                  hdrRowNo = r;
-                  break;
-                }
-              }
-              if (codeCol > 0 && inAccCol > 0) {
-                for (let r = hdrRowNo + 1; r <= ws.rowCount; r++) {
-                  const row = ws.getRow(r);
-                  const rawCodeTxt = cellStr(row.getCell(codeCol));
-                  if (!rawCodeTxt || /编码|kode/i.test(rawCodeTxt)) continue;
-                  const codeNorm = U.formatCode(rawCodeTxt);
-                  if (!codeNorm || !/^[A-Z0-9]{6,20}$/i.test(codeNorm)) continue;
-                  const matches = state.stockMap.get(codeNorm) || [];
-                  row.getCell(inAccCol).value = matches.length > 0 ? '有' : '未入库开手工单';
-                }
-              } else if (p9CellPatches.length) {
-                for (const pt of p9CellPatches) {
+              if (patches.length) {
+                for (const pt of patches) {
                   ws.getCell(pt.r, pt.c).value = pt.val;
+                }
+              } else {
+                const cellStr = c => {
+                  if (!c) return '';
+                  const v = c.value;
+                  if (v === null || v === undefined) return '';
+                  if (typeof v === 'object') {
+                    if (Array.isArray(v.richText)) return v.richText.map(x => x.text || '').join('').trim();
+                    if (v.result !== undefined) return String(v.result).trim();
+                    if (v.text !== undefined) return String(v.text).trim();
+                    return '';
+                  }
+                  return String(v).trim();
+                };
+                let codeCol = -1, inAccCol = -1, hdrRowNo = -1;
+                for (let r = 1; r <= Math.min(35, ws.rowCount); r++) {
+                  const row = ws.getRow(r);
+                  let cCode = -1, cInAcc = -1, hasName = false;
+                  for (let c = 1; c <= Math.min(20, ws.columnCount || 15); c++) {
+                    const t = cellStr(row.getCell(c));
+                    if (/编码|kode/i.test(t) && !/货位|用途/.test(t)) cCode = c;
+                    if (/名称|material/i.test(t)) hasName = true;
+                    if (/是否在账|在账|akun\s*apakah/i.test(t)) cInAcc = c;
+                  }
+                  if (cCode > 0 && hasName) { codeCol = cCode; inAccCol = cInAcc; hdrRowNo = r; break; }
+                }
+                if (codeCol > 0 && inAccCol > 0) {
+                  for (let r = hdrRowNo + 1; r <= ws.rowCount; r++) {
+                    const row = ws.getRow(r);
+                    const rawCodeTxt = cellStr(row.getCell(codeCol));
+                    if (!rawCodeTxt || /编码|kode/i.test(rawCodeTxt)) continue;
+                    const codeNorm = U.formatCode(rawCodeTxt);
+                    if (!codeNorm || !/^[A-Z0-9]{6,20}$/i.test(codeNorm)) continue;
+                    const matches = state.stockMap.get(codeNorm) || [];
+                    row.getCell(inAccCol).value = matches.length > 0 ? '有' : '未入库开手工单';
+                  }
                 }
               }
             }
+            const thinB = {
+              top: { style: 'thin', color: { argb: 'FF000000' } },
+              bottom: { style: 'thin', color: { argb: 'FF000000' } },
+              left: { style: 'thin', color: { argb: 'FF000000' } },
+              right: { style: 'thin', color: { argb: 'FF000000' } }
+            };
             if (state.auditRows.length) {
               const oldAudit = ejWb.getWorksheet('现存量核对');
               if (oldAudit) ejWb.removeWorksheet(oldAudit.id);
               const aws = ejWb.addWorksheet('现存量核对');
-              const thinB = {
-                top: { style: 'thin', color: { argb: 'FF000000' } },
-                bottom: { style: 'thin', color: { argb: 'FF000000' } },
-                left: { style: 'thin', color: { argb: 'FF000000' } },
-                right: { style: 'thin', color: { argb: 'FF000000' } }
-              };
-              aws.columns = [8, 16, 22, 24, 8, 10, 12, 18, 32, 20].map(w => ({ width: w }));
+              aws.columns = [8, 16, 22, 24, 8, 10, 12, 18, 32, 24].map(w => ({ width: w }));
               const hr = aws.addRow(AUDIT_HEADERS);
               hr.height = 22;
               hr.eachCell(c => {
@@ -1445,6 +1468,26 @@
                 });
               });
             }
+            // 新建第 3 个工作表「在账物资」：直接放全部在账编码明细行，末尾固定追加一列 '2105'（1:1 匹配实操样表，无多余表头行）
+            if (inStockList.length) {
+              const oldIn = ejWb.getWorksheet('在账物资');
+              if (oldIn) ejWb.removeWorksheet(oldIn.id);
+              const iws = ejWb.addWorksheet('在账物资');
+              const colCount = inStockList[0].length;
+              const defaultWidths = [7, 16, 20, 48, 8, 8, 12, 8, 22, 10];
+              iws.columns = Array.from({ length: colCount }, (_, ci) => ({ width: defaultWidths[ci] || 14 }));
+              const codeColNo = state.p9BackfillHeaders.findIndex(x => /编码|kode/i.test(x) && !/货位|用途/.test(x)) + 1;
+              inStockList.forEach(r => {
+                const er = iws.addRow(r);
+                er.height = 20;
+                er.eachCell({ includeEmpty: true }, (c, colNo) => {
+                  c.font = { name: '宋体', size: 10 };
+                  c.alignment = { horizontal: 'left', vertical: 'middle', wrapText: false };
+                  c.border = thinB;
+                  if (colNo === codeColNo || colNo === colCount) c.numFmt = '@';
+                });
+              });
+            }
             const outBuf = await ejWb.xlsx.writeBuffer();
             const blob = new Blob([outBuf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
             const url = URL.createObjectURL(blob);
@@ -1455,15 +1498,15 @@
             document.body.appendChild(a);
             a.click();
             setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 1500);
-            U.toast('✅ 已直接在原表格上修改「是否在账」并原样导出（Logo/边框/合并单元格 100% 保留）', 'success');
+            U.toast(`✅ 已原样导出三表：原表回填 + 现存量核对 + 在账物资(${inStockList.length}条，末尾列2105)`, 'success');
             return;
           } catch (err) {
             console.warn('[P9 in-place export fallback]', err);
           }
         }
         const sheets = [];
+        const iCode = state.p9BackfillHeaders.findIndex(x => /编码|kode/i.test(x) && !/货位|用途/.test(x));
         if (state.p9BackfillHeaders.length && state.p9BackfillRows.length) {
-          const iCode = state.p9BackfillHeaders.findIndex(x => /编码|kode/i.test(x) && !/货位|用途/.test(x));
           sheets.push({
             name: state.p9SheetName || '箱件清单',
             headers: state.p9BackfillHeaders,
@@ -1478,8 +1521,16 @@
           textCols: [1],
           numCols: [5, 6]
         });
+        if (inStockList.length) {
+          sheets.push({
+            name: '在账物资',
+            headers: [...state.p9BackfillHeaders, '货位'],
+            rows: inStockList,
+            textCols: [iCode >= 0 ? iCode : 1, inStockList[0].length - 1]
+          });
+        }
         U.exportWorkbook(sheets, 'OST_P9_箱件清单核对结果.xlsx');
-        U.toast('已导出 OST_P9_箱件清单核对结果.xlsx（含原表回填 + 现存量核对双表）', 'success');
+        U.toast(`已导出 OST_P9_箱件清单核对结果.xlsx（含原表回填 + 现存量核对 + 在账物资 ${inStockList.length} 条/列2105）`, 'success');
       };
 
       if (state.p9ViewMode === 'backfill' && state.p9BackfillHeaders.length) {
@@ -1495,6 +1546,16 @@
             if (v === '未入库开手工单') return 'row-err';
             return '';
           },
+          onPageChange: pg => { state.p9Page = pg; renderModule(root); }
+        });
+      } else if (state.p9ViewMode === 'instock') {
+        const hdrs = state.p9BackfillHeaders.length ? [...state.p9BackfillHeaders, '货位(2105)'] : ['序号', '物资编码', '物资名称', '规格型号', '单位', '数量', '用途', '是否在账', '备注', '货位(2105)'];
+        U.renderPagedTable(root.querySelector('#o-p9-table'), {
+          headers: hdrs,
+          rows: state.p9InStockRows || [],
+          page: state.p9Page,
+          pageSize: 100,
+          rowClassFn: () => 'row-ok',
           onPageChange: pg => { state.p9Page = pg; renderModule(root); }
         });
       } else {
