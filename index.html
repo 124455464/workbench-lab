@@ -333,6 +333,36 @@
     .data-table th.col-hdr-sel { background: #bfdbfe !important; color: #1d4ed8; }
     .col-idx { color: var(--muted); text-align: center !important; width: 44px; background: #f8fafc; cursor: pointer; user-select: none; font-weight: 600; }
     .empty-cell { text-align: center; color: var(--muted); padding: 32px !important; }
+    .data-table td[data-r][data-c] { cursor: cell; }
+    /* 全站信息面板 / 弹窗可点击单元格（悬停蓝框，单击直接复制并闪绿提示） */
+    table:not(.data-table) tbody td {
+      user-select: text;
+      -webkit-user-select: text;
+      transition: background-color 0.12s ease, outline-color 0.12s ease;
+    }
+    table:not(.data-table) tbody td:not(:has(input,select,textarea,button)):hover {
+      background-color: #eff6ff !important;
+      outline: 1.5px solid #93c5fd;
+      outline-offset: -1.5px;
+      cursor: pointer;
+    }
+    .gsearch-cells { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; flex: 1; min-width: 0; }
+    .gsearch-cell {
+      display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 5px;
+      border: 1px solid #e2e8f0; background: #f8fafc; color: #1e293b; font-size: 12px;
+      line-height: 1.45; cursor: pointer; transition: background-color .12s, border-color .12s;
+      user-select: text; -webkit-user-select: text; word-break: break-word;
+    }
+    .gsearch-cell:hover { background: #eff6ff; border-color: #60a5fa; color: #1e40af; }
+    .wb-copy-cell { cursor: pointer; transition: background-color .12s, outline-color .12s; user-select: text; }
+    .wb-copy-cell:hover { background: #eff6ff !important; outline: 1.5px solid #93c5fd; outline-offset: -1px; }
+    .wb-cell-copied {
+      background-color: #dcfce7 !important;
+      border-color: #10b981 !important;
+      outline: 1.5px solid #10b981 !important;
+      outline-offset: -1.5px;
+      color: #166534 !important;
+    }
     .pager-bar {
       display: flex; justify-content: space-between; align-items: center; margin-top: 10px;
       padding: 7px 12px; border-radius: 8px; background: #f8fafc; border: 1px solid var(--border);
@@ -847,14 +877,14 @@
   <!-- Excel 样式保留导出引擎 (ExcelJS 本地托管) -->
   <script defer src="./vendor/exceljs.min.js"></script>
   <!-- 核心公共库 -->
-  <script src="./core_utils.js?v=20261206e"></script>
+  <script src="./core_utils.js?v=20261207a"></script>
   <!-- 7 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
-  <script src="./modules/mod_hjf_embed.js?v=20261206g"></script>
+  <script src="./modules/mod_hjf_embed.js?v=20261207a"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261205g"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261205g"></script>
   <script src="./modules/mod_photo_check.js?v=20261205g"></script>
   <script src="./modules/mod_stagnant.js?v=20261205g"></script>
-  <script src="./modules/mod_ost.js?v=20261206j"></script>
+  <script src="./modules/mod_ost.js?v=20261207a"></script>
   <script src="./modules/mod_laobao.js?v=20261205g"></script>
 
   <script>
@@ -2391,12 +2421,18 @@
                 </div>
                 ${collapsed ? '' : `
                   <div style="padding:8px 12px;font-size:12.5px;color:#1e293b;user-select:text;-webkit-user-select:text;">
-                    ${shown.map((html, ri) => `
+                    ${shown.map((html, ri) => {
+                      const parts = String(html || '').split(/\s*\|\s*/).map(s => s.trim()).filter(Boolean);
+                      const cellsHtml = parts.length > 1
+                        ? `<div class="gsearch-cells">${parts.map(p => `<span class="gsearch-cell" title="点击一键复制该单元格">${p}</span>`).join('')}</div>`
+                        : `<div class="gsearch-cells"><span class="gsearch-cell" title="点击一键复制该单元格">${html}</span></div>`;
+                      return `
                       <div class="gsearch-row" data-gidx="${gi}" data-ridx="${ri}" style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px dashed #e2e8f0;">
-                        <div class="gsearch-row-text" style="flex:1;min-width:0;line-height:1.55;word-break:break-word;user-select:text;-webkit-user-select:text;">${html}</div>
+                        ${cellsHtml}
                         <button type="button" class="btn-sm gsearch-copy-row" data-gidx="${gi}" data-ridx="${ri}" style="flex:0 0 auto;font-size:11px;padding:2px 8px;color:#475569;background:#f8fafc;border-color:#cbd5e1;" title="复制本行内容">📋 复制</button>
                       </div>
-                    `).join('')}
+                    `;
+                    }).join('')}
                   </div>
                 `}
               </div>
@@ -2408,7 +2444,7 @@
             tmp.innerHTML = html;
             return (tmp.textContent || '').replace(/\s+/g, ' ').trim();
           };
-          const copyWithFeedback = async (txt, label) => {
+          const copyWithFeedback = async (txt, label, el) => {
             try {
               await WB.Utils.copyText(txt);
               WB.Utils.toast(`📋 已复制${label || ''}：${txt.length > 36 ? txt.slice(0, 36) + '...' : txt}`, 'success');
@@ -2422,19 +2458,22 @@
               try { document.execCommand('copy'); WB.Utils.toast(`📋 已复制${label || ''}`, 'success'); } catch {}
               ta.remove();
             }
+            if (el) {
+              el.classList.add('wb-cell-copied');
+              clearTimeout(el._wbCopyTimer);
+              el._wbCopyTimer = setTimeout(() => el.classList.remove('wb-cell-copied'), 750);
+            }
           };
 
-          // 支持直接点击高亮编码（<b>）或货位绿胶囊（.pill-green）一键复制编码/货位
-          resultsEl.querySelectorAll('.gsearch-row-text b, .gsearch-row-text .pill-green').forEach(el => {
-            const val = (el.textContent || '').trim();
-            if (!val || val.length < 3 || val.includes('黄单:') || val === '已核对') return;
-            el.style.cursor = 'pointer';
-            el.title = `点击一键复制：${val}`;
+          // 全站搜索每个字段单元格均可单击一键复制（支持编码、名称、规格、仓库、货位、数量、部门、单号等全部字段）
+          resultsEl.querySelectorAll('.gsearch-cell').forEach(el => {
             el.onclick = e => {
               const sel = window.getSelection && window.getSelection().toString();
               if (sel && sel.trim().length > 0) return; // 用户正在划词选择时不打断
               e.stopPropagation();
-              copyWithFeedback(val, '');
+              const val = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+              if (!val) return;
+              copyWithFeedback(val, '', el);
             };
           });
 

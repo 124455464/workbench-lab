@@ -36,6 +36,23 @@
     .no-select { user-select: none; -webkit-user-select: none; }
     .blank-sep-row td { background-color: #f8fafc; color: #94a3b8; height: 26px; }
     .pg-hit-badge { background-color: #ecfdf5; color: #047857; font-weight: 600; }
+    /* 全局信息面板 / 弹窗可点击单元格：悬停蓝框，单击直接复制并闪绿提示 */
+    table:not(#workTable):not(#masterTable) tbody td {
+      user-select: text;
+      -webkit-user-select: text;
+      transition: background-color 0.12s ease, outline-color 0.12s ease;
+    }
+    table:not(#workTable):not(#masterTable) tbody td:not(:has(input,select,textarea,button)):hover {
+      background-color: #eff6ff !important;
+      outline: 1.5px solid #93c5fd;
+      outline-offset: -1.5px;
+      cursor: pointer;
+    }
+    .wb-cell-copied {
+      background-color: #dcfce7 !important;
+      outline: 1.5px solid #10b981 !important;
+      outline-offset: -1.5px;
+    }
     /* 自定义更顺滑的细滚动条 */
     .grid-scroll::-webkit-scrollbar { width: 9px; height: 9px; }
     .grid-scroll::-webkit-scrollbar-track { background: #f1f5f9; border-radius: 6px; }
@@ -8716,6 +8733,22 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
   renderRows();
   if (initialFiles && initialFiles.length) ingestImages(initialFiles);
 }
+
+// 全局信息面板 / 弹窗统一「可点击单元格」一键复制引擎（覆盖请购审批、钢材换算、钢材底库、现存量、领料人映射等全部非主表信息面板）
+document.addEventListener("click", e => {
+  if (e.target.closest("button, a, input, select, textarea, label, [onclick], .hjf-sm-cp-code, .hjf-sm-cp-row, .hjf-sm-cp-cell")) return;
+  if (window.getSelection && window.getSelection().toString().trim()) return;
+  const td = e.target.closest("table:not(#workTable):not(#masterTable) tbody td");
+  if (!td) return;
+  if (td.querySelector("input, select, textarea, button")) return;
+  const txt = (td.innerText || td.textContent || "").replace(/\s+/g, " ").trim();
+  if (!txt || txt === "-") return;
+  copyTextToClipboard(txt);
+  td.classList.add("wb-cell-copied");
+  clearTimeout(td._wbCopyTimer);
+  td._wbCopyTimer = setTimeout(() => td.classList.remove("wb-cell-copied"), 750);
+  showToast(`📋 已复制：${txt.length > 42 ? txt.slice(0, 42) + "…" : txt}`);
+});
 
 window.addEventListener("DOMContentLoaded", bootApp);
 </script>

@@ -1252,6 +1252,22 @@
           paintSel();
         });
 
+        tbl.addEventListener('dblclick', e => {
+          const td = e.target.closest('td[data-r][data-c]');
+          if (!td || e.target.closest('button, a, input, select, textarea')) return;
+          const r = Number(td.dataset.r), c = Number(td.dataset.c);
+          const origC = colOrder[c] !== undefined ? colOrder[c] : c;
+          const rawVal = slice[r] ? (slice[r][origC] ?? '') : '';
+          const txt = String(rawVal !== '' ? rawVal : (td.innerText || td.textContent || '')).trim();
+          if (!txt) return;
+          Utils.copyText(txt).then(() => {
+            td.classList.add('wb-cell-copied');
+            clearTimeout(td._wbCopyTimer);
+            td._wbCopyTimer = setTimeout(() => td.classList.remove('wb-cell-copied'), 750);
+            Utils.toast(`📋 已复制单元格：${txt.length > 42 ? txt.slice(0, 42) + '…' : txt}`, 'success');
+          }).catch(() => {});
+        });
+
         if (!global._wbTableGlobalBound) {
           global._wbTableGlobalBound = true;
           document.addEventListener('mouseup', () => { global._wbTableMouseUp && global._wbTableMouseUp(); });
@@ -1259,6 +1275,12 @@
             if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
               const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
               if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+              // 任意弹窗打开时不抢占 Ctrl+C，放行弹窗内自由划选复制
+              const openModal = Array.from(document.querySelectorAll('.modal-overlay')).some(el => {
+                const st = getComputedStyle(el);
+                return st.display !== 'none' && st.visibility !== 'hidden' && el.offsetParent !== null;
+              });
+              if (openModal) return;
               const winSel = window.getSelection ? String(window.getSelection()) : '';
               if (winSel && winSel.trim().length > 0) return;
               if (typeof global._wbActiveTableCopy === 'function') {
@@ -2722,4 +2744,21 @@
       }
     }
   };
+  if (typeof document !== 'undefined' && !global._wbUniversalCellCopyBound) {
+    global._wbUniversalCellCopyBound = true;
+    document.addEventListener('click', e => {
+      if (e.target.closest('button, a, input, select, textarea, label, [onclick], .ost-sm-copy, .gsearch-cell')) return;
+      if (window.getSelection && window.getSelection().toString().trim()) return;
+      const cell = e.target.closest('table:not(.data-table) tbody td, .wb-copy-cell');
+      if (!cell || cell.querySelector('input, select, textarea, button')) return;
+      const txt = (cell.dataset.copyVal || cell.innerText || cell.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!txt || txt === '-') return;
+      Utils.copyText(txt).then(() => {
+        cell.classList.add('wb-cell-copied');
+        clearTimeout(cell._wbCopyTimer);
+        cell._wbCopyTimer = setTimeout(() => cell.classList.remove('wb-cell-copied'), 750);
+        Utils.toast(`📋 已复制：${txt.length > 42 ? txt.slice(0, 42) + '…' : txt}`, 'success');
+      }).catch(() => {});
+    });
+  }
 })(window);

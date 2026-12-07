@@ -1092,6 +1092,7 @@
             <input type="checkbox" id="ost-sm-pos" />
             <span>仅看正库存 (&gt;0)</span>
           </label>
+          <button type="button" id="ost-sm-copy-all" class="btn-sm" style="height:34px;background:#059669;color:#fff;border-color:#059669;font-weight:700;">📋 复制全部匹配</button>
           <button type="button" id="ost-sm-exp" class="btn-sm" style="height:34px;background:#ecfdf5;color:#047857;border-color:#6ee7b7;font-weight:700;">💾 导出当前筛选</button>
           <span id="ost-sm-stat" style="font-size:12px;color:#475569;font-weight:700;margin-left:auto;white-space:nowrap;"></span>
         </div>
@@ -1100,7 +1101,7 @@
           <table style="width:100%;border-collapse:collapse;font-size:12px;">
             <thead style="position:sticky;top:0;z-index:2;background:#1e293b;color:#fff;">
               <tr>
-                <th style="padding:8px 10px;text-align:center;white-space:nowrap;">存货编码</th>
+                <th style="padding:8px 10px;text-align:left;white-space:nowrap;">存货编码（点选复制）</th>
                 <th style="padding:8px 10px;text-align:left;white-space:nowrap;">存货名称</th>
                 <th style="padding:8px 10px;text-align:left;white-space:nowrap;">规格型号</th>
                 <th style="padding:8px 10px;text-align:center;white-space:nowrap;">仓库</th>
@@ -1158,16 +1159,21 @@
         return;
       }
 
-      tbody.innerHTML = curMatched.slice(0, renderLimit).map(r => `
+      tbody.innerHTML = curMatched.slice(0, renderLimit).map((r, idx) => `
         <tr style="border-bottom:1px solid #f1f5f9;">
-          <td class="ost-sm-copy" data-copy="${U.escHtml(r.code)}" title="点击复制编码" style="padding:7px 10px;text-align:center;font-family:monospace;font-weight:700;color:#1e293b;cursor:pointer;white-space:nowrap;">${U.escHtml(r.code)}</td>
-          <td style="padding:7px 10px;color:#0f172a;">${U.escHtml(r.name)}</td>
-          <td style="padding:7px 10px;color:#475569;min-width:120px;">${r.spec ? U.escHtml(r.spec) : '<span style="color:#cbd5e1;">-</span>'}</td>
-          <td style="padding:7px 10px;text-align:center;color:#1d4ed8;font-weight:600;white-space:nowrap;">${U.escHtml(r.wh || '-')}</td>
-          <td class="ost-sm-copy" data-copy="${U.escHtml(r.loc)}" title="${r.loc ? '点击复制货位编码' : ''}" style="padding:7px 10px;text-align:center;font-family:monospace;color:#0f766e;font-weight:600;cursor:${r.loc ? 'pointer' : 'default'};white-space:nowrap;">${U.escHtml(r.loc || '-')}</td>
-          <td style="padding:7px 10px;color:#475569;">${U.escHtml(r.locName || '-')}</td>
-          <td style="padding:7px 10px;color:#64748b;white-space:nowrap;">${U.escHtml([r.catCode, r.catName].filter(Boolean).join(' ') || '-')}</td>
-          <td style="padding:7px 10px;text-align:right;font-family:monospace;font-weight:700;white-space:nowrap;color:${r.qty > 0 ? '#047857' : (r.qty < 0 ? '#dc2626' : '#94a3b8')};">${r.qty}</td>
+          <td style="padding:7px 10px;white-space:nowrap;">
+            <div style="display:inline-flex;align-items:center;gap:4px;">
+              <button type="button" class="ost-sm-cp-code" data-copy="${U.escHtml(r.code)}" title="点击一键复制编码" style="border:none;background:#f1f5f9;color:#1e293b;font-family:monospace;font-weight:700;padding:2px 6px;border-radius:4px;cursor:pointer;">${U.escHtml(r.code)}</button>
+              <button type="button" class="ost-sm-cp-row" data-idx="${idx}" title="点击复制整行（粘贴到 Excel）" style="border:1px solid #cbd5e1;background:#fff;color:#475569;font-size:11px;padding:1px 5px;border-radius:4px;cursor:pointer;">📋</button>
+            </div>
+          </td>
+          <td style="padding:7px 10px;color:#0f172a;" title="点击复制名称">${U.escHtml(r.name)}</td>
+          <td style="padding:7px 10px;color:#475569;min-width:120px;" title="点击复制规格">${r.spec ? U.escHtml(r.spec) : '<span style="color:#cbd5e1;">-</span>'}</td>
+          <td style="padding:7px 10px;text-align:center;color:#1d4ed8;font-weight:600;white-space:nowrap;" title="点击复制仓库">${U.escHtml(r.wh || '-')}</td>
+          <td style="padding:7px 10px;text-align:center;font-family:monospace;color:#0f766e;font-weight:600;white-space:nowrap;" title="点击复制货位编码">${U.escHtml(r.loc || '-')}</td>
+          <td style="padding:7px 10px;color:#475569;" title="点击复制货位名称">${U.escHtml(r.locName || '-')}</td>
+          <td style="padding:7px 10px;color:#64748b;white-space:nowrap;" title="点击复制存货分类">${U.escHtml([r.catCode, r.catName].filter(Boolean).join(' ') || '-')}</td>
+          <td style="padding:7px 10px;text-align:right;font-family:monospace;font-weight:700;white-space:nowrap;color:${r.qty > 0 ? '#047857' : (r.qty < 0 ? '#dc2626' : '#94a3b8')};" title="点击复制数量">${r.qty}</td>
         </tr>
       `).join('');
 
@@ -1180,16 +1186,41 @@
     }
 
     tbody.onclick = e => {
-      const td = e.target.closest('.ost-sm-copy');
-      if (!td) return;
-      const val = td.dataset.copy || '';
-      if (!val) return;
-      U.copyText(val).then(() => U.toast(`📋 已复制：${val}`, 'success')).catch(() => {});
+      const btnCode = e.target.closest('.ost-sm-cp-code');
+      if (btnCode) {
+        const val = btnCode.dataset.copy || '';
+        if (!val) return;
+        U.copyText(val).then(() => {
+          btnCode.classList.add('wb-cell-copied');
+          setTimeout(() => btnCode.classList.remove('wb-cell-copied'), 750);
+          U.toast(`📋 已复制编码：${val}`, 'success');
+        }).catch(() => {});
+        return;
+      }
+      const btnRow = e.target.closest('.ost-sm-cp-row');
+      if (btnRow) {
+        const r = curMatched[Number(btnRow.dataset.idx)];
+        if (!r) return;
+        const line = [r.code, r.name, r.spec, r.wh, r.loc, r.locName, [r.catCode, r.catName].filter(Boolean).join(' '), r.qty]
+          .map(v => String(v ?? '').replace(/[\t\r\n]+/g, ' ')).join('\t');
+        U.copyText(line).then(() => {
+          btnRow.classList.add('wb-cell-copied');
+          setTimeout(() => btnRow.classList.remove('wb-cell-copied'), 750);
+          U.toast(`📋 已复制整行：${r.code} ${r.name}`, 'success');
+        }).catch(() => {});
+      }
     };
 
     moreBtn.onclick = () => {
       renderLimit += 300;
       filterAndRender(false);
+    };
+
+    overlay.querySelector('#ost-sm-copy-all').onclick = () => {
+      if (!curMatched.length) return U.toast('当前无匹配记录可复制', 'info');
+      const tsv = curMatched.map(r => [r.code, r.name, r.spec, r.wh, r.loc, r.locName, [r.catCode, r.catName].filter(Boolean).join(' '), r.qty]
+        .map(v => String(v ?? '').replace(/[\t\r\n]+/g, ' ')).join('\t')).join('\n');
+      U.copyText(tsv).then(() => U.toast(`✅ 已复制全部匹配的 ${curMatched.length} 条 OST 现存量明细`, 'success')).catch(() => {});
     };
 
     overlay.querySelector('#ost-sm-exp').onclick = () => {
