@@ -1560,16 +1560,25 @@
       for (const f of docFiles) {
         let kind = '';
         if (/现存量/i.test(f.name)) kind = 'stock';
-        else if (/P9|横版|箱件|清单/i.test(f.name)) kind = 'p9';
+        else if (/P9|横版|箱件/i.test(f.name)) kind = 'p9';
         if (!kind) {
           try {
             const p = await U.readSpreadsheet(f);
             const names = p.sheetNames || [];
-            const hdr = (p.sheets[names[0]] || []).slice(0, 8).flat().map(v => U.cleanStr(v)).join(' ');
-            if (hdr.includes('现存量') || hdr.includes('可用量') || (hdr.includes('结存') && hdr.includes('仓库'))) kind = 'stock';
-            else if (names.some(n => /横版|P9/i.test(n)) || hdr.includes('是否在账') || hdr.includes('子项号')) kind = 'p9';
-            else kind = 'daily';
-          } catch (_) { kind = 'daily'; }
+            const hdr = (p.sheets[names[0]] || []).slice(0, 10).flat().map(v => U.cleanStr(v)).join(' ');
+            const isExplicitP9 = names.some(n => /横版|P9|箱件/i.test(n))
+              || /是否在账|akun\s*apakah|Borrow\s*List|箱件清单/i.test(hdr);
+            if (hdr.includes('现存量') || hdr.includes('可用量') || (hdr.includes('结存') && hdr.includes('仓库'))) {
+              kind = 'stock';
+            } else if (isExplicitP9) {
+              kind = 'p9';
+            } else {
+              // 尊重用户当前所在子页签：在「OST 每日物资筛选」页拖入普通申报单/物资清单绝不误跳 P9；在 P9 页则默认按 P9 核对
+              kind = state.subTab === 'p9' ? 'p9' : 'daily';
+            }
+          } catch (_) {
+            kind = state.subTab === 'p9' ? 'p9' : 'daily';
+          }
         }
         if (kind === 'stock') await loadStockFile(f);
         else if (kind === 'p9') { state.subTab = 'p9'; await auditRequisitionFile(f); }
