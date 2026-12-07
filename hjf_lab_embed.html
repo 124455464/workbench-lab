@@ -53,6 +53,13 @@
       outline: 1.5px solid #10b981 !important;
       outline-offset: -1.5px;
     }
+    .fixed.inset-0 > div.bg-white {
+      resize: both;
+      min-width: 420px;
+      min-height: 260px;
+      max-width: 98vw;
+      max-height: 95vh;
+    }
     /* 自定义更顺滑的细滚动条 */
     .grid-scroll::-webkit-scrollbar { width: 9px; height: 9px; }
     .grid-scroll::-webkit-scrollbar-track { background: #f1f5f9; border-radius: 6px; }
@@ -1531,7 +1538,9 @@ function setupGridInteractions(grid) {
     if (dx !== 0 || dy !== 0) {
       wrap.scrollLeft += dx;
       wrap.scrollTop += dy;
-      updateSelectionByPoint(lastClientX, lastClientY);
+      const px = Math.max(rect.left + 8, Math.min(rect.right - 8, lastClientX));
+      const py = Math.max(rect.top + 8, Math.min(rect.bottom - 8, lastClientY));
+      updateSelectionByPoint(px, py);
     }
     autoScrollRaf = requestAnimationFrame(runAutoScroll);
   };

@@ -993,10 +993,25 @@
         }
       } catch (_) {}
 
-      let html = `<div class="table-wrap"><table class="data-table"><thead><tr><th class="col-idx" title="点击全选当前页">#</th>`;
+      const COL_WIDTH_KEY = 'wb_col_widths_v1';
+      const TBL_HEIGHT_KEY = 'wb_table_heights_v1';
+      let savedWidths = {};
+      let savedHeight = 0;
+      try {
+        const allW = JSON.parse(localStorage.getItem(COL_WIDTH_KEY) || '{}');
+        if (allW[tblKey] && typeof allW[tblKey] === 'object') savedWidths = allW[tblKey];
+      } catch (_) {}
+      try {
+        const allH = JSON.parse(localStorage.getItem(TBL_HEIGHT_KEY) || '{}');
+        if (Number(allH[tblKey]) >= 160) savedHeight = Number(allH[tblKey]);
+      } catch (_) {}
+
+      let html = `<div class="table-wrap"${savedHeight ? ` style="max-height:${savedHeight}px;height:${savedHeight}px;"` : ''}><table class="data-table"><thead><tr><th class="col-idx" title="点击全选当前页">#</th>`;
       colOrder.forEach((origCIdx, dispIdx) => {
         const h = headers[origCIdx];
-        html += `<th class="col-hdr" data-c="${dispIdx}" data-orig-c="${origCIdx}" title="单击选中整列（调整模式下可左右拖动换列）">${Utils.escHtml(h)}</th>`;
+        const w = Number(savedWidths[origCIdx]);
+        const st = w > 30 ? ` style="width:${w}px;min-width:${w}px;max-width:${w}px;"` : '';
+        html += `<th class="col-hdr" data-c="${dispIdx}" data-orig-c="${origCIdx}"${st} title="拖动可连续选多列，拖动右边界可调列宽（双击自适应）">${Utils.escHtml(h)}<span class="col-resizer" data-c="${dispIdx}" data-orig-c="${origCIdx}" title="拖动调整列宽（双击自适应）"></span></th>`;
       });
       html += `</tr></thead><tbody>`;
 
@@ -1006,19 +1021,21 @@
         slice.forEach((row, i) => {
           const absIdx = start + i;
           const cls = rowClassFn ? rowClassFn(row, absIdx) : '';
-          html += `<tr class="${cls}"><td class="col-idx" data-r="${i}" title="单击选中整行">${absIdx + 1}</td>`;
+          html += `<tr class="${cls}"><td class="col-idx" data-r="${i}" title="单击/拖动选中整行">${absIdx + 1}</td>`;
           colOrder.forEach((origCIdx, dispIdx) => {
             const val = row[origCIdx] ?? '';
             const rendered = cellRenderFn ? cellRenderFn(val, row, absIdx, origCIdx) : Utils.escHtml(val);
-            html += `<td data-r="${i}" data-c="${dispIdx}">${rendered}</td>`;
+            const w = Number(savedWidths[origCIdx]);
+            const st = w > 30 ? ` class="wb-col-custom" style="width:${w}px;min-width:${w}px;max-width:${w}px;"` : '';
+            html += `<td data-r="${i}" data-c="${dispIdx}"${st}>${rendered}</td>`;
           });
           html += `</tr>`;
         });
       }
-      html += `</tbody></table></div>`;
+      html += `</tbody></table></div><div class="table-resize-bar" title="上下拖动调整表格面板高度（双击恢复默认）"></div>`;
 
       html += `<div class="pager-bar">
-        <span class="pager-info">共 <b>${total}</b> 行（当前第 ${total ? start + 1 : 0}–${Math.min(start + pageSize, total)} 行 · <b>左键拖动框选 / 点表头选整列 / 点行号选整行，直接 Ctrl+C 复制</b>）</span>
+        <span class="pager-info">共 <b>${total}</b> 行（当前第 ${total ? start + 1 : 0}–${Math.min(start + pageSize, total)} 行 · <b>左键拖到边界自动滚屏框选 / 拖表头边界调列宽 / 拖底边调面板高度 / 双击单元格复制</b>）</span>
         <div class="pager-btns">
           <button class="btn-sm btn-copy-sel" style="display:none;background:#059669;color:#fff;border-color:#059669;">📋 复制选中区域</button>
           <button class="btn-sm" data-pg="1" ${curPage <= 1 ? 'disabled' : ''}>首页</button>
@@ -1204,15 +1221,187 @@
           tbl.querySelectorAll('th.wb-th-dragging, th.wb-th-over').forEach(el => el.classList.remove('wb-th-dragging', 'wb-th-over'));
         });
 
+        // 1) 拖动表头右边界调列宽（双击自适应展开完整内容）
+        const applyColWidth = (dispIdx, origCIdx, px) => {
+          const w = Math.max(54, Math.min(900, Math.round(px)));
+          const th = tbl.tHead && tbl.tHead.rows[0] && tbl.tHead.rows[0].cells[dispIdx + 1];
+          if (th) { th.style.width = `${w}px`; th.style.minWidth = `${w}px`; th.style.maxWidth = `${w}px`; }
+          const rowsEl = tbl.tBodies[0] ? tbl.tBodies[0].rows : [];
+          for (let i = 0; i < rowsEl.length; i++) {
+            const td = rowsEl[i].cells[dispIdx + 1];
+            if (td) { td.classList.add('wb-col-custom'); td.style.width = `${w}px`; td.style.minWidth = `${w}px`; td.style.maxWidth = `${w}px`; }
+          }
+          savedWidths[origCIdx] = w;
+          try {
+            const allW = JSON.parse(localStorage.getItem(COL_WIDTH_KEY) || '{}');
+            allW[tblKey] = savedWidths;
+            localStorage.setItem(COL_WIDTH_KEY, JSON.stringify(allW));
+          } catch (_) {}
+        };
+
+        tbl.querySelectorAll('.col-resizer').forEach(resizer => {
+          resizer.addEventListener('mousedown', e => {
+            e.preventDefault();
+            e.stopPropagation();
+            const dispIdx = Number(resizer.dataset.c);
+            const origCIdx = Number(resizer.dataset.origC);
+            const th = resizer.parentElement;
+            const startX = e.clientX;
+            const startW = th ? th.getBoundingClientRect().width : 120;
+            resizer.classList.add('resizing');
+            const onMove = ev => { applyColWidth(dispIdx, origCIdx, startW + (ev.clientX - startX)); };
+            const onUp = () => {
+              resizer.classList.remove('resizing');
+              window.removeEventListener('mousemove', onMove);
+              window.removeEventListener('mouseup', onUp);
+            };
+            window.addEventListener('mousemove', onMove);
+            window.addEventListener('mouseup', onUp);
+          });
+          resizer.addEventListener('dblclick', e => {
+            e.preventDefault();
+            e.stopPropagation();
+            const dispIdx = Number(resizer.dataset.c);
+            const origCIdx = Number(resizer.dataset.origC);
+            const rowsEl = tbl.tBodies[0] ? tbl.tBodies[0].rows : [];
+            let maxW = 90;
+            const th = resizer.parentElement;
+            if (th) maxW = Math.max(maxW, th.scrollWidth + 14);
+            for (let i = 0; i < rowsEl.length; i++) {
+              const td = rowsEl[i].cells[dispIdx + 1];
+              if (td) {
+                const prevMax = td.style.maxWidth;
+                td.style.maxWidth = 'none';
+                maxW = Math.max(maxW, td.scrollWidth + 16);
+                td.style.maxWidth = prevMax;
+              }
+            }
+            applyColWidth(dispIdx, origCIdx, Math.min(720, maxW));
+          });
+        });
+
+        // 2) 拖动表格下边界调整面板高度（双击恢复默认高度）
+        const resizeBar = container.querySelector('.table-resize-bar');
+        if (resizeBar && wrapEl) {
+          resizeBar.addEventListener('mousedown', e => {
+            e.preventDefault();
+            const startY = e.clientY;
+            const startH = wrapEl.getBoundingClientRect().height;
+            resizeBar.classList.add('resizing');
+            const onMove = ev => {
+              const nh = Math.max(160, Math.min(window.innerHeight - 120, Math.round(startH + (ev.clientY - startY))));
+              wrapEl.style.maxHeight = `${nh}px`;
+              wrapEl.style.height = `${nh}px`;
+              try {
+                const allH = JSON.parse(localStorage.getItem(TBL_HEIGHT_KEY) || '{}');
+                allH[tblKey] = nh;
+                localStorage.setItem(TBL_HEIGHT_KEY, JSON.stringify(allH));
+              } catch (_) {}
+            };
+            const onUp = () => {
+              resizeBar.classList.remove('resizing');
+              window.removeEventListener('mousemove', onMove);
+              window.removeEventListener('mouseup', onUp);
+            };
+            window.addEventListener('mousemove', onMove);
+            window.addEventListener('mouseup', onUp);
+          });
+          resizeBar.addEventListener('dblclick', () => {
+            wrapEl.style.maxHeight = '';
+            wrapEl.style.height = '';
+            try {
+              const allH = JSON.parse(localStorage.getItem(TBL_HEIGHT_KEY) || '{}');
+              delete allH[tblKey];
+              localStorage.setItem(TBL_HEIGHT_KEY, JSON.stringify(allH));
+            } catch (_) {}
+          });
+        }
+
+        // 3) HJF/Excel 同款三模式拖拽框选（单元格/整列/整行）+ 拖到四边边界 60fps 自动平滑滚屏
+        let dragMode = null; // 'cell' | 'col' | 'row'
+        let lastClientX = 0, lastClientY = 0;
+        let autoScrollRaf = null;
+
+        const stopAutoScroll = () => {
+          if (autoScrollRaf) {
+            cancelAnimationFrame(autoScrollRaf);
+            autoScrollRaf = null;
+          }
+        };
+
+        const updateSelectionByPoint = (clientX, clientY) => {
+          if (!dragMode || !sel || !wrapEl) return;
+          const rect = wrapEl.getBoundingClientRect();
+          const px = Math.max(rect.left + 8, Math.min(rect.right - 8, clientX));
+          const py = Math.max(rect.top + 8, Math.min(rect.bottom - 8, clientY));
+          const el = document.elementFromPoint(px, py);
+          if (!el || !tbl.contains(el)) return;
+          if (dragMode === 'cell') {
+            const td = el.closest('td[data-r][data-c]');
+            if (td) {
+              const nr = Number(td.dataset.r), nc = Number(td.dataset.c);
+              if (sel.r2 !== nr || sel.c2 !== nc) { sel.r2 = nr; sel.c2 = nc; paintSel(); }
+            }
+          } else if (dragMode === 'col') {
+            const th = el.closest('th.col-hdr[data-c]');
+            const td = el.closest('td[data-r][data-c]');
+            const nc = th ? Number(th.dataset.c) : (td ? Number(td.dataset.c) : -1);
+            if (nc >= 0 && sel.c2 !== nc) { sel.c2 = nc; sel.r2 = slice.length - 1; paintSel(); }
+          } else if (dragMode === 'row') {
+            const rIdx = el.closest('td.col-idx[data-r]');
+            const td = el.closest('td[data-r][data-c]');
+            const nr = rIdx ? Number(rIdx.dataset.r) : (td ? Number(td.dataset.r) : -1);
+            if (nr >= 0 && sel.r2 !== nr) { sel.r2 = nr; sel.c2 = headers.length - 1; paintSel(); }
+          }
+        };
+
+        const runAutoScroll = () => {
+          if (!dragMode || !wrapEl) { stopAutoScroll(); return; }
+          const rect = wrapEl.getBoundingClientRect();
+          const edge = 42;
+          let dx = 0, dy = 0;
+          if (lastClientX > rect.right - edge) dx = Math.min(28, Math.max(4, (lastClientX - (rect.right - edge)) * 0.6));
+          else if (lastClientX < rect.left + edge + 36) dx = -Math.min(28, Math.max(4, ((rect.left + edge + 36) - lastClientX) * 0.6));
+          if (lastClientY > rect.bottom - edge) dy = Math.min(24, Math.max(4, (lastClientY - (rect.bottom - edge)) * 0.55));
+          else if (lastClientY < rect.top + edge + 28) dy = -Math.min(24, Math.max(4, ((rect.top + edge + 28) - lastClientY) * 0.55));
+          if (dx !== 0 || dy !== 0) {
+            wrapEl.scrollLeft += dx;
+            wrapEl.scrollTop += dy;
+            updateSelectionByPoint(lastClientX, lastClientY);
+          }
+          autoScrollRaf = requestAnimationFrame(runAutoScroll);
+        };
+
+        const startDrag = (mode, ev) => {
+          dragMode = mode;
+          dragging = true;
+          lastClientX = ev.clientX;
+          lastClientY = ev.clientY;
+          global._wbTableMouseMove = mv => {
+            if (!dragMode) return;
+            lastClientX = mv.clientX;
+            lastClientY = mv.clientY;
+            updateSelectionByPoint(lastClientX, lastClientY);
+          };
+          global._wbTableMouseUp = () => {
+            dragMode = null;
+            dragging = false;
+            stopAutoScroll();
+          };
+          stopAutoScroll();
+          autoScrollRaf = requestAnimationFrame(runAutoScroll);
+        };
+
         tbl.addEventListener('mousedown', e => {
-          if (e.button !== 0) return;
+          if (e.button !== 0 || e.ctrlKey || e.altKey) return;
+          if (e.target.closest('.col-resizer')) return;
           const td = e.target.closest('td[data-r][data-c]');
           if (td) {
             const r = Number(td.dataset.r), c = Number(td.dataset.c);
             sel = e.shiftKey && sel ? { r1: sel.r1, c1: sel.c1, r2: r, c2: c } : { r1: r, c1: c, r2: r, c2: c };
-            dragging = true;
             registerActiveTable();
             paintSel();
+            startDrag('cell', e);
             return;
           }
           const th = e.target.closest('th.col-hdr[data-c]');
@@ -1224,6 +1413,7 @@
               : { r1: 0, c1: c, r2: slice.length - 1, c2: c };
             registerActiveTable();
             paintSel();
+            startDrag('col', e);
             return;
           }
           const rIdx = e.target.closest('td.col-idx[data-r]');
@@ -1234,6 +1424,7 @@
               : { r1: r, c1: 0, r2: r, c2: headers.length - 1 };
             registerActiveTable();
             paintSel();
+            startDrag('row', e);
             return;
           }
           if (e.target.closest('th.col-idx')) {
@@ -1241,15 +1432,6 @@
             registerActiveTable();
             paintSel();
           }
-        });
-
-        tbl.addEventListener('mouseover', e => {
-          if (!dragging || !sel) return;
-          const td = e.target.closest('td[data-r][data-c]');
-          if (!td) return;
-          sel.r2 = Number(td.dataset.r);
-          sel.c2 = Number(td.dataset.c);
-          paintSel();
         });
 
         tbl.addEventListener('dblclick', e => {
@@ -1270,6 +1452,7 @@
 
         if (!global._wbTableGlobalBound) {
           global._wbTableGlobalBound = true;
+          window.addEventListener('mousemove', ev => { global._wbTableMouseMove && global._wbTableMouseMove(ev); });
           document.addEventListener('mouseup', () => { global._wbTableMouseUp && global._wbTableMouseUp(); });
           document.addEventListener('keydown', e => {
             if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
@@ -1290,7 +1473,7 @@
             }
           });
         }
-        global._wbTableMouseUp = () => { dragging = false; };
+        global._wbTableMouseUp = () => { dragMode = null; dragging = false; stopAutoScroll(); };
       }
     },
 

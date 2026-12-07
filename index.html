@@ -309,19 +309,40 @@
       overflow: auto; max-height: 540px; border: 1px solid var(--border-strong);
       border-radius: var(--radius-md); background: #fff;
       box-shadow: inset 0 1px 0 rgba(15, 23, 42, .03);
+      position: relative;
     }
+    .table-resize-bar {
+      height: 7px; margin: -2px 8px 2px; border-radius: 0 0 6px 6px;
+      cursor: ns-resize; display: flex; align-items: center; justify-content: center;
+      transition: background-color .14s ease;
+    }
+    .table-resize-bar::after {
+      content: ""; width: 42px; height: 3px; border-radius: 99px;
+      background: #cbd5e1; transition: background-color .14s ease, width .14s ease;
+    }
+    .table-resize-bar:hover, .table-resize-bar.resizing { background: rgba(37, 99, 235, .10); }
+    .table-resize-bar:hover::after, .table-resize-bar.resizing::after { background: #2563eb; width: 68px; }
+    .modal-box { resize: both; min-width: 420px; min-height: 260px; max-width: 98vw; max-height: 94vh; }
     .data-table { width: 100%; border-collapse: collapse; font-size: 12.5px; font-variant-numeric: tabular-nums; }
     .data-table th {
       position: sticky; top: 0; background: #f1f5f9; z-index: 2;
       border-bottom: 1.5px solid #cbd5e1; border-right: 1px solid #e2e8f0;
-      padding: 8px 10px; text-align: left; white-space: nowrap; font-weight: 700; color: #1e293b;
+      padding: 8px 12px 8px 10px; text-align: left; white-space: nowrap; font-weight: 700; color: #1e293b;
       box-shadow: 0 1px 2px rgba(15, 23, 42, .04);
+    }
+    .col-resizer {
+      position: absolute; top: 0; right: -3px; width: 7px; height: 100%;
+      cursor: col-resize; z-index: 6; user-select: none;
+    }
+    .col-resizer:hover, .col-resizer.resizing {
+      background: rgba(37, 99, 235, 0.35);
     }
     .data-table td {
       border-bottom: 1px solid #eef2f6; border-right: 1px solid #f1f5f9;
       padding: 6px 10px; white-space: nowrap; max-width: 280px; overflow: hidden; text-overflow: ellipsis;
       color: var(--text);
     }
+    .data-table td.wb-col-custom { max-width: none; }
     .data-table tbody tr:nth-child(even) td { background: rgba(248, 250, 252, .55); }
     .data-table tbody tr:hover td { background: #eff6ff !important; }
     .data-table tr.row-warn td { background: #fffbeb !important; }
@@ -877,9 +898,9 @@
   <!-- Excel 样式保留导出引擎 (ExcelJS 本地托管) -->
   <script defer src="./vendor/exceljs.min.js"></script>
   <!-- 核心公共库 -->
-  <script src="./core_utils.js?v=20261207a"></script>
+  <script src="./core_utils.js?v=20261207b"></script>
   <!-- 7 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
-  <script src="./modules/mod_hjf_embed.js?v=20261207a"></script>
+  <script src="./modules/mod_hjf_embed.js?v=20261207b"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261205g"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261205g"></script>
   <script src="./modules/mod_photo_check.js?v=20261205g"></script>
