@@ -641,7 +641,7 @@
         <button type="button" class="btn-sm gsearch-scope" data-scope="verify">📄 黄单与照片</button>
         <button type="button" class="btn-sm gsearch-scope" data-scope="special">🧱 呆滞与劳保</button>
       </div>
-      <div id="gsearch-results" style="flex:1 1 auto;min-height:0;max-height:calc(86vh - 152px);overflow-y:auto;overscroll-behavior:contain;padding:12px 16px;display:flex;flex-direction:column;gap:12px;background:#fff;"></div>
+      <div id="gsearch-results" style="flex:1 1 auto;min-height:0;max-height:calc(86vh - 152px);overflow-y:auto;overscroll-behavior:contain;padding:12px 16px;display:block;background:#fff;user-select:text;-webkit-user-select:text;"></div>
     </div>
   </div>
 
@@ -2372,25 +2372,94 @@
           }
 
           resultsEl.innerHTML = filteredGroups.map((g, gi) => {
+            const collapsed = !!g._collapsed;
             const limit = g._expanded ? g.items.length : Math.min(g.items.length, 30);
             const shown = g.items.slice(0, limit);
             const rest = g.items.length - shown.length;
             return `
-              <div style="border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
-                <div style="padding:7px 12px;background:#f8fafc;border-bottom:1px solid #e2e8f0;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                  <b style="font-size:12.5px;color:#0f172a;">${g.title}（共命中 ${g.items.length} 条${rest > 0 ? `，当前显示前 ${shown.length} 条` : ''}）</b>
-                  <div style="display:flex;gap:6px;align-items:center;">
-                    ${rest > 0 ? `<button type="button" class="btn-sm gsearch-expand" data-gidx="${gi}" style="color:#047857;border-color:#6ee7b7;background:#ecfdf5;">展开全部 ${g.items.length} 条</button>` : ''}
+              <div class="gsearch-card" style="border:1px solid #cbd5e1;border-radius:10px;margin-bottom:12px;background:#fff;">
+                <div style="padding:8px 12px;background:#f8fafc;border-bottom:${collapsed ? 'none' : '1px solid #e2e8f0'};border-radius:${collapsed ? '10px' : '10px 10px 0 0'};display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <button type="button" class="gsearch-fold" data-gidx="${gi}" style="border:none;background:none;padding:0;cursor:pointer;font-size:13px;font-weight:700;color:#0f172a;display:inline-flex;align-items:center;gap:5px;text-align:left;">
+                    <span>${collapsed ? '▸' : '▾'}</span>
+                    <span>${g.title}（共命中 ${g.items.length} 条${!collapsed && rest > 0 ? `，显示前 ${shown.length} 条` : ''}）</span>
+                  </button>
+                  <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                    <button type="button" class="btn-sm gsearch-copy-group" data-gidx="${gi}" style="color:#334155;border-color:#cbd5e1;background:#fff;" title="一键复制本组全部命中行">📋 复制本组</button>
+                    ${!collapsed && rest > 0 ? `<button type="button" class="btn-sm gsearch-expand" data-gidx="${gi}" style="color:#047857;border-color:#6ee7b7;background:#ecfdf5;">展开全部 ${g.items.length} 条</button>` : ''}
                     <button type="button" class="btn-sm gsearch-jump" data-mod="${g.modId}" style="color:#1d4ed8;border-color:#93c5fd;background:#eff6ff;">跳转该板块 →</button>
                   </div>
                 </div>
-                <div style="padding:8px 12px;display:flex;flex-direction:column;gap:6px;font-size:12px;color:#1e293b;">
-                  ${shown.map(html => `<div style="padding-bottom:5px;border-bottom:1px dashed #f1f5f9;word-break:break-word;">${html}</div>`).join('')}
-                </div>
+                ${collapsed ? '' : `
+                  <div style="padding:8px 12px;font-size:12.5px;color:#1e293b;user-select:text;-webkit-user-select:text;">
+                    ${shown.map((html, ri) => `
+                      <div class="gsearch-row" data-gidx="${gi}" data-ridx="${ri}" style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px dashed #e2e8f0;">
+                        <div class="gsearch-row-text" style="flex:1;min-width:0;line-height:1.55;word-break:break-word;user-select:text;-webkit-user-select:text;">${html}</div>
+                        <button type="button" class="btn-sm gsearch-copy-row" data-gidx="${gi}" data-ridx="${ri}" style="flex:0 0 auto;font-size:11px;padding:2px 8px;color:#475569;background:#f8fafc;border-color:#cbd5e1;" title="复制本行内容">📋 复制</button>
+                      </div>
+                    `).join('')}
+                  </div>
+                `}
               </div>
             `;
           }).join('');
 
+          const extractRowPlain = html => {
+            const tmp = document.createElement('div');
+            tmp.innerHTML = html;
+            return (tmp.textContent || '').replace(/\s+/g, ' ').trim();
+          };
+          const copyWithFeedback = async (txt, label) => {
+            try {
+              await WB.Utils.copyText(txt);
+              WB.Utils.toast(`📋 已复制${label || ''}：${txt.length > 36 ? txt.slice(0, 36) + '...' : txt}`, 'success');
+            } catch {
+              const ta = document.createElement('textarea');
+              ta.value = txt;
+              ta.style.position = 'fixed';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.select();
+              try { document.execCommand('copy'); WB.Utils.toast(`📋 已复制${label || ''}`, 'success'); } catch {}
+              ta.remove();
+            }
+          };
+
+          // 支持直接点击高亮编码（<b>）或货位绿胶囊（.pill-green）一键复制编码/货位
+          resultsEl.querySelectorAll('.gsearch-row-text b, .gsearch-row-text .pill-green').forEach(el => {
+            const val = (el.textContent || '').trim();
+            if (!val || val.length < 3 || val.includes('黄单:') || val === '已核对') return;
+            el.style.cursor = 'pointer';
+            el.title = `点击一键复制：${val}`;
+            el.onclick = e => {
+              const sel = window.getSelection && window.getSelection().toString();
+              if (sel && sel.trim().length > 0) return; // 用户正在划词选择时不打断
+              e.stopPropagation();
+              copyWithFeedback(val, '');
+            };
+          });
+
+          resultsEl.querySelectorAll('.gsearch-copy-row').forEach(btn => {
+            btn.onclick = () => {
+              const g = filteredGroups[Number(btn.dataset.gidx)];
+              const html = g && g.items[Number(btn.dataset.ridx)];
+              if (!html) return;
+              copyWithFeedback(extractRowPlain(html), '本行');
+            };
+          });
+          resultsEl.querySelectorAll('.gsearch-copy-group').forEach(btn => {
+            btn.onclick = () => {
+              const g = filteredGroups[Number(btn.dataset.gidx)];
+              if (!g || !g.items.length) return;
+              const allTxt = g.items.map(extractRowPlain).join('\n');
+              copyWithFeedback(allTxt, `本组 ${g.items.length} 条`);
+            };
+          });
+          resultsEl.querySelectorAll('.gsearch-fold').forEach(btn => {
+            btn.onclick = () => {
+              const g = filteredGroups[Number(btn.dataset.gidx)];
+              if (g) { g._collapsed = !g._collapsed; renderGroupCards(); }
+            };
+          });
           resultsEl.querySelectorAll('.gsearch-expand').forEach(btn => {
             btn.onclick = () => {
               const g = filteredGroups[Number(btn.dataset.gidx)];
