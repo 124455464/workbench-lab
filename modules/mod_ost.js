@@ -597,6 +597,46 @@
       dataSlice.pop();
     }
 
+    // 规范化箱件号（去空格、统一大写、统一短横线、兼容手工误敲 0ST- 与 OST-）
+    const normBoxKey = raw => {
+      const s = U.cleanStr(raw || '')
+        .toUpperCase()
+        .replace(/[—–－]/g, '-')
+        .replace(/\s+/g, '');
+      if (!s) return '';
+      return s.replace(/^0ST-/, 'OST-');
+    };
+
+    // 识别「上半区整箱汇总表」与「下半区箱件清单明细」分界线（优先定位第二个编码+名称表头，其次定位「箱件清单」横幅）
+    let detailStartIdx = -1;
+    let sawBoxBanner = false;
+    for (let i = 0; i < dataSlice.length; i++) {
+      const r = dataSlice[i];
+      const firstCell = U.cleanStr(r[0]);
+      const nameCell = iName >= 0 ? U.cleanStr(r[iName]) : '';
+      const lineJoined = r.map(v => U.cleanStr(v)).join(' ');
+      if (/^箱件清单/.test(firstCell) || /^箱件清单/.test(nameCell) || /(?:^|\s)箱件清单(?:\s|$)/.test(lineJoined)) {
+        sawBoxBanner = true;
+      }
+      const isRepHdr = (lineJoined.includes('编码') && lineJoined.includes('名称')) || /^序号/i.test(firstCell);
+      if (isRepHdr && (sawBoxBanner || i >= 2)) {
+        detailStartIdx = i + 1;
+        break;
+      }
+    }
+    if (detailStartIdx < 0) {
+      for (let i = 0; i < dataSlice.length; i++) {
+        const lineJoined = dataSlice[i].map(v => U.cleanStr(v)).join(' ').trim();
+        if (/^箱件清单/.test(lineJoined)) {
+          detailStartIdx = i + 1;
+          break;
+        }
+      }
+    }
+
+    const boxStats = new Map(); // normBoxKey -> { hasAcc, manual, noCode }
+    const pendingBoxTopRows = []; // 上半区无编码但有箱件号的整箱行，待下半区清单核对完毕后联动回填
+
     for (let idx = 0; idx < dataSlice.length; idx++) {
       const r = dataSlice[idx];
       const rowCopy = baseHeaders.map((_, c) => (c < r.length ? U.cleanStr(r[c]) : ''));
@@ -604,11 +644,14 @@
 
       const codeRaw = iCode >= 0 ? U.formatCode(r[iCode]) : '';
       const name = iName >= 0 ? U.cleanStr(r[iName]) : '';
+      const remRaw = iRem >= 0 ? U.cleanStr(r[iRem]) : '';
+      const boxKey = normBoxKey(remRaw);
+      const isDetailZone = detailStartIdx >= 0 && idx >= detailStartIdx;
       const firstCell = U.cleanStr(r[0]);
       const lineJoined = r.map(v => U.cleanStr(v)).join(' ');
       const isRepeatedHeader = (lineJoined.includes('编码') && lineJoined.includes('名称')) || /^序号/i.test(firstCell);
-      const isBannerOrSign = /^(箱件清单|附清单|开单员|领料人|领料单位|仓管员|仓储主管|编号)/.test(firstCell) ||
-        /^(箱件清单|附清单|开单员|领料人|领料单位|仓管员|仓储主管)/.test(name);
+      const isBannerOrSign = /^(箱件清单|附箱件清单|附清单|开单员|领料人|领料单位|仓管员|仓库主管|仓储主管|编号)/.test(firstCell) ||
+        /^(箱件清单|附箱件清单|附清单|开单员|领料人|领料单位|仓管员|仓库主管|仓储主管)/.test(name);
       const isNonDataRow = isRepeatedHeader || isBannerOrSign || (!codeRaw && (
         !name ||
         /^(空白|合计|总计|小计|制单|审核|审批|主管|领料人)/.test(name) ||
@@ -628,8 +671,13 @@
       const reqQty = iQty >= 0 ? U.parseNum(r[iQty]) : 0;
 
       if (!codeRaw) {
-        // 铁律：没有写编码就跳过处理（是否在账不填，备注不改）
-        skippedCnt++;
+        // 下半区箱件清单内若存在无编码行，也计入该箱件号 noCode（避免误判为全在账/全不在账）
+        if (isDetailZone && boxKey) {
+          if (!boxStats.has(boxKey)) boxStats.set(boxKey, { hasAcc: 0, manual: 0, noCode: 0 });
+          boxStats.get(boxKey).noCode++;
+        }
+        const backfillIdx = backfillRows.length;
+        const auditIdx = auditOut.length;
         backfillRows.push(rowCopy);
         auditOut.push([
           hdrIdx + 2 + idx, '', name,
@@ -637,6 +685,12 @@
           iUnit >= 0 ? U.cleanStr(r[iUnit]) : '',
           reqQty, '', '', '', '⏭️ 无编码跳过'
         ]);
+        // 上半区整箱行（无编码但备注有箱件号）先登记，等下半区清单统计完成后按箱件号联动判定
+        if (!isDetailZone && detailStartIdx >= 0 && boxKey) {
+          pendingBoxTopRows.push({ idx, backfillIdx, auditIdx, boxKey, remRaw });
+        } else {
+          skippedCnt++;
+        }
         continue;
       }
 
@@ -649,6 +703,12 @@
       const inAccText = matches.length > 0 ? '有' : '未入库开手工单';
       if (matches.length > 0) hasAccCnt++;
       else manualCnt++;
+      if (isDetailZone && boxKey) {
+        if (!boxStats.has(boxKey)) boxStats.set(boxKey, { hasAcc: 0, manual: 0, noCode: 0 });
+        if (matches.length > 0) boxStats.get(boxKey).hasAcc++;
+        else boxStats.get(boxKey).manual++;
+      }
+
       rowCopy[iInAcc] = inAccText;
       if (!insertedInAcc) {
         p9CellPatches.push({
@@ -671,6 +731,52 @@
       ]);
     }
 
+    // 第二遍：按备注「箱件号」联动回填上半区整箱汇总行（全在账→「有」，全不在账→「未入库开手工单」，混合箱标提醒留空）
+    let boxRolledAcc = 0;
+    let boxRolledManual = 0;
+    let boxMixedCnt = 0;
+    for (const item of pendingBoxTopRows) {
+      const st = boxStats.get(item.boxKey);
+      if (!st || (st.hasAcc === 0 && st.manual === 0)) {
+        skippedCnt++;
+        continue;
+      }
+      if (st.hasAcc > 0 && st.manual === 0 && st.noCode === 0) {
+        const val = '有';
+        backfillRows[item.backfillIdx][iInAcc] = val;
+        if (!insertedInAcc) {
+          p9CellPatches.push({
+            r: origStartRow + hdrIdx + 2 + item.idx,
+            c: origStartCol + iInAcc + 1,
+            val
+          });
+        }
+        hasAccCnt++;
+        boxRolledAcc++;
+        auditOut[item.auditIdx][8] = `箱件号: ${item.remRaw}`;
+        auditOut[item.auditIdx][9] = `✅ 有（箱内 ${st.hasAcc}/${st.hasAcc} 项全在账）`;
+      } else if (st.manual > 0 && st.hasAcc === 0 && st.noCode === 0) {
+        const val = '未入库开手工单';
+        backfillRows[item.backfillIdx][iInAcc] = val;
+        if (!insertedInAcc) {
+          p9CellPatches.push({
+            r: origStartRow + hdrIdx + 2 + item.idx,
+            c: origStartCol + iInAcc + 1,
+            val
+          });
+        }
+        manualCnt++;
+        boxRolledManual++;
+        auditOut[item.auditIdx][8] = `箱件号: ${item.remRaw}`;
+        auditOut[item.auditIdx][9] = `❌ 未入库开手工单（箱内 ${st.manual}/${st.manual} 项全未入库）`;
+      } else {
+        skippedCnt++;
+        boxMixedCnt++;
+        auditOut[item.auditIdx][8] = `箱件号: ${item.remRaw}`;
+        auditOut[item.auditIdx][9] = `⚠️ 混合箱（箱内 ${st.hasAcc} 在账 / ${st.manual} 未入库${st.noCode ? ` / ${st.noCode} 无编码` : ''}，未自动回填）`;
+      }
+    }
+
     state.p9FileName = file.name;
     state.p9SheetName = sn;
     state.p9BackfillHeaders = outHeaders;
@@ -680,7 +786,10 @@
     state.auditRows = auditOut;
     state.p9Page = 1;
     persistState();
-    U.toast(`P9 核对完成：有 ${hasAccCnt} 条 | 未入库开手工单 ${manualCnt} 条 | 无编码跳过 ${skippedCnt} 条（备注零改动）`, 'success');
+    const boxTip = (boxRolledAcc || boxRolledManual || boxMixedCnt)
+      ? `；整箱按箱件号联动：全在账 ${boxRolledAcc} 箱 / 全未入库 ${boxRolledManual} 箱${boxMixedCnt ? ` / 混合箱 ${boxMixedCnt} 箱` : ''}`
+      : '';
+    U.toast(`P9 核对完成：有 ${hasAccCnt} 条 | 未入库开手工单 ${manualCnt} 条 | 跳过 ${skippedCnt} 条${boxTip}（备注零改动）`, 'success');
   }
 
   function formatOstStockHit(code, allHits, fuzzyTag = '') {
