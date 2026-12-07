@@ -713,6 +713,7 @@
           <h2 class="text-sm font-bold text-amber-900">📋 请购审批 / 未开单</h2>
         </div>
         <div class="flex flex-wrap items-center gap-2">
+          <button onclick="returnAllUnopenedToWorktable()" class="h-8 px-3 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg shadow-xs" title="将全部「未开单（之后开）」物资直接退回第1页核算工作台并覆盖当前内容，方便直接继续开单">↩ 全部未开单返回工作台（覆盖）</button>
           <button onclick="approveAllPendingProc()" class="h-8 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg">✅ 一键全部同意待审</button>
           <button onclick="clearApprovedProc()" class="h-8 px-3 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 font-semibold rounded-lg">🗑️ 清理已同意记录</button>
           <button onclick="clearRejectedProc()" class="h-8 px-3 bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 font-semibold rounded-lg">🗑️ 清理已拒绝记录</button>
@@ -5544,6 +5545,77 @@ async function approveProcGroup(groupKey) {
 }
 window.approveProcGroup = approveProcGroup;
 
+/**
+ * 将「未开单（之后开）」物资直接返回第 1 页领料核算工作台（覆盖当前工作台，方便直接继续开单）
+ * - 覆盖前自动记入 Ctrl+Z 撤回栈，误点可一键撤回
+ * - 从第 3 页未开单移出，并按正常开单流程写入工作台与历史底表、立即切换至第 1 页
+ */
+async function returnUnopenedItemsToWorktable(items, label = "") {
+  const targets = (items || []).filter(p => p && p.status === "unopened" && p.row);
+  if (!targets.length) return showToast("当前没有可返回的「未开单（之后开）」记录");
+
+  if (typeof recordHjfHistorySnapshot === "function") recordHjfHistorySnapshot();
+
+  const idSet = new Set(targets.map(p => p.id));
+  const restoredRows = targets.map((p, idx) => {
+    const clean = { ...p.row };
+    delete clean._alreadyInMaster;
+    delete clean._procStatus;
+    delete clean._isBlank;
+    if (typeof clean._origIdx !== "number") clean._origIdx = idx;
+    return clean;
+  });
+
+  // 从第 3 页「未开单」移出，直接覆盖工作台 workRows
+  procApprovals = procApprovals.filter(p => !idSet.has(p.id));
+  workRows = sortAndInsertBlankRows(restoredRows);
+  masterRecords = mergeRecordsById(masterRecords, restoredRows.map(r => ({ ...r })));
+
+  const firstDate = restoredRows.find(r => r.date)?.date || "";
+  const dateInp = document.getElementById("dateInput");
+  if (dateInp && firstDate) dateInp.value = firstDate;
+
+  persistAllState(true);
+  await persistProcApprovals();
+  refreshMasterDateOptions();
+  switchPage("work");
+  renderWorkTable();
+  renderMasterTable();
+  if (typeof renderHjfStockBadge === "function") renderHjfStockBadge();
+  setStatusBox("ok", `↩ 已将 ${label ? `<b>${escapeHtml(label)}</b> 共 ` : ""}<b>${restoredRows.length}</b> 项「未开单（之后开）」物资返回工作台并覆盖当前面板，可直接继续开单（按 Ctrl+Z 可撤回）。`);
+  showToast(`↩ 已返回 ${restoredRows.length} 项到工作台（已覆盖原面板），可直接继续开单`);
+}
+
+async function returnUnopenedItemToWorktable(id) {
+  const item = procApprovals.find(p => p.id === id && p.status === "unopened");
+  if (!item) return showToast("该记录不是未开单状态");
+  await returnUnopenedItemsToWorktable([item], item.row?.name || "");
+}
+window.returnUnopenedItemToWorktable = returnUnopenedItemToWorktable;
+
+async function returnUnopenedSlipToWorktable(slipIdsCsv) {
+  const idSet = new Set(String(slipIdsCsv || "").split(",").filter(Boolean));
+  const targets = procApprovals.filter(p => idSet.has(p.id) && p.status === "unopened");
+  if (!targets.length) return showToast("本单没有未开单记录");
+  await returnUnopenedItemsToWorktable(targets, `${targets[0].row?.dept || ""} 本单`);
+}
+window.returnUnopenedSlipToWorktable = returnUnopenedSlipToWorktable;
+
+async function returnUnopenedGroupToWorktable(groupKey) {
+  const targetKey = groupKey === "__EMPTY__" ? "" : groupKey;
+  const targets = procApprovals.filter(p => p.status === "unopened" && String(p.row?.dept || "").trim() === targetKey);
+  if (!targets.length) return showToast("该领用部门没有未开单记录");
+  await returnUnopenedItemsToWorktable(targets, targetKey || "未填写领用部门");
+}
+window.returnUnopenedGroupToWorktable = returnUnopenedGroupToWorktable;
+
+async function returnAllUnopenedToWorktable() {
+  const targets = procApprovals.filter(p => p.status === "unopened");
+  if (!targets.length) return showToast("当前没有「未开单（之后开）」记录可返回");
+  await returnUnopenedItemsToWorktable(targets, "全部未开单");
+}
+window.returnAllUnopenedToWorktable = returnAllUnopenedToWorktable;
+
 async function rejectProcItem(id) {
   const item = procApprovals.find(p => p.id === id);
   if (!item) return;
@@ -5741,8 +5813,9 @@ function renderProcApprovalTable() {
               <button onclick="rejectProcItem('${p.id}')" class="${pad} bg-rose-600 hover:bg-rose-700 text-white font-bold">❌ 拒绝</button>`;
     }
     if (p.status === "unopened") {
-      return `<button onclick="approveProcItem('${p.id}')" class="${pad} bg-emerald-600 hover:bg-emerald-700 text-white font-bold mr-1" title="开单并写入历史出库底表、扣减现存量">✅ 已开单</button>
-              <button onclick="cancelUnopenedProcItem('${p.id}')" class="${pad} bg-slate-700 hover:bg-slate-800 text-white font-bold" title="不开单直接去掉，不入底表不扣现存量">🚫 不开/去掉</button>`;
+      return `<button onclick="returnUnopenedItemToWorktable('${p.id}')" class="${pad} bg-blue-600 hover:bg-blue-700 text-white font-bold mr-1" title="直接返回第1页工作台并覆盖当前面板，继续开单">↩ 回工作台</button>
+              <button onclick="approveProcItem('${p.id}')" class="${pad} bg-emerald-600 hover:bg-emerald-700 text-white font-bold mr-1" title="开单并写入历史出库底表、扣减现存量">✅ 已开单</button>
+              <button onclick="cancelUnopenedProcItem('${p.id}')" class="${pad} bg-slate-700 hover:bg-slate-800 text-white font-bold" title="不开单直接去掉，不入底表不扣现存量">🚫 去掉</button>`;
     }
     return `<button onclick="revertProcItem('${p.id}')" class="${pad} bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 font-semibold mr-1">↩ 撤回</button><button onclick="deleteProcItem('${p.id}')" class="${pad} bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-semibold" title="仅删除此条追踪记录，不影响历史出库底表">🗑️ 删除</button>`;
   };
@@ -5848,6 +5921,9 @@ function renderProcApprovalTable() {
                     ${slipPreCnt > 0 && slipPreCnt < slipPending.length
                       ? `<button onclick="commitPreApprovedInSlip('${safeSlipCsv}')" class="h-7 px-2.5 bg-teal-600 hover:bg-teal-700 text-white font-bold rounded-md shadow-xs" title="只把已标记🟢暂定同意的 ${slipPreCnt} 项分开入底表扣库存，其余继续留在单内">⚡ 分开同意已选 (${slipPreCnt})</button>`
                       : ""}
+                    ${slipUnopened.length > 0
+                      ? `<button onclick="returnUnopenedSlipToWorktable('${safeSlipCsv}')" class="h-7 px-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-md shadow-xs" title="将本单未开单物资直接返回第1页工作台并覆盖当前内容，继续开单">↩ 整单返回工作台 (${slipUnopened.length})</button>`
+                      : ""}
                     ${slipWaitCnt > 0
                       ? `<button onclick="approveProcSlipAll('${safeSlipCsv}')" class="h-7 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-md shadow-xs">✅ 整单全部同意/已开 (${slipWaitCnt})</button>`
                       : ""}
@@ -5867,7 +5943,7 @@ function renderProcApprovalTable() {
                       <th class="px-2.5 py-1.5 text-right whitespace-nowrap w-20">实时现存量</th>
                       <th class="px-2.5 py-1.5 text-center whitespace-nowrap w-14">单位</th>
                       <th class="px-2.5 py-1.5 text-center whitespace-nowrap w-28">状态区分</th>
-                      <th class="px-2.5 py-1.5 text-center whitespace-nowrap w-40">操作</th>
+                      <th class="px-2.5 py-1.5 text-center whitespace-nowrap w-52">操作</th>
                     </tr>
                   </thead>
                   <tbody>${rowsHtml}</tbody>
@@ -5877,6 +5953,7 @@ function renderProcApprovalTable() {
           `;
         }).join("");
 
+        const gUnopened = groupItems.filter(x => x.status === "unopened").length;
         return `
           <div class="bg-white/90 border border-slate-300 rounded-2xl p-4 shadow-sm space-y-3">
             <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
@@ -5885,7 +5962,10 @@ function renderProcApprovalTable() {
                 <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-xs font-bold">${slips.size} 单 · ${groupItems.length} 项</span>
                 ${gWait > 0 ? `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-xs font-bold">待处理 ${gWait}</span>` : ""}
               </div>
-              ${gWait > 0 ? `<button onclick="approveProcGroup('${safeGroupArg}')" class="h-7 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-xs">✅ 本领用部门全部同意/已开单 (${gWait})</button>` : ""}
+              <div class="flex flex-wrap items-center gap-2">
+                ${gUnopened > 0 ? `<button onclick="returnUnopenedGroupToWorktable('${safeGroupArg}')" class="h-7 px-3 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg text-xs shadow-xs" title="将该部门全部未开单物资返回第1页工作台并覆盖当前面板，直接继续开单">↩ 返回工作台开单 (${gUnopened})</button>` : ""}
+                ${gWait > 0 ? `<button onclick="approveProcGroup('${safeGroupArg}')" class="h-7 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-xs">✅ 本领用部门全部同意/已开单 (${gWait})</button>` : ""}
+              </div>
             </div>
             <div class="space-y-3">${slipCardsHtml}</div>
           </div>
