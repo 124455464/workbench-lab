@@ -1062,17 +1062,27 @@ function openIdb() {
 }
 
 function copyTextToClipboard(text) {
-  const ta = document.createElement("textarea");
-  ta.value = text;
-  ta.style.position = "fixed";
-  ta.style.opacity = "0";
-  document.body.appendChild(ta);
-  ta.focus();
-  ta.select();
+  const str = String(text ?? "");
+  let ok = false;
   try {
-    document.execCommand("copy");
+    const ta = document.createElement("textarea");
+    ta.value = str;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.left = "-9999px";
+    ta.style.top = "0";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, str.length);
+    ok = document.execCommand("copy");
+    document.body.removeChild(ta);
   } catch (e) {}
-  document.body.removeChild(ta);
+  if (!ok && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    navigator.clipboard.writeText(str).catch(() => {});
+  }
+  return true;
 }
 
 // =========================================================================
@@ -4503,10 +4513,28 @@ function copyMasterTable() {
   showToast(`已复制当前底表 ${masterViewRows.length} 行（14列格式，可直接粘贴至 Excel）`);
 }
 
+function isAnyHjfModalOpen() {
+  const overlays = document.querySelectorAll(".fixed.inset-0");
+  for (const el of overlays) {
+    if (!el.classList.contains("hidden") && el.offsetParent !== null) return true;
+  }
+  return false;
+}
+
+function hasNativeNonGridSelection() {
+  const sel = window.getSelection();
+  if (!sel || !sel.toString().trim()) return false;
+  const node = sel.anchorNode;
+  const el = node && (node.nodeType === 1 ? node : node.parentElement);
+  if (!el) return true;
+  return !el.closest("#workTable, #masterTable, #workTableBody, #masterTableBody");
+}
+
 // 原生 copy 事件兜底：确保在 iframe 中直接按 Ctrl+C（即使焦点在表格任意区域）也能 100% 同步写入剪贴板
 document.addEventListener("copy", e => {
   const tag = (document.activeElement?.tagName || "").toLowerCase();
   if (tag === "input" || tag === "textarea" || tag === "select") return;
+  if (isAnyHjfModalOpen() || hasNativeNonGridSelection()) return;
   const grid = activeGrid;
   const selRes = getMatrixForGridSelection(grid);
   if (selRes && selRes.matrix.length && e.clipboardData) {
@@ -4538,6 +4566,7 @@ document.addEventListener("copy", e => {
 document.addEventListener("keydown", e => {
   const tag = (document.activeElement?.tagName || "").toLowerCase();
   if (tag === "input" || tag === "textarea" || tag === "select") return;
+  if (isAnyHjfModalOpen()) return;
 
   const grid = activeGrid;
   const st = selState[grid];
@@ -4556,6 +4585,7 @@ document.addEventListener("keydown", e => {
   }
 
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") {
+    if (hasNativeNonGridSelection()) return;
     if (getSelBounds(grid)) {
       e.preventDefault();
       copySelectedRange(grid);
@@ -5231,23 +5261,63 @@ async function importHjfStockFromModal(ev) {
 }
 window.importHjfStockFromModal = importHjfStockFromModal;
 
+function copyHjfStockValue(btn, text, label) {
+  const val = String(text ?? "").trim();
+  if (!val) return;
+  copyTextToClipboard(val);
+  showToast(`📋 已复制${label ? label + "：" : "："}${val.length > 40 ? val.slice(0, 40) + "…" : val}`);
+  if (btn) {
+    const oldBg = btn.style.background;
+    const oldColor = btn.style.color;
+    const oldText = btn.dataset.origText || btn.textContent;
+    btn.dataset.origText = oldText;
+    btn.style.background = "#dcfce7";
+    btn.style.color = "#15803d";
+    if (btn.dataset.flashText) btn.textContent = btn.dataset.flashText;
+    clearTimeout(btn._cpTimer);
+    btn._cpTimer = setTimeout(() => {
+      btn.style.background = oldBg;
+      btn.style.color = oldColor;
+      if (btn.dataset.flashText) btn.textContent = oldText;
+    }, 900);
+  }
+}
+window.copyHjfStockValue = copyHjfStockValue;
+
+let lastHjfStockModalRows = [];
+
+function copyAllHjfStockMatched() {
+  if (!lastHjfStockModalRows.length) return showToast("当前没有匹配的现存量记录可复制");
+  const lines = lastHjfStockModalRows.map(r => [
+    r.code, r.name, r.effSpec || "", r.warehouses || "", r.unit || "", r.reqText || "",
+    formatQtyNum(r.baseQty), r.used > 0 ? "-" + formatQtyNum(r.used) : "0", formatQtyNum(r.live)
+  ].map(v => String(v ?? "").replace(/[\t\r\n]+/g, " ")).join("\t"));
+  copyTextToClipboard(lines.join("\n"));
+  showToast(`✅ 已复制全部匹配的 ${lastHjfStockModalRows.length} 条现存量明细（可直接粘贴到 Excel）`);
+}
+window.copyAllHjfStockMatched = copyAllHjfStockMatched;
+
 function ensureHjfStockModalDom() {
   if (document.getElementById("hjfStockModal")) return;
   const wrap = document.createElement("div");
   wrap.id = "hjfStockModal";
-  wrap.className = "hidden fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-3 sm:p-6";
+  wrap.className = "hidden fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-2 sm:p-4";
   wrap.innerHTML = `
-    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-7xl max-h-[88vh] flex flex-col overflow-hidden">
-      <div class="px-5 py-3 bg-indigo-700 text-white flex items-center justify-between">
-        <h3 class="font-bold text-sm sm:text-base">📦 HJF 实时现存量明细</h3>
-        <button onclick="document.getElementById('hjfStockModal').classList.add('hidden')" class="px-2.5 py-1 bg-white/20 hover:bg-white/30 rounded-lg text-xs font-bold">✕ 关闭</button>
+    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-[96vw] max-h-[90vh] flex flex-col overflow-hidden" style="user-select:text;">
+      <div class="px-4 py-2.5 bg-indigo-700 text-white flex items-center justify-between gap-2">
+        <div class="flex items-center gap-3 flex-wrap">
+          <h3 class="font-bold text-sm sm:text-base">📦 HJF 实时现存量明细</h3>
+          <span class="text-[11px] text-indigo-100">💡 点击编码/名称/规格可直接一键复制，也支持划选 Ctrl+C</span>
+        </div>
+        <button onclick="document.getElementById('hjfStockModal').classList.add('hidden')" class="px-2.5 py-1 bg-white/20 hover:bg-white/30 rounded-lg text-xs font-bold whitespace-nowrap">✕ 关闭</button>
       </div>
-      <div class="p-3 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center gap-2 text-xs">
-        <input type="text" id="hjfStockSearchInput" oninput="renderHjfStockModalTable()" placeholder="搜索编码 / 名称 / 规格型号 / 仓库 / 请购人..." class="h-8 px-3 border border-slate-300 rounded-lg bg-white w-72" />
+      <div class="p-2.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center gap-2 text-xs">
+        <input type="text" id="hjfStockSearchInput" oninput="renderHjfStockModalTable()" placeholder="搜索编码 / 名称 / 规格型号 / 仓库 / 请购人..." class="h-8 px-3 border border-slate-300 rounded-lg bg-white w-64 sm:w-72" />
         <label class="inline-flex items-center gap-1.5 cursor-pointer font-semibold text-slate-700">
           <input type="checkbox" id="hjfStockOnlyDeducted" onchange="renderHjfStockModalTable()" class="accent-indigo-600" />
           仅看已扣减
         </label>
+        <button onclick="copyAllHjfStockMatched()" class="h-8 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg">📋 复制全部匹配</button>
         <label class="h-8 px-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg inline-flex items-center cursor-pointer">
           📥 导入现存量 (.xlsx/.xls)
           <input type="file" accept=".xlsx,.xls,.csv" class="hidden" onchange="importHjfStockFromModal(event)" />
@@ -5260,18 +5330,18 @@ function ensureHjfStockModalDom() {
         <span id="hjfStockModalStat" class="ml-auto text-slate-600 font-semibold"></span>
       </div>
       <div class="overflow-auto flex-1">
-        <table class="w-full text-xs border-collapse">
-          <thead class="bg-slate-800 text-white sticky top-0">
+        <table class="w-full text-xs border-collapse" style="user-select:text;">
+          <thead class="bg-slate-800 text-white sticky top-0 z-10">
             <tr>
-              <th class="px-3 py-2 text-center whitespace-nowrap">物料编码</th>
-              <th class="px-3 py-2 text-left whitespace-nowrap">物资名称</th>
-              <th class="px-3 py-2 text-left whitespace-nowrap">规格型号</th>
-              <th class="px-3 py-2 text-center whitespace-nowrap">仓库</th>
-              <th class="px-3 py-2 text-center whitespace-nowrap">单位</th>
-              <th class="px-3 py-2 text-left whitespace-nowrap">请购人</th>
-              <th class="px-3 py-2 text-right whitespace-nowrap">原始现存量</th>
-              <th class="px-3 py-2 text-right whitespace-nowrap">已出库扣减</th>
-              <th class="px-3 py-2 text-right whitespace-nowrap">实时现存量</th>
+              <th class="px-2 py-2 text-left whitespace-nowrap">物料编码（点选复制）</th>
+              <th class="px-2 py-2 text-left whitespace-nowrap">物资名称</th>
+              <th class="px-2 py-2 text-left whitespace-nowrap">规格型号</th>
+              <th class="px-2 py-2 text-center whitespace-nowrap">仓库</th>
+              <th class="px-2 py-2 text-center whitespace-nowrap">单位</th>
+              <th class="px-2 py-2 text-left whitespace-nowrap">请购人</th>
+              <th class="px-2 py-2 text-right whitespace-nowrap">原始现存量</th>
+              <th class="px-2 py-2 text-right whitespace-nowrap">已扣减</th>
+              <th class="px-2 py-2 text-right whitespace-nowrap">实时现存量</th>
             </tr>
           </thead>
           <tbody id="hjfStockModalTbody"></tbody>
@@ -5279,6 +5349,14 @@ function ensureHjfStockModalDom() {
       </div>
     </div>
   `;
+  wrap.addEventListener("click", e => {
+    if (e.target === wrap) wrap.classList.add("hidden");
+  });
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && !wrap.classList.contains("hidden")) {
+      wrap.classList.add("hidden");
+    }
+  });
   document.body.appendChild(wrap);
 }
 
@@ -5286,6 +5364,10 @@ async function openHjfStockModal() {
   ensureHjfStockModalDom();
   document.getElementById("hjfStockModal").classList.remove("hidden");
   renderHjfStockModalTable();
+  setTimeout(() => {
+    const inp = document.getElementById("hjfStockSearchInput");
+    if (inp) inp.focus();
+  }, 30);
   if (!hjfRequesterLoaded) {
     await ensureHjfRequestersLoaded();
     renderHjfStockModalTable();
@@ -5321,6 +5403,7 @@ function renderHjfStockModalTable() {
     const live = Math.round((b.baseQty - used) * 1e6) / 1e6;
     rows.push({ ...b, effSpec, used, live, reqText });
   }
+  lastHjfStockModalRows = rows;
 
   const statEl = document.getElementById("hjfStockModalStat");
   if (statEl) statEl.textContent = `匹配 ${rows.length} / ${hjfStockBase.length} 项（展示前 300 项）`;
@@ -5329,19 +5412,57 @@ function renderHjfStockModalTable() {
     tbody.innerHTML = `<tr><td colspan="9" class="text-center py-8 text-slate-400">暂无匹配的现存量记录</td></tr>`;
     return;
   }
-  tbody.innerHTML = rows.slice(0, 300).map(r => `
-    <tr class="border-b border-slate-100 hover:bg-slate-50 ${r.used > 0 ? "bg-indigo-50/40" : ""}">
-      <td class="px-3 py-2 text-center font-mono font-semibold text-slate-800 whitespace-nowrap">${escapeHtml(r.code)}</td>
-      <td class="px-3 py-2 text-left text-slate-800">${escapeHtml(r.name)}</td>
-      <td class="px-3 py-2 text-left text-slate-600 min-w-[140px]">${r.effSpec ? escapeHtml(r.effSpec) : '<span class="text-slate-300">-</span>'}</td>
-      <td class="px-3 py-2 text-center text-blue-700 whitespace-nowrap">${escapeHtml(r.warehouses || "-")}</td>
-      <td class="px-3 py-2 text-center whitespace-nowrap">${escapeHtml(r.unit || "")}</td>
-      <td class="px-3 py-2 text-left text-indigo-800 min-w-[140px]">${r.reqText ? escapeHtml(r.reqText) : '<span class="text-slate-300">-</span>'}</td>
-      <td class="px-3 py-2 text-right font-mono whitespace-nowrap">${formatQtyNum(r.baseQty)}</td>
-      <td class="px-3 py-2 text-right font-mono whitespace-nowrap ${r.used > 0 ? "text-rose-600 font-bold" : "text-slate-400"}">${r.used > 0 ? "-" + formatQtyNum(r.used) : "0"}</td>
-      <td class="px-3 py-2 text-right font-mono font-bold whitespace-nowrap ${r.live < 0 ? "text-rose-700" : "text-emerald-700"}">${formatQtyNum(r.live)}</td>
+  const shown = rows.slice(0, 300);
+  tbody.innerHTML = shown.map((r, idx) => `
+    <tr class="border-b border-slate-100 hover:bg-indigo-50/40 ${r.used > 0 ? "bg-indigo-50/30" : ""}">
+      <td class="px-2 py-2 whitespace-nowrap">
+        <div class="inline-flex items-center gap-1">
+          <button type="button" class="hjf-sm-cp-code px-1.5 py-0.5 rounded bg-slate-100 hover:bg-indigo-100 text-slate-800 hover:text-indigo-800 font-mono font-bold transition cursor-pointer" data-idx="${idx}" title="点击一键复制编码">${escapeHtml(r.code)}</button>
+          <button type="button" class="hjf-sm-cp-row px-1.5 py-0.5 rounded border border-slate-200 bg-white hover:bg-emerald-50 text-slate-500 hover:text-emerald-700 text-[11px] font-semibold transition cursor-pointer" data-idx="${idx}" data-flash-text="✓" title="复制整行明细（粘贴到 Excel）">📋</button>
+        </div>
+      </td>
+      <td class="hjf-sm-cp-cell px-2 py-2 text-left text-slate-800 cursor-pointer hover:text-indigo-700" data-idx="${idx}" data-field="name" title="点击复制名称（也可划选部分文字 Ctrl+C）">${escapeHtml(r.name)}</td>
+      <td class="hjf-sm-cp-cell px-2 py-2 text-left text-slate-600 min-w-[120px] ${r.effSpec ? "cursor-pointer hover:text-indigo-700" : ""}" data-idx="${idx}" data-field="effSpec" title="${r.effSpec ? "点击复制规格型号（也可划选 Ctrl+C）" : ""}">${r.effSpec ? escapeHtml(r.effSpec) : '<span class="text-slate-300">-</span>'}</td>
+      <td class="px-2 py-2 text-center text-blue-700 whitespace-nowrap">${escapeHtml(r.warehouses || "-")}</td>
+      <td class="px-2 py-2 text-center whitespace-nowrap">${escapeHtml(r.unit || "")}</td>
+      <td class="hjf-sm-cp-cell px-2 py-2 text-left text-indigo-800 min-w-[110px] ${r.reqText ? "cursor-pointer hover:underline" : ""}" data-idx="${idx}" data-field="reqText" title="${r.reqText ? "点击复制请购人" : ""}">${r.reqText ? escapeHtml(r.reqText) : '<span class="text-slate-300">-</span>'}</td>
+      <td class="px-2 py-2 text-right font-mono whitespace-nowrap">${formatQtyNum(r.baseQty)}</td>
+      <td class="px-2 py-2 text-right font-mono whitespace-nowrap ${r.used > 0 ? "text-rose-600 font-bold" : "text-slate-400"}">${r.used > 0 ? "-" + formatQtyNum(r.used) : "0"}</td>
+      <td class="px-2 py-2 text-right font-mono font-bold whitespace-nowrap ${r.live < 0 ? "text-rose-700" : "text-emerald-700"}">${formatQtyNum(r.live)}</td>
     </tr>
   `).join("");
+
+  tbody.onclick = e => {
+    const btnCode = e.target.closest(".hjf-sm-cp-code");
+    if (btnCode) {
+      const r = shown[Number(btnCode.dataset.idx)];
+      if (r) copyHjfStockValue(btnCode, r.code, "编码");
+      return;
+    }
+    const btnRow = e.target.closest(".hjf-sm-cp-row");
+    if (btnRow) {
+      const r = shown[Number(btnRow.dataset.idx)];
+      if (r) {
+        const line = [
+          r.code, r.name, r.effSpec || "", r.warehouses || "", r.unit || "", r.reqText || "",
+          formatQtyNum(r.baseQty), r.used > 0 ? "-" + formatQtyNum(r.used) : "0", formatQtyNum(r.live)
+        ].map(v => String(v ?? "").replace(/[\t\r\n]+/g, " ")).join("\t");
+        copyHjfStockValue(btnRow, line, "整行");
+      }
+      return;
+    }
+    const cell = e.target.closest(".hjf-sm-cp-cell");
+    if (cell) {
+      // 如果用户正在鼠标拖选部分文字，尊重划选不触发整格覆盖
+      if (window.getSelection && window.getSelection().toString().trim()) return;
+      const r = shown[Number(cell.dataset.idx)];
+      const f = cell.dataset.field;
+      if (r && f && r[f]) {
+        const lbl = f === "name" ? "名称" : (f === "effSpec" ? "规格" : "请购人");
+        copyHjfStockValue(cell, r[f], lbl);
+      }
+    }
+  };
 }
 window.renderHjfStockModalTable = renderHjfStockModalTable;
 
