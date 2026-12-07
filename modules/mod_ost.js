@@ -110,6 +110,97 @@
     });
   }
 
+  function normBoxKey(raw) {
+    const s = U.cleanStr(raw || '')
+      .toUpperCase()
+      .replace(/[—–－]/g, '-')
+      .replace(/\s+/g, '');
+    if (!s) return '';
+    return s.replace(/^0ST-/, 'OST-');
+  }
+
+  function reconcileCachedP9State() {
+    if (!state.p9BackfillHeaders.length || !state.p9BackfillRows.length || state.p9InAccCol < 0) return;
+    const hdrs = state.p9BackfillHeaders;
+    const rows = state.p9BackfillRows;
+    const iCode = hdrs.findIndex(x => /编码|kode/i.test(x) && !/货位|用途/.test(x));
+    const iName = hdrs.findIndex(x => /名称|material/i.test(x));
+    const iRem = hdrs.findIndex(x => /备注|komentar/i.test(x));
+    const iInAcc = state.p9InAccCol;
+    let detailStartIdx = -1;
+    let sawBoxBanner = false;
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i] || [];
+      const firstCell = U.cleanStr(r[0]);
+      const nameCell = iName >= 0 ? U.cleanStr(r[iName]) : '';
+      const lineJoined = r.map(v => U.cleanStr(v)).join(' ');
+      if (/^箱件清单/.test(firstCell) || /^箱件清单/.test(nameCell) || /(?:^|\s)箱件清单(?:\s|$)/.test(lineJoined)) {
+        sawBoxBanner = true;
+      }
+      const isRepHdr = (lineJoined.includes('编码') && lineJoined.includes('名称')) || /^序号/i.test(firstCell);
+      if (isRepHdr && (sawBoxBanner || i >= 2)) { detailStartIdx = i + 1; break; }
+    }
+    if (detailStartIdx < 0) {
+      for (let i = 0; i < rows.length; i++) {
+        const lineJoined = (rows[i] || []).map(v => U.cleanStr(v)).join(' ').trim();
+        if (/^箱件清单/.test(lineJoined)) { detailStartIdx = i + 1; break; }
+      }
+    }
+    const boxStats = new Map();
+    const pendingTop = [];
+    const inStockRows = [];
+    for (let idx = 0; idx < rows.length; idx++) {
+      const r = rows[idx] || [];
+      const firstCell = U.cleanStr(r[0]);
+      const codeRaw = iCode >= 0 ? U.formatCode(r[iCode]) : '';
+      const name = iName >= 0 ? U.cleanStr(r[iName]) : '';
+      const remRaw = iRem >= 0 ? U.cleanStr(r[iRem]) : '';
+      const boxKey = normBoxKey(remRaw);
+      const isDetailZone = detailStartIdx >= 0 && idx >= detailStartIdx;
+      const lineJoined = r.map(v => U.cleanStr(v)).join(' ');
+      const isRepHdr = (lineJoined.includes('编码') && lineJoined.includes('名称')) || /^序号/i.test(firstCell);
+      const isBanner = /^(箱件清单|附箱件清单|附清单|开单员|领料人|领料单位|仓管员|仓库主管|仓储主管|编号)/.test(firstCell) ||
+        /^(箱件清单|附箱件清单|附清单|开单员|领料人|领料单位|仓管员|仓库主管|仓储主管)/.test(name);
+      if (isRepHdr || isBanner || (!codeRaw && (!name || /^(空白|合计|总计|小计|制单|审核|审批|主管|领料人)/.test(name) || /^(空白|合计|总计|小计|制单|审核|审批|主管|领料人)/.test(firstCell)))) {
+        continue;
+      }
+      if (!codeRaw) {
+        if (isDetailZone && boxKey) {
+          if (!boxStats.has(boxKey)) boxStats.set(boxKey, { hasAcc: 0, manual: 0, noCode: 0 });
+          boxStats.get(boxKey).noCode++;
+        } else if (!isDetailZone && detailStartIdx >= 0 && boxKey) {
+          pendingTop.push({ idx, boxKey });
+        }
+        continue;
+      }
+      const inAccVal = U.cleanStr(r[iInAcc]);
+      const isIn = inAccVal === '有' || (state.stockMap.size > 0 && (state.stockMap.get(codeRaw) || []).length > 0);
+      if (isDetailZone && boxKey) {
+        if (!boxStats.has(boxKey)) boxStats.set(boxKey, { hasAcc: 0, manual: 0, noCode: 0 });
+        if (isIn) boxStats.get(boxKey).hasAcc++;
+        else boxStats.get(boxKey).manual++;
+      }
+      if (isIn && (detailStartIdx < 0 || isDetailZone)) {
+        const copy = r.slice(0, hdrs.length);
+        while (copy.length < hdrs.length) copy.push('');
+        copy[iInAcc] = '有';
+        inStockRows.push([...copy, '2105']);
+      }
+    }
+    for (const item of pendingTop) {
+      const st = boxStats.get(item.boxKey);
+      if (!st) continue;
+      if (st.hasAcc > 0 && st.manual === 0 && st.noCode === 0) {
+        rows[item.idx][iInAcc] = '有';
+      } else if (st.manual > 0 && st.hasAcc === 0 && st.noCode === 0) {
+        rows[item.idx][iInAcc] = '未入库开手工单';
+      }
+    }
+    if (!state.p9InStockRows || !state.p9InStockRows.length) {
+      state.p9InStockRows = inStockRows;
+    }
+  }
+
   async function hydrateState() {
     const saved = await WB.Store.load('mod_ost');
     if (saved) {
@@ -140,6 +231,7 @@
       p9CellPatches = state.p9CellPatches;
       state.p9RawXlsxB64 = saved.p9RawXlsxB64 || '';
       if (state.dailyRawRows.length) rebuildDailyOutput();
+      reconcileCachedP9State();
     }
   }
 
@@ -1386,55 +1478,141 @@
         U.toast(`已复制「是否在账」列（共 ${lines.length} 行，1:1 对齐原表行序，可直接粘贴回原表格）`, 'success');
       };
       root.querySelector('#o-exp').onclick = async () => {
-        // 100% 原文件无损回写：直接在上传的原 .xlsx 上仅改「是否在账」单元格（含整箱按箱件号联动回填），并追加「现存量核对」与「在账物资(末尾列2105)」工作表！
+        // 100% 原文件无损回写：直接在上传的原 .xlsx 上按 ExcelJS 精确坐标执行两遍回填（编码行 + 上半区整箱按箱件号联动），并追加「现存量核对」与「在账物资(末尾列2105)」工作表！
         const rawBuf = p9RawXlsxBuffer || (state.p9RawXlsxB64 ? base64ToArrayBuffer(state.p9RawXlsxB64) : null);
         const patches = (p9CellPatches && p9CellPatches.length) ? p9CellPatches : (state.p9CellPatches || []);
-        const inStockList = state.p9InStockRows || [];
+        let inStockList = (state.p9InStockRows && state.p9InStockRows.length) ? state.p9InStockRows : [];
         if (rawBuf && window.ExcelJS) {
           try {
             const ejWb = new window.ExcelJS.Workbook();
             await ejWb.xlsx.load(rawBuf.slice(0));
             const ws = ejWb.getWorksheet(state.p9SheetName) || ejWb.getWorksheet('横版') || ejWb.worksheets[0];
             if (ws) {
-              if (patches.length) {
-                for (const pt of patches) {
-                  ws.getCell(pt.r, pt.c).value = pt.val;
+              const cellStr = c => {
+                if (!c) return '';
+                const v = c.value;
+                if (v === null || v === undefined) return '';
+                if (typeof v === 'object') {
+                  if (Array.isArray(v.richText)) return v.richText.map(x => x.text || '').join('').trim();
+                  if (v.result !== undefined) return String(v.result).trim();
+                  if (v.text !== undefined) return String(v.text).trim();
+                  return '';
                 }
-              } else {
-                const cellStr = c => {
-                  if (!c) return '';
-                  const v = c.value;
-                  if (v === null || v === undefined) return '';
-                  if (typeof v === 'object') {
-                    if (Array.isArray(v.richText)) return v.richText.map(x => x.text || '').join('').trim();
-                    if (v.result !== undefined) return String(v.result).trim();
-                    if (v.text !== undefined) return String(v.text).trim();
-                    return '';
-                  }
-                  return String(v).trim();
-                };
-                let codeCol = -1, inAccCol = -1, hdrRowNo = -1;
-                for (let r = 1; r <= Math.min(35, ws.rowCount); r++) {
+                return String(v).trim();
+              };
+              let codeCol = -1, nameCol = -1, inAccCol = -1, remCol = -1, hdrRowNo = -1, maxCol = 0;
+              for (let r = 1; r <= Math.min(35, ws.rowCount); r++) {
+                const row = ws.getRow(r);
+                let cCode = -1, cName = -1, cInAcc = -1, cRem = -1, cLast = 0;
+                for (let c = 1; c <= Math.min(20, ws.columnCount || 15); c++) {
+                  const t = cellStr(row.getCell(c));
+                  if (t) cLast = c;
+                  if (/编码|kode/i.test(t) && !/货位|用途/.test(t)) cCode = c;
+                  if (/名称|material/i.test(t)) cName = c;
+                  if (/是否在账|在账|akun\s*apakah/i.test(t)) cInAcc = c;
+                  if (/备注|komentar/i.test(t)) cRem = c;
+                }
+                if (cCode > 0 && cName > 0) {
+                  codeCol = cCode; nameCol = cName; inAccCol = cInAcc; remCol = cRem; hdrRowNo = r; maxCol = cLast || Math.max(cRem, cInAcc, cCode, cName);
+                  break;
+                }
+              }
+              if (codeCol > 0 && inAccCol > 0 && state.stockMap.size > 0) {
+                // 直接在 ExcelJS 原表上执行完整两遍核对（天然免疫 SheetJS/缓存行偏移，且无需重新上传旧缓存表）
+                let detailStartRow = -1;
+                let sawBoxBanner = false;
+                for (let r = hdrRowNo + 1; r <= ws.rowCount; r++) {
                   const row = ws.getRow(r);
-                  let cCode = -1, cInAcc = -1, hasName = false;
-                  for (let c = 1; c <= Math.min(20, ws.columnCount || 15); c++) {
-                    const t = cellStr(row.getCell(c));
-                    if (/编码|kode/i.test(t) && !/货位|用途/.test(t)) cCode = c;
-                    if (/名称|material/i.test(t)) hasName = true;
-                    if (/是否在账|在账|akun\s*apakah/i.test(t)) cInAcc = c;
+                  const firstCell = cellStr(row.getCell(1));
+                  const nameCell = nameCol > 0 ? cellStr(row.getCell(nameCol)) : '';
+                  let lineJoined = '';
+                  for (let c = 1; c <= maxCol; c++) lineJoined += ' ' + cellStr(row.getCell(c));
+                  lineJoined = lineJoined.trim();
+                  if (/^箱件清单/.test(firstCell) || /^箱件清单/.test(nameCell) || /(?:^|\s)箱件清单(?:\s|$)/.test(lineJoined)) {
+                    sawBoxBanner = true;
                   }
-                  if (cCode > 0 && hasName) { codeCol = cCode; inAccCol = cInAcc; hdrRowNo = r; break; }
+                  const isRepHdr = (lineJoined.includes('编码') && lineJoined.includes('名称')) || /^序号/i.test(firstCell);
+                  if (isRepHdr && (sawBoxBanner || r >= hdrRowNo + 3)) {
+                    detailStartRow = r + 1;
+                    break;
+                  }
                 }
-                if (codeCol > 0 && inAccCol > 0) {
+                if (detailStartRow < 0) {
                   for (let r = hdrRowNo + 1; r <= ws.rowCount; r++) {
                     const row = ws.getRow(r);
-                    const rawCodeTxt = cellStr(row.getCell(codeCol));
-                    if (!rawCodeTxt || /编码|kode/i.test(rawCodeTxt)) continue;
-                    const codeNorm = U.formatCode(rawCodeTxt);
-                    if (!codeNorm || !/^[A-Z0-9]{6,20}$/i.test(codeNorm)) continue;
-                    const matches = state.stockMap.get(codeNorm) || [];
-                    row.getCell(inAccCol).value = matches.length > 0 ? '有' : '未入库开手工单';
+                    let lineJoined = '';
+                    for (let c = 1; c <= maxCol; c++) lineJoined += ' ' + cellStr(row.getCell(c));
+                    if (/^箱件清单/.test(lineJoined.trim())) { detailStartRow = r + 1; break; }
                   }
+                }
+                const boxStats = new Map();
+                const pendingTopBoxes = [];
+                const wsInStockRows = [];
+                for (let r = hdrRowNo + 1; r <= ws.rowCount; r++) {
+                  const row = ws.getRow(r);
+                  const firstCell = cellStr(row.getCell(1));
+                  const rawCodeTxt = cellStr(row.getCell(codeCol));
+                  const codeNorm = rawCodeTxt && !/编码|kode/i.test(rawCodeTxt) ? U.formatCode(rawCodeTxt) : '';
+                  const nameTxt = nameCol > 0 ? cellStr(row.getCell(nameCol)) : '';
+                  const remTxt = remCol > 0 ? cellStr(row.getCell(remCol)) : '';
+                  const boxKey = normBoxKey(remTxt);
+                  const isDetailZone = detailStartRow > 0 && r >= detailStartRow;
+                  let lineJoined = '';
+                  for (let c = 1; c <= maxCol; c++) lineJoined += ' ' + cellStr(row.getCell(c));
+                  lineJoined = lineJoined.trim();
+                  const isRepHdr = (lineJoined.includes('编码') && lineJoined.includes('名称')) || /^序号/i.test(firstCell);
+                  const isBanner = /^(箱件清单|附箱件清单|附清单|开单员|领料人|领料单位|仓管员|仓库主管|仓储主管|编号)/.test(firstCell) ||
+                    /^(箱件清单|附箱件清单|附清单|开单员|领料人|领料单位|仓管员|仓库主管|仓储主管)/.test(nameTxt);
+                  const isNonData = isRepHdr || isBanner || (!codeNorm && (
+                    !nameTxt ||
+                    /^(空白|合计|总计|小计|制单|审核|审批|主管|领料人)/.test(nameTxt) ||
+                    /^(空白|合计|总计|小计|制单|审核|审批|主管|领料人)/.test(firstCell)
+                  ));
+                  if (isNonData) continue;
+                  if (!codeNorm) {
+                    if (isDetailZone && boxKey) {
+                      if (!boxStats.has(boxKey)) boxStats.set(boxKey, { hasAcc: 0, manual: 0, noCode: 0 });
+                      boxStats.get(boxKey).noCode++;
+                    } else if (!isDetailZone && detailStartRow > 0 && boxKey) {
+                      pendingTopBoxes.push({ r, boxKey });
+                    }
+                    continue;
+                  }
+                  const matches = state.stockMap.get(codeNorm) || [];
+                  const val = matches.length > 0 ? '有' : '未入库开手工单';
+                  row.getCell(inAccCol).value = val;
+                  if (isDetailZone && boxKey) {
+                    if (!boxStats.has(boxKey)) boxStats.set(boxKey, { hasAcc: 0, manual: 0, noCode: 0 });
+                    if (matches.length > 0) boxStats.get(boxKey).hasAcc++;
+                    else boxStats.get(boxKey).manual++;
+                  }
+                  if (matches.length > 0 && (detailStartRow < 0 || isDetailZone)) {
+                    const rowArr = [];
+                    for (let c = 1; c <= maxCol; c++) {
+                      if (c === codeCol) rowArr.push(codeNorm);
+                      else if (c === inAccCol) rowArr.push('有');
+                      else rowArr.push(cellStr(row.getCell(c)));
+                    }
+                    rowArr.push('2105');
+                    wsInStockRows.push(rowArr);
+                  }
+                }
+                for (const item of pendingTopBoxes) {
+                  const st = boxStats.get(item.boxKey);
+                  if (!st || (st.hasAcc === 0 && st.manual === 0)) continue;
+                  if (st.hasAcc > 0 && st.manual === 0 && st.noCode === 0) {
+                    ws.getCell(item.r, inAccCol).value = '有';
+                  } else if (st.manual > 0 && st.hasAcc === 0 && st.noCode === 0) {
+                    ws.getCell(item.r, inAccCol).value = '未入库开手工单';
+                  }
+                }
+                if (!inStockList.length && wsInStockRows.length) {
+                  inStockList = wsInStockRows;
+                  state.p9InStockRows = wsInStockRows;
+                }
+              } else if (patches.length) {
+                for (const pt of patches) {
+                  ws.getCell(pt.r, pt.c).value = pt.val;
                 }
               }
             }
