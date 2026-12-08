@@ -899,11 +899,11 @@
   <!-- Excel 样式保留导出引擎 (ExcelJS 本地托管) -->
   <script defer src="./vendor/exceljs.min.js"></script>
   <!-- 核心公共库 -->
-  <script src="./core_utils.js?v=20261207e"></script>
+  <script src="./core_utils.js?v=20261207f"></script>
   <!-- 7 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
   <script src="./modules/mod_hjf_embed.js?v=20261207b"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261205g"></script>
-  <script src="./modules/mod_yellow_slip.js?v=20261207e"></script>
+  <script src="./modules/mod_yellow_slip.js?v=20261207f"></script>
   <script src="./modules/mod_photo_check.js?v=20261205g"></script>
   <script src="./modules/mod_stagnant.js?v=20261205g"></script>
   <script src="./modules/ost_ledger_v41.js?v=20261207e"></script>
@@ -1574,14 +1574,16 @@
         const pill = document.getElementById('wb-fmt-pill');
         if (!pill || !WB.Format) return;
         const b = pill.querySelector('b');
-        const fmt = WB.Format.get(activeId);
-        let label = '🖌️ 格式刷：默认';
+        const fmtKey = WB.Format.getActiveKey ? WB.Format.getActiveKey() : activeId;
+        const fmt = WB.Format.get(fmtKey);
+        const subPrefix = WB.activeFmtSubLabel ? `${WB.activeFmtSubLabel}·` : '';
+        let label = `🖌️ 格式刷：${subPrefix}默认`;
         if (fmt && fmt.enabled) {
           pill.classList.add('primary');
           if (Array.isArray(fmt.colStyles) && fmt.colStyles.length >= 2) {
-            label = `🖌️ 逐列格式 (${fmt.colStyles.length}列)`;
+            label = `🖌️ ${subPrefix}逐列格式 (${fmt.colStyles.length}列)`;
           } else {
-            label = `🖌️ 格式：${fmt.fontName} ${fmt.fontSize}pt${fmt.border ? ' 框' : ''}`;
+            label = `🖌️ ${subPrefix}${fmt.fontName} ${fmt.fontSize}pt${fmt.border ? ' 框' : ''}`;
           }
         } else {
           pill.classList.remove('primary');
@@ -1589,6 +1591,7 @@
         if (b) b.textContent = label;
         else pill.textContent = label;
       }
+      window.addEventListener('wb-fmt-scope-change', updateFmtPill);
 
       async function switchTab(id, autoFiles = null) {
         if (!WB.modules[id]) return;
@@ -1597,6 +1600,8 @@
         }
         activeId = id;
         WB.activeModId = id;
+        WB.activeFmtSubKey = '';
+        WB.activeFmtSubLabel = '';
         try { localStorage.setItem('wb_lab_exp_active_tab', id); } catch {}
         renderTabs();
         updateFmtPill();
@@ -1627,6 +1632,8 @@
             </div>`;
             return;
           }
+        } else if (typeof WB.modules[id].onShow === 'function') {
+          try { WB.modules[id].onShow(); } catch (_) {}
         }
 
         if (autoFiles && autoFiles.length && typeof WB.modules[id].handleIncomingFiles === 'function') {
@@ -2049,14 +2056,18 @@
         renderFmtColsPreview();
       }
 
-      document.getElementById('wb-fmt-pill').onclick = () => {
+      function openFormatModal() {
         const mod = WB.modules[activeId];
-        document.getElementById('fmt-mod-label').textContent = `当前正在配置板块：【${mod ? mod.title : activeId}】（独立保存，绝不影响其他板块）`;
-        fillFmtInputs(WB.Format.get(activeId));
+        const fKey = WB.Format.getActiveKey ? WB.Format.getActiveKey() : activeId;
+        const scopeTitle = `${mod ? mod.title : activeId}${WB.activeFmtSubLabel ? ' · ' + WB.activeFmtSubLabel : ''}`;
+        document.getElementById('fmt-mod-label').textContent = `当前正在配置：【${scopeTitle}】（本面板独立字体与格式，绝不影响其他表格）`;
+        fillFmtInputs(WB.Format.get(fKey));
         fmtPaste.innerHTML = '📋 在原 Excel / WPS 里选中<b>一整行多列</b>（如 A2:P2）按 Ctrl+C，点这里按 <b>Ctrl+V</b>，自动逐列吸取每列不同的字体/字号/对齐/框线！（也支持只粘贴 1 格）';
         fmtModal.style.display = 'flex';
         setTimeout(() => fmtPaste.focus(), 50);
-      };
+      }
+      WB.openFormatModal = openFormatModal;
+      document.getElementById('wb-fmt-pill').onclick = openFormatModal;
 
       document.getElementById('fmt-btn-upload-xlsx').onclick = () => fmtFileXlsx.click();
       fmtFileXlsx.onchange = async e => {
@@ -2096,6 +2107,7 @@
       });
 
       document.getElementById('fmt-btn-save').onclick = () => {
+        const fKey = WB.Format.getActiveKey ? WB.Format.getActiveKey() : activeId;
         const cfg = {
           enabled: true,
           fontName: document.getElementById('fmt-font').value.trim() || '宋体',
@@ -2106,20 +2118,25 @@
           color: pendingColor,
           colStyles: pendingColStyles.length >= 2 ? pendingColStyles : []
         };
-        WB.Format.save(activeId, cfg);
+        WB.Format.save(fKey, cfg);
         updateFmtPill();
         fmtModal.style.display = 'none';
+        try { window.dispatchEvent(new CustomEvent('wb-fmt-changed', { detail: { key: fKey, cfg } })); } catch (_) {}
+        const scopeName = WB.activeFmtSubLabel || (WB.modules[activeId] ? WB.modules[activeId].title : '当前板块');
         const label = cfg.colStyles.length >= 2
           ? `逐列格式（${cfg.colStyles.length} 列独立）`
           : `${cfg.fontName} ${cfg.fontSize}pt`;
-        WB.Utils.toast(`已为当前板块启用${label}（一键复制与导出同步生效）`, 'success');
+        WB.Utils.toast(`已为【${scopeName}】独立启用 ${label}（本表显示、复制与导出同步生效）`, 'success');
       };
       document.getElementById('fmt-btn-clear').onclick = () => {
+        const fKey = WB.Format.getActiveKey ? WB.Format.getActiveKey() : activeId;
         pendingColStyles = [];
-        WB.Format.clear(activeId);
+        WB.Format.clear(fKey);
         updateFmtPill();
         fmtModal.style.display = 'none';
-        WB.Utils.toast('已恢复当前板块为默认无格式（纯文本复制）', 'info');
+        try { window.dispatchEvent(new CustomEvent('wb-fmt-changed', { detail: { key: fKey, cfg: null } })); } catch (_) {}
+        const scopeName = WB.activeFmtSubLabel || '当前板块';
+        WB.Utils.toast(`已恢复【${scopeName}】为默认无格式`, 'info');
       };
       document.getElementById('fmt-btn-close').onclick = () => { fmtModal.style.display = 'none'; };
 

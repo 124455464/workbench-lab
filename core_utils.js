@@ -658,7 +658,7 @@
 
     exportWorkbook(sheetConfigs, fileName) {
       const modId = global.WB && global.WB.activeModId;
-      const fmt = Format.get(modId);
+      const defaultFmtKey = Format.getActiveKey();
       const tplPack = global._wbExcelStyleTemplates && global._wbExcelStyleTemplates.get(modId);
 
       // 优先使用本地化 ExcelJS 导出（完整保留原表字体/田字格框线/固定行高/列宽/底色/对齐 + 编码前导0锁定）
@@ -685,6 +685,7 @@
             };
 
             sheetConfigs.forEach(cfg => {
+              const fmt = Format.get(cfg.fmtKey || defaultFmtKey);
               const sheetName = String(cfg.name || 'Sheet1').slice(0, 31);
               const ws = ejWb.addWorksheet(sheetName);
               const tpl = tplPack ? (tplPack.sheets[cfg.name] || tplPack.defaultSheet) : null;
@@ -896,7 +897,7 @@
       }
     },
 
-    async copyAsTSV(headers, rows, includeHeader = false, colOffset = 0) {
+    async copyAsTSV(headers, rows, includeHeader = false, colOffset = 0, fmtKeyOverride = '') {
       const lines = [];
       if (includeHeader && headers) {
         lines.push(headers.map(h => String(h ?? '').replace(/[\t\r\n]+/g, ' ')).join('\t'));
@@ -907,7 +908,7 @@
       const plainText = lines.join('\n');
 
       // 无论是否开启格式刷，只要浏览器支持 ClipboardItem，就写入带 mso-number-format:'\@' 的 HTML 表格，彻底防止 2-05 变 Feb-05 或前导 0 丢失
-      const fmt = Format.get(global.WB && global.WB.activeModId);
+      const fmt = Format.get(fmtKeyOverride || Format.getActiveKey());
       const useFmt = !!(fmt && fmt.enabled);
       if (typeof ClipboardItem !== 'undefined' && navigator.clipboard && navigator.clipboard.write) {
         try {
@@ -1576,16 +1577,28 @@
   }
 
   const Format = {
+    getActiveKey() {
+      const base = (global.WB && global.WB.activeModId) || '';
+      const sub = (global.WB && global.WB.activeFmtSubKey) || '';
+      return (base && sub) ? `${base}::${sub}` : base;
+    },
     get(modId) {
       if (!modId) return null;
-      if (memFmt[modId] !== undefined) return memFmt[modId];
+      if (memFmt[modId] !== undefined) {
+        return memFmt[modId] && memFmt[modId].enabled === false ? null : memFmt[modId];
+      }
       try {
         const raw = localStorage.getItem(`wb_lab_fmt_${modId}`);
         if (raw) {
-          memFmt[modId] = JSON.parse(raw);
-          return memFmt[modId];
+          const parsed = JSON.parse(raw);
+          memFmt[modId] = parsed;
+          return parsed && parsed.enabled === false ? null : parsed;
         }
       } catch {}
+      // 子面板尚未单独设置过时，温和回退继承所属大模块旧配置（一旦单独保存或清除即完全独立）
+      if (modId.includes('::')) {
+        return this.get(modId.split('::')[0]);
+      }
       return null;
     },
     save(modId, cfg) {
@@ -1597,7 +1610,12 @@
       } catch {}
     },
     clear(modId) {
-      this.save(modId, null);
+      if (!modId) return;
+      if (modId.includes('::')) {
+        this.save(modId, { enabled: false });
+      } else {
+        this.save(modId, null);
+      }
     },
     /** 从 Excel/WPS/在线表格复制的 HTML 片段中自动吸取单格或整行各列独立格式 */
     parseFromHtml(html) {
@@ -2974,6 +2992,15 @@
     Undo,
     ScreenshotOcr,
     activeModId: '',
+    activeFmtSubKey: '',
+    activeFmtSubLabel: '',
+    setFormatScope(subKey = '', subLabel = '') {
+      this.activeFmtSubKey = String(subKey || '');
+      this.activeFmtSubLabel = String(subLabel || '');
+      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+        try { window.dispatchEvent(new CustomEvent('wb-fmt-scope-change', { detail: { subKey: this.activeFmtSubKey, subLabel: this.activeFmtSubLabel } })); } catch (_) {}
+      }
+    },
     modules: {},
     register(mod) {
       this.modules[mod.id] = mod;

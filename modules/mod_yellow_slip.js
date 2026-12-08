@@ -2679,7 +2679,45 @@
     `;
   }
 
+  const SUB_FMT_LABELS = { hjf: 'HJF 台账', ost: 'OST 台账', off: '不在帐台账' };
+
+  function syncActiveFormatScope() {
+    if (WB.activeModId !== 'mod_yellow_slip' || typeof WB.setFormatScope !== 'function') return;
+    const sub = SUB_FMT_LABELS[state.activeTab] ? state.activeTab : '';
+    WB.setFormatScope(sub, sub ? SUB_FMT_LABELS[sub] : '');
+  }
+
+  function getSubFmtKey(subKey) {
+    return SUB_FMT_LABELS[subKey] ? `mod_yellow_slip::${subKey}` : 'mod_yellow_slip';
+  }
+
+  function getSubFmtInfo(subKey) {
+    const fmt = WB.Format ? WB.Format.get(getSubFmtKey(subKey)) : null;
+    if (!fmt || !fmt.enabled) return { fmt: null, label: '默认' };
+    if (Array.isArray(fmt.colStyles) && fmt.colStyles.length >= 2) {
+      return { fmt, label: `逐列(${fmt.colStyles.length}列)` };
+    }
+    return { fmt, label: `${fmt.fontName || '宋体'} ${fmt.fontSize || 11}pt` };
+  }
+
+  function applyPanelFontToBox(tblBox, subKey) {
+    if (!tblBox) return;
+    const { fmt } = getSubFmtInfo(subKey);
+    const tbl = tblBox.querySelector('table');
+    if (!tbl) return;
+    if (fmt && fmt.enabled && fmt.fontName) {
+      const ff = `'${fmt.fontName}', 'Microsoft YaHei', sans-serif`;
+      const fs = fmt.fontSize ? `${Math.max(11, Math.min(18, Math.round(Number(fmt.fontSize) * 1.15)))}px` : '';
+      tbl.style.fontFamily = ff;
+      if (fs) tbl.style.fontSize = fs;
+    } else {
+      tbl.style.fontFamily = '';
+      tbl.style.fontSize = '';
+    }
+  }
+
   function renderModule(root) {
+    syncActiveFormatScope();
     const prevWinY = window.scrollY || 0;
     const prevUnrecList = root.querySelector('.unrec-list');
     const prevUnrecScroll = prevUnrecList ? prevUnrecList.scrollTop : 0;
@@ -2888,7 +2926,8 @@
               </select>
               <span style="font-size:12px;color:#16a34a;font-weight:600;">已回填「是」：${isOst ? ostRecRows : hjfRecRows} 行</span>
             </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <button class="btn" id="y-panel-font-btn" style="${getSubFmtInfo(state.activeTab).fmt ? 'background:#eff6ff;border-color:#93c5fd;color:#1d4ed8;font-weight:700;' : ''}" title="仅配置当前【${label}台账】独立字体与格式，不影响另外两张表">🎨 ${label}字体：${U.escHtml(getSubFmtInfo(state.activeTab).label)}</button>
               <button class="btn" id="y-copy-col" ${!activeRows.length ? 'disabled' : ''}>📋 仅复制 ${label} N 列</button>
               <button class="btn btn-success" id="y-copy-all" ${!activeRows.length ? 'disabled' : ''}>📋 复制 ${label} 整表</button>
               <button class="btn" id="y-exp" ${!hasAnyData ? 'disabled' : ''}>💾 导出全部结果 (.xlsx)</button>
@@ -3002,7 +3041,8 @@
               </select>
               <span style="font-size:12px;color:#16a34a;font-weight:600;">已回填「是」：${offRecRows} 行</span>
             </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <button class="btn" id="y-panel-font-btn" style="${getSubFmtInfo('off').fmt ? 'background:#f5f3ff;border-color:#c4b5fd;color:#5b21b6;font-weight:700;' : ''}" title="仅配置当前【不在帐台账】独立字体与格式，不影响 HJF 和 OST">🎨 不在帐字体：${U.escHtml(getSubFmtInfo('off').label)}</button>
               <button class="btn" id="y-copy-off-col" ${!state.offTableRows.length ? 'disabled' : ''}>📋 仅复制不在帐回收列</button>
               <button class="btn btn-success" id="y-copy-off-all" ${!state.offTableRows.length ? 'disabled' : ''}>📋 复制不在帐整表</button>
               <button class="btn" id="y-exp" ${!hasAnyData ? 'disabled' : ''}>💾 导出全部结果 (.xlsx)</button>
@@ -3753,30 +3793,44 @@
       };
     });
 
+    // 本表独立字体按钮（HJF / OST / 不在帐三表各自独立字体与格式）
+    const btnPanelFont = root.querySelector('#y-panel-font-btn');
+    if (btnPanelFont) {
+      btnPanelFont.onclick = () => {
+        syncActiveFormatScope();
+        if (typeof WB.openFormatModal === 'function') WB.openFormatModal();
+      };
+    }
+
     // 复制与导出
+    const OST_HEADERS_13 = ['出库单号', '出库日期', '仓库', '出库类别', '部门', '材料编码', '材料名称', '单位', '实发数量', '备注', '行备注', '是否配送', '黄单是否回收'];
+    const isOst13Layout = rows => rows.length > 0 && rows.every(r => !U.cleanStr(r[0]) && !U.cleanStr(r[14]) && !U.cleanStr(r[15]));
+
     const btnCopyCol = root.querySelector('#y-copy-col');
     if (btnCopyCol) {
       btnCopyCol.onclick = async () => {
-        const activeRows = state.activeTab === 'ost' ? state.ostRows : state.rows;
-        const lines = activeRows.map(r => String(r[13] ?? '').replace(/[\t\r\n]+/g, ' '));
-        const ok = await U.copyText(lines.join('\n'));
-        U.toast(ok ? `✅ 已复制 N 列（共 ${lines.length} 行，1:1 对齐原行序）` : '复制失败', ok ? 'success' : 'error');
+        const isOstTab = state.activeTab === 'ost';
+        const activeRows = isOstTab ? state.ostRows : state.rows;
+        const colIdx = (isOstTab && isOst13Layout(activeRows)) ? 12 : 13;
+        const singleColRows = activeRows.map(r => [String(r[13] ?? '').replace(/[\t\r\n]+/g, ' ')]);
+        const ok = await U.copyAsTSV(null, singleColRows, false, colIdx, getSubFmtKey(state.activeTab));
+        const fInfo = getSubFmtInfo(state.activeTab);
+        U.toast(ok ? `✅ 已复制 N 列（共 ${singleColRows.length} 行${fInfo.fmt ? ` · ${fInfo.label}` : ''}，1:1 对齐原行序）` : '复制失败', ok ? 'success' : 'error');
       };
     }
-    const OST_HEADERS_13 = ['出库单号', '出库日期', '仓库', '出库类别', '部门', '材料编码', '材料名称', '单位', '实发数量', '备注', '行备注', '是否配送', '黄单是否回收'];
-    const isOst13Layout = rows => rows.length > 0 && rows.every(r => !U.cleanStr(r[0]) && !U.cleanStr(r[14]) && !U.cleanStr(r[15]));
 
     const btnCopyAll = root.querySelector('#y-copy-all');
     if (btnCopyAll) {
       btnCopyAll.onclick = async () => {
         const isOstTab = state.activeTab === 'ost';
         const activeRows = isOstTab ? state.ostRows : state.rows;
+        const fKey = getSubFmtKey(state.activeTab);
         if (isOstTab && isOst13Layout(activeRows)) {
           const rows13 = activeRows.map(r => r.slice(1, 14));
-          const ok = await U.copyAsTSV(OST_HEADERS_13, rows13, false);
+          const ok = await U.copyAsTSV(OST_HEADERS_13, rows13, false, 0, fKey);
           U.toast(ok ? `✅ 已按 OST 原表 13 列（A~M）复制 ${rows13.length} 行，粘贴回原表零错位` : '复制失败', ok ? 'success' : 'error');
         } else {
-          const ok = await U.copyAsTSV(HEADERS_16, activeRows, false);
+          const ok = await U.copyAsTSV(HEADERS_16, activeRows, false, 0, fKey);
           U.toast(ok ? `✅ 已复制 ${activeRows.length} 行原序数据` : '复制失败', ok ? 'success' : 'error');
         }
       };
@@ -3785,15 +3839,16 @@
     if (btnCopyOffCol) {
       btnCopyOffCol.onclick = async () => {
         const rc = state.offTableMeta.recCol;
-        const lines = state.offTableRows.map(r => String(r[rc] ?? '').replace(/[\t\r\n]+/g, ' '));
-        const ok = await U.copyText(lines.join('\n'));
-        U.toast(ok ? `✅ 已复制不在帐回收列（共 ${lines.length} 行，1:1 对齐原行序）` : '复制失败', ok ? 'success' : 'error');
+        const singleColRows = state.offTableRows.map(r => [String(r[rc] ?? '').replace(/[\t\r\n]+/g, ' ')]);
+        const ok = await U.copyAsTSV(null, singleColRows, false, Math.max(0, rc), getSubFmtKey('off'));
+        const fInfo = getSubFmtInfo('off');
+        U.toast(ok ? `✅ 已复制不在帐回收列（共 ${singleColRows.length} 行${fInfo.fmt ? ` · ${fInfo.label}` : ''}，1:1 对齐原行序）` : '复制失败', ok ? 'success' : 'error');
       };
     }
     const btnCopyOffAll = root.querySelector('#y-copy-off-all');
     if (btnCopyOffAll) {
       btnCopyOffAll.onclick = async () => {
-        const ok = await U.copyAsTSV(state.offTableHeaders, state.offTableRows, state.offTableMeta.hasHeader);
+        const ok = await U.copyAsTSV(state.offTableHeaders, state.offTableRows, state.offTableMeta.hasHeader, 0, getSubFmtKey('off'));
         U.toast(ok ? `✅ 已复制不在帐整表（${state.offTableRows.length} 行）` : '复制失败', ok ? 'success' : 'error');
       };
     }
@@ -3859,20 +3914,20 @@
         }
 
         const sheets = [];
-        if (state.rows.length) sheets.push({ name: 'HJF黄单核对结果', headers: HEADERS_16, rows: state.rows, textCols: [1, 2, 6, 15], numCols: [9], colWidths: COL_WIDTHS });
+        if (state.rows.length) sheets.push({ name: 'HJF黄单核对结果', fmtKey: getSubFmtKey('hjf'), headers: HEADERS_16, rows: state.rows, textCols: [1, 2, 6, 15], numCols: [9], colWidths: COL_WIDTHS });
         if (state.ostRows.length) {
           if (isOst13Layout(state.ostRows)) {
-            sheets.push({ name: 'OST黄单核对结果', headers: OST_HEADERS_13, rows: state.ostRows.map(r => r.slice(1, 14)), textCols: [0, 1, 5], numCols: [8], colWidths: COL_WIDTHS.slice(1, 14) });
+            sheets.push({ name: 'OST黄单核对结果', fmtKey: getSubFmtKey('ost'), headers: OST_HEADERS_13, rows: state.ostRows.map(r => r.slice(1, 14)), textCols: [0, 1, 5], numCols: [8], colWidths: COL_WIDTHS.slice(1, 14) });
           } else {
-            sheets.push({ name: 'OST黄单核对结果', headers: HEADERS_16, rows: state.ostRows, textCols: [1, 2, 6, 15], numCols: [9], colWidths: COL_WIDTHS });
+            sheets.push({ name: 'OST黄单核对结果', fmtKey: getSubFmtKey('ost'), headers: HEADERS_16, rows: state.ostRows, textCols: [1, 2, 6, 15], numCols: [9], colWidths: COL_WIDTHS });
           }
         }
-        if (state.offTableRows.length) sheets.push({ name: '不在帐黄单核对结果', headers: state.offTableHeaders, rows: state.offTableRows, textCols: [state.offTableMeta.docCol, state.offTableMeta.codeCol, state.offTableMeta.dateCol].filter(i => i >= 0) });
-        if (state.ostRecoveredList.length) sheets.push({ name: 'OST_CK分离单号', headers: ['OST单据号(CK)', '识别日期', '来源页', '状态'], rows: state.ostRecoveredList.map(o => [o.doc, o.date || '', o.pageLabel || '', '是']), textCols: [0, 1], colWidths: [24, 14, 28, 10] });
-        if (state.offLedgerList.length) sheets.push({ name: '不在帐扫出清单', headers: ['单号/标记', '日期', '领料部门', '编码/物资', '来源页/备注', '状态'], rows: state.offLedgerList.map(o => [o.doc || '无单号', o.date || '', o.dept || '', (o.codes || []).join(', '), [o.note, o.pageLabel].filter(Boolean).join(' · '), '是']), textCols: [0, 1, 3], colWidths: [24, 14, 16, 28, 32, 10] });
+        if (state.offTableRows.length) sheets.push({ name: '不在帐黄单核对结果', fmtKey: getSubFmtKey('off'), headers: state.offTableHeaders, rows: state.offTableRows, textCols: [state.offTableMeta.docCol, state.offTableMeta.codeCol, state.offTableMeta.dateCol].filter(i => i >= 0) });
+        if (state.ostRecoveredList.length) sheets.push({ name: 'OST_CK分离单号', fmtKey: getSubFmtKey('ost'), headers: ['OST单据号(CK)', '识别日期', '来源页', '状态'], rows: state.ostRecoveredList.map(o => [o.doc, o.date || '', o.pageLabel || '', '是']), textCols: [0, 1], colWidths: [24, 14, 28, 10] });
+        if (state.offLedgerList.length) sheets.push({ name: '不在帐扫出清单', fmtKey: getSubFmtKey('off'), headers: ['单号/标记', '日期', '领料部门', '编码/物资', '来源页/备注', '状态'], rows: state.offLedgerList.map(o => [o.doc || '无单号', o.date || '', o.dept || '', (o.codes || []).join(', '), [o.note, o.pageLabel].filter(Boolean).join(' · '), '是']), textCols: [0, 1, 3], colWidths: [24, 14, 16, 28, 32, 10] });
         if (!sheets.length) return;
         U.exportWorkbook(sheets, '黄单回收核对结果.xlsx');
-        U.toast('已导出：黄单回收核对结果.xlsx', 'success');
+        U.toast('已导出：黄单回收核对结果.xlsx（三张表各自按独立字体导出）', 'success');
       };
     }
 
@@ -3907,6 +3962,7 @@
           },
           onPageChange: pg => { state.page = pg; renderModule(root); }
         });
+        applyPanelFontToBox(tblBox, state.activeTab);
       } else if (state.activeTab === 'off') {
         const rc = state.offTableMeta.recCol;
         let displayRows = state.offTableRows;
@@ -3926,6 +3982,7 @@
           },
           onPageChange: pg => { state.page = pg; renderModule(root); }
         });
+        applyPanelFontToBox(tblBox, 'off');
       }
     }
 
@@ -3968,12 +4025,21 @@
         U.toast('直贴同步失败：' + err.message, 'error');
       }
     });
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('wb-fmt-changed', e => {
+        const key = e && e.detail && e.detail.key || '';
+        if (key.startsWith('mod_yellow_slip')) refreshIfVisible();
+      });
+    }
   }
 
   WB.register({
     id: 'mod_yellow_slip',
     icon: '📄',
     title: '黄单回收核对',
+    onShow() {
+      syncActiveFormatScope();
+    },
     async mount(container) {
       this._root = container;
       activeRoot = container;
