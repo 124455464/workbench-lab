@@ -40,6 +40,8 @@
     auditRows: [],
     p9InStockRows: [],
     p9CellPatches: [],
+    p9DocMeta: null,
+    p9LedgerItems: [],
     p9Page: 1,
     p9RawXlsxB64: ''
   };
@@ -106,6 +108,8 @@
       auditRows: state.auditRows,
       p9InStockRows: state.p9InStockRows,
       p9CellPatches: state.p9CellPatches,
+      p9DocMeta: state.p9DocMeta,
+      p9LedgerItems: state.p9LedgerItems,
       p9RawXlsxB64: state.p9RawXlsxB64 || ''
     });
   }
@@ -228,6 +232,8 @@
       state.auditRows = saved.auditRows || [];
       state.p9InStockRows = saved.p9InStockRows || [];
       state.p9CellPatches = saved.p9CellPatches || [];
+      state.p9DocMeta = saved.p9DocMeta || null;
+      state.p9LedgerItems = saved.p9LedgerItems || [];
       p9CellPatches = state.p9CellPatches;
       state.p9RawXlsxB64 = saved.p9RawXlsxB64 || '';
       if (state.dailyRawRows.length) rebuildDailyOutput();
@@ -736,6 +742,8 @@
     const boxStats = new Map(); // normBoxKey -> { hasAcc, manual, noCode }
     const pendingBoxTopRows = []; // 上半区无编码但有箱件号的整箱行，待下半区清单核对完毕后联动回填
     const inStockRows = []; // 新建「在账物资」工作表明细：仅取在账编码明细行，末尾固定追加一列 '2105'
+    const p9LedgerItems = []; // 同步给「永久领料总账」的完整箱件清单明细（有现存量=系统单，无现存量=手工单）
+    const iPurpose = baseHeaders.findIndex(x => /用途|menggunakan/i.test(x));
 
     for (let idx = 0; idx < dataSlice.length; idx++) {
       const r = dataSlice[idx];
@@ -769,6 +777,9 @@
       }
 
       const reqQty = iQty >= 0 ? U.parseNum(r[iQty]) : 0;
+      const specVal = iSpec >= 0 ? U.cleanStr(r[iSpec]) : '';
+      const unitVal = iUnit >= 0 ? U.cleanStr(r[iUnit]) : '';
+      const purposeVal = iPurpose >= 0 ? U.cleanStr(r[iPurpose]) : '';
 
       if (!codeRaw) {
         // 下半区箱件清单内若存在无编码行，也计入该箱件号 noCode（避免误判为全在账/全不在账）
@@ -776,13 +787,19 @@
           if (!boxStats.has(boxKey)) boxStats.set(boxKey, { hasAcc: 0, manual: 0, noCode: 0 });
           boxStats.get(boxKey).noCode++;
         }
+        if (detailStartIdx < 0 || isDetailZone) {
+          p9LedgerItems.push({
+            seq: firstCell, materialCode: '', materialName: name, spec: specVal,
+            unit: unitVal, qty: reqQty, purpose: purposeVal, boxMark: remRaw,
+            hasStockOnScreen: false
+          });
+        }
         const backfillIdx = backfillRows.length;
         const auditIdx = auditOut.length;
         backfillRows.push(rowCopy);
         auditOut.push([
           hdrIdx + 2 + idx, '', name,
-          iSpec >= 0 ? U.cleanStr(r[iSpec]) : '',
-          iUnit >= 0 ? U.cleanStr(r[iUnit]) : '',
+          specVal, unitVal,
           reqQty, '', '', '', '⏭️ 无编码跳过'
         ]);
         // 上半区整箱行（无编码但备注有箱件号）先登记，等下半区清单统计完成后按箱件号联动判定
@@ -810,6 +827,13 @@
       }
 
       rowCopy[iInAcc] = inAccText;
+      if (detailStartIdx < 0 || isDetailZone) {
+        p9LedgerItems.push({
+          seq: firstCell, materialCode: codeRaw, materialName: name, spec: specVal,
+          unit: unitVal, qty: reqQty, purpose: purposeVal, boxMark: remRaw,
+          hasStockOnScreen: matches.length > 0
+        });
+      }
       // 收入「在账物资(2105)」新建工作表：有箱件清单时取下半区明细（不与上半区整箱行重复），单表时取全部在账行，末尾固定追加 '2105'
       if (matches.length > 0 && (detailStartIdx < 0 || isDetailZone)) {
         inStockRows.push([...rowCopy, '2105']);
@@ -829,8 +853,7 @@
 
       auditOut.push([
         hdrIdx + 2 + idx, codeRaw, name,
-        iSpec >= 0 ? U.cleanStr(r[iSpec]) : '',
-        iUnit >= 0 ? U.cleanStr(r[iUnit]) : '',
+        specVal, unitVal,
         reqQty, U.fmtNum(totalStock), p9Locs, allLocs, status
       ]);
     }
@@ -881,12 +904,58 @@
       }
     }
 
+    // 提取表头单据元信息（单据编号 / 日期 / 领用单位 / 领料人），供一键记入永久总账使用
+    let docReqNo = '', docDate = '', docDept = '', docRequester = '';
+    for (let r = 0; r < Math.min(hdrIdx + 1, aoa.length); r++) {
+      const row = aoa[r] || [];
+      for (let c = 0; c < row.length; c++) {
+        const cell = U.cleanStr(row[c]);
+        if (!cell) continue;
+        if (!docReqNo) {
+          const mNo = cell.match(/(?:编号\s*\/?\s*NO|NO)\s*[:：]\s*([A-Za-z0-9\-_]+)/i);
+          if (mNo) docReqNo = mNo[1].trim();
+        }
+        if (!docDept && /领用单位|borrowing\s*unit/i.test(cell)) {
+          const mD = cell.match(/(?:领用单位|Borrowing\s*unit)\s*[:：]\s*(.+)$/i);
+          if (mD && U.cleanStr(mD[1])) docDept = U.cleanStr(mD[1]);
+          else {
+            for (let k = c + 1; k < row.length; k++) {
+              const nt = U.cleanStr(row[k]);
+              if (nt && !/日期|date/i.test(nt)) { docDept = nt; break; }
+            }
+          }
+        }
+        if (!docDate && /日期|date/i.test(cell)) {
+          const mDt = cell.match(/(20\d{2})\D{1,24}(\d{1,2})\D{1,24}(\d{1,2})/);
+          if (mDt) docDate = `${mDt[1]}-${String(Number(mDt[2])).padStart(2, '0')}-${String(Number(mDt[3])).padStart(2, '0')}`;
+        }
+      }
+    }
+    if (!docDate) {
+      const mFn = String(file.name || '').match(/(?:20)?(\d{2})(\d{2})(\d{2})/);
+      if (mFn) docDate = `20${mFn[1]}-${mFn[2]}-${mFn[3]}`;
+    }
+    const titleUpper = aoa.slice(0, 3).flat().map(v => U.cleanStr(v)).join('').toUpperCase();
+    const docType = titleUpper.includes('OST150') ? 'OST150设备领用单' : 'OST380领用单';
+    if (!docDept) docDept = titleUpper.includes('OST150') ? 'OST电厂1X150' : 'OST4×380电厂';
+
     state.p9FileName = file.name;
     state.p9SheetName = sn;
     state.p9BackfillHeaders = outHeaders;
     state.p9BackfillRows = backfillRows;
     state.p9InStockRows = inStockRows;
     state.p9CellPatches = p9CellPatches;
+    state.p9DocMeta = {
+      sourceFile: file.name,
+      sheetName: sn,
+      docType,
+      reqNo: docReqNo || file.name.replace(/\.[^.]+$/, ''),
+      reqDate: docDate,
+      department: docDept,
+      requester: docRequester || '未填',
+      ignoredNotes: detailStartIdx >= 0 ? '来自 P9 现存量核对（附箱件清单）' : '来自 P9 现存量核对'
+    };
+    state.p9LedgerItems = p9LedgerItems;
     state.p9InAccCol = iInAcc;
     state.p9Stats = { total: auditOut.length, hasAcc: hasAccCnt, manual: manualCnt, skipped: skippedCnt };
     state.auditRows = auditOut;
@@ -895,7 +964,68 @@
     const boxTip = (boxRolledAcc || boxRolledManual || boxMixedCnt)
       ? `；整箱按箱件号联动：全在账 ${boxRolledAcc} 箱 / 全未入库 ${boxRolledManual} 箱${boxMixedCnt ? ` / 混合箱 ${boxMixedCnt} 箱` : ''}`
       : '';
-    U.toast(`P9 核对完成：有 ${hasAccCnt} 条 | 未入库开手工单 ${manualCnt} 条 | 跳过 ${skippedCnt} 条${boxTip}；已提取在账明细 ${inStockRows.length} 条(末尾列2105)`, 'success');
+    U.toast(`P9 核对完成：有 ${hasAccCnt} 条 | 未入库开手工单 ${manualCnt} 条 | 跳过 ${skippedCnt} 条${boxTip}；已提取在账明细 ${inStockRows.length} 条(末尾列2105)，可点「📥 记入永久总账」`, 'success');
+  }
+
+  function buildP9LedgerPayload() {
+    if (state.p9DocMeta && Array.isArray(state.p9LedgerItems) && state.p9LedgerItems.length) {
+      return { ...state.p9DocMeta, items: state.p9LedgerItems };
+    }
+    // 兼容旧缓存：直接从 p9BackfillHeaders + p9BackfillRows 实时提取箱件清单明细
+    const hdrs = state.p9BackfillHeaders || [];
+    const rows = state.p9BackfillRows || [];
+    if (!hdrs.length || !rows.length) return null;
+    const iCode = hdrs.findIndex(x => /编码|kode/i.test(x) && !/货位|用途/.test(x));
+    const iName = hdrs.findIndex(x => /名称|material/i.test(x));
+    const iSpec = hdrs.findIndex(x => /规格|spesifikasi/i.test(x));
+    const iUnit = hdrs.findIndex(x => /单位|unit/i.test(x));
+    const iQty = hdrs.findIndex(x => /数量|qty/i.test(x));
+    const iPurpose = hdrs.findIndex(x => /用途|menggunakan/i.test(x));
+    const iRem = hdrs.findIndex(x => /备注|komentar/i.test(x));
+    const iInAcc = state.p9InAccCol;
+    let detailStartIdx = -1, sawBanner = false;
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i] || [];
+      const joined = r.map(v => U.cleanStr(v)).join(' ');
+      if (/箱件清单/.test(joined)) sawBanner = true;
+      if (((joined.includes('编码') && joined.includes('名称')) || /^序号/i.test(U.cleanStr(r[0]))) && (sawBanner || i >= 2)) {
+        detailStartIdx = i + 1; break;
+      }
+    }
+    const items = [];
+    const start = detailStartIdx >= 0 ? detailStartIdx : 0;
+    for (let i = start; i < rows.length; i++) {
+      const r = rows[i] || [];
+      const code = iCode >= 0 ? U.formatCode(r[iCode]) : '';
+      const name = iName >= 0 ? U.cleanStr(r[iName]) : '';
+      const first = U.cleanStr(r[0]);
+      if (!code && !name) continue;
+      if (/^(序号|箱件清单|附箱件清单|开单员|领料人|合计|总计)/.test(first) || /^(序号|箱件清单|附箱件清单|开单员|领料人|合计|总计)/.test(name)) continue;
+      const inAcc = iInAcc >= 0 ? U.cleanStr(r[iInAcc]) : '';
+      items.push({
+        seq: first, materialCode: code, materialName: name,
+        spec: iSpec >= 0 ? U.cleanStr(r[iSpec]) : '',
+        unit: iUnit >= 0 ? U.cleanStr(r[iUnit]) : '',
+        qty: iQty >= 0 ? U.parseNum(r[iQty]) : 0,
+        purpose: iPurpose >= 0 ? U.cleanStr(r[iPurpose]) : '',
+        boxMark: iRem >= 0 ? U.cleanStr(r[iRem]) : '',
+        hasStockOnScreen: Boolean(code && inAcc === '有')
+      });
+    }
+    const fn = state.p9FileName || 'OST_P9领料单.xlsx';
+    const mFn = fn.match(/(?:20)?(\d{2})(\d{2})(\d{2})/);
+    const reqDate = mFn ? `20${mFn[1]}-${mFn[2]}-${mFn[3]}` : '';
+    return {
+      sourceFile: fn,
+      sheetName: state.p9SheetName || '横版',
+      docType: /OST150/i.test(fn) ? 'OST150设备领用单' : 'OST380领用单',
+      reqNo: fn.replace(/\.[^.]+$/, ''),
+      reqDate,
+      department: /OST150/i.test(fn) ? 'OST电厂1X150' : 'OST4×380电厂',
+      requester: '未填',
+      ignoredNotes: '来自 P9 现存量核对',
+      items
+    };
   }
 
   function formatOstStockHit(code, allHits, fuzzyTag = '') {
@@ -1256,7 +1386,7 @@
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
             <button class="btn ${state.subTab === 'daily' ? 'btn-primary' : ''}" id="ost-sub-daily">📅 OST 每日物资筛选</button>
             <button class="btn ${state.subTab === 'p9' ? 'btn-primary' : ''}" id="ost-sub-p9">🔍 OST P9 核对</button>
-            <button class="btn ${state.subTab === 'ledger' ? 'btn-primary' : ''}" id="ost-sub-ledger">📒 领料总账核对 (v4.1)</button>
+            <button class="btn ${state.subTab === 'ledger' ? 'btn-primary' : ''}" id="ost-sub-ledger">📒 永久领料总账</button>
           </div>
         </div>
         <div class="toolbar" style="margin-bottom:0;">
@@ -1326,6 +1456,7 @@
             <button class="btn ${state.p9ViewMode === 'instock' ? 'btn-primary' : ''}" id="o-p9-v-instock">✅ 在账物资(2105) (${(state.p9InStockRows || []).length})</button>
             <button class="btn ${state.p9ViewMode === 'audit' ? 'btn-primary' : ''}" id="o-p9-v-audit">🔍 10列详单</button>
             <span style="flex:1"></span>
+            <button class="btn" id="o-p9-to-ledger" ${!state.p9BackfillRows.length ? 'disabled' : ''} style="background:#1e40af;color:#fff;border-color:#1e40af;font-weight:700;" title="把本次 P9 箱件清单记入永久领料总账：有现存量自动标系统单（可当场填 CK 单号），无现存量标手工单，后续可导入材料出库单自动补单">📥 记入永久总账（填单号）</button>
             <button class="btn" id="o-p9-copy-instock" ${!(state.p9InStockRows || []).length ? 'disabled' : ''} title="复制全部在账物资明细（末尾已固定追加 2105 列，无表头可直接贴进新表）">📋 复制在账(含2105)</button>
             <button class="btn" id="o-p9-copy-col" ${!state.p9BackfillRows.length ? 'disabled' : ''}>📋 复制「是否在账」列</button>
             <button class="btn btn-success" id="o-exp" ${!state.p9BackfillRows.length && !state.auditRows.length ? 'disabled' : ''}>💾 导出三表 (.xlsx)</button>
@@ -1339,6 +1470,14 @@
     root.querySelector('#ost-sub-daily').onclick = () => { state.subTab = 'daily'; persistState(); renderModule(root); };
     root.querySelector('#ost-sub-p9').onclick = () => { state.subTab = 'p9'; persistState(); renderModule(root); };
     root.querySelector('#ost-sub-ledger').onclick = () => { state.subTab = 'ledger'; persistState(); renderModule(root); };
+    if (window.OstLedgerV41 && typeof window.OstLedgerV41.getStats === 'function') {
+      window.OstLedgerV41.getStats().then(ls => {
+        const b = root.querySelector('#ost-sub-ledger');
+        if (b && ls && ls.docCount > 0) {
+          b.textContent = `📒 永久领料总账 (${ls.docCount}单${ls.pendingCkRows ? `·${ls.pendingCkRows}待填` : ''})`;
+        }
+      }).catch(() => {});
+    }
 
     const btnSearchStock = root.querySelector('#o-search-stock');
     if (btnSearchStock) btnSearchStock.onclick = () => openOstStockModal();
@@ -1388,6 +1527,8 @@
       state.auditRows = [];
       state.p9InStockRows = [];
       state.p9CellPatches = [];
+      state.p9DocMeta = null;
+      state.p9LedgerItems = [];
       state.p9RawXlsxB64 = '';
       state.p9Page = 1;
       persistState();
@@ -1503,6 +1644,17 @@
       root.querySelector('#o-p9-v-backfill').onclick = () => { state.p9ViewMode = 'backfill'; state.p9Page = 1; renderModule(root); };
       root.querySelector('#o-p9-v-instock').onclick = () => { state.p9ViewMode = 'instock'; state.p9Page = 1; renderModule(root); };
       root.querySelector('#o-p9-v-audit').onclick = () => { state.p9ViewMode = 'audit'; state.p9Page = 1; renderModule(root); };
+      const btnToLedger = root.querySelector('#o-p9-to-ledger');
+      if (btnToLedger) {
+        btnToLedger.onclick = () => {
+          if (!window.OstLedgerV41) return U.toast('总账模块尚未加载完成', 'warn');
+          const payload = buildP9LedgerPayload();
+          if (!payload || !payload.items.length) return U.toast('当前 P9 清单无可记入的箱件清单明细', 'warn');
+          window.OstLedgerV41.openP9SaveModal(payload, () => {
+            renderModule(root);
+          });
+        };
+      }
       root.querySelector('#o-p9-copy-instock').onclick = async () => {
         const rows = state.p9InStockRows || [];
         if (!rows.length) return;

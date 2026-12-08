@@ -906,8 +906,8 @@
   <script src="./modules/mod_yellow_slip.js?v=20261205g"></script>
   <script src="./modules/mod_photo_check.js?v=20261205g"></script>
   <script src="./modules/mod_stagnant.js?v=20261205g"></script>
-  <script src="./modules/ost_ledger_v41.js?v=20261207c"></script>
-  <script src="./modules/mod_ost.js?v=20261207c"></script>
+  <script src="./modules/ost_ledger_v41.js?v=20261207d"></script>
+  <script src="./modules/mod_ost.js?v=20261207d"></script>
   <script src="./modules/mod_laobao.js?v=20261205g"></script>
 
   <script>
@@ -2288,7 +2288,7 @@
             WB.Store.load('mod_photo_check').catch(() => null),
             WB.Store.load('mod_stagnant').catch(() => null),
             WB.Store.load('mod_ost').catch(() => null),
-            WB.Store.load('ost_ledger_v41').catch(() => null),
+            WB.Store.load('mod_ost_ledger').then(d => d || WB.Store.load('ost_ledger_v41')).catch(() => null),
             WB.Store.load('mod_laobao').catch(() => null)
           ]);
 
