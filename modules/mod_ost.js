@@ -42,9 +42,13 @@
     p9CellPatches: [],
     p9DocMeta: null,
     p9LedgerItems: [],
+    p9Alerts: [],
+    p9LedgerStatus: null,
     p9Page: 1,
     p9RawXlsxB64: ''
   };
+  let lastP9File = null;
+  let lastMountedRoot = null;
 
   function arrayBufferToBase64(buf) {
     const bytes = new Uint8Array(buf);
@@ -110,6 +114,7 @@
       p9CellPatches: state.p9CellPatches,
       p9DocMeta: state.p9DocMeta,
       p9LedgerItems: state.p9LedgerItems,
+      p9Alerts: state.p9Alerts,
       p9RawXlsxB64: state.p9RawXlsxB64 || ''
     });
   }
@@ -210,6 +215,7 @@
     if (saved) {
       state.subTab = saved.subTab || 'daily';
       state.stockMap = new Map(saved.stockEntries || []);
+      window.__wbOstStockMap = state.stockMap;
       state.stockCount = saved.stockCount || 0;
       state.dailySheets = saved.dailySheets || {};
       state.dailySheetNames = saved.dailySheetNames || [];
@@ -234,6 +240,7 @@
       state.p9CellPatches = saved.p9CellPatches || [];
       state.p9DocMeta = saved.p9DocMeta || null;
       state.p9LedgerItems = saved.p9LedgerItems || [];
+      state.p9Alerts = Array.isArray(saved.p9Alerts) ? saved.p9Alerts : [];
       p9CellPatches = state.p9CellPatches;
       state.p9RawXlsxB64 = saved.p9RawXlsxB64 || '';
       if (state.dailyRawRows.length) rebuildDailyOutput();
@@ -300,10 +307,31 @@
     });
 
     state.stockMap = map;
+    window.__wbOstStockMap = map;
     state.stockCount = count;
     if (state.dailyRawRows.length) rebuildDailyOutput();
     persistState();
-    U.toast(`现存量索引构建完成：${count} 条记录（${map.size} 个唯一编码，货位编码与货位名称已分离索引）`, 'success');
+    U.toast(`现存量索引构建完成：${count} 条记录（${map.size} 个唯一编码）`, 'success');
+
+    // 若当前已有正在核对的 P9 清单，用最新现存量实时重核并同步永久总账
+    if (lastP9File) {
+      try {
+        await auditRequisitionFile(lastP9File);
+      } catch (e) { console.warn('[P9 live re-audit]', e); }
+    } else if (state.p9LedgerItems && state.p9LedgerItems.length) {
+      await recheckCachedP9WithStock();
+    }
+
+    // 同步触发永久总账体检，及时提醒哪些历史「手工单」已入账到货可补开系统单
+    if (window.OstLedgerV41 && typeof window.OstLedgerV41.refreshHealthWithStock === 'function') {
+      try {
+        const hAlerts = await window.OstLedgerV41.refreshHealthWithStock();
+        const restocked = (hAlerts || []).find(a => a.code === 'RESTOCKED_MANUAL');
+        if (restocked) {
+          U.toast(`💡 ${restocked.title}`, 'warn');
+        }
+      } catch (_) {}
+    }
   }
 
   function activateDailySheet(sn) {
@@ -631,9 +659,10 @@
 
   async function auditRequisitionFile(file) {
     if (state.stockMap.size === 0) {
-      U.toast('请先导入【OST 现存量表】', 'warn');
+      U.toast('⚠️ 请先导入【OST 现存量表】，否则无法判定是否在账！', 'error');
       return;
     }
+    lastP9File = file;
     p9RawXlsxBuffer = /\.xlsx$/i.test(file.name || '') ? (await file.arrayBuffer()).slice(0) : null;
     state.p9RawXlsxB64 = (p9RawXlsxBuffer && p9RawXlsxBuffer.byteLength <= 2000000)
       ? arrayBufferToBase64(p9RawXlsxBuffer)
@@ -827,11 +856,14 @@
       }
 
       rowCopy[iInAcc] = inAccText;
+      const stockShortage = (matches.length > 0 && totalStock < reqQty) ? Math.max(0, reqQty - totalStock) : 0;
       if (detailStartIdx < 0 || isDetailZone) {
         p9LedgerItems.push({
           seq: firstCell, materialCode: codeRaw, materialName: name, spec: specVal,
           unit: unitVal, qty: reqQty, purpose: purposeVal, boxMark: remRaw,
-          hasStockOnScreen: matches.length > 0
+          hasStockOnScreen: matches.length > 0,
+          totalStock,
+          stockShortage
         });
       }
       // 收入「在账物资(2105)」新建工作表：有箱件清单时取下半区明细（不与上半区整箱行重复），单表时取全部在账行，末尾固定追加 '2105'
@@ -862,6 +894,7 @@
     let boxRolledAcc = 0;
     let boxRolledManual = 0;
     let boxMixedCnt = 0;
+    const mixedBoxLabels = [];
     for (const item of pendingBoxTopRows) {
       const st = boxStats.get(item.boxKey);
       if (!st || (st.hasAcc === 0 && st.manual === 0)) {
@@ -899,6 +932,7 @@
       } else {
         skippedCnt++;
         boxMixedCnt++;
+        mixedBoxLabels.push(`${item.remRaw}(${st.hasAcc}在账/${st.manual}未入库${st.noCode ? `/${st.noCode}无码` : ''})`);
         auditOut[item.auditIdx][8] = `箱件号: ${item.remRaw}`;
         auditOut[item.auditIdx][9] = `⚠️ 混合箱（箱内 ${st.hasAcc} 在账 / ${st.manual} 未入库${st.noCode ? ` / ${st.noCode} 无编码` : ''}，未自动回填）`;
       }
@@ -939,6 +973,60 @@
     const docType = titleUpper.includes('OST150') ? 'OST150设备领用单' : 'OST380领用单';
     if (!docDept) docDept = titleUpper.includes('OST150') ? 'OST电厂1X150' : 'OST4×380电厂';
 
+    // 构建 P9 核对错误与异常及时提醒列表
+    const p9Alerts = [];
+    const shortageItems = p9LedgerItems.filter(it => Number(it.stockShortage) > 1e-9);
+    const badQtyItems = p9LedgerItems.filter(it => !(Number(it.qty) > 0));
+    const badCodeItems = p9LedgerItems.filter(it => it.materialCode && /[\u4e00-\u9fa5]/.test(it.materialCode));
+    const noCodeItems = p9LedgerItems.filter(it => !it.materialCode);
+    if (shortageItems.length) {
+      p9Alerts.push({
+        level: 'error', code: 'SHORTAGE',
+        title: `现存量不足共 ${shortageItems.length} 项（申领数 > 现存量）`,
+        detail: shortageItems.slice(0, 5).map(x => `${x.materialCode} ${x.materialName}(领${U.fmtNum(x.qty)}/存${U.fmtNum(x.totalStock)}/缺${U.fmtNum(x.stockShortage)})`).join('；') + (shortageItems.length > 5 ? ' 等' : ''),
+        view: 'audit'
+      });
+    }
+    if (badQtyItems.length) {
+      p9Alerts.push({
+        level: 'error', code: 'BAD_QTY',
+        title: `领用数量异常（为空或 ≤0）共 ${badQtyItems.length} 项`,
+        detail: badQtyItems.slice(0, 5).map(x => `${x.materialCode || '无编码'} ${x.materialName}`).join('、') + (badQtyItems.length > 5 ? ' 等' : ''),
+        view: 'audit'
+      });
+    }
+    if (badCodeItems.length) {
+      p9Alerts.push({
+        level: 'error', code: 'BAD_CODE',
+        title: `物料编码含中文疑似与名称填反共 ${badCodeItems.length} 项`,
+        detail: badCodeItems.slice(0, 4).map(x => x.materialCode).join('、'),
+        view: 'audit'
+      });
+    }
+    if (mixedBoxLabels.length) {
+      p9Alerts.push({
+        level: 'warn', code: 'MIXED_BOX',
+        title: `存在 ${mixedBoxLabels.length} 个混合箱（同箱内既有在账又有未入库，需拆分系统单+手工单）`,
+        detail: mixedBoxLabels.slice(0, 4).join('；') + (mixedBoxLabels.length > 4 ? ' 等' : ''),
+        view: 'audit'
+      });
+    }
+    if (noCodeItems.length) {
+      p9Alerts.push({
+        level: 'warn', code: 'NO_CODE',
+        title: `箱件清单中有 ${noCodeItems.length} 项缺少物料编码（无法自动匹配现存量与出库单）`,
+        detail: noCodeItems.slice(0, 5).map(x => x.materialName || `序号${x.seq}`).join('、') + (noCodeItems.length > 5 ? ' 等' : ''),
+        view: 'audit'
+      });
+    }
+    if (!docDate) {
+      p9Alerts.push({
+        level: 'warn', code: 'NO_DATE',
+        title: '未能从表头或文件名识别领用日期',
+        detail: '请在下方填单号栏手动补填日期，以便总账按日期准确排序。'
+      });
+    }
+
     state.p9FileName = file.name;
     state.p9SheetName = sn;
     state.p9BackfillHeaders = outHeaders;
@@ -956,15 +1044,78 @@
       ignoredNotes: detailStartIdx >= 0 ? '来自 P9 现存量核对（附箱件清单）' : '来自 P9 现存量核对'
     };
     state.p9LedgerItems = p9LedgerItems;
+    state.p9Alerts = p9Alerts;
     state.p9InAccCol = iInAcc;
     state.p9Stats = { total: auditOut.length, hasAcc: hasAccCnt, manual: manualCnt, skipped: skippedCnt };
     state.auditRows = auditOut;
     state.p9Page = 1;
+
+    // 实时自动同步至「永久领料总账」（无需再手工点记入，开单后直接填 CK 单号即可实时跟随更新）
+    let syncNote = '';
+    if (window.OstLedgerV41 && typeof window.OstLedgerV41.syncP9PayloadAuto === 'function' && p9LedgerItems.length) {
+      try {
+        const syncRes = await window.OstLedgerV41.syncP9PayloadAuto(buildP9LedgerPayload());
+        if (syncRes && syncRes.status) {
+          state.p9LedgerStatus = syncRes.status;
+          syncNote = `；⚡ 已实时同步永久总账（待填单号 ${syncRes.status.pendingCkCnt} 项）`;
+          if (syncRes.crossDupHits && syncRes.crossDupHits.length) {
+            state.p9Alerts.unshift({
+              level: 'warn', code: 'CROSS_DUP',
+              title: `疑似重复领料/重复入账（共 ${syncRes.crossDupHits.length} 项与总账已有单据一致）`,
+              detail: syncRes.crossDupHits.slice(0, 4).join('；') + (syncRes.crossDupHits.length > 4 ? ' 等' : '')
+            });
+          }
+        }
+      } catch (e) { console.warn('[P9 auto sync ledger]', e); }
+    }
+
     persistState();
+    const errCnt = state.p9Alerts.filter(a => a.level === 'error').length;
+    const warnCnt = state.p9Alerts.filter(a => a.level === 'warn').length;
     const boxTip = (boxRolledAcc || boxRolledManual || boxMixedCnt)
-      ? `；整箱按箱件号联动：全在账 ${boxRolledAcc} 箱 / 全未入库 ${boxRolledManual} 箱${boxMixedCnt ? ` / 混合箱 ${boxMixedCnt} 箱` : ''}`
+      ? `；整箱联动：全在账 ${boxRolledAcc} / 全未入库 ${boxRolledManual}${boxMixedCnt ? ` / 混合箱 ${boxMixedCnt}` : ''}`
       : '';
-    U.toast(`P9 核对完成：有 ${hasAccCnt} 条 | 未入库开手工单 ${manualCnt} 条 | 跳过 ${skippedCnt} 条${boxTip}；已提取在账明细 ${inStockRows.length} 条(末尾列2105)，可点「📥 记入永久总账」`, 'success');
+    if (errCnt > 0) {
+      U.toast(`⚠️ P9 核对发现 ${errCnt} 项错误${warnCnt ? ` + ${warnCnt} 项预警` : ''}，请先核查上方红色提醒！${syncNote}`, 'error');
+    } else if (state.p9LedgerStatus && state.p9LedgerStatus.pendingCkCnt > 0) {
+      U.toast(`✅ P9 核对完成：有 ${hasAccCnt} 条 | 手工单 ${manualCnt} 条${boxTip}${syncNote}，开完单请直接在上方填写 CK 单号！`, 'success');
+    } else {
+      U.toast(`P9 核对完成：有 ${hasAccCnt} 条 | 未入库开手工单 ${manualCnt} 条 | 跳过 ${skippedCnt} 条${boxTip}${syncNote}`, 'success');
+    }
+  }
+
+  async function recheckCachedP9WithStock() {
+    if (!state.p9LedgerItems || !state.p9LedgerItems.length || !state.stockMap.size) return;
+    let hasAcc = 0, manual = 0;
+    const shortageItems = [];
+    for (const it of state.p9LedgerItems) {
+      const code = U.formatCode(it.materialCode);
+      if (!code) continue;
+      const matches = state.stockMap.get(code) || [];
+      const totalStock = matches.reduce((s, m) => s + m.qty, 0);
+      const qty = Number(it.qty) || 0;
+      it.hasStockOnScreen = matches.length > 0;
+      it.totalStock = totalStock;
+      it.stockShortage = (matches.length > 0 && totalStock < qty) ? Math.max(0, qty - totalStock) : 0;
+      if (it.hasStockOnScreen) hasAcc++;
+      else manual++;
+      if (it.stockShortage > 1e-9) shortageItems.push(it);
+    }
+    state.p9Alerts = (state.p9Alerts || []).filter(a => a.code !== 'SHORTAGE');
+    if (shortageItems.length) {
+      state.p9Alerts.unshift({
+        level: 'error', code: 'SHORTAGE',
+        title: `最新现存量不足共 ${shortageItems.length} 项（申领数 > 现存量）`,
+        detail: shortageItems.slice(0, 5).map(x => `${x.materialCode} ${x.materialName}(缺${U.fmtNum(x.stockShortage)})`).join('；'),
+        view: 'audit'
+      });
+    }
+    if (window.OstLedgerV41 && typeof window.OstLedgerV41.syncP9PayloadAuto === 'function') {
+      const syncRes = await window.OstLedgerV41.syncP9PayloadAuto(buildP9LedgerPayload());
+      if (syncRes && syncRes.status) state.p9LedgerStatus = syncRes.status;
+    }
+    persistState();
+    U.toast(`🔄 已按最新现存量实时重核当前 P9（在账 ${hasAcc} / 手工 ${manual}）并同步永久总账`, 'info');
   }
 
   function buildP9LedgerPayload() {
@@ -1449,6 +1600,61 @@
             <div class="kpi-card ${st.manual ? 'red' : 'green'}"><div class="kpi-label">未入库开手工单</div><div class="kpi-val">${st.manual}</div></div>
             <div class="kpi-card orange"><div class="kpi-label">无编码</div><div class="kpi-val">${st.skipped}</div></div>
           </div>
+
+          ${(() => {
+            if (!state.p9BackfillRows.length) return '';
+            const ls = state.p9LedgerStatus;
+            const meta = state.p9DocMeta || {};
+            const sysCnt = ls ? ls.sysCnt : (state.p9InStockRows || []).length;
+            const manualCnt = ls ? ls.manualCnt : Math.max(0, (state.p9LedgerItems || []).length - sysCnt);
+            const pendingCnt = ls ? ls.pendingCkCnt : sysCnt;
+            const filledCnt = ls ? ls.filledCkCnt : 0;
+            const curCks = (ls && ls.ckNos && ls.ckNos.length) ? ls.ckNos.join('、') : '';
+            const curDate = (ls && ls.reqDate) || meta.reqDate || new Date().toISOString().slice(0, 10);
+            const curReq = (meta.requester && meta.requester !== '未填') ? meta.requester : '';
+            const needsCk = sysCnt > 0 && pendingCnt > 0;
+            const cardBorder = needsCk ? '#3b82f6' : (sysCnt > 0 ? '#22c55e' : '#f59e0b');
+            const cardBg = needsCk ? 'linear-gradient(135deg,#eff6ff,#fefce8)' : (sysCnt > 0 ? '#f0fdf4' : '#fffbeb');
+            return `<div id="o-p9-ck-bar" style="margin-bottom:10px;padding:10px 13px;border-radius:9px;border:1.5px solid ${cardBorder};background:${cardBg};font-size:12px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:${sysCnt > 0 ? '8px' : '0'};">
+                <div style="font-weight:700;color:${needsCk ? '#1e3a8a' : (sysCnt > 0 ? '#166534' : '#92400e')};font-size:12.5px;">
+                  ${needsCk
+                    ? `📝 提醒填写系统出库单号：本次 P9 识别出 <b>${sysCnt}</b> 项「有现存量」（已自动实时入总账，待填 <b>${pendingCnt}</b> 项${curCks ? ` · 已填 ${U.escHtml(curCks)}` : ''}），开完单请在下方直接填单号，关联总账立即更新！`
+                    : (sysCnt > 0
+                      ? `🟢 本单已实时关联永久总账：系统出库单 <b>${filledCnt}</b> 项（单号：<b style="font-family:monospace;">${U.escHtml(curCks)}</b>） · 手工单 <b>${manualCnt}</b> 项（可随时改单号实时更新总账）`
+                      : `🟠 本单全部 <b>${manualCnt}</b> 项无现存量，已自动实时记入永久总账为「手工单」（后续到货补单后导入《材料出库单》自动补写系统单）`)}
+                </div>
+                <button type="button" class="btn-sm" id="o-p9-jump-ledger" style="background:#fff;color:#1e40af;border-color:#93c5fd;font-weight:700;">📒 在总账中查看本单</button>
+              </div>
+              ${sysCnt > 0 ? `
+                <div style="display:flex;gap:7px;flex-wrap:wrap;align-items:center;">
+                  <input type="text" id="o-p9-live-ck" value="${U.escHtml(curCks)}" placeholder="开完单在此填 CK 单号（如 CK261207001，多单逗号隔开，回车保存）" style="flex:2;min-width:240px;height:33px;padding:0 10px;border:1.5px solid #2563eb;border-radius:7px;font-family:monospace;font-size:13px;background:#fff;" />
+                  <input type="text" id="o-p9-live-date" value="${U.escHtml(curDate)}" placeholder="日期 YYYY-MM-DD" style="width:120px;height:33px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;font-size:12px;" title="出库/领用日期" />
+                  <input type="text" id="o-p9-live-req" value="${U.escHtml(curReq)}" placeholder="领料人(选填)" style="width:110px;height:33px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;font-size:12px;" title="领料人" />
+                  <button type="button" class="btn btn-primary" id="o-p9-live-ck-save" style="height:33px;font-weight:700;">✅ 保存单号并实时更新总账</button>
+                </div>
+              ` : ''}
+            </div>`;
+          })()}
+
+          ${(() => {
+            const alerts = state.p9Alerts || [];
+            if (!alerts.length) return '';
+            const hasErr = alerts.some(a => a.level === 'error');
+            return `<div style="margin-bottom:10px;padding:9px 13px;border-radius:9px;border:1.5px solid ${hasErr ? '#f87171' : '#fbbf24'};background:${hasErr ? '#fef2f2' : '#fffbeb'};font-size:12px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px;">
+                <b style="color:${hasErr ? '#991b1b' : '#92400e'};">🚨 P9 核对异常与错误及时提醒（共 ${alerts.length} 项）</b>
+                <button type="button" class="btn-sm o-p9-alert-view" style="background:#fff;color:#991b1b;border-color:#fca5a5;">🔍 切到 10列详单核查</button>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:4px;">
+                ${alerts.map(a => `<div style="padding:4px 8px;border-radius:6px;background:rgba(255,255,255,.85);border:1px solid rgba(148,163,184,.25);line-height:1.45;">
+                  <b style="color:${a.level === 'error' ? '#991b1b' : '#92400e'};">${a.level === 'error' ? '🔴' : '🟠'} ${U.escHtml(a.title)}</b>
+                  <span style="color:#475569;margin-left:6px;">${U.escHtml(a.detail || '')}</span>
+                </div>`).join('')}
+              </div>
+            </div>`;
+          })()}
+
           <div class="toolbar">
             <button class="btn btn-primary" id="o-up-req">📋 导入 P9 清单</button>
             <input type="file" id="o-in-req" accept=".xls,.xlsx" class="hidden-input" />
@@ -1456,7 +1662,7 @@
             <button class="btn ${state.p9ViewMode === 'instock' ? 'btn-primary' : ''}" id="o-p9-v-instock">✅ 在账物资(2105) (${(state.p9InStockRows || []).length})</button>
             <button class="btn ${state.p9ViewMode === 'audit' ? 'btn-primary' : ''}" id="o-p9-v-audit">🔍 10列详单</button>
             <span style="flex:1"></span>
-            <button class="btn" id="o-p9-to-ledger" ${!state.p9BackfillRows.length ? 'disabled' : ''} style="background:#1e40af;color:#fff;border-color:#1e40af;font-weight:700;" title="把本次 P9 箱件清单记入永久领料总账：有现存量自动标系统单（可当场填 CK 单号），无现存量标手工单，后续可导入材料出库单自动补单">📥 记入永久总账（填单号）</button>
+            <button class="btn" id="o-p9-to-ledger" ${!state.p9BackfillRows.length ? 'disabled' : ''} style="background:#1e40af;color:#fff;border-color:#1e40af;font-weight:700;" title="打开弹窗核对或重新同步到永久总账">🔄 弹窗填单号 / 同步</button>
             <button class="btn" id="o-p9-copy-instock" ${!(state.p9InStockRows || []).length ? 'disabled' : ''} title="复制全部在账物资明细（末尾已固定追加 2105 列，无表头可直接贴进新表）">📋 复制在账(含2105)</button>
             <button class="btn" id="o-p9-copy-col" ${!state.p9BackfillRows.length ? 'disabled' : ''}>📋 复制「是否在账」列</button>
             <button class="btn btn-success" id="o-exp" ${!state.p9BackfillRows.length && !state.auditRows.length ? 'disabled' : ''}>💾 导出三表 (.xlsx)</button>
@@ -1466,15 +1672,37 @@
       `)}
     `;
 
+    lastMountedRoot = root;
     U.wireToolsTrigger(root, '#o-tools-btn', '#o-tools-vault', 'OST 每日筛选 · 工具箱', '防重开关与防重底库重置');
     root.querySelector('#ost-sub-daily').onclick = () => { state.subTab = 'daily'; persistState(); renderModule(root); };
     root.querySelector('#ost-sub-p9').onclick = () => { state.subTab = 'p9'; persistState(); renderModule(root); };
     root.querySelector('#ost-sub-ledger').onclick = () => { state.subTab = 'ledger'; persistState(); renderModule(root); };
+
+    const updateLedgerBadgeText = (ls) => {
+      const b = root.querySelector('#ost-sub-ledger');
+      if (!b || !ls) return;
+      if (ls.docCount > 0) {
+        const parts = [`${ls.docCount}单`];
+        if (ls.pendingCkRows) parts.push(`${ls.pendingCkRows}待填`);
+        if (ls.errorCount) parts.push(`🔴${ls.errorCount}错`);
+        b.textContent = `📒 永久领料总账 (${parts.join('·')})`;
+      } else {
+        b.textContent = '📒 永久领料总账';
+      }
+    };
     if (window.OstLedgerV41 && typeof window.OstLedgerV41.getStats === 'function') {
-      window.OstLedgerV41.getStats().then(ls => {
-        const b = root.querySelector('#ost-sub-ledger');
-        if (b && ls && ls.docCount > 0) {
-          b.textContent = `📒 永久领料总账 (${ls.docCount}单${ls.pendingCkRows ? `·${ls.pendingCkRows}待填` : ''})`;
+      window.OstLedgerV41.getStats().then(updateLedgerBadgeText).catch(() => {});
+    }
+    // 异步拉取当前 P9 在永久总账中的最新状态（例如在总账里刚改了单号或补了单，切回 P9 即时同步显示）
+    if (state.subTab === 'p9' && state.p9FileName && window.OstLedgerV41 && typeof window.OstLedgerV41.getDocStatus === 'function') {
+      const meta = state.p9DocMeta || {};
+      window.OstLedgerV41.getDocStatus(meta.sourceFile || state.p9FileName, meta.sheetName || state.p9SheetName, meta.reqNo || '').then(stDoc => {
+        if (!stDoc) return;
+        const prevKey = JSON.stringify(state.p9LedgerStatus || null);
+        const nextKey = JSON.stringify(stDoc.synced ? stDoc : null);
+        if (prevKey !== nextKey) {
+          state.p9LedgerStatus = stDoc.synced ? stDoc : null;
+          if (root.isConnected && state.subTab === 'p9') renderModule(root);
         }
       }).catch(() => {});
     }
@@ -1516,6 +1744,7 @@
     };
     const btnClrP9 = root.querySelector('#o-clr-p9');
     if (btnClrP9) btnClrP9.onclick = () => {
+      lastP9File = null;
       p9RawXlsxBuffer = null;
       p9CellPatches = [];
       state.p9FileName = '';
@@ -1529,6 +1758,8 @@
       state.p9CellPatches = [];
       state.p9DocMeta = null;
       state.p9LedgerItems = [];
+      state.p9Alerts = [];
+      state.p9LedgerStatus = null;
       state.p9RawXlsxB64 = '';
       state.p9Page = 1;
       persistState();
@@ -1644,6 +1875,59 @@
       root.querySelector('#o-p9-v-backfill').onclick = () => { state.p9ViewMode = 'backfill'; state.p9Page = 1; renderModule(root); };
       root.querySelector('#o-p9-v-instock').onclick = () => { state.p9ViewMode = 'instock'; state.p9Page = 1; renderModule(root); };
       root.querySelector('#o-p9-v-audit').onclick = () => { state.p9ViewMode = 'audit'; state.p9Page = 1; renderModule(root); };
+
+      const btnJumpLedger = root.querySelector('#o-p9-jump-ledger');
+      if (btnJumpLedger) {
+        btnJumpLedger.onclick = () => {
+          state.subTab = 'ledger';
+          persistState();
+          if (window.OstLedgerV41 && typeof window.OstLedgerV41.focusDoc === 'function') {
+            window.OstLedgerV41.focusDoc(state.p9FileName || '');
+          }
+          renderModule(root);
+        };
+      }
+      root.querySelectorAll('.o-p9-alert-view').forEach(btn => {
+        btn.onclick = () => { state.p9ViewMode = 'audit'; state.p9Page = 1; renderModule(root); };
+      });
+      const ckInLive = root.querySelector('#o-p9-live-ck');
+      const btnCkSaveLive = root.querySelector('#o-p9-live-ck-save');
+      const commitLiveCk = async () => {
+        if (!window.OstLedgerV41 || typeof window.OstLedgerV41.updateDocCkRealtime !== 'function') {
+          return U.toast('总账模块尚未加载完成', 'warn');
+        }
+        const payload = buildP9LedgerPayload();
+        if (!payload || !payload.items.length) return U.toast('当前 P9 清单无有效明细', 'warn');
+        const ckVal = ckInLive ? ckInLive.value : '';
+        const dtVal = (root.querySelector('#o-p9-live-date') && root.querySelector('#o-p9-live-date').value) || '';
+        const reqVal = (root.querySelector('#o-p9-live-req') && root.querySelector('#o-p9-live-req').value) || '';
+        if (state.p9DocMeta) {
+          if (dtVal.trim()) state.p9DocMeta.reqDate = dtVal.trim();
+          if (reqVal.trim()) state.p9DocMeta.requester = reqVal.trim();
+        }
+        const res = await window.OstLedgerV41.updateDocCkRealtime(payload, ckVal, dtVal, reqVal);
+        if (!res || !res.ok) {
+          return U.toast(`⚠️ ${(res && res.error) || '保存单号失败'}`, 'error');
+        }
+        state.p9LedgerStatus = res.status;
+        if (dtVal.trim()) {
+          state.p9Alerts = (state.p9Alerts || []).filter(a => a.code !== 'NO_DATE');
+        }
+        persistState();
+        renderModule(root);
+        if (res.ckList && res.ckList.length) {
+          U.toast(`✅ 已填入单号 ${res.ckList.join('、')}，关联永久总账已实时更新（${res.updatedRows} 行系统出库单）`, 'success');
+        } else {
+          U.toast(`ℹ️ 已清空本单 CK 单号，永久总账已同步恢复为「待填单号」`, 'info');
+        }
+      };
+      if (btnCkSaveLive) btnCkSaveLive.onclick = commitLiveCk;
+      if (ckInLive) {
+        ckInLive.addEventListener('keydown', e => {
+          if (e.key === 'Enter') { e.preventDefault(); commitLiveCk(); }
+        });
+      }
+
       const btnToLedger = root.querySelector('#o-p9-to-ledger');
       if (btnToLedger) {
         btnToLedger.onclick = () => {
@@ -2028,4 +2312,22 @@
       if (docFiles.length && this._root) renderModule(this._root);
     }
   });
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' && !window.__wbOstLedgerBadgeBound) {
+    window.__wbOstLedgerBadgeBound = true;
+    window.addEventListener('wb-ost-ledger-updated', e => {
+      const ls = e && e.detail;
+      if (!ls || !lastMountedRoot || !lastMountedRoot.isConnected) return;
+      const b = lastMountedRoot.querySelector('#ost-sub-ledger');
+      if (!b) return;
+      if (ls.docCount > 0) {
+        const parts = [`${ls.docCount}单`];
+        if (ls.pendingCkRows) parts.push(`${ls.pendingCkRows}待填`);
+        if (ls.errorCount) parts.push(`🔴${ls.errorCount}错`);
+        b.textContent = `📒 永久领料总账 (${parts.join('·')})`;
+      } else {
+        b.textContent = '📒 永久领料总账';
+      }
+    });
+  }
 })();

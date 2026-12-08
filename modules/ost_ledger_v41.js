@@ -218,6 +218,27 @@
   // =========================================================================
   // 2. 持久化（IndexedDB + Cloudflare D1 自动云同步）
   // =========================================================================
+  function notifyLedgerUpdated() {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      const alerts = state.healthAlerts || [];
+      const errorCount = alerts.filter(a => a.level === 'error').length + (state.errors || []).length;
+      const warnCount = alerts.filter(a => a.level === 'warn').length;
+      try {
+        window.dispatchEvent(new CustomEvent('wb-ost-ledger-updated', {
+          detail: {
+            docCount: (state.docs || []).length,
+            detailCount: state.realDetailCount || 0,
+            pendingCkRows: state.pendingCkRows || 0,
+            manualRows: state.manualRows || 0,
+            issueRows: state.issueRows || 0,
+            errorCount,
+            warnCount
+          }
+        }));
+      } catch (_) {}
+    }
+  }
+
   function persistLedger() {
     state.lastUpdatedAt = Date.now();
     WB.Store.save(STORE_KEY, {
@@ -236,6 +257,7 @@
       strictMode,
       lastUpdatedAt: state.lastUpdatedAt
     });
+    notifyLedgerUpdated();
   }
 
   function migrateLegacyFlatToDocs(details, fileSummary) {
@@ -482,6 +504,17 @@
           issues.push('无物料编码');
           setIssueColor('purple');
           docNoCode++;
+        } else if (/[\u4e00-\u9fa5]/.test(it.materialCode)) {
+          issues.push('编码含中文疑似填反');
+          setIssueColor('red');
+        }
+        if (!(qty > 0)) {
+          issues.push('领用数量异常(≤0)');
+          setIssueColor('red');
+        }
+        if (Number(it.stockShortage) > 1e-9 && (!ckNos.length || unissued > 1e-9)) {
+          issues.push(`现存量不足(缺${fmtNum(it.stockShortage)})`);
+          setIssueColor('red');
         }
         if (hasSwappedFix) {
           issues.push('单位数量填反已修正');
@@ -573,6 +606,136 @@
     state.partialRows = partialRows;
     state.manualRows = manualRows;
     state.issueRows = issueRows;
+    state.healthAlerts = runLedgerHealthAudit();
+  }
+
+  function runLedgerHealthAudit() {
+    const alerts = [];
+    const docs = state.docs || [];
+    if (!docs.length) return alerts;
+
+    const badQtyList = [];
+    const overAllocList = [];
+    const badCodeList = [];
+    const noCodeList = [];
+    const shortageList = [];
+    const noDateDocs = [];
+    const dupMap = new Map();
+    const dupHits = [];
+    const restockedManuals = [];
+    const liveStockMap = (typeof window !== 'undefined' && window.__wbOstStockMap instanceof Map) ? window.__wbOstStockMap : null;
+
+    for (const doc of docs) {
+      if (!doc.reqDate) noDateDocs.push(doc.sourceFile || doc.reqNo || '未命名');
+      for (const it of (doc.items || [])) {
+        const qty = Number(it.qty) || 0;
+        const alloc = Number(it.allocated) || 0;
+        const cks = (it.ckNos || []).filter(Boolean);
+        const code = String(it.materialCode || '').trim();
+        const tag = code || it.materialName || '未命名';
+
+        if (!(qty > 0)) badQtyList.push(`${tag}(${fmtNum(qty)})`);
+        if (alloc > qty + 1e-9 || (cks.length > 0 && alloc <= 1e-9)) overAllocList.push(`${tag}(领${fmtNum(qty)}/出${fmtNum(alloc)})`);
+        if (!code) noCodeList.push(it.materialName || doc.sourceFile || '无编码');
+        else if (/[\u4e00-\u9fa5]/.test(code)) badCodeList.push(`${code}`);
+        if (Number(it.stockShortage) > 1e-9 && (!cks.length || alloc < qty - 1e-9)) {
+          shortageList.push(`${tag}(缺${fmtNum(it.stockShortage)})`);
+        }
+
+        // 疑似重复入账检测（同日期 + 同编码 + 同数量 + 同箱号）
+        if (code && qty > 0) {
+          const dt = (it.sysDates && it.sysDates[0]) || doc.reqDate || '';
+          const nb = it.normBox || normalizeBoxMark(it.boxMark) || '';
+          const sig = `${dt}|${code}|${fmtNum(qty)}|${nb}`;
+          if (dupMap.has(sig)) {
+            dupHits.push(`${code}${nb ? `[${nb}]` : ''}(${doc.sourceFile})`);
+          } else {
+            dupMap.set(sig, doc.sourceFile);
+          }
+        }
+
+        // 实时对比最新现存量底表：检查历史「手工单」是否现已入账到货可补开系统单
+        if (liveStockMap && code && alloc <= 1e-9 && !cks.length) {
+          const hits = liveStockMap.get(code) || [];
+          const stk = hits.reduce((s, h) => s + (Number(h.qty) || 0), 0);
+          if (stk > 0) restockedManuals.push(`${code}(现存${fmtNum(stk)})`);
+        }
+      }
+    }
+
+    if (badQtyList.length) {
+      alerts.push({
+        level: 'error', code: 'BAD_QTY', count: badQtyList.length,
+        title: `领用数量异常（≤0）共 ${badQtyList.length} 行`,
+        detail: `涉及：${badQtyList.slice(0, 5).join('、')}${badQtyList.length > 5 ? ' 等' : ''}，请双击「领用数量」列修正。`,
+        filter: 'ISSUE'
+      });
+    }
+    if (overAllocList.length) {
+      alerts.push({
+        level: 'error', code: 'OVER_ALLOC', count: overAllocList.length,
+        title: `出库数与单号逻辑冲突共 ${overAllocList.length} 行`,
+        detail: `系统出库数大于领用数或已填 CK 但出库数为 0：${overAllocList.slice(0, 4).join('、')}${overAllocList.length > 4 ? ' 等' : ''}。`,
+        filter: 'ISSUE'
+      });
+    }
+    if (badCodeList.length) {
+      alerts.push({
+        level: 'error', code: 'BAD_CODE', count: badCodeList.length,
+        title: `物料编码含中文疑似填反共 ${badCodeList.length} 行`,
+        detail: `涉及：${badCodeList.slice(0, 5).join('、')}${badCodeList.length > 5 ? ' 等' : ''}，请检查编码与名称是否错列。`,
+        filter: 'ISSUE'
+      });
+    }
+    if (shortageList.length) {
+      alerts.push({
+        level: 'error', code: 'SHORTAGE', count: shortageList.length,
+        title: `P9 现存量不足预警共 ${shortageList.length} 行`,
+        detail: `领用数大于现存量，开系统单易超发/部分出库：${shortageList.slice(0, 5).join('、')}${shortageList.length > 5 ? ' 等' : ''}。`,
+        filter: 'ISSUE'
+      });
+    }
+    if (state.pendingCkRows > 0) {
+      alerts.push({
+        level: 'warn', code: 'PENDING_CK', count: state.pendingCkRows,
+        title: `有 ${state.pendingCkRows} 行系统单「待填 CK 单号」`,
+        detail: '有现存量已自动记为系统单，开完单请点右侧「✏️ 立即填单号」或拖入《材料出库单》自动回填。',
+        filter: 'PENDING_CK', action: 'fill_ck'
+      });
+    }
+    if (dupHits.length) {
+      alerts.push({
+        level: 'warn', code: 'DUPLICATE', count: dupHits.length,
+        title: `检测到 ${dupHits.length} 处疑似重复领料/重复入账`,
+        detail: `同日期+同编码+同数量+同箱号重复出现：${dupHits.slice(0, 4).join('、')}${dupHits.length > 4 ? ' 等' : ''}，请核对是否误重录。`,
+        searchTerm: dupHits[0].split('[')[0].split('(')[0]
+      });
+    }
+    if (noCodeList.length) {
+      alerts.push({
+        level: 'warn', code: 'NO_CODE', count: noCodeList.length,
+        title: `有 ${noCodeList.length} 行缺少物料编码`,
+        detail: `无编码无法被《材料出库单》自动补单匹配：${noCodeList.slice(0, 4).join('、')}${noCodeList.length > 4 ? ' 等' : ''}，可双击编码格补齐。`,
+        filter: 'ISSUE'
+      });
+    }
+    if (noDateDocs.length) {
+      alerts.push({
+        level: 'warn', code: 'NO_DATE', count: noDateDocs.length,
+        title: `有 ${noDateDocs.length} 份单据缺少领用日期`,
+        detail: `涉及文件：${noDateDocs.slice(0, 3).join('、')}${noDateDocs.length > 3 ? ' 等' : ''}，建议补齐日期以便按日排序与补单追踪。`,
+        filter: 'ALL'
+      });
+    }
+    if (restockedManuals.length) {
+      alerts.push({
+        level: 'info', code: 'RESTOCKED_MANUAL', count: restockedManuals.length,
+        title: `💡 现存量联动提醒：${restockedManuals.length} 项历史「手工单」现已入账有库存，可补开系统单！`,
+        detail: `可补单编码：${restockedManuals.slice(0, 6).join('、')}${restockedManuals.length > 6 ? ' 等' : ''}。开单后导入《材料出库单》即可自动升级为【手工单已补单】。`,
+        filter: 'RED'
+      });
+    }
+    return alerts;
   }
 
   // =========================================================================
@@ -1366,35 +1529,55 @@
   // =========================================================================
   // 6. 与 P9 筛选无缝联动：将 P9 核对结果记入永久总账 + 填单号弹窗
   // =========================================================================
-  function upsertDocument(newDoc) {
+  function upsertDocument(newDoc, opts = {}) {
     const existingIdx = state.docs.findIndex(d => d.id === newDoc.id);
     if (existingIdx < 0) {
       state.docs.push(newDoc);
       rebuildViews();
       persistLedger();
-      return { action: 'added', doc: newDoc };
+      return { action: 'added', doc: newDoc, upgradedCnt: 0, downgradedCnt: 0 };
     }
-    // 已存在同文件同单号：智能合并保留已填 CK 单号与已补单记录，若新提交了 CK 单号则补充到待填行
+    // 已存在同文件同单号：智能合并保留已填 CK 单号、已补单记录与手改字段
     const oldDoc = state.docs[existingIdx];
     const oldBySig = new Map();
     for (const oi of (oldDoc.items || [])) {
       const k = `${oi.seq}|${oi.materialCode}|${oi.materialName}`;
       oldBySig.set(k, oi);
     }
+    let upgradedCnt = 0;
+    let downgradedCnt = 0;
     const mergedItems = (newDoc.items || []).map(ni => {
       const k = `${ni.seq}|${ni.materialCode}|${ni.materialName}`;
       const prev = oldBySig.get(k);
       if (!prev) return ni;
-      const mergedCks = (ni.ckNos && ni.ckNos.length) ? [...new Set([...(prev.ckNos || []), ...ni.ckNos])] : (prev.ckNos || []);
+      const prevCks = (prev.ckNos || []).filter(Boolean);
+      const newCks = (ni.ckNos || []).filter(Boolean);
+      const mergedCks = newCks.length ? [...new Set([...prevCks, ...newCks])] : prevCks;
       const mergedDates = (ni.sysDates && ni.sysDates.length) ? [...new Set([...(prev.sysDates || []), ...ni.sysDates])].sort() : (prev.sysDates || []);
-      const mergedAlloc = Math.max(Number(prev.allocated) || 0, Number(ni.allocated) || 0);
+
+      // 若之前未填单号且未被用户手改过，允许按最新现存量实时升级或回退待填单号状态
+      let mergedAlloc;
+      if (opts.liveStockSync && !prevCks.length && !prev.manualOverride) {
+        mergedAlloc = Number(ni.allocated) || 0;
+        const prevAlloc = Number(prev.allocated) || 0;
+        if (prevAlloc <= 1e-9 && mergedAlloc > 1e-9) upgradedCnt++;
+        else if (prevAlloc > 1e-9 && mergedAlloc <= 1e-9) downgradedCnt++;
+      } else {
+        mergedAlloc = Math.max(Number(prev.allocated) || 0, Number(ni.allocated) || 0);
+      }
+
       return {
         ...ni,
         uid: prev.uid || ni.uid,
         allocated: Math.min(ni.qty, mergedAlloc),
         ckNos: mergedCks,
-        sysDates: mergedDates,
-        requester: (ni.requester && ni.requester !== '未填') ? ni.requester : prev.requester,
+        sysDates: mergedAlloc > 1e-9 ? mergedDates : [],
+        requester: (prev.manualOverride && prev.requester && prev.requester !== '未填')
+          ? prev.requester
+          : ((ni.requester && ni.requester !== '未填') ? ni.requester : prev.requester),
+        departmentOverride: prev.departmentOverride || ni.departmentOverride || '',
+        customRemark: prev.customRemark !== undefined ? prev.customRemark : (ni.customRemark || ''),
+        customIssue: prev.customIssue !== undefined ? prev.customIssue : (ni.customIssue || ''),
         manualOverride: prev.manualOverride || ni.manualOverride
       };
     });
@@ -1409,12 +1592,208 @@
     state.docs[existingIdx] = updated;
     rebuildViews();
     persistLedger();
-    return { action: 'updated', doc: updated };
+    return { action: 'updated', doc: updated, upgradedCnt, downgradedCnt };
+  }
+
+  function findDocInLedger(sourceFile, sheetName, reqNo) {
+    const id = makeDocId(sourceFile, sheetName || '横版', reqNo || fileStem(sourceFile));
+    return state.docs.find(d => d.id === id)
+      || state.docs.find(d => d.sourceFile === sourceFile && (!sheetName || d.sheetName === sheetName))
+      || null;
   }
 
   function hasDocInLedger(sourceFile, sheetName, reqNo) {
-    const id = makeDocId(sourceFile, sheetName, reqNo);
-    return state.docs.some(d => d.id === id || (d.sourceFile === sourceFile && d.sheetName === sheetName));
+    return Boolean(findDocInLedger(sourceFile, sheetName, reqNo));
+  }
+
+  async function getDocStatus(sourceFile, sheetName, reqNo) {
+    await ensureHydrated();
+    const doc = findDocInLedger(sourceFile, sheetName, reqNo);
+    if (!doc) return { synced: false };
+    const items = doc.items || [];
+    let sysCnt = 0, filledCkCnt = 0, pendingCkCnt = 0, manualCnt = 0, shortageCnt = 0;
+    const ckSet = new Set();
+    for (const it of items) {
+      const alloc = Number(it.allocated) || 0;
+      const cks = (it.ckNos || []).filter(Boolean);
+      cks.forEach(c => ckSet.add(c));
+      if (alloc > 1e-9) {
+        sysCnt++;
+        if (cks.length) filledCkCnt++;
+        else pendingCkCnt++;
+      } else {
+        manualCnt++;
+      }
+      if (Number(it.stockShortage) > 1e-9 && (!cks.length || alloc < (Number(it.qty) || 0) - 1e-9)) shortageCnt++;
+    }
+    return {
+      synced: true,
+      docId: doc.id,
+      sourceFile: doc.sourceFile,
+      reqDate: doc.reqDate || '',
+      totalItems: items.length,
+      sysCnt, filledCkCnt, pendingCkCnt, manualCnt, shortageCnt,
+      ckNos: Array.from(ckSet),
+      addedAt: doc.addedAt || 0
+    };
+  }
+
+  async function syncP9PayloadAuto(p9Payload) {
+    await ensureHydrated();
+    const items = (p9Payload && p9Payload.items) || [];
+    if (!items.length) return null;
+
+    const docReqNo = p9Payload.reqNo || fileStem(p9Payload.sourceFile);
+    const dt = parseDateStr(p9Payload.reqDate) || '';
+    const dept = collapseWs(p9Payload.department) || 'OST4×380电厂';
+    const person = collapseWs(p9Payload.requester) || '未填';
+
+    const docObj = {
+      id: makeDocId(p9Payload.sourceFile, p9Payload.sheetName || '横版', docReqNo),
+      sourceFile: p9Payload.sourceFile,
+      sheetName: p9Payload.sheetName || '横版',
+      docType: p9Payload.docType || 'OST380领用单',
+      reqNo: docReqNo,
+      reqDate: dt,
+      department: dept,
+      requesters: person,
+      ignoredNotes: p9Payload.ignoredNotes || '来自 P9 实时自动同步',
+      sourceKind: 'p9_audit',
+      addedAt: Date.now(),
+      items: items.map(it => {
+        const isSys = Boolean(it.hasStockOnScreen && it.materialCode);
+        const qty = Number(it.qty) || 0;
+        const totalStock = it.totalStock !== undefined ? (Number(it.totalStock) || 0) : undefined;
+        const stockShortage = it.stockShortage !== undefined ? (Number(it.stockShortage) || 0) : 0;
+        return {
+          uid: makeUid(),
+          seq: String(it.seq || ''),
+          materialCode: normalizeCode(it.materialCode),
+          materialName: collapseWs(it.materialName),
+          spec: collapseWs(it.spec),
+          unit: collapseWs(it.unit),
+          qty,
+          totalStock,
+          stockShortage,
+          purpose: collapseWs(it.purpose),
+          boxMark: collapseWs(it.boxMark),
+          normBox: normalizeBoxMark(it.boxMark),
+          hasStockOnScreen: isSys,
+          allocated: isSys ? qty : 0,
+          ckNos: [],
+          sysDates: isSys && dt ? [dt] : [],
+          requester: person,
+          manualOverride: false
+        };
+      })
+    };
+
+    // 检查是否存在跨文件疑似重复物料（不同文件但同日期+同编码+同数量+同箱号）
+    const crossDupHits = [];
+    for (const other of state.docs) {
+      if (other.id === docObj.id) continue;
+      for (const oi of (other.items || [])) {
+        if (!oi.materialCode) continue;
+        for (const ni of docObj.items) {
+          if (!ni.materialCode || ni.materialCode !== oi.materialCode) continue;
+          const sameQty = Math.abs((Number(ni.qty) || 0) - (Number(oi.qty) || 0)) < 1e-6;
+          const sameBox = Boolean(ni.normBox && oi.normBox && ni.normBox === oi.normBox);
+          const sameDate = Boolean(docObj.reqDate && other.reqDate && docObj.reqDate === other.reqDate);
+          if (sameQty && (sameBox || sameDate)) {
+            crossDupHits.push(`${ni.materialCode}(与《${other.sourceFile}》重复)`);
+            break;
+          }
+        }
+      }
+    }
+
+    const res = upsertDocument(docObj, { liveStockSync: true });
+    const status = await getDocStatus(docObj.sourceFile, docObj.sheetName, docObj.reqNo);
+    const actText = res.action === 'added' ? '自动新增入账' : '实时增量更新';
+    state.lastSyncSummary = `⚡ P9 核对已${actText}《${docObj.sourceFile}》（共 ${status.totalItems} 项：系统单 ${status.sysCnt}［已填${status.filledCkCnt}/待填${status.pendingCkCnt}］ · 手工单 ${status.manualCnt}${res.upgradedCnt ? ` · 现存量转在账 +${res.upgradedCnt}` : ''}${res.downgradedCnt ? ` · 转手工单 ${res.downgradedCnt}` : ''}）`;
+    persistLedger();
+    if (lastMountContainer && lastMountContainer.isConnected) {
+      renderPanel(lastMountContainer);
+    }
+    return {
+      action: res.action,
+      upgradedCnt: res.upgradedCnt || 0,
+      downgradedCnt: res.downgradedCnt || 0,
+      crossDupHits: [...new Set(crossDupHits)],
+      status
+    };
+  }
+
+  function focusDoc(queryText) {
+    activeTab = 'details';
+    natureFilter = 'ALL';
+    searchQuery = String(queryText || '').trim();
+    curPage = 1;
+    if (lastMountContainer && lastMountContainer.isConnected) {
+      renderPanel(lastMountContainer);
+    }
+  }
+
+  async function refreshHealthWithStock() {
+    await ensureHydrated();
+    if (!state.docs.length) return [];
+    state.healthAlerts = runLedgerHealthAudit();
+    notifyLedgerUpdated();
+    if (lastMountContainer && lastMountContainer.isConnected) {
+      renderPanel(lastMountContainer);
+    }
+    return state.healthAlerts;
+  }
+
+  async function updateDocCkRealtime(p9Payload, ckRaw, optDate, optRequester) {
+    await ensureHydrated();
+    if (!p9Payload || !p9Payload.sourceFile) return { ok: false, error: '当前没有可同步的 P9 清单' };
+    const cleanRaw = String(ckRaw || '').trim();
+    if (cleanRaw && /[\u4e00-\u9fa5]/.test(cleanRaw) && cleanRaw !== '手工单' && cleanRaw !== '待填单号') {
+      return { ok: false, error: '出库单号不能包含中文，请填写正确的 CK 单号（如 CK261207001）' };
+    }
+    const ckList = parseCkList(cleanRaw);
+    const dt = parseDateStr(optDate) || parseDateStr(p9Payload.reqDate) || new Date().toISOString().slice(0, 10);
+    const reqPerson = collapseWs(optRequester);
+
+    // 若总账里尚未有此单，先自动实时写入再补填单号
+    let doc = findDocInLedger(p9Payload.sourceFile, p9Payload.sheetName, p9Payload.reqNo);
+    if (!doc) {
+      await syncP9PayloadAuto(p9Payload);
+      doc = findDocInLedger(p9Payload.sourceFile, p9Payload.sheetName, p9Payload.reqNo);
+    }
+    if (!doc) return { ok: false, error: '未能在总账中定位该 P9 单据' };
+
+    let updatedRows = 0;
+    for (const it of (doc.items || [])) {
+      const isSys = Boolean(it.hasStockOnScreen || (Number(it.allocated) || 0) > 1e-9);
+      if (!isSys) continue;
+      if (ckList.length > 0) {
+        it.ckNos = [...ckList];
+        if ((Number(it.allocated) || 0) <= 1e-9) it.allocated = Number(it.qty) || 0;
+        if (!it.sysDates || !it.sysDates.length) it.sysDates = [dt];
+        else if (optDate && parseDateStr(optDate)) it.sysDates = [dt];
+        if (reqPerson) it.requester = reqPerson;
+        updatedRows++;
+      } else if (!cleanRaw || cleanRaw === '待填单号') {
+        it.ckNos = [];
+        updatedRows++;
+      }
+    }
+    if (optDate && parseDateStr(optDate)) doc.reqDate = dt;
+    if (reqPerson) doc.requesters = reqPerson;
+    doc.addedAt = Date.now();
+
+    rebuildViews();
+    const status = await getDocStatus(doc.sourceFile, doc.sheetName, doc.reqNo);
+    state.lastSyncSummary = ckList.length
+      ? `✅ P9 填单实时更新《${doc.sourceFile}》：已回填 ${ckList.join('、')} 至 ${updatedRows} 行系统出库单`
+      : `ℹ️ 已清空《${doc.sourceFile}》系统单号，当前 ${status.pendingCkCnt} 行恢复为「待填单号」`;
+    persistLedger();
+    if (lastMountContainer && lastMountContainer.isConnected) {
+      renderPanel(lastMountContainer);
+    }
+    return { ok: true, updatedRows, ckList, status };
   }
 
   async function openP9SaveModal(p9Payload, onDone) {
@@ -1673,13 +2052,17 @@
     const it = doc && (doc.items || []).find(x => x.uid === itemUid);
     if (!doc || !it) return;
     const val = collapseWs(rawNewVal);
+    let warnMsg = '';
     switch (colIdx) {
       case 1: { // 领用时间
         const dt = parseDateStr(val);
-        if (dt) {
-          if ((Number(it.allocated) || 0) > 0) it.sysDates = [dt];
-          else doc.reqDate = dt;
+        if (!dt) {
+          if (container) renderPanel(container);
+          U.toast(`⚠️ 日期格式不正确「${val}」，请填写如 2026-12-07`, 'error');
+          return;
         }
+        if ((Number(it.allocated) || 0) > 0) it.sysDates = [dt];
+        else doc.reqDate = dt;
         break;
       }
       case 2: // 领用单位
@@ -1699,6 +2082,10 @@
           const m = val.match(/20\d{2}-\d{2}-\d{2}/g);
           it.allocated = Number(it.qty) || 0;
           it.sysDates = m && m.length ? m : [new Date().toISOString().slice(0, 10)];
+        } else {
+          if (container) renderPanel(container);
+          U.toast('⚠️ 单据状态请填「系统出库单 / 手工单 / 补单(YYYY-MM-DD)」', 'warn');
+          return;
         }
         break;
       }
@@ -1708,6 +2095,11 @@
         } else if (val === '待填单号') {
           it.ckNos = []; it.allocated = Number(it.qty) || 0; it.hasStockOnScreen = true;
         } else {
+          if (/[\u4e00-\u9fa5]/.test(val)) {
+            if (container) renderPanel(container);
+            U.toast(`⚠️ 出库单号不能含中文「${val}」，请填写 CK 单号或「手工单 / 待填单号」`, 'error');
+            return;
+          }
           const cks = parseCkList(val);
           it.ckNos = cks;
           if (cks.length > 0 && (Number(it.allocated) || 0) <= 0) {
@@ -1721,6 +2113,7 @@
         break;
       }
       case 6: // 物料编码
+        if (/[\u4e00-\u9fa5]/.test(val)) warnMsg = '⚠️ 提醒：物料编码含中文，请检查是否与物料名称填反！';
         it.materialCode = normalizeCode(val);
         break;
       case 7: // 物料名称
@@ -1734,27 +2127,45 @@
         break;
       case 10: { // 领用数量
         const n = parseNumber(val);
-        if (n !== null && n >= 0) {
-          it.qty = n;
-          if ((Number(it.allocated) || 0) > n) it.allocated = n;
+        if (n === null || n < 0) {
+          if (container) renderPanel(container);
+          U.toast(`⚠️ 领用数量必须为非负数字，输入「${val}」无效`, 'error');
+          return;
+        }
+        it.qty = n;
+        if (n === 0) warnMsg = '⚠️ 提醒：领用数量已设为 0，总账体检将标红提示！';
+        if ((Number(it.allocated) || 0) > n) {
+          it.allocated = n;
+          warnMsg = `⚠️ 领用数已改为 ${fmtNum(n)}，系统出库数已同步下调为 ${fmtNum(n)}`;
         }
         break;
       }
       case 11: { // 系统出库数
         const n = parseNumber(val);
-        if (n !== null && n >= 0) {
-          it.allocated = Math.min(Number(it.qty) || n, n);
-          if (it.allocated <= 0) { it.ckNos = []; it.sysDates = []; }
-          else if (!it.sysDates || !it.sysDates.length) it.sysDates = [doc.reqDate || new Date().toISOString().slice(0, 10)];
+        if (n === null || n < 0) {
+          if (container) renderPanel(container);
+          U.toast(`⚠️ 系统出库数必须为非负数字，输入「${val}」无效`, 'error');
+          return;
         }
+        const curQty = Number(it.qty) || 0;
+        if (n > curQty + 1e-9) {
+          warnMsg = `⚠️ 系统出库数 (${fmtNum(n)}) 不能大于领用数量 (${fmtNum(curQty)})，已自动上限截断为 ${fmtNum(curQty)}`;
+        }
+        it.allocated = Math.min(curQty || n, n);
+        if (it.allocated <= 0) { it.ckNos = []; it.sysDates = []; }
+        else if (!it.sysDates || !it.sysDates.length) it.sysDates = [doc.reqDate || new Date().toISOString().slice(0, 10)];
         break;
       }
       case 12: { // 手工/未出数
         const n = parseNumber(val);
-        if (n !== null && n >= 0) {
-          it.allocated = Math.max(0, (Number(it.qty) || 0) - n);
-          if (it.allocated <= 0) { it.ckNos = []; it.sysDates = []; }
+        const curQty = Number(it.qty) || 0;
+        if (n === null || n < 0 || n > curQty + 1e-9) {
+          if (container) renderPanel(container);
+          U.toast(`⚠️ 手工/未出数必须在 0 ~ ${fmtNum(curQty)} 之间`, 'error');
+          return;
         }
+        it.allocated = Math.max(0, curQty - n);
+        if (it.allocated <= 0) { it.ckNos = []; it.sysDates = []; }
         break;
       }
       case 13: // 箱号/唛头
@@ -1777,7 +2188,7 @@
     rebuildViews();
     persistLedger();
     if (container) renderPanel(container);
-    U.toast(`✅ 已修改「${HEADERS.details[colIdx]}」并自动保存`, 'success');
+    U.toast(warnMsg || `✅ 已修改「${HEADERS.details[colIdx]}」并自动保存`, warnMsg ? 'warn' : 'success');
   }
 
   function openEditRowModal(docId, itemUid, container) {
@@ -2413,6 +2824,43 @@
           </div>
         ` : ''}
 
+        ${(() => {
+          const alerts = state.healthAlerts || [];
+          const errAlerts = alerts.filter(a => a.level === 'error');
+          const warnAlerts = alerts.filter(a => a.level === 'warn');
+          if (!hasData) return '';
+          if (!alerts.length) {
+            return `<div style="margin-bottom:10px;padding:7px 12px;border-radius:8px;border:1px solid #bbf7d0;background:#f0fdf4;color:#166534;font-size:12px;font-weight:600;">
+              ✅ 总账实时体检通过：共 ${state.docs.length} 份文件 / ${state.realDetailCount} 行明细，暂无数据错误或待填单号
+            </div>`;
+          }
+          const borderCol = errAlerts.length ? '#f87171' : (warnAlerts.length ? '#fbbf24' : '#93c5fd');
+          const bgCol = errAlerts.length ? '#fef2f2' : (warnAlerts.length ? '#fffbeb' : '#eff6ff');
+          const headCol = errAlerts.length ? '#991b1b' : (warnAlerts.length ? '#92400e' : '#1e40af');
+          return `<div style="margin-bottom:10px;padding:10px 13px;border-radius:9px;border:1.5px solid ${borderCol};background:${bgCol};font-size:12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+              <b style="color:${headCol};font-size:12.5px;">🚨 总账实时体检与错误提醒（${errAlerts.length ? `错误 ${errAlerts.length} 项` : ''}${errAlerts.length && warnAlerts.length ? ' · ' : ''}${warnAlerts.length ? `预警/待办 ${warnAlerts.length} 项` : ''}${!errAlerts.length && !warnAlerts.length ? `联动提醒 ${alerts.length} 项` : ''}）</b>
+              <span style="font-size:11px;color:#64748b;">修改单元格 / 填单号 / 导入 P9 后自动重算</span>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:5px;">
+              ${alerts.map((a, idx) => {
+                const icon = a.level === 'error' ? '🔴' : (a.level === 'warn' ? '🟠' : '🔵');
+                const txtCol = a.level === 'error' ? '#991b1b' : (a.level === 'warn' ? '#92400e' : '#1e40af');
+                return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:5px 8px;border-radius:6px;background:rgba(255,255,255,.85);border:1px solid rgba(148,163,184,.28);">
+                  <div style="flex:1;min-width:220px;line-height:1.45;">
+                    <b style="color:${txtCol};">${icon} ${U.escHtml(a.title)}</b>
+                    <span style="color:#475569;margin-left:6px;">${U.escHtml(a.detail)}</span>
+                  </div>
+                  <div style="display:flex;gap:5px;flex-shrink:0;">
+                    ${a.action === 'fill_ck' ? `<button type="button" class="btn-sm ol-alert-fill-ck" style="background:#2563eb;color:#fff;border-color:#2563eb;font-weight:700;">✏️ 立即填 CK 单号</button>` : ''}
+                    <button type="button" class="btn-sm ol-alert-locate" data-idx="${idx}" style="background:#fff;color:#1e293b;border-color:#cbd5e1;">🔍 定位查看</button>
+                  </div>
+                </div>`;
+              }).join('')}
+            </div>
+          </div>`;
+        })()}
+
         <!-- KPI 统计看板 -->
         <div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:10px;">
           <div class="kpi-card blue"><div class="kpi-label">永久总账（文件 / 明细）</div><div class="kpi-val">${state.docs.length} / ${state.realDetailCount}</div></div>
@@ -2525,6 +2973,21 @@
 
     const btnJumpErr = container.querySelector('#ol-jump-err');
     if (btnJumpErr) btnJumpErr.onclick = () => { activeTab = 'errors'; curPage = 1; renderPanel(container); };
+
+    container.querySelectorAll('.ol-alert-fill-ck').forEach(btn => {
+      btn.onclick = () => openFillDocCkModal('', container);
+    });
+    container.querySelectorAll('.ol-alert-locate').forEach(btn => {
+      btn.onclick = () => {
+        const a = (state.healthAlerts || [])[Number(btn.dataset.idx)];
+        if (!a) return;
+        activeTab = 'details';
+        natureFilter = a.filter || 'ALL';
+        searchQuery = a.searchTerm || '';
+        curPage = 1;
+        renderPanel(container);
+      };
+    });
 
     const btnClrAll = container.querySelector('#ol-clear-all');
     if (btnClrAll) btnClrAll.onclick = () => {
@@ -2668,6 +3131,7 @@
   window.OstLedgerV41 = {
     async mount(container) {
       await ensureHydrated();
+      state.healthAlerts = runLedgerHealthAudit();
       renderPanel(container);
     },
     async addDroppedFiles(files, container) {
@@ -2677,14 +3141,23 @@
       await ingestFilesIntoLedger(files, allSys ? 'sys_backfill' : 'req_append', targetBox);
     },
     openP9SaveModal,
+    syncP9PayloadAuto,
+    updateDocCkRealtime,
+    getDocStatus,
+    focusDoc,
+    refreshHealthWithStock,
     hasDocInLedger,
     async getStats() {
       await ensureHydrated();
+      const alerts = state.healthAlerts || [];
       return {
         docCount: state.docs.length,
         detailCount: state.realDetailCount,
         pendingCkRows: state.pendingCkRows,
-        manualRows: state.manualRows
+        manualRows: state.manualRows,
+        issueRows: state.issueRows,
+        errorCount: alerts.filter(a => a.level === 'error').length + (state.errors || []).length,
+        warnCount: alerts.filter(a => a.level === 'warn').length
       };
     },
     getSearchableRows() {
