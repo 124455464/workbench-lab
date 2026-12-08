@@ -972,7 +972,7 @@
       } catch (_) {}
     },
 
-    renderPagedTable(container, { headers, rows, page = 1, pageSize = 100, rowClassFn, cellRenderFn, onPageChange }) {
+    renderPagedTable(container, { headers, rows, page = 1, pageSize = 100, rowClassFn, cellRenderFn, onPageChange, onCellEdit, canEditCell }) {
       const total = rows.length;
       const totalPages = Math.max(1, Math.ceil(total / pageSize));
       const curPage = Math.min(Math.max(1, page), totalPages);
@@ -1212,7 +1212,7 @@
               allOrders[tblKey] = nextOrder;
               localStorage.setItem(COL_ORDER_KEY, JSON.stringify(allOrders));
             } catch (_) {}
-            Utils.renderPagedTable(container, { headers, rows, page: curPage, pageSize, rowClassFn, cellRenderFn, onPageChange });
+            Utils.renderPagedTable(container, { headers, rows, page: curPage, pageSize, rowClassFn, cellRenderFn, onPageChange, onCellEdit, canEditCell });
             Utils.toast('已调整表格列顺序', 'success');
           }
         });
@@ -1392,14 +1392,63 @@
           autoScrollRaf = requestAnimationFrame(runAutoScroll);
         };
 
+        const openInlineEditor = (td) => {
+          if (!td || typeof onCellEdit !== 'function') return false;
+          const r = Number(td.dataset.r), c = Number(td.dataset.c);
+          const origC = colOrder[c] !== undefined ? colOrder[c] : c;
+          const absIdx = start + r;
+          if (typeof canEditCell === 'function' && !canEditCell(absIdx, origC)) return false;
+          if (td.querySelector('input.wb-inline-edit')) return true;
+          const origHtml = td.innerHTML;
+          const rawVal = slice[r] ? String(slice[r][origC] ?? '') : '';
+          const inp = document.createElement('input');
+          inp.type = 'text';
+          inp.className = 'wb-inline-edit';
+          inp.value = rawVal;
+          inp.style.cssText = 'width:100%;min-width:68px;box-sizing:border-box;padding:2px 6px;font:inherit;border:2px solid #2563eb;border-radius:4px;background:#fff;color:#0f172a;outline:none;';
+          td.innerHTML = '';
+          td.appendChild(inp);
+          inp.focus();
+          inp.select();
+          let settled = false;
+          const finish = (commit) => {
+            if (settled) return;
+            settled = true;
+            const nextVal = inp.value;
+            if (commit && nextVal !== rawVal) {
+              onCellEdit(absIdx, origC, nextVal, td);
+            } else {
+              td.innerHTML = origHtml;
+            }
+          };
+          inp.addEventListener('keydown', ke => {
+            if (ke.key === 'Enter') { ke.preventDefault(); ke.stopPropagation(); finish(true); }
+            else if (ke.key === 'Escape') { ke.preventDefault(); ke.stopPropagation(); finish(false); }
+          });
+          inp.addEventListener('blur', () => finish(true));
+          return true;
+        };
+
+        const registerActiveEdit = () => {
+          global._wbActiveTableEdit = () => {
+            if (!container.isConnected || !sel || typeof onCellEdit !== 'function') return false;
+            const b = getBounds();
+            if (!b) return false;
+            const tr = tbl.tBodies[0] && tbl.tBodies[0].rows[b.rMin];
+            const td = tr && tr.cells[b.cMin + 1];
+            return td ? openInlineEditor(td) : false;
+          };
+        };
+
         tbl.addEventListener('mousedown', e => {
           if (e.button !== 0 || e.ctrlKey || e.altKey) return;
-          if (e.target.closest('.col-resizer')) return;
+          if (e.target.closest('.col-resizer, button, a, input, select, textarea')) return;
           const td = e.target.closest('td[data-r][data-c]');
           if (td) {
             const r = Number(td.dataset.r), c = Number(td.dataset.c);
             sel = e.shiftKey && sel ? { r1: sel.r1, c1: sel.c1, r2: r, c2: c } : { r1: r, c1: c, r2: r, c2: c };
             registerActiveTable();
+            registerActiveEdit();
             paintSel();
             startDrag('cell', e);
             return;
@@ -1437,6 +1486,9 @@
         tbl.addEventListener('dblclick', e => {
           const td = e.target.closest('td[data-r][data-c]');
           if (!td || e.target.closest('button, a, input, select, textarea')) return;
+          if (typeof onCellEdit === 'function') {
+            if (openInlineEditor(td)) return;
+          }
           const r = Number(td.dataset.r), c = Number(td.dataset.c);
           const origC = colOrder[c] !== undefined ? colOrder[c] : c;
           const rawVal = slice[r] ? (slice[r][origC] ?? '') : '';
@@ -1455,15 +1507,20 @@
           window.addEventListener('mousemove', ev => { global._wbTableMouseMove && global._wbTableMouseMove(ev); });
           document.addEventListener('mouseup', () => { global._wbTableMouseUp && global._wbTableMouseUp(); });
           document.addEventListener('keydown', e => {
+            const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
+            if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+            const openModal = Array.from(document.querySelectorAll('.modal-overlay')).some(el => {
+              const st = getComputedStyle(el);
+              return st.display !== 'none' && st.visibility !== 'hidden' && el.offsetParent !== null;
+            });
+            if (openModal) return;
+            if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+              if (typeof global._wbActiveTableEdit === 'function' && global._wbActiveTableEdit()) {
+                e.preventDefault();
+                return;
+              }
+            }
             if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
-              const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
-              if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
-              // 任意弹窗打开时不抢占 Ctrl+C，放行弹窗内自由划选复制
-              const openModal = Array.from(document.querySelectorAll('.modal-overlay')).some(el => {
-                const st = getComputedStyle(el);
-                return st.display !== 'none' && st.visibility !== 'hidden' && el.offsetParent !== null;
-              });
-              if (openModal) return;
               const winSel = window.getSelection ? String(window.getSelection()) : '';
               if (winSel && winSel.trim().length > 0) return;
               if (typeof global._wbActiveTableCopy === 'function') {

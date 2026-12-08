@@ -238,6 +238,69 @@
     });
   }
 
+  function migrateLegacyFlatToDocs(details, fileSummary) {
+    const groups = [];
+    let cur = [];
+    for (const r of (details || [])) {
+      const m = r && r.meta;
+      if (m && m.isSep) {
+        if (cur.length) { groups.push(cur); cur = []; }
+        continue;
+      }
+      const c = Array.isArray(r) ? r : (r && r.cells);
+      if (c && c.length) cur.push(c);
+    }
+    if (cur.length) groups.push(cur);
+    const docs = [];
+    groups.forEach((grp, idx) => {
+      const fs = fileSummary && fileSummary[idx];
+      const fsc = fs ? (Array.isArray(fs) ? fs : fs.cells) : null;
+      const srcRaw = (fsc && fsc[13]) || `历史导入单_${idx + 1}`;
+      const mSrc = String(srcRaw).match(/^(.+?)\s*\[(.+?)\]$/);
+      const sourceFile = mSrc ? mSrc[1].trim() : String(srcRaw);
+      const sheetName = mSrc ? mSrc[2].trim() : 'Sheet1';
+      const reqNo = (fsc && fsc[7]) || fileStem(sourceFile);
+      const reqDate = (fsc && fsc[2]) || (grp[0] && grp[0][1]) || '';
+      const department = (fsc && fsc[3]) || (grp[0] && grp[0][2]) || '';
+      const requesters = (fsc && fsc[4]) || (grp[0] && grp[0][3]) || '未填';
+      const docType = (fsc && fsc[8]) || 'OST领料单';
+      docs.push({
+        id: makeDocId(sourceFile, sheetName, reqNo),
+        sourceFile, sheetName, docType, reqNo, reqDate, department, requesters,
+        ignoredNotes: '由 v4.1 缓存自动升级为可编辑总账',
+        sourceKind: 'migrated',
+        addedAt: Date.now(),
+        items: grp.map(c => {
+          const qty = parseNumber(c[10]) || 0;
+          const alloc = parseNumber(c[11]) || 0;
+          const cks = parseCkList(c[5]);
+          const stStr = String(c[4] || '');
+          const mLater = stStr.match(/(\d{4}-\d{2}-\d{2})/g);
+          const dates = mLater && mLater.length ? mLater : (alloc > 0 && c[1] ? [c[1]] : []);
+          return {
+            uid: makeUid(),
+            seq: String(c[0] || ''),
+            materialCode: normalizeCode(c[6]),
+            materialName: collapseWs(c[7]),
+            spec: collapseWs(c[8]),
+            unit: collapseWs(c[9]),
+            qty,
+            purpose: collapseWs(c[14]),
+            boxMark: collapseWs(c[13]),
+            normBox: normalizeBoxMark(c[13]),
+            hasStockOnScreen: alloc > 0,
+            allocated: Math.max(0, Math.min(qty, alloc)),
+            ckNos: cks,
+            sysDates: dates,
+            requester: collapseWs(c[3]) || '未填',
+            manualOverride: false
+          };
+        })
+      });
+    });
+    return docs;
+  }
+
   async function ensureHydrated() {
     if (hydrated) return;
     hydrated = true;
@@ -255,15 +318,10 @@
         state.docs = saved.docs;
         rebuildViews();
       } else if (Array.isArray(saved.details) && saved.details.length) {
-        // 兼容旧版只存了平铺 details 的缓存
-        state.details = saved.details;
-        state.fileSummary = saved.fileSummary || [];
-        state.realDetailCount = Number(saved.realDetailCount) || 0;
-        state.sysNormalRows = Number(saved.sysNormalRows) || 0;
-        state.suppRows = Number(saved.suppRows) || 0;
-        state.partialRows = Number(saved.partialRows) || 0;
-        state.manualRows = Number(saved.manualRows) || 0;
-        state.issueRows = Number(saved.issueRows) || 0;
+        // 自动将旧版平铺缓存升级为可自由编辑的结构化 docs[]
+        state.docs = migrateLegacyFlatToDocs(saved.details, saved.fileSummary || []);
+        rebuildViews();
+        persistLedger();
       }
     }
   }
@@ -430,23 +488,30 @@
           setIssueColor('purple');
         }
 
+        if (it.customIssue && String(it.customIssue).trim()) {
+          issues.push(String(it.customIssue).trim());
+          setIssueColor('purple');
+        }
         if (issues.length > 0) issueRows++;
         const outNoDisplay = isManual ? '手工单' : (ckNos.length ? ckNos.join('、') : '待填单号');
         const nb = it.normBox || normalizeBoxMark(it.boxMark);
         const isPartialBox = Boolean(nb && partialBoxSet.has(nb));
         if (isPartialBox) docHasPartialBox = true;
-        const remarkText = isPartialBox ? '同一唛头部分出库' : '';
+        const remarkText = (it.customRemark !== undefined && it.customRemark !== null && it.customRemark !== '')
+          ? String(it.customRemark)
+          : (isPartialBox ? '同一唛头部分出库' : '');
+        const rowDept = (it.departmentOverride && String(it.departmentOverride).trim()) ? String(it.departmentOverride).trim() : (doc.department || '');
 
         detailRows.push({
           cells: [
-            String(detailSeq++), unifiedDate, doc.department || '', finalRequester, statusText, outNoDisplay,
+            String(detailSeq++), unifiedDate, rowDept, finalRequester, statusText, outNoDisplay,
             it.materialCode || '', it.materialName || '', it.spec || '', it.unit || '',
             fmtNum(qty), fmtNum(allocated), fmtNum(unissued),
             it.boxMark || '', it.purpose || '', remarkText, issues.join('；')
           ],
           meta: {
             isSep: false, docId: doc.id, itemUid: it.uid,
-            statusColor, remarkColor: isPartialBox ? 'orange' : '', issueColor,
+            statusColor, remarkColor: remarkText === '同一唛头部分出库' ? 'orange' : '', issueColor,
             dateColor: earlierThanFile.length > 0 ? 'blue' : '',
             isLegacyDoc, hasIssue: issues.length > 0, isPartialBox, isPendingCk
           }
@@ -1587,6 +1652,134 @@
     };
   }
 
+  function deleteItemRow(docId, itemUid, container) {
+    const doc = state.docs.find(d => d.id === docId);
+    if (!doc) return;
+    const it = (doc.items || []).find(x => x.uid === itemUid);
+    if (!it) return;
+    if (!confirm(`确定删除总账中「${it.materialCode || '无编码'} ${it.materialName}」这一行吗？`)) return;
+    doc.items = (doc.items || []).filter(x => x.uid !== itemUid);
+    if (!doc.items.length) {
+      state.docs = state.docs.filter(d => d.id !== docId);
+    }
+    rebuildViews();
+    persistLedger();
+    if (container) renderPanel(container);
+    U.toast(`🗑️ 已删除：${it.materialCode || ''} ${it.materialName}`, 'info');
+  }
+
+  function applyInlineCellEdit(docId, itemUid, colIdx, rawNewVal, container) {
+    const doc = state.docs.find(d => d.id === docId);
+    const it = doc && (doc.items || []).find(x => x.uid === itemUid);
+    if (!doc || !it) return;
+    const val = collapseWs(rawNewVal);
+    switch (colIdx) {
+      case 1: { // 领用时间
+        const dt = parseDateStr(val);
+        if (dt) {
+          if ((Number(it.allocated) || 0) > 0) it.sysDates = [dt];
+          else doc.reqDate = dt;
+        }
+        break;
+      }
+      case 2: // 领用单位
+        it.departmentOverride = val;
+        break;
+      case 3: // 领料人
+        it.requester = val || '未填';
+        break;
+      case 4: { // 单据状态
+        if (/手工单$/.test(val) && !/补单/.test(val)) {
+          it.allocated = 0; it.ckNos = []; it.sysDates = []; it.hasStockOnScreen = false;
+        } else if (/系统|在账/.test(val)) {
+          it.allocated = Number(it.qty) || 0;
+          it.hasStockOnScreen = true;
+          if (!it.sysDates || !it.sysDates.length) it.sysDates = doc.reqDate ? [doc.reqDate] : [new Date().toISOString().slice(0, 10)];
+        } else if (/补单/.test(val)) {
+          const m = val.match(/20\d{2}-\d{2}-\d{2}/g);
+          it.allocated = Number(it.qty) || 0;
+          it.sysDates = m && m.length ? m : [new Date().toISOString().slice(0, 10)];
+        }
+        break;
+      }
+      case 5: { // 出库单号
+        if (!val || val === '手工单') {
+          it.ckNos = []; it.allocated = 0; it.sysDates = []; it.hasStockOnScreen = false;
+        } else if (val === '待填单号') {
+          it.ckNos = []; it.allocated = Number(it.qty) || 0; it.hasStockOnScreen = true;
+        } else {
+          const cks = parseCkList(val);
+          it.ckNos = cks;
+          if (cks.length > 0 && (Number(it.allocated) || 0) <= 0) {
+            it.allocated = Number(it.qty) || 0;
+            it.hasStockOnScreen = true;
+          }
+          if (cks.length > 0 && (!it.sysDates || !it.sysDates.length)) {
+            it.sysDates = [doc.reqDate || new Date().toISOString().slice(0, 10)];
+          }
+        }
+        break;
+      }
+      case 6: // 物料编码
+        it.materialCode = normalizeCode(val);
+        break;
+      case 7: // 物料名称
+        it.materialName = val;
+        break;
+      case 8: // 规格型号
+        it.spec = val;
+        break;
+      case 9: // 单位
+        it.unit = val;
+        break;
+      case 10: { // 领用数量
+        const n = parseNumber(val);
+        if (n !== null && n >= 0) {
+          it.qty = n;
+          if ((Number(it.allocated) || 0) > n) it.allocated = n;
+        }
+        break;
+      }
+      case 11: { // 系统出库数
+        const n = parseNumber(val);
+        if (n !== null && n >= 0) {
+          it.allocated = Math.min(Number(it.qty) || n, n);
+          if (it.allocated <= 0) { it.ckNos = []; it.sysDates = []; }
+          else if (!it.sysDates || !it.sysDates.length) it.sysDates = [doc.reqDate || new Date().toISOString().slice(0, 10)];
+        }
+        break;
+      }
+      case 12: { // 手工/未出数
+        const n = parseNumber(val);
+        if (n !== null && n >= 0) {
+          it.allocated = Math.max(0, (Number(it.qty) || 0) - n);
+          if (it.allocated <= 0) { it.ckNos = []; it.sysDates = []; }
+        }
+        break;
+      }
+      case 13: // 箱号/唛头
+        it.boxMark = val;
+        it.normBox = normalizeBoxMark(val);
+        break;
+      case 14: // 用途
+        it.purpose = val;
+        break;
+      case 15: // 备注
+        it.customRemark = val;
+        break;
+      case 16: // 问题/异常标注
+        it.customIssue = val;
+        break;
+      default:
+        return;
+    }
+    it.manualOverride = true;
+    rebuildViews();
+    persistLedger();
+    if (container) renderPanel(container);
+    U.toast(`✅ 已修改「${HEADERS.details[colIdx]}」并自动保存`, 'success');
+  }
+
   function openEditRowModal(docId, itemUid, container) {
     const doc = state.docs.find(d => d.id === docId);
     const it = doc && (doc.items || []).find(x => x.uid === itemUid);
@@ -1599,42 +1792,77 @@
     overlay.className = 'modal-overlay';
     overlay.style.zIndex = '10047';
     overlay.innerHTML = `
-      <div class="modal-box" style="max-width:520px;width:94vw;padding:0;overflow:hidden;">
+      <div class="modal-box" style="max-width:660px;width:95vw;padding:0;overflow:hidden;">
         <div style="padding:12px 16px;background:linear-gradient(135deg,#0f172a,#1e3a8a);color:#fff;display:flex;justify-content:space-between;align-items:center;">
-          <h3 style="margin:0;font-size:14.5px;color:#fff;">✏️ 编辑单行出库单号 / 补单状态</h3>
+          <h3 style="margin:0;font-size:14.5px;color:#fff;">✏️ 编辑总账明细行（全部字段可改）</h3>
           <button type="button" id="oer-close" class="btn-sm" style="background:rgba(255,255,255,.15);color:#fff;border-color:rgba(255,255,255,.3);">✕</button>
         </div>
-        <div style="padding:14px 16px;display:flex;flex-direction:column;gap:10px;font-size:12.5px;">
-          <div style="padding:8px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:7px;line-height:1.5;">
-            <div><b>${U.escHtml(it.materialCode || '无编码')}</b> · ${U.escHtml(it.materialName)} ${it.spec ? `(${U.escHtml(it.spec)})` : ''}</div>
-            <div style="color:#64748b;">领用数量：<b>${fmtNum(it.qty)} ${U.escHtml(it.unit)}</b> ｜ 唛头：${U.escHtml(it.boxMark || '-')} ｜ 文件：${U.escHtml(doc.sourceFile)}</div>
-          </div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
-            <label style="display:flex;flex-direction:column;gap:4px;">
+        <div style="padding:14px 16px;display:flex;flex-direction:column;gap:10px;font-size:12.5px;max-height:72vh;overflow:auto;">
+          <div style="font-size:11.5px;color:#64748b;">所属文件：<b>${U.escHtml(doc.sourceFile)}</b> [${U.escHtml(doc.sheetName || '')}]</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:9px;">
+            <label style="display:flex;flex-direction:column;gap:3px;">
               <span style="font-weight:700;">出库单号 (CK...，留空为待填/手工)</span>
-              <input id="oer-ck" type="text" value="${U.escHtml((it.ckNos || []).join('、'))}" placeholder="如 CK261207001" style="height:34px;padding:0 10px;border:1.5px solid #2563eb;border-radius:7px;font-family:monospace;" />
+              <input id="oer-ck" type="text" value="${U.escHtml((it.ckNos || []).join('、'))}" placeholder="如 CK261207001" style="height:33px;padding:0 9px;border:1.5px solid #2563eb;border-radius:7px;font-family:monospace;" />
             </label>
-            <label style="display:flex;flex-direction:column;gap:4px;">
+            <label style="display:flex;flex-direction:column;gap:3px;">
               <span style="font-weight:700;">系统出库日期（多日用 / 隔开）</span>
-              <input id="oer-dates" type="text" value="${U.escHtml((it.sysDates || []).join('/'))}" placeholder="YYYY-MM-DD" style="height:34px;padding:0 10px;border:1px solid #cbd5e1;border-radius:7px;" />
+              <input id="oer-dates" type="text" value="${U.escHtml((it.sysDates || []).join('/'))}" placeholder="YYYY-MM-DD" style="height:33px;padding:0 9px;border:1px solid #cbd5e1;border-radius:7px;" />
             </label>
-            <label style="display:flex;flex-direction:column;gap:4px;">
-              <span style="font-weight:700;">系统出库数量（0 = 手工单）</span>
-              <input id="oer-alloc" type="number" step="any" min="0" max="${it.qty}" value="${fmtNum(it.allocated)}" style="height:34px;padding:0 10px;border:1px solid #cbd5e1;border-radius:7px;" />
+            <label style="display:flex;flex-direction:column;gap:3px;">
+              <span style="font-weight:700;">物料编码</span>
+              <input id="oer-code" type="text" value="${U.escHtml(it.materialCode || '')}" style="height:33px;padding:0 9px;border:1px solid #cbd5e1;border-radius:7px;font-family:monospace;" />
             </label>
-            <label style="display:flex;flex-direction:column;gap:4px;">
-              <span style="font-weight:700;">领料人</span>
-              <input id="oer-req" type="text" value="${U.escHtml(it.requester === '未填' ? '' : it.requester)}" placeholder="领料人姓名" style="height:34px;padding:0 10px;border:1px solid #cbd5e1;border-radius:7px;" />
+            <label style="display:flex;flex-direction:column;gap:3px;">
+              <span style="font-weight:700;">物料名称</span>
+              <input id="oer-name" type="text" value="${U.escHtml(it.materialName || '')}" style="height:33px;padding:0 9px;border:1px solid #cbd5e1;border-radius:7px;" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:3px;">
+              <span style="font-weight:700;">规格型号</span>
+              <input id="oer-spec" type="text" value="${U.escHtml(it.spec || '')}" style="height:33px;padding:0 9px;border:1px solid #cbd5e1;border-radius:7px;" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:3px;">
+              <span style="font-weight:700;">箱号/唛头</span>
+              <input id="oer-box" type="text" value="${U.escHtml(it.boxMark || '')}" style="height:33px;padding:0 9px;border:1px solid #cbd5e1;border-radius:7px;" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:3px;">
+              <span style="font-weight:700;">单位 / 领用数量 / 系统出库数</span>
+              <div style="display:grid;grid-template-columns:64px 1fr 1fr;gap:6px;">
+                <input id="oer-unit" type="text" value="${U.escHtml(it.unit || '')}" placeholder="单位" style="height:33px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;" />
+                <input id="oer-qty" type="number" step="any" min="0" value="${fmtNum(it.qty)}" placeholder="领用数" style="height:33px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;" />
+                <input id="oer-alloc" type="number" step="any" min="0" value="${fmtNum(it.allocated)}" placeholder="系统出库" style="height:33px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;" />
+              </div>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:3px;">
+              <span style="font-weight:700;">领用单位 / 领料人</span>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+                <input id="oer-dept" type="text" value="${U.escHtml(it.departmentOverride || doc.department || '')}" placeholder="领用单位" style="height:33px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;" />
+                <input id="oer-req" type="text" value="${U.escHtml(it.requester === '未填' ? '' : it.requester)}" placeholder="领料人" style="height:33px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;" />
+              </div>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:3px;">
+              <span style="font-weight:700;">用途</span>
+              <input id="oer-purpose" type="text" value="${U.escHtml(it.purpose || '')}" style="height:33px;padding:0 9px;border:1px solid #cbd5e1;border-radius:7px;" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:3px;">
+              <span style="font-weight:700;">备注（留空自动算同唛头部分出库）</span>
+              <input id="oer-rem" type="text" value="${U.escHtml(it.customRemark || '')}" style="height:33px;padding:0 9px;border:1px solid #cbd5e1;border-radius:7px;" />
             </label>
           </div>
+          <label style="display:flex;flex-direction:column;gap:3px;">
+            <span style="font-weight:700;">附加问题/异常标注（选填）</span>
+            <input id="oer-issue" type="text" value="${U.escHtml(it.customIssue || '')}" placeholder="如：待财务复核 / 紧急借用" style="height:33px;padding:0 9px;border:1px solid #cbd5e1;border-radius:7px;" />
+          </label>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <button type="button" id="oer-set-sys" class="btn-sm" style="background:#dcfce7;color:#166534;border-color:#86efac;">设为全额系统出库 (${fmtNum(it.qty)})</button>
+            <button type="button" id="oer-set-sys" class="btn-sm" style="background:#dcfce7;color:#166534;border-color:#86efac;">设为全额系统出库</button>
             <button type="button" id="oer-set-manual" class="btn-sm" style="background:#fee2e2;color:#991b1b;border-color:#fca5a5;">设为手工单 (0)</button>
           </div>
         </div>
-        <div style="padding:11px 16px;background:#f8fafc;border-top:1px solid #e2e8f0;display:flex;justify-content:flex-end;gap:8px;">
-          <button type="button" id="oer-cancel" class="btn">取消</button>
-          <button type="button" id="oer-save" class="btn btn-primary" style="font-weight:700;">✅ 保存修改</button>
+        <div style="padding:11px 16px;background:#f8fafc;border-top:1px solid #e2e8f0;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <button type="button" id="oer-del" class="btn" style="background:#fef2f2;color:#b91c1c;border-color:#fecaca;">🗑️ 删除此行</button>
+          <div style="display:flex;gap:8px;">
+            <button type="button" id="oer-cancel" class="btn">取消</button>
+            <button type="button" id="oer-save" class="btn btn-primary" style="font-weight:700;">✅ 保存修改</button>
+          </div>
         </div>
       </div>
     `;
@@ -1645,36 +1873,179 @@
     overlay.onclick = e => { if (e.target === overlay) close(); };
     const ckIn = overlay.querySelector('#oer-ck');
     const dtIn = overlay.querySelector('#oer-dates');
+    const qtyIn = overlay.querySelector('#oer-qty');
     const allocIn = overlay.querySelector('#oer-alloc');
-    const reqIn = overlay.querySelector('#oer-req');
 
     overlay.querySelector('#oer-set-sys').onclick = () => {
-      allocIn.value = fmtNum(it.qty);
+      allocIn.value = qtyIn.value || fmtNum(it.qty);
       if (!dtIn.value.trim()) dtIn.value = doc.reqDate || new Date().toISOString().slice(0, 10);
     };
     overlay.querySelector('#oer-set-manual').onclick = () => {
-      allocIn.value = '0';
-      ckIn.value = '';
-      dtIn.value = '';
+      allocIn.value = '0'; ckIn.value = ''; dtIn.value = '';
+    };
+    overlay.querySelector('#oer-del').onclick = () => {
+      close();
+      deleteItemRow(docId, itemUid, container);
     };
     setTimeout(() => ckIn.focus(), 40);
 
     overlay.querySelector('#oer-save').onclick = () => {
       const cks = parseCkList(ckIn.value);
       const dates = dtIn.value.split(/[/,，、\s]+/).map(parseDateStr).filter(Boolean);
+      const newQty = parseNumber(qtyIn.value);
+      if (newQty !== null && newQty >= 0) it.qty = newQty;
       let alloc = parseNumber(allocIn.value);
       if (alloc === null) alloc = cks.length ? it.qty : 0;
       if (cks.length > 0 && alloc <= 0) alloc = it.qty;
+      it.materialCode = normalizeCode(overlay.querySelector('#oer-code').value);
+      it.materialName = collapseWs(overlay.querySelector('#oer-name').value);
+      it.spec = collapseWs(overlay.querySelector('#oer-spec').value);
+      it.unit = collapseWs(overlay.querySelector('#oer-unit').value);
+      it.boxMark = collapseWs(overlay.querySelector('#oer-box').value);
+      it.normBox = normalizeBoxMark(it.boxMark);
+      it.purpose = collapseWs(overlay.querySelector('#oer-purpose').value);
+      it.departmentOverride = collapseWs(overlay.querySelector('#oer-dept').value);
+      it.customRemark = collapseWs(overlay.querySelector('#oer-rem').value);
+      it.customIssue = collapseWs(overlay.querySelector('#oer-issue').value);
       it.ckNos = cks;
       it.allocated = Math.max(0, Math.min(it.qty, alloc));
+      it.hasStockOnScreen = it.allocated > 0;
       it.sysDates = it.allocated > 0 ? (dates.length ? dates : (doc.reqDate ? [doc.reqDate] : [])) : [];
-      it.requester = collapseWs(reqIn.value) || '未填';
+      it.requester = collapseWs(overlay.querySelector('#oer-req').value) || '未填';
       it.manualOverride = true;
       rebuildViews();
       persistLedger();
       close();
       if (container) renderPanel(container);
-      U.toast(`✅ 已更新 ${it.materialCode || it.materialName} 出库记录`, 'success');
+      U.toast(`✅ 已更新 ${it.materialCode || it.materialName} 总账记录`, 'success');
+    };
+  }
+
+  function openAddRowModal(container) {
+    const old = document.getElementById('ost-add-row-modal');
+    if (old) old.remove();
+    const today = new Date().toISOString().slice(0, 10);
+    const overlay = document.createElement('div');
+    overlay.id = 'ost-add-row-modal';
+    overlay.className = 'modal-overlay';
+    overlay.style.zIndex = '10047';
+    overlay.innerHTML = `
+      <div class="modal-box" style="max-width:600px;width:94vw;padding:0;overflow:hidden;">
+        <div style="padding:12px 16px;background:linear-gradient(135deg,#0f172a,#059669);color:#fff;display:flex;justify-content:space-between;align-items:center;">
+          <h3 style="margin:0;font-size:14.5px;color:#fff;">➕ 手工新增总账物资行</h3>
+          <button type="button" id="oar-close" class="btn-sm" style="background:rgba(255,255,255,.15);color:#fff;border-color:rgba(255,255,255,.3);">✕</button>
+        </div>
+        <div style="padding:14px 16px;display:flex;flex-direction:column;gap:9px;font-size:12.5px;">
+          <label style="display:flex;flex-direction:column;gap:3px;">
+            <span style="font-weight:700;">归属领料单文件</span>
+            <select id="oar-doc" style="height:33px;padding:0 9px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;">
+              <option value="__NEW__">➕ 新建手工补录单据（${today}）</option>
+              ${state.docs.map(d => `<option value="${U.escHtml(d.id)}">${U.escHtml(d.reqDate || '无日期')} · ${U.escHtml(d.sourceFile)}</option>`).join('')}
+            </select>
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:9px;">
+            <label style="display:flex;flex-direction:column;gap:3px;">
+              <span style="font-weight:700;">物料编码</span>
+              <input id="oar-code" type="text" placeholder="如 1001P21103313" style="height:33px;padding:0 9px;border:1px solid #cbd5e1;border-radius:7px;font-family:monospace;" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:3px;">
+              <span style="font-weight:700;">物料名称 *</span>
+              <input id="oar-name" type="text" placeholder="必填" style="height:33px;padding:0 9px;border:1px solid #cbd5e1;border-radius:7px;" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:3px;">
+              <span style="font-weight:700;">规格型号</span>
+              <input id="oar-spec" type="text" style="height:33px;padding:0 9px;border:1px solid #cbd5e1;border-radius:7px;" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:3px;">
+              <span style="font-weight:700;">单位 / 领用数量</span>
+              <div style="display:grid;grid-template-columns:72px 1fr;gap:6px;">
+                <input id="oar-unit" type="text" value="个" style="height:33px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;" />
+                <input id="oar-qty" type="number" step="any" min="0" value="1" style="height:33px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;" />
+              </div>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:3px;">
+              <span style="font-weight:700;">出库单号 (CK...，留空则记为手工单)</span>
+              <input id="oar-ck" type="text" placeholder="选填，填了即归系统单" style="height:33px;padding:0 9px;border:1px solid #cbd5e1;border-radius:7px;font-family:monospace;" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:3px;">
+              <span style="font-weight:700;">日期 / 领料人</span>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+                <input id="oar-date" type="text" value="${today}" style="height:33px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;" />
+                <input id="oar-req" type="text" placeholder="领料人" style="height:33px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;" />
+              </div>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:3px;">
+              <span style="font-weight:700;">箱号/唛头</span>
+              <input id="oar-box" type="text" placeholder="如 OST-SHHB-336-1/1" style="height:33px;padding:0 9px;border:1px solid #cbd5e1;border-radius:7px;" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:3px;">
+              <span style="font-weight:700;">领用单位 / 用途</span>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+                <input id="oar-dept" type="text" value="OST4×380电厂" style="height:33px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;" />
+                <input id="oar-purpose" type="text" placeholder="用途" style="height:33px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;" />
+              </div>
+            </label>
+          </div>
+        </div>
+        <div style="padding:11px 16px;background:#f8fafc;border-top:1px solid #e2e8f0;display:flex;justify-content:flex-end;gap:8px;">
+          <button type="button" id="oar-cancel" class="btn">取消</button>
+          <button type="button" id="oar-save" class="btn btn-primary" style="font-weight:700;">✅ 添加到永久总账</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+    const close = () => overlay.remove();
+    overlay.querySelector('#oar-close').onclick = close;
+    overlay.querySelector('#oar-cancel').onclick = close;
+    overlay.onclick = e => { if (e.target === overlay) close(); };
+    setTimeout(() => overlay.querySelector('#oar-code').focus(), 40);
+
+    overlay.querySelector('#oar-save').onclick = () => {
+      const name = collapseWs(overlay.querySelector('#oar-name').value);
+      const code = normalizeCode(overlay.querySelector('#oar-code').value);
+      if (!name && !code) return U.toast('请至少填写物料名称或物料编码', 'warn');
+      const qty = parseNumber(overlay.querySelector('#oar-qty').value) || 0;
+      const cks = parseCkList(overlay.querySelector('#oar-ck').value);
+      const dt = parseDateStr(overlay.querySelector('#oar-date').value) || today;
+      const req = collapseWs(overlay.querySelector('#oar-req').value) || '未填';
+      const dept = collapseWs(overlay.querySelector('#oar-dept').value) || 'OST4×380电厂';
+      const box = collapseWs(overlay.querySelector('#oar-box').value);
+      const newItem = {
+        uid: makeUid(),
+        seq: '',
+        materialCode: code,
+        materialName: name,
+        spec: collapseWs(overlay.querySelector('#oar-spec').value),
+        unit: collapseWs(overlay.querySelector('#oar-unit').value),
+        qty,
+        purpose: collapseWs(overlay.querySelector('#oar-purpose').value),
+        boxMark: box,
+        normBox: normalizeBoxMark(box),
+        hasStockOnScreen: cks.length > 0,
+        allocated: cks.length > 0 ? qty : 0,
+        ckNos: cks,
+        sysDates: cks.length > 0 ? [dt] : [],
+        requester: req,
+        manualOverride: true
+      };
+      const targetDocId = overlay.querySelector('#oar-doc').value;
+      if (targetDocId === '__NEW__') {
+        const fname = `手工新增_${dt}`;
+        state.docs.push({
+          id: makeDocId(fname, '手工', `ADD-${Date.now()}`),
+          sourceFile: fname, sheetName: '手工', docType: '手工补录单', reqNo: `ADD-${dt.replace(/-/g, '')}`,
+          reqDate: dt, department: dept, requesters: req, ignoredNotes: '',
+          sourceKind: 'manual_add', addedAt: Date.now(), items: [newItem]
+        });
+      } else {
+        const d = state.docs.find(x => x.id === targetDocId);
+        if (d) { d.items = d.items || []; d.items.push(newItem); }
+      }
+      rebuildViews();
+      persistLedger();
+      close();
+      if (container) renderPanel(container);
+      U.toast(`✅ 已新增「${code || name}」到永久总账`, 'success');
     };
   }
 
@@ -2061,6 +2432,7 @@
             <span>严格校验</span>
           </label>
           <span style="flex:1"></span>
+          <button type="button" class="btn" id="ol-add-row" style="background:#f0fdf4;color:#047857;border-color:#86efac;font-weight:700;">➕ 新增一行</button>
           <button type="button" class="btn" id="ol-copy-cur" ${!dataCount ? 'disabled' : ''}>📋 复制当前表</button>
           <button type="button" class="btn btn-success" id="ol-exp-xlsx" ${!hasData || blocked ? 'disabled' : ''}>💾 导出《OST领料总账.xlsx》(6色)</button>
           <button type="button" class="btn" id="ol-exp-csv" ${!dataCount ? 'disabled' : ''}>📄 CSV</button>
@@ -2078,7 +2450,7 @@
             <span><i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#fee2e2;border:1px solid #fca5a5;margin-right:3px;"></i>手工单</span>
             <span><i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#f3e8ff;border:1px solid #d8b4fe;margin-right:3px;"></i>旧页/无编码/填反</span>
           </div>
-          <span style="color:#1d4ed8;font-weight:600;">💡 点击任意行「出库单号」旁 ✏️ 可随时单独填单号或改状态</span>
+          <span style="color:#1d4ed8;font-weight:600;">💡 双击任意单元格（或选中按回车）直接修改并自动保存；点行首 ✏️/🗑️ 可编整行或删行</span>
         </div>
 
         <div class="toolbar" style="margin-bottom:8px;">
@@ -2182,6 +2554,7 @@
       btn.onclick = () => { natureFilter = btn.dataset.filter; curPage = 1; renderPanel(container); };
     });
 
+    container.querySelector('#ol-add-row').onclick = () => openAddRowModal(container);
     container.querySelector('#ol-copy-cur').onclick = async () => {
       const rows = getFilteredRows(activeTab).filter(r => !(rowMeta(r) && rowMeta(r).isSep));
       if (!rows.length) return;
@@ -2204,7 +2577,7 @@
       box.innerHTML = `<div style="padding:36px 16px;text-align:center;color:#64748b;background:#f8fafc;border:1px dashed #cbd5e1;border-radius:10px;font-size:12.5px;line-height:1.8;">
         <b>永久领料总账目前为空</b><br/>
         ① 日常做完 <b>🔍 OST P9 核对</b> 后，点工具栏 <b>「📥 记入永久总账（填单号）」</b> 自动把箱件清单记入总账（有现存量 = 系统单，无现存量 = 手工单）<br/>
-        ② 也可以直接把历史大批领料单/文件夹拖入右上方卡片追加建账，后续拖入《材料出库单》自动补写补单与 CK 单号！
+        ② 也可以直接把历史大批领料单/文件夹拖入右上方卡片追加建账，或点击上方 <b>「➕ 新增一行」</b> 手工录入！
       </div>`;
       return;
     }
@@ -2222,6 +2595,16 @@
         const meta = rowMeta(filtered[absIdx]);
         return (meta && meta.isSep) ? 'ost-lg-sep-row' : '';
       },
+      canEditCell: (absIdx, colIdx) => {
+        const meta = rowMeta(filtered[absIdx]);
+        return tabSnap === 'details' && colIdx >= 1 && Boolean(meta && !meta.isSep && meta.docId && meta.itemUid);
+      },
+      onCellEdit: (absIdx, colIdx, newVal) => {
+        const meta = rowMeta(filtered[absIdx]);
+        if (meta && meta.docId && meta.itemUid) {
+          applyInlineCellEdit(meta.docId, meta.itemUid, colIdx, newVal, container);
+        }
+      },
       cellRenderFn: (val, _row, absIdx, colIdx) => {
         const meta = rowMeta(filtered[absIdx]);
         if (meta && meta.isSep) return '';
@@ -2231,9 +2614,13 @@
           ? `<span style="display:inline-block;padding:1px 7px;border-radius:4px;font-size:11.5px;font-weight:700;background:${COLOR_MAP[ck].bg};color:${COLOR_MAP[ck].fg};">${text}</span>`
           : text;
 
-        // 明细表「出库单号」列附带 ✏️ 单行快编按钮
+        // 明细表行首「序号」列附带 ✏️ 编整行 / 🗑️ 删行 快捷按钮
+        if (tabSnap === 'details' && colIdx === 0 && meta && meta.docId && meta.itemUid) {
+          return `<span style="display:inline-flex;align-items:center;gap:3px;"><span>${text}</span><button type="button" class="ol-edit-row-btn" data-doc="${U.escHtml(meta.docId)}" data-uid="${U.escHtml(meta.itemUid)}" title="编辑本行全部字段" style="border:1px solid #cbd5e1;background:#fff;color:#1d4ed8;border-radius:4px;padding:0 3px;font-size:11px;cursor:pointer;line-height:1.35;">✏️</button><button type="button" class="ol-del-row-btn" data-doc="${U.escHtml(meta.docId)}" data-uid="${U.escHtml(meta.itemUid)}" title="删除此行" style="border:1px solid #fecaca;background:#fef2f2;color:#b91c1c;border-radius:4px;padding:0 3px;font-size:11px;cursor:pointer;line-height:1.35;">🗑️</button></span>`;
+        }
+        // 明细表「出库单号」列也保留 ✏️ 单行快编按钮
         if (tabSnap === 'details' && colIdx === 5 && meta && meta.docId && meta.itemUid) {
-          return `<span style="display:inline-flex;align-items:center;gap:4px;">${badgeHtml}<button type="button" class="ol-edit-row-btn" data-doc="${U.escHtml(meta.docId)}" data-uid="${U.escHtml(meta.itemUid)}" title="编辑本行出库单号 / 补单状态" style="border:1px solid #cbd5e1;background:#fff;color:#475569;border-radius:4px;padding:0 4px;font-size:11px;cursor:pointer;line-height:1.4;">✏️</button></span>`;
+          return `<span style="display:inline-flex;align-items:center;gap:4px;">${badgeHtml}<button type="button" class="ol-edit-row-btn" data-doc="${U.escHtml(meta.docId)}" data-uid="${U.escHtml(meta.itemUid)}" title="编辑本行出库单号 / 全部字段" style="border:1px solid #cbd5e1;background:#fff;color:#475569;border-radius:4px;padding:0 4px;font-size:11px;cursor:pointer;line-height:1.4;">✏️</button></span>`;
         }
         // 按文件汇总「来源文件」列附带 ✏️ 填单号 & 🗑️ 删此单按钮
         if (tabSnap === 'fileSummary' && colIdx === 13 && meta && meta.docId) {
@@ -2249,6 +2636,12 @@
       if (editBtn) {
         e.stopPropagation();
         openEditRowModal(editBtn.dataset.doc, editBtn.dataset.uid, container);
+        return;
+      }
+      const delBtn = e.target.closest('.ol-del-row-btn');
+      if (delBtn) {
+        e.stopPropagation();
+        deleteItemRow(delBtn.dataset.doc, delBtn.dataset.uid, container);
         return;
       }
       const docCkBtn = e.target.closest('.ol-doc-ck-btn');
