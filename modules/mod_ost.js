@@ -1253,9 +1253,10 @@
       <div class="panel">
         <div class="panel-title">
           <span>⚡ OST 物资工作台</span>
-          <div style="display:flex;gap:6px;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
             <button class="btn ${state.subTab === 'daily' ? 'btn-primary' : ''}" id="ost-sub-daily">📅 OST 每日物资筛选</button>
             <button class="btn ${state.subTab === 'p9' ? 'btn-primary' : ''}" id="ost-sub-p9">🔍 OST P9 核对</button>
+            <button class="btn ${state.subTab === 'ledger' ? 'btn-primary' : ''}" id="ost-sub-ledger">📒 领料总账核对 (v4.1)</button>
           </div>
         </div>
         <div class="toolbar" style="margin-bottom:0;">
@@ -1302,6 +1303,8 @@
           </div>
           <div id="o-daily-table"></div>
         </div>
+      ` : (state.subTab === 'ledger' ? `
+        <div id="o-ledger-root"></div>
       ` : `
         <div class="panel">
           <div class="panel-title">
@@ -1329,12 +1332,13 @@
           </div>
           <div id="o-p9-table"></div>
         </div>
-      `}
+      `)}
     `;
 
     U.wireToolsTrigger(root, '#o-tools-btn', '#o-tools-vault', 'OST 每日筛选 · 工具箱', '防重开关与防重底库重置');
-    root.querySelector('#ost-sub-daily').onclick = () => { state.subTab = 'daily'; renderModule(root); };
-    root.querySelector('#ost-sub-p9').onclick = () => { state.subTab = 'p9'; renderModule(root); };
+    root.querySelector('#ost-sub-daily').onclick = () => { state.subTab = 'daily'; persistState(); renderModule(root); };
+    root.querySelector('#ost-sub-p9').onclick = () => { state.subTab = 'p9'; persistState(); renderModule(root); };
+    root.querySelector('#ost-sub-ledger').onclick = () => { state.subTab = 'ledger'; persistState(); renderModule(root); };
 
     const btnSearchStock = root.querySelector('#o-search-stock');
     if (btnSearchStock) btnSearchStock.onclick = () => openOstStockModal();
@@ -1480,6 +1484,11 @@
         });
       } else {
         root.querySelector('#o-daily-table').innerHTML = `<div class="empty-cell">请导入 OST 申报单（自动追加子项号/用途编码/货位编码，综合仓置顶、P3/P7/P9 沉底）</div>`;
+      }
+    } else if (state.subTab === 'ledger') {
+      const ledgerRoot = root.querySelector('#o-ledger-root');
+      if (ledgerRoot && window.OstLedgerV41) {
+        window.OstLedgerV41.mount(ledgerRoot);
       }
     } else {
       const inReq = root.querySelector('#o-in-req');
@@ -1826,6 +1835,16 @@
         state.subTab = 'daily';
         if (this._root) renderModule(this._root);
         openOstShotModal(imgFiles, this._root);
+      }
+      if (state.subTab === 'ledger' && docFiles.length && window.OstLedgerV41) {
+        const stockDocs = docFiles.filter(f => /现存量/i.test(f.name || ''));
+        const ledgerDocs = docFiles.filter(f => !/现存量/i.test(f.name || ''));
+        for (const sf of stockDocs) await loadStockFile(sf);
+        if (ledgerDocs.length) {
+          window.OstLedgerV41.addDroppedFiles(ledgerDocs, this._root && this._root.querySelector('#o-ledger-root'));
+        }
+        if (stockDocs.length && this._root) renderModule(this._root);
+        return;
       }
       for (const f of docFiles) {
         let kind = '';

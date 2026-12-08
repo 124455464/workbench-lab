@@ -348,6 +348,7 @@
     .data-table tr.row-warn td { background: #fffbeb !important; }
     .data-table tr.row-ok td { background: #f0fdf4 !important; }
     .data-table tr.row-err td { background: #fef2f2 !important; }
+    .data-table tr.ost-lg-sep-row td { background: #e2e8f0 !important; height: 9px; padding: 0 !important; border-top: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; }
     .data-table td.cell-sel { background: #dbeafe !important; outline: 1.5px solid #2563eb; outline-offset: -1px; user-select: none; }
     .data-table th.col-hdr { cursor: pointer; user-select: none; transition: background .12s; }
     .data-table th.col-hdr:hover { background: #e2e8f0; }
@@ -905,7 +906,8 @@
   <script src="./modules/mod_yellow_slip.js?v=20261205g"></script>
   <script src="./modules/mod_photo_check.js?v=20261205g"></script>
   <script src="./modules/mod_stagnant.js?v=20261205g"></script>
-  <script src="./modules/mod_ost.js?v=20261207a"></script>
+  <script src="./modules/ost_ledger_v41.js?v=20261207c"></script>
+  <script src="./modules/mod_ost.js?v=20261207c"></script>
   <script src="./modules/mod_laobao.js?v=20261205g"></script>
 
   <script>
@@ -1372,6 +1374,7 @@
               { title: '🔍 查看/搜索 OST 现存量', desc: '搜 OST 编码/名称/规格/仓库/货位', cls: 'primary', run: () => clickInActivePane('#o-search-stock') },
               { title: '📅 切每日物资筛选', desc: '自然日切片与分仓排序', run: () => clickInActivePane('#ost-sub-daily') },
               { title: '🔍 切 OST P9 核对', desc: 'P9 清单核对与原表回填', run: () => clickInActivePane('#ost-sub-p9') },
+              { title: '📒 切领料总账 (v4.1)', desc: '批量领料单与材料出库单核对（6色总账）', run: () => clickInActivePane('#ost-sub-ledger') },
               { title: '📚 导入现存量表', desc: '更新 OST 现存量底表', run: () => clickInActivePane('#o-up-stock') },
               { title: '📋 复制当前结果', desc: '复制每日筛选或是否在账列', cls: 'success', run: () => clickInActivePane('#o-daily-copy, #o-p9-copy-col') },
               { title: '💾 导出原表回填', desc: '无损导出 .xlsx 结果', cls: 'success', run: () => clickInActivePane('#o-exp, #o-daily-exp') },
@@ -2278,13 +2281,14 @@
         async function buildSearchIndex(force = false) {
           if (indexCache && !force) return indexCache;
           statusEl.textContent = '⏳ 正在全量加载 7 大板块全部数据（HJF/OST现存量、出库台账、16列、黄单、照片核对、呆滞品、劳保）...';
-          const [hjf, m16, mYel, mPhoto, mStag, mOst, mLao] = await Promise.all([
+          const [hjf, m16, mYel, mPhoto, mStag, mOst, mOstLedger, mLao] = await Promise.all([
             loadHjfDataForSearch(),
             WB.Store.load('mod_16col_yellow').catch(() => null),
             WB.Store.load('mod_yellow_slip').catch(() => null),
             WB.Store.load('mod_photo_check').catch(() => null),
             WB.Store.load('mod_stagnant').catch(() => null),
             WB.Store.load('mod_ost').catch(() => null),
+            WB.Store.load('ost_ledger_v41').catch(() => null),
             WB.Store.load('mod_laobao').catch(() => null)
           ]);
 
@@ -2381,7 +2385,7 @@
             });
           }
 
-          indexCache = { hjf, hjfUsedMap, m16, mYel, mPhoto, mStag, stagFlat, mOst, ostStockFlat, ostDailyFlat, mLao, laoFlat };
+          indexCache = { hjf, hjfUsedMap, m16, mYel, mPhoto, mStag, stagFlat, mOst, mOstLedger, ostStockFlat, ostDailyFlat, mLao, laoFlat };
 
           const stats = [];
           if (hjf) {
@@ -2391,8 +2395,9 @@
             const mCnt = (hjf.masterRecords || []).filter(r => r && !r._isBlank).length;
             stats.push(`HJF(现存${sCnt}${pgCnt ? `/P3GD1:${pgCnt}` : ''}/工作台${wCnt}/底表${mCnt}/请购${(hjf.procApprovals || []).length})`);
           }
-          if (ostStockFlat.length || ostDailyFlat.length || (mOst && ((mOst.auditRows || []).length || (mOst.p9BackfillRows || []).length))) {
-            stats.push(`OST(现存${ostStockFlat.length}/每日${ostDailyFlat.length}/P9:${(mOst.auditRows || []).length})`);
+          const ostLgCnt = mOstLedger ? (Number(mOstLedger.realDetailCount) || 0) : 0;
+          if (ostStockFlat.length || ostDailyFlat.length || ostLgCnt || (mOst && ((mOst.auditRows || []).length || (mOst.p9BackfillRows || []).length))) {
+            stats.push(`OST(现存${ostStockFlat.length}/每日${ostDailyFlat.length}/P9:${(mOst && mOst.auditRows ? mOst.auditRows.length : 0)}${ostLgCnt ? `/总账:${ostLgCnt}` : ''})`);
           }
           if (m16 && ((m16.mainRows || []).length || (m16.selfRows || []).length)) {
             stats.push(`16列(${(m16.mainRows || []).length}+自取${(m16.selfRows || []).length})`);
@@ -2544,7 +2549,7 @@
           if (!indexCache) return;
           const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
           const groups = [];
-          const { hjf, hjfUsedMap, m16, mYel, mPhoto, mStag, stagFlat, mOst, ostStockFlat, ostDailyFlat, mLao, laoFlat } = indexCache;
+          const { hjf, hjfUsedMap, m16, mYel, mPhoto, mStag, stagFlat, mOst, mOstLedger, ostStockFlat, ostDailyFlat, mLao, laoFlat } = indexCache;
 
           // 1. HJF 全部 6 大数据表
           if (hjf) {
@@ -2623,6 +2628,19 @@
               groups.push({
                 title: '⚡ OST P9 核对清单', modId: 'mod_ost', scope: 'outbound',
                 items: p9Hits.map(r => WB.Utils.escHtml((Array.isArray(r) ? r.filter(Boolean).slice(0, 9).join(' · ') : String(r))))
+              });
+            }
+          }
+          if (mOstLedger && Array.isArray(mOstLedger.details)) {
+            const lgRows = mOstLedger.details.filter(r => r && !(r.meta && r.meta.isSep) && Array.isArray(r.cells));
+            const lgHits = lgRows.filter(r => matchAll(r.cells.join(' '), terms));
+            if (lgHits.length) {
+              groups.push({
+                title: '📒 OST 领料总账 (v4.1)', modId: 'mod_ost', scope: 'outbound',
+                items: lgHits.map(r => {
+                  const c = r.cells;
+                  return [c[1], c[2], c[3], c[4], `<b>${WB.Utils.escHtml(c[5])}</b>`, `<b>${WB.Utils.escHtml(c[6])}</b>`, WB.Utils.escHtml(c[7]), WB.Utils.escHtml(c[8]), `${WB.Utils.escHtml(c[10])}${WB.Utils.escHtml(c[9])}`, WB.Utils.escHtml(c[13]), WB.Utils.escHtml(c[15]), WB.Utils.escHtml(c[16])].filter(Boolean).join(' | ');
+                })
               });
             }
           }
