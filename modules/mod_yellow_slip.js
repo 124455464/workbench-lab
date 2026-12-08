@@ -28,11 +28,12 @@
   let paddleFailedReason = '';
   let paddleIdleTimer = null;
 
+  const MAX_IMG_CACHE = 2000;
   const unrecPreviewCache = new Map(); // id -> { thumbUrl, fullUrl }
   const docPreviewCache = new Map();   // doc or pageLabel -> { thumbUrl, fullUrl, pageLabel }
   const rawXlsxMeta = { hjf: null, ost: null, off: null }; // 原样无损回填导出所需的原 .xlsx 缓存
 
-  // 本地独立 IndexedDB 照片预览缓存（不占 Cloudflare D1 5GB 额度，刷新页面不丢失原图预览）
+  // 本地独立 IndexedDB 照片预览缓存（不占 Cloudflare D1 额度，刷新页面不丢失原图预览）
   let _imgDbPromise = null;
   function openImgCacheDb() {
     if (_imgDbPromise) return _imgDbPromise;
@@ -92,12 +93,13 @@
         const tx = db.transaction('imgs', 'readonly');
         const req = tx.objectStore('imgs').getAll();
         req.onsuccess = () => {
-          const all = req.result || [];
+          // 按时间从新到旧加载，确保最新扫描的 PDF 原图永远优先恢复，不被历史旧图挤掉
+          const all = (req.result || []).sort((a, b) => (b && b.ts || 0) - (a && a.ts || 0));
           for (const rec of all) {
             if (!rec || !rec.key || !rec.val) continue;
-            if (rec.kind === 'doc' && !docPreviewCache.has(rec.key) && docPreviewCache.size < 500) {
+            if (rec.kind === 'doc' && !docPreviewCache.has(rec.key) && docPreviewCache.size < MAX_IMG_CACHE) {
               docPreviewCache.set(rec.key, rec.val);
-            } else if (rec.kind === 'unrec' && !unrecPreviewCache.has(rec.key) && unrecPreviewCache.size < 500) {
+            } else if (rec.kind === 'unrec' && !unrecPreviewCache.has(rec.key) && unrecPreviewCache.size < MAX_IMG_CACHE) {
               unrecPreviewCache.set(rec.key, rec.val);
             }
           }
@@ -108,14 +110,48 @@
     });
   }
   function setDocPreview(key, val) {
-    if (!key || !val || docPreviewCache.size >= 500) return;
+    if (!key || !val) return;
+    if (docPreviewCache.size >= MAX_IMG_CACHE && !docPreviewCache.has(key)) {
+      const oldestKey = docPreviewCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        docPreviewCache.delete(oldestKey);
+        deleteImgCacheFromIdb('doc', oldestKey);
+      }
+    }
     docPreviewCache.set(key, val);
     saveImgCacheToIdb('doc', key, val);
   }
   function setUnrecPreview(key, val) {
-    if (!key || !val || unrecPreviewCache.size >= 500) return;
+    if (!key || !val) return;
+    if (unrecPreviewCache.size >= MAX_IMG_CACHE && !unrecPreviewCache.has(key)) {
+      const oldestKey = unrecPreviewCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        unrecPreviewCache.delete(oldestKey);
+        deleteImgCacheFromIdb('unrec', oldestKey);
+      }
+    }
     unrecPreviewCache.set(key, val);
     saveImgCacheToIdb('unrec', key, val);
+  }
+  function getDocPreview(primaryKey, fallbackKey) {
+    if (primaryKey && docPreviewCache.has(primaryKey)) return docPreviewCache.get(primaryKey);
+    if (fallbackKey && docPreviewCache.has(fallbackKey)) return docPreviewCache.get(fallbackKey);
+    const cloudMap = state && state.unmatchedThumbs;
+    if (cloudMap) {
+      if (primaryKey && cloudMap[primaryKey]) return cloudMap[primaryKey];
+      if (fallbackKey && cloudMap[fallbackKey]) return cloudMap[fallbackKey];
+    }
+    return null;
+  }
+  function getUnrecPreview(id, pageLabel) {
+    if (id && unrecPreviewCache.has(id)) return unrecPreviewCache.get(id);
+    if (pageLabel && docPreviewCache.has(pageLabel)) return docPreviewCache.get(pageLabel);
+    const cloudMap = state && state.unmatchedThumbs;
+    if (cloudMap) {
+      if (id && cloudMap[`unrec::${id}`]) return cloudMap[`unrec::${id}`];
+      if (pageLabel && cloudMap[pageLabel]) return cloudMap[pageLabel];
+    }
+    return null;
   }
 
   function loadSavedPaddleMode() {
@@ -197,6 +233,7 @@
     offLedgerList: [],      // 不在帐扫描记录 [{ id, doc, date, dept, codes, pageLabel, note, source }]
     unrecognizedPages: [],  // [{ id, pageLabel, snippet, dateHint }]
     pdfDateInfo: { start: '', end: '', dates: [] },
+    unmatchedThumbs: {},  // 轻量云端备份：未核对上 / 未识别照片缩略图（防换机/清缓存丢失）
 
     paddleMode: loadSavedPaddleMode(),
     tailSearch: '',
@@ -226,7 +263,49 @@
     }
   }
 
+  function buildCloudPreviewBackup() {
+    const out = {};
+    let count = 0;
+    const MAX_CLOUD_THUMBS = 30;
+    const put = (key, cache) => {
+      if (!key || !cache || !cache.thumbUrl || count >= MAX_CLOUD_THUMBS || out[key]) return;
+      out[key] = { thumbUrl: cache.thumbUrl, fullUrl: cache.thumbUrl, pageLabel: cache.pageLabel || '' };
+      count++;
+    };
+    const hjfSet = new Set(state.rows.map(r => U.cleanStr(r[1]).toUpperCase()).filter(Boolean));
+    const ostSet = new Set(state.ostRows.map(r => U.cleanStr(r[1]).toUpperCase()).filter(Boolean));
+
+    // 1. OST 未核对上照片
+    for (const o of (state.ostRecoveredList || [])) {
+      if (!o || !o.doc) continue;
+      if (ostSet.size > 0 && ostSet.has(o.doc)) continue;
+      const c = getDocPreview(o.doc, o.pageLabel);
+      if (c) put(o.doc, c);
+    }
+    // 2. HJF 未核对上照片
+    for (const d of state.recoveredSet) {
+      if (/^CK\d{10,22}$/.test(d)) continue;
+      if (hjfSet.size > 0 && hjfSet.has(d)) continue;
+      const c = getDocPreview(d, '');
+      if (c) put(d, c);
+    }
+    // 3. 不在帐未核对上照片
+    for (const o of (state.offLedgerList || [])) {
+      if (!o || !o.pageLabel || Number(o._matchedCount || 0) > 0) continue;
+      const c = getDocPreview(o.pageLabel, o.doc);
+      if (c) put(o.pageLabel, c);
+    }
+    // 4. 未识别照片
+    for (const u of (state.unrecognizedPages || [])) {
+      if (!u || !u.id) continue;
+      const c = getUnrecPreview(u.id, u.pageLabel);
+      if (c) put(`unrec::${u.id}`, c);
+    }
+    return out;
+  }
+
   function persistState() {
+    state.unmatchedThumbs = buildCloudPreviewBackup();
     WB.Store.save('mod_yellow_slip', {
       rows: state.rows,
       origRecHjf: state.origRecHjf,
@@ -251,6 +330,7 @@
       offLedgerList: state.offLedgerList,
       unrecognizedPages: state.unrecognizedPages.slice(0, 500),
       pdfDateInfo: state.pdfDateInfo,
+      unmatchedThumbs: state.unmatchedThumbs,
       unrecReasons: state.unrecReasons,
       pdfLog: state.pdfLog
     });
@@ -275,7 +355,7 @@
       state.offTableSourceName = saved.offTableSourceName || '';
       state.offManualRecRows = saved.offManualRecRows || {};
       state.offReasons = saved.offReasons || {};
-      const validTabs = ['hjf', 'ost', 'off', 'review'];
+      const validTabs = ['hjf', 'ost', 'off', 'review', 'photos'];
       state.activeTab = validTabs.includes(saved.activeTab) ? saved.activeTab : (saved.activeLedger === 'ost' ? 'ost' : 'hjf');
       state.scannedPdfNames = Array.isArray(saved.scannedPdfNames) ? saved.scannedPdfNames : [];
       state.recoveredSet = new Set(saved.recoveredList || []);
@@ -284,11 +364,24 @@
       state.offLedgerList = Array.isArray(saved.offLedgerList) ? saved.offLedgerList : [];
       state.unrecognizedPages = Array.isArray(saved.unrecognizedPages) ? saved.unrecognizedPages : [];
       state.pdfDateInfo = saved.pdfDateInfo || { start: '', end: '', dates: [] };
+      state.unmatchedThumbs = (saved.unmatchedThumbs && typeof saved.unmatchedThumbs === 'object') ? saved.unmatchedThumbs : {};
       state.unrecReasons = saved.unrecReasons || {};
       state.pdfLog = saved.pdfLog || '';
       recomputePdfDateInfoFromSlips();
     }
     await loadImgCacheFromIdb();
+    // 云端轻量缩略图兜底恢复（本地 IndexedDB 无图时直接补入，免重新导入 PDF）
+    if (state.unmatchedThumbs && typeof state.unmatchedThumbs === 'object') {
+      for (const [k, v] of Object.entries(state.unmatchedThumbs)) {
+        if (!v || !v.thumbUrl) continue;
+        if (k.startsWith('unrec::')) {
+          const uid = k.slice(7);
+          if (!unrecPreviewCache.has(uid)) unrecPreviewCache.set(uid, v);
+        } else if (!docPreviewCache.has(k)) {
+          docPreviewCache.set(k, v);
+        }
+      }
+    }
     state._hydrated = true;
   }
 
@@ -1057,9 +1150,11 @@
     state.manualConfirmList = [];
     state.unrecognizedPages = [];
     state.pdfDateInfo = { start: '', end: '', dates: [] };
+    state.unmatchedThumbs = {};
     state.pdfLog = '';
     unrecPreviewCache.clear();
     docPreviewCache.clear();
+    clearImgCacheInIdb();
     // 恢复三张表各自的原始回收列状态（不丢失原表里本就有的「是」或说明）
     applyYellowAndReasons();
     persistState();
@@ -1080,12 +1175,14 @@
     state.manualConfirmList = [];
     state.unrecognizedPages = [];
     state.pdfDateInfo = { start: '', end: '', dates: [] };
+    state.unmatchedThumbs = {};
     state.unrecReasons = {};
     state.pdfLog = '';
     state.tailSearch = '';
     state.page = 1;
     unrecPreviewCache.clear();
     docPreviewCache.clear();
+    clearImgCacheInIdb();
     persistState();
     U.toast('已清空所有导入表格与 PDF 扫描数据', 'info');
   }
@@ -1344,8 +1441,8 @@
       snippet: String(snippet || '').replace(/\s+/g, ' ').trim().slice(0, 140),
       dateHint: dateHint || ''
     });
-    if (thumbUrl && unrecPreviewCache.size < 500) {
-      setUnrecPreview(id, { thumbUrl, fullUrl: fullUrl || thumbUrl });
+    if (thumbUrl) {
+      setUnrecPreview(id, { thumbUrl, fullUrl: fullUrl || thumbUrl, pageLabel });
     }
   }
 
@@ -1979,6 +2076,22 @@
         const offLedgerQueue = [];   // 专走中英文+编码识别（提取物资编码/物资名称/车间部门，不靠单号）
         const paddleRetryQueue = [];
 
+        const cachePdfPagePreview = async (pdfPage, keys, pageLabel) => {
+          try {
+            const vp = pdfPage.getViewport({ scale: 1.35 });
+            const c = document.createElement('canvas');
+            c.width = vp.width;
+            c.height = vp.height;
+            await pdfPage.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+            const thumbUrl = makeThumbDataUrl(c, 340, 0.45);
+            const fullUrl = makeThumbDataUrl(c, 1100, 0.72);
+            c.width = 0; c.height = 0;
+            const entry = { thumbUrl, fullUrl, pageLabel };
+            (keys || []).forEach(k => { if (k) setDocPreview(k, entry); });
+            if (pageLabel) setDocPreview(pageLabel, entry);
+          } catch (_) {}
+        };
+
         for (const item of loadedPdfs) {
           for (let p = 1; p <= item.pdf.numPages; p++) {
             const page = await item.pdf.getPage(p);
@@ -2000,6 +2113,7 @@
                   pageLabel,
                   source: 'pdf'
                 })) newlyOffLedger++;
+                await cachePdfPagePreview(page, [pageLabel], pageLabel);
                 donePages++;
                 scheduleThrottledFlush();
                 updateProgress(`不在帐文本层扫描 ${donePages}/${totalPages} 页...`);
@@ -2032,6 +2146,7 @@
                   source: 'pdf'
                 })) newlyOffLedger++;
               }
+              await cachePdfPagePreview(page, res.matchedDocs || [], pageLabel);
               donePages++;
               if (res.newlyRecovered > 0 || res.newlyOst > 0 || res.newlyAmbiguous > 0 || newlyOffLedger > 0) {
                 scheduleThrottledFlush();
@@ -2117,12 +2232,13 @@
               newlyFound += res.newlyRecovered;
               newlyOst += res.newlyOst;
               newlyAmbiguous += res.newlyAmbiguous;
-              if (res.matchedDocs && res.matchedDocs.length && docPreviewCache.size < 500) {
+              if (res.matchedDocs && res.matchedDocs.length) {
                 const thumbUrl = makeThumbDataUrl(canvas, 340, 0.45);
                 const fullUrl = makeThumbDataUrl(canvas, 1100, 0.72);
                 res.matchedDocs.forEach(d => {
-                  if (!docPreviewCache.has(d)) setDocPreview(d, { thumbUrl, fullUrl, pageLabel });
+                  setDocPreview(d, { thumbUrl, fullUrl, pageLabel });
                 });
+                if (pageLabel) setDocPreview(pageLabel, { thumbUrl, fullUrl, pageLabel });
               }
 
               let pageHandled = res.matchedAny;
@@ -2188,7 +2304,7 @@
               pageLabel: item.pageLabel,
               source: 'pdf'
             })) newlyOffLedger++;
-            if (item.pageLabel && docPreviewCache.size < 500) {
+            if (item.pageLabel) {
               const thumbUrl = makeThumbDataUrl(canvas, 340, 0.45);
               const fullUrl = makeThumbDataUrl(canvas, 1100, 0.72);
               setDocPreview(item.pageLabel, { thumbUrl, fullUrl, pageLabel: item.pageLabel });
@@ -2261,12 +2377,13 @@
               newlyFound += res.newlyRecovered;
               newlyOst += res.newlyOst;
               newlyAmbiguous += res.newlyAmbiguous;
-              if (res.matchedDocs && res.matchedDocs.length && docPreviewCache.size < 500) {
+              if (res.matchedDocs && res.matchedDocs.length) {
                 const thumbUrl = item.thumbUrl || makeThumbDataUrl(canvas, 340, 0.45);
                 const fullUrl = item.fullUrl || makeThumbDataUrl(canvas, 1100, 0.72);
                 res.matchedDocs.forEach(d => {
-                  if (!docPreviewCache.has(d)) docPreviewCache.set(d, { thumbUrl, fullUrl, pageLabel: item.pageLabel });
+                  setDocPreview(d, { thumbUrl, fullUrl, pageLabel: item.pageLabel });
                 });
+                if (item.pageLabel) setDocPreview(item.pageLabel, { thumbUrl, fullUrl, pageLabel: item.pageLabel });
               }
 
               let handled = res.matchedAny;
@@ -2279,7 +2396,7 @@
                   pageLabel: item.pageLabel,
                   source: 'pdf'
                 })) newlyOffLedger++;
-                if (item.pageLabel && docPreviewCache.size < 500) {
+                if (item.pageLabel) {
                   const thumbUrl = item.thumbUrl || makeThumbDataUrl(canvas, 340, 0.45);
                   const fullUrl = item.fullUrl || makeThumbDataUrl(canvas, 1100, 0.72);
                   setDocPreview(item.pageLabel, { thumbUrl, fullUrl, pageLabel: item.pageLabel });
@@ -2681,7 +2798,7 @@
             </div>
             <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;max-height:420px;overflow-y:auto;">
               ${items.map(it => {
-                const cache = docPreviewCache.get(it.cacheKey);
+                const cache = getDocPreview(it.cacheKey, it.sub);
                 return `<div style="background:#fff;border:1px solid #fecaca;border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:5px;font-size:12px;">
                   <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;flex-wrap:wrap;">
                     <b style="color:#7f1d1d;">${U.escHtml(it.title)}</b>
@@ -2689,9 +2806,9 @@
                   </div>
                   ${it.sub ? `<div style="color:#475569;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${U.escHtml(it.sub)}">${U.escHtml(it.sub)}</div>` : ''}
                   ${cache && cache.thumbUrl
-                    ? `<img src="${cache.thumbUrl}" class="y-doc-thumb" data-key="${U.escHtml(it.cacheKey)}" data-title="${U.escHtml(it.title + (it.date ? ' · ' + it.date : ''))}" style="width:100%;height:130px;object-fit:cover;border-radius:6px;border:1px solid #e2e8f0;cursor:zoom-in;" title="点击放大查看照片原图" />`
+                    ? `<img src="${cache.thumbUrl}" class="y-doc-thumb" data-key="${U.escHtml(it.cacheKey)}" data-fallback="${U.escHtml(it.sub || '')}" data-title="${U.escHtml(it.title + (it.date ? ' · ' + it.date : ''))}" style="width:100%;height:130px;object-fit:cover;border-radius:6px;border:1px solid #e2e8f0;cursor:zoom-in;" title="点击放大查看照片原图" />`
                     : `<div style="height:48px;display:flex;align-items:center;justify-content:center;background:#f8fafc;border-radius:6px;color:#94a3b8;font-size:11px;">重新导入 PDF 可看原图</div>`}
-                  ${cache && cache.pageLabel ? `<div style="color:#64748b;font-size:10.5px;">${U.escHtml(cache.pageLabel)}</div>` : ''}
+                  ${cache && cache.pageLabel && cache.pageLabel !== it.sub ? `<div style="color:#64748b;font-size:10.5px;">${U.escHtml(cache.pageLabel)}</div>` : ''}
                 </div>`;
               }).join('')}
             </div>
@@ -2721,12 +2838,12 @@
               : `<div style="display:flex;flex-wrap:wrap;gap:6px;max-height:150px;overflow-y:auto;">
                   ${state.ostRecoveredList.map(o => {
                     const hit = ostDocSetInTable.has(o.doc);
-                    const hasImg = docPreviewCache.has(o.doc);
+                    const hasImg = Boolean(getDocPreview(o.doc, o.pageLabel));
                     return `<span style="display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:6px;background:#fff;border:1px solid ${hit ? '#86efac' : '#fca5a5'};font-size:12px;">
                       <b style="color:#0c4a6e;">${U.escHtml(o.doc)}</b>
                       ${hit ? `<span style="color:#16a34a;font-weight:700;">✔已填是</span>` : (state.ostRows.length ? `<span style="color:#dc2626;font-weight:700;">未核上</span>` : '')}
                       <span style="color:#2563eb;font-size:11px;">${U.escHtml(o.date || '')}</span>
-                      ${hasImg ? `<button class="y-doc-thumb" data-key="${U.escHtml(o.doc)}" data-title="${U.escHtml(o.doc + (o.date ? ' · ' + o.date : ''))}" style="border:none;background:none;cursor:pointer;padding:0 2px;" title="查看照片">🖼️</button>` : ''}
+                      ${hasImg ? `<button class="y-doc-thumb" data-key="${U.escHtml(o.doc)}" data-fallback="${U.escHtml(o.pageLabel || '')}" data-title="${U.escHtml(o.doc + (o.date ? ' · ' + o.date : ''))}" style="border:none;background:none;cursor:pointer;padding:0 2px;" title="查看照片">🖼️</button>` : ''}
                       <button class="y-del-ost" data-doc="${U.escHtml(o.doc)}" style="border:none;background:none;color:#94a3b8;cursor:pointer;padding:0 2px;">×</button>
                     </span>`;
                   }).join('')}
@@ -2744,7 +2861,7 @@
             ${hjfDateSummaryHtml ? `<div style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:6px;">${hjfDateSummaryHtml}</div>` : ''}
             <div style="display:flex;flex-wrap:wrap;gap:6px;max-height:160px;overflow-y:auto;">
               ${hjfScannedList.map(o => {
-                const hasImg = docPreviewCache.has(o.doc);
+                const hasImg = Boolean(getDocPreview(o.doc, ''));
                 return `<span style="display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:6px;background:#fff;border:1px solid ${o.hit ? '#86efac' : (state.rows.length ? '#fca5a5' : '#cbd5e1')};font-size:12px;">
                   <b style="color:#0f172a;">${U.escHtml(o.doc)}</b>
                   ${o.hit ? `<span style="color:#16a34a;font-weight:700;">✔已填是</span>` : (state.rows.length ? `<span style="color:#dc2626;font-weight:700;">未核上</span>` : '')}
@@ -2826,7 +2943,7 @@
           </div>
           <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;max-height:420px;overflow-y:auto;">
             ${state.offLedgerList.filter(o => Number(o._matchedCount || 0) === 0).map(o => {
-              const cache = o.pageLabel ? docPreviewCache.get(o.pageLabel) : null;
+              const cache = getDocPreview(o.pageLabel, o.doc);
               const lbl = `${o.dept || '不在帐'}${o.codes && o.codes.length ? ' · ' + o.codes.slice(0, 2).join(',') : ''}`;
               return `<div style="background:#fff;border:1px solid #fecaca;border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:5px;font-size:12px;">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;flex-wrap:wrap;">
@@ -2835,7 +2952,7 @@
                 </div>
                 ${o.note ? `<div style="color:#475569;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${U.escHtml(o.rawText || o.note)}">${U.escHtml(o.note)}</div>` : ''}
                 ${cache && cache.thumbUrl
-                  ? `<img src="${cache.thumbUrl}" class="y-doc-thumb" data-key="${U.escHtml(o.pageLabel)}" data-title="${U.escHtml(lbl + (o.date ? ' · ' + o.date : ''))}" style="width:100%;height:130px;object-fit:cover;border-radius:6px;border:1px solid #e2e8f0;cursor:zoom-in;" title="点击放大查看照片原图" />`
+                  ? `<img src="${cache.thumbUrl}" class="y-doc-thumb" data-key="${U.escHtml(o.pageLabel || '')}" data-fallback="${U.escHtml(o.doc || '')}" data-title="${U.escHtml(lbl + (o.date ? ' · ' + o.date : ''))}" style="width:100%;height:130px;object-fit:cover;border-radius:6px;border:1px solid #e2e8f0;cursor:zoom-in;" title="点击放大查看照片原图" />`
                   : `<div style="height:48px;display:flex;align-items:center;justify-content:center;background:#f8fafc;border-radius:6px;color:#94a3b8;font-size:11px;">重新导入 PDF 可看原图</div>`}
                 ${o.pageLabel ? `<div style="color:#64748b;font-size:10.5px;">${U.escHtml(o.pageLabel)}</div>` : ''}
               </div>`;
@@ -2932,14 +3049,14 @@
             ? `<div style="font-size:12px;color:#166534;">✅ 无未识别页</div>`
             : `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px;max-height:460px;overflow-y:auto;">
                 ${state.unrecognizedPages.map(u => {
-                  const cache = unrecPreviewCache.get(u.id);
+                  const cache = getUnrecPreview(u.id, u.pageLabel);
                   return `<div style="background:#fff;border:1px solid #fecaca;border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:6px;font-size:12px;">
                     <div style="display:flex;justify-content:space-between;align-items:center;">
                       <b style="color:#7f1d1d;">${U.escHtml(u.pageLabel)}</b>
                       <button class="btn-sm y-dismiss-unrec-page" data-id="${U.escHtml(u.id)}">✕</button>
                     </div>
                     ${cache && cache.thumbUrl
-                      ? `<img src="${cache.thumbUrl}" class="y-unrec-thumb" data-id="${U.escHtml(u.id)}" data-title="${U.escHtml(u.pageLabel)}" style="width:100%;height:120px;object-fit:cover;border-radius:6px;border:1px solid #e2e8f0;cursor:zoom-in;" />`
+                      ? `<img src="${cache.thumbUrl}" class="y-unrec-thumb" data-id="${U.escHtml(u.id)}" data-page="${U.escHtml(u.pageLabel || '')}" data-title="${U.escHtml(u.pageLabel)}" style="width:100%;height:120px;object-fit:cover;border-radius:6px;border:1px solid #e2e8f0;cursor:zoom-in;" />`
                       : `<div style="height:54px;display:flex;align-items:center;justify-content:center;background:#f8fafc;border-radius:6px;color:#94a3b8;font-size:11px;">刷新后缩略图已释放</div>`}
                     ${u.snippet ? `<div style="color:#64748b;font-size:11px;max-height:30px;overflow:hidden;">${U.escHtml(u.snippet)}</div>` : ''}
                     <div style="display:flex;gap:4px;">
@@ -2976,7 +3093,7 @@
     Array.from(state.recoveredSet).forEach(d => {
       if (/^CK\d{10,22}$/.test(d)) return; // OST 单独归类
       const hit = hjfDocSetAll.has(d);
-      const cache = docPreviewCache.get(d);
+      const cache = getDocPreview(d, '');
       const dt = (state.docDateMap && state.docDateMap[d]) || parseDocDateSafe(d) || '';
       pushPhotoItem({
         group: 'HJF',
@@ -2993,7 +3110,7 @@
 
     (state.ostRecoveredList || []).forEach(o => {
       const hit = ostDocSetAll.has(o.doc);
-      const cache = docPreviewCache.get(o.doc);
+      const cache = getDocPreview(o.doc, o.pageLabel);
       pushPhotoItem({
         group: 'OST',
         title: o.doc,
@@ -3009,7 +3126,7 @@
 
     (state.offLedgerList || []).forEach(o => {
       const hit = (o._matchedCount || 0) > 0;
-      const cache = o.pageLabel ? docPreviewCache.get(o.pageLabel) : null;
+      const cache = getDocPreview(o.pageLabel, o.doc);
       pushPhotoItem({
         group: '不在帐',
         title: o.doc || o.dept || o.pageLabel || '不在帐单据',
@@ -3024,13 +3141,14 @@
     });
 
     (state.ambiguousPages || []).forEach(a => {
+      const cache = getDocPreview(a.pageLabel, '');
       pushPhotoItem({
         group: '待确认',
         title: a.pageLabel || '疑似多单匹配',
         date: '',
         pageLabel: a.pageLabel || '',
-        thumbUrl: '',
-        fullUrl: '',
+        thumbUrl: cache?.thumbUrl || '',
+        fullUrl: cache?.fullUrl || cache?.thumbUrl || '',
         status: 'problem',
         statusText: '⚠️ 有问题：多单候选需人工确认',
         reason: a.tail5 ? `尾号 …${a.tail5} 匹配到 ${(a.candidates || []).length} 个候选单` : '存在多个候选单号'
@@ -3038,7 +3156,7 @@
     });
 
     (state.unrecognizedPages || []).forEach(u => {
-      const cache = unrecPreviewCache.get(u.id);
+      const cache = getUnrecPreview(u.id, u.pageLabel);
       pushPhotoItem({
         group: '未识别',
         title: u.pageLabel || '未识别页',
@@ -3559,23 +3677,28 @@
 
     // 未识别页操作
     const btnClrUnrecPages = root.querySelector('#y-clear-unrec-pages');
-    if (btnClrUnrecPages) btnClrUnrecPages.onclick = () => { state.unrecognizedPages = []; unrecPreviewCache.clear(); persistState(); renderModule(root); };
+    if (btnClrUnrecPages) btnClrUnrecPages.onclick = () => { state.unrecognizedPages = []; unrecPreviewCache.clear(); clearImgCacheInIdb('unrec'); persistState(); renderModule(root); };
     root.querySelectorAll('.y-dismiss-unrec-page').forEach(btn => {
-      btn.onclick = () => { state.unrecognizedPages = state.unrecognizedPages.filter(u => u.id !== btn.dataset.id); unrecPreviewCache.delete(btn.dataset.id); persistState(); renderModule(root); };
+      btn.onclick = () => { state.unrecognizedPages = state.unrecognizedPages.filter(u => u.id !== btn.dataset.id); unrecPreviewCache.delete(btn.dataset.id); deleteImgCacheFromIdb('unrec', btn.dataset.id); persistState(); renderModule(root); };
     });
     root.querySelectorAll('.y-unrec-thumb').forEach(img => {
-      img.onclick = () => { const c = unrecPreviewCache.get(img.dataset.id); if (c) showImageModal(img.dataset.title || '原图', c.fullUrl || c.thumbUrl); };
+      img.onclick = () => { const c = getUnrecPreview(img.dataset.id, img.dataset.page); if (c) showImageModal(img.dataset.title || '原图', c.fullUrl || c.thumbUrl); };
     });
     root.querySelectorAll('.y-doc-thumb').forEach(el => {
-      el.onclick = () => { const c = docPreviewCache.get(el.dataset.key); if (c) showImageModal(el.dataset.title || '照片原图', c.fullUrl || c.thumbUrl); };
+      el.onclick = () => { const c = getDocPreview(el.dataset.key, el.dataset.fallback); if (c) showImageModal(el.dataset.title || '照片原图', c.fullUrl || c.thumbUrl); };
     });
     root.querySelectorAll('.y-unrec-to-off').forEach(btn => {
       btn.onclick = () => {
         const item = state.unrecognizedPages.find(u => u.id === btn.dataset.id);
         if (!item) return;
+        const prevImg = getUnrecPreview(item.id, item.pageLabel);
+        if (prevImg && item.pageLabel) {
+          setDocPreview(item.pageLabel, { thumbUrl: prevImg.thumbUrl, fullUrl: prevImg.fullUrl || prevImg.thumbUrl, pageLabel: item.pageLabel });
+        }
         recordOffLedgerSlip({ doc: '', date: item.dateHint || state.pdfDateInfo?.start || '', dept: '不在帐(人工归类)', codes: [], pageLabel: item.pageLabel, note: item.snippet?.slice(0, 40) || '', source: 'manual' });
         state.unrecognizedPages = state.unrecognizedPages.filter(u => u.id !== btn.dataset.id);
         unrecPreviewCache.delete(btn.dataset.id);
+        deleteImgCacheFromIdb('unrec', btn.dataset.id);
         applyYellowAndReasons(); persistState(); renderModule(root);
       };
     });
@@ -3589,10 +3712,21 @@
         const fulls = extractFullDocsFromText(clean);
         const borrows = extractCkBorrowDocs(clean);
         if (fulls.length || borrows.length) {
-          fulls.forEach(d => { state.recoveredSet.add(d); if (/^CK\d{10,22}$/.test(d)) recordOstSlip({ doc: d, date: item.dateHint, pageLabel: item.pageLabel }); });
-          borrows.forEach(b => recordOffLedgerSlip({ doc: b, date: item.dateHint, pageLabel: item.pageLabel, source: 'manual' }));
+          const prevImg = getUnrecPreview(item.id, item.pageLabel);
+          const imgEntry = prevImg ? { thumbUrl: prevImg.thumbUrl, fullUrl: prevImg.fullUrl || prevImg.thumbUrl, pageLabel: item.pageLabel } : null;
+          fulls.forEach(d => {
+            state.recoveredSet.add(d);
+            if (/^CK\d{10,22}$/.test(d)) recordOstSlip({ doc: d, date: item.dateHint, pageLabel: item.pageLabel });
+            if (imgEntry) setDocPreview(d, imgEntry);
+          });
+          borrows.forEach(b => {
+            recordOffLedgerSlip({ doc: b, date: item.dateHint, pageLabel: item.pageLabel, source: 'manual' });
+            if (imgEntry) setDocPreview(b, imgEntry);
+          });
+          if (imgEntry && item.pageLabel) setDocPreview(item.pageLabel, imgEntry);
           state.unrecognizedPages = state.unrecognizedPages.filter(u => u.id !== btn.dataset.id);
           unrecPreviewCache.delete(btn.dataset.id);
+          deleteImgCacheFromIdb('unrec', btn.dataset.id);
           applyYellowAndReasons(); persistState(); renderModule(root);
         } else {
           state.tailSearch = clean; renderModule(root);
