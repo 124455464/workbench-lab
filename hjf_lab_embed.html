@@ -386,6 +386,52 @@
     ::-webkit-scrollbar-track { background: transparent; }
     ::-webkit-scrollbar-thumb { background: rgba(100, 116, 139, .34); border-radius: 999px; }
     ::-webkit-scrollbar-thumb:hover { background: rgba(71, 85, 105, .58); }
+    /* 🔔 Sonner 风格玻璃拟态 Toast + 倒计时进度条 + 光标旁 ✓ 已复制 浮标（HJF iframe 独立内建） */
+    #hjfToastBox {
+      position: fixed; right: 18px; bottom: 18px; z-index: 99999;
+      display: flex; flex-direction: column; gap: 8px; pointer-events: none;
+    }
+    .hjf-toast {
+      position: relative; overflow: hidden; pointer-events: auto; cursor: pointer;
+      background: rgba(15, 23, 42, .90); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+      color: #fff; padding: 10px 16px 12px; border-radius: 12px; max-width: 420px;
+      box-shadow: 0 12px 32px rgba(15, 23, 42, .26), 0 2px 8px rgba(15, 23, 42, .12);
+      font-size: 12.5px; font-weight: 600; line-height: 1.4;
+      border: 1px solid rgba(255, 255, 255, .14); border-left: 3.5px solid #38bdf8;
+      animation: hjfToastIn .26s cubic-bezier(0.22, 1, 0.36, 1) both;
+      transition: opacity .26s ease, transform .26s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .hjf-toast::after {
+      content: ""; position: absolute; left: 0; bottom: 0; height: 2.5px; width: 100%;
+      background: rgba(255, 255, 255, .42); transform-origin: left center;
+      animation: hjfToastBar 3.0s linear forwards;
+    }
+    .hjf-toast:hover::after { animation-play-state: paused; }
+    .hjf-toast.is-success { background: rgba(4, 120, 87, .92); border-left-color: #6ee7b7; }
+    .hjf-toast.is-warn { background: rgba(180, 83, 9, .92); border-left-color: #fde68a; }
+    .hjf-toast.is-error { background: rgba(185, 28, 28, .92); border-left-color: #fca5a5; }
+    .hjf-toast.fade-out { opacity: 0; transform: translateY(6px) scale(.97); }
+    @keyframes hjfToastIn {
+      from { opacity: 0; transform: translateY(12px) scale(.95); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    @keyframes hjfToastBar {
+      from { transform: scaleX(1); }
+      to { transform: scaleX(0); }
+    }
+    .hjf-copy-pop {
+      position: fixed; z-index: 999999; pointer-events: none;
+      padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700;
+      background: rgba(15, 23, 42, .90); color: #6ee7b7;
+      border: 1px solid rgba(110, 231, 183, .38);
+      box-shadow: 0 6px 16px rgba(15, 23, 42, .22);
+      animation: hjfCopyPop .68s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+    @keyframes hjfCopyPop {
+      0% { opacity: 0; transform: translate(-50%, 4px) scale(.88); }
+      22% { opacity: 1; transform: translate(-50%, -8px) scale(1); }
+      100% { opacity: 0; transform: translate(-50%, -22px) scale(.96); }
+    }
   </style>
   <script>
     (function () {
@@ -1593,14 +1639,67 @@
 // =========================================================================
 // 1. 通用提示、存储层与全局状态
 // =========================================================================
-let toastTimer = null;
-function showToast(msg) {
-  const el = document.getElementById("toastMsg");
-  if (!el) return;
-  el.textContent = msg;
-  el.classList.remove("hidden");
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.add("hidden"), 2800);
+let _hjfLastPtrX = 0;
+let _hjfLastPtrY = 0;
+document.addEventListener("pointerdown", e => {
+  _hjfLastPtrX = e.clientX;
+  _hjfLastPtrY = e.clientY;
+}, true);
+
+function popHjfCopyBadge(text = "✓ 已复制", x, y) {
+  try {
+    const px = typeof x === "number" ? x : (_hjfLastPtrX || window.innerWidth / 2);
+    const py = typeof y === "number" ? y : (_hjfLastPtrY || 120);
+    const pop = document.createElement("div");
+    pop.className = "hjf-copy-pop";
+    pop.textContent = text;
+    pop.style.left = `${Math.min(window.innerWidth - 60, Math.max(60, px))}px`;
+    pop.style.top = `${Math.max(24, py - 8)}px`;
+    document.body.appendChild(pop);
+    setTimeout(() => pop.remove(), 700);
+  } catch {}
+}
+window.popHjfCopyBadge = popHjfCopyBadge;
+
+document.addEventListener("copy", () => popHjfCopyBadge("✓ 已复制"), true);
+
+function showToast(msg, type) {
+  const text = String(msg || "");
+  if (!text) return;
+  let box = document.getElementById("hjfToastBox");
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "hjfToastBox";
+    document.body.appendChild(box);
+  }
+  const legacy = document.getElementById("toastMsg");
+  if (legacy) legacy.classList.add("hidden");
+
+  let tone = type || "";
+  if (!tone) {
+    if (/❌|失败|错误|异常|无效/.test(text)) tone = "error";
+    else if (/⚠️|注意|未找到|空/.test(text)) tone = "warn";
+    else if (/✅|已复制|成功|已保存|已更新|已同步|已完成/.test(text)) tone = "success";
+  }
+  if (/已复制|复制成功/.test(text)) popHjfCopyBadge("✓ 已复制");
+
+  const el = document.createElement("div");
+  el.className = `hjf-toast${tone ? ` is-${tone}` : ""}`;
+  el.textContent = text;
+  el.title = "点击立即关闭";
+  box.appendChild(el);
+
+  let closed = false;
+  const dismiss = () => {
+    if (closed) return;
+    closed = true;
+    el.classList.add("fade-out");
+    setTimeout(() => el.remove(), 260);
+  };
+  el.onclick = dismiss;
+  let timer = setTimeout(dismiss, 3000);
+  el.onmouseenter = () => clearTimeout(timer);
+  el.onmouseleave = () => { timer = setTimeout(dismiss, 1400); };
 }
 window.showToast = showToast;
 

@@ -3331,8 +3331,8 @@
         ` : `<div id="y-pdf-status" style="display:none;"></div>`}
       </div>
 
-      <!-- 干净清爽的 5 页签切换栏：一次只专注一个台账或照片总览 -->
-      <div class="toolbar" style="margin-bottom:10px;gap:8px;">
+      <!-- 干净清爽的 5 页签切换栏：一次只专注一个台账或照片总览（支持左右丝滑拖拽换顺序） -->
+      <div id="y-subtab-bar" class="toolbar wb-flip-tabs" style="margin-bottom:10px;gap:8px;">
         <button class="btn y-subtab" data-tab="hjf" style="${tabBtnStyle('hjf', '#2563eb')}">🟦 HJF 台账（${state.rows.length}行 · 已是${hjfRecRows} · 待填${hjfBlankCnt}）</button>
         <button class="btn y-subtab" data-tab="ost" style="${tabBtnStyle('ost', '#0284c7')}">🟩 OST 台账（${state.ostRows.length}行 · 分离${state.ostRecoveredList.length}单 · 待填${ostBlankCnt}）</button>
         <button class="btn y-subtab" data-tab="off" style="${tabBtnStyle('off', '#7c3aed')}">🟪 不在帐台账（${state.offTableRows.length}行 · 扫出${state.offLedgerList.length}张 · 待填${offBlankItems.length}）</button>
@@ -3387,6 +3387,9 @@
         renderModule(root);
       };
     });
+    if (U.attachFlipTabs) {
+      U.attachFlipTabs(root.querySelector('#y-subtab-bar'), { storageKey: 'wb_ys_subtab_order_v1', activeId: state.activeTab });
+    }
     root.querySelectorAll('.y-photo-filter').forEach(btn => {
       btn.onclick = () => {
         photoGalleryFilter = btn.dataset.pf || 'all';

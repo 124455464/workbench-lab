@@ -521,6 +521,55 @@
       .toast, .mod-pane.active, .wb-copy-pop { animation: none !important; }
     }
 
+    /* 🔀 全站通用 Chrome / SortableJS FLIP 拖拽换位 + Framer Motion 滑动激活指示条 */
+    .wb-flip-tabs {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      padding-bottom: 4px;
+    }
+    .wb-flip-tab {
+      position: relative;
+      user-select: none;
+      touch-action: none;
+      will-change: transform;
+      cursor: pointer;
+    }
+    body.wb-edit-mode .wb-flip-tab {
+      outline: 2px dashed #3b82f6 !important;
+      outline-offset: 1px;
+      cursor: grab !important;
+    }
+    body.wb-edit-mode .wb-flip-tab::before {
+      content: "⋮⋮";
+      font-size: 10px;
+      color: currentColor;
+      opacity: .75;
+      margin-right: 4px;
+      font-weight: 800;
+    }
+    .wb-flip-tab.wb-flip-tab-dragging {
+      z-index: 60 !important;
+      cursor: grabbing !important;
+      box-shadow: 0 10px 24px rgba(37, 99, 235, 0.24), 0 2px 6px rgba(15, 23, 42, 0.14) !important;
+      outline: 2px solid #2563eb !important;
+    }
+    .wb-flip-indicator {
+      position: absolute;
+      left: 0;
+      bottom: 0;
+      height: 3px;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #2563eb 0%, #38bdf8 100%);
+      box-shadow: 0 1px 6px rgba(37, 99, 235, 0.45);
+      pointer-events: none;
+      z-index: 35;
+      transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), width 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+      opacity: 0;
+    }
+
     input[type="file"].hidden-input { display: none; }
     select, input[type="text"], input[type="date"], input[type="password"], textarea {
       border: 1px solid var(--border-strong); border-radius: 7px; padding: 6px 10px; font-size: 12.5px;
@@ -955,15 +1004,15 @@
   <!-- Excel 样式保留导出引擎 (ExcelJS 本地托管) -->
   <script defer src="./vendor/exceljs.min.js"></script>
   <!-- 核心公共库 -->
-  <script src="./core_utils.js?v=20261208f"></script>
+  <script src="./core_utils.js?v=20261208g"></script>
   <!-- 7 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
-  <script src="./modules/mod_hjf_embed.js?v=20261208f"></script>
+  <script src="./modules/mod_hjf_embed.js?v=20261208g"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261205g"></script>
-  <script src="./modules/mod_yellow_slip.js?v=20261207f"></script>
+  <script src="./modules/mod_yellow_slip.js?v=20261208g"></script>
   <script src="./modules/mod_photo_check.js?v=20261205g"></script>
   <script src="./modules/mod_stagnant.js?v=20261205g"></script>
   <script src="./modules/ost_ledger_v41.js?v=20261208c"></script>
-  <script src="./modules/mod_ost.js?v=20261207g"></script>
+  <script src="./modules/mod_ost.js?v=20261208g"></script>
   <script src="./modules/mod_laobao.js?v=20261205g"></script>
 
   <script>

@@ -1579,7 +1579,7 @@
       el.textContent = msg;
       el.title = '点击立即关闭';
       box.appendChild(el);
-      if (type === 'success' && /已复制/.test(String(msg || ''))) {
+      if (/已复制|复制成功/.test(String(msg || ''))) {
         Utils.popCopyBadge('✓ 已复制');
       }
       let closed = false;
@@ -1593,6 +1593,198 @@
       let timer = setTimeout(dismiss, 3200);
       el.onmouseenter = () => clearTimeout(timer);
       el.onmouseleave = () => { timer = setTimeout(dismiss, 1400); };
+    },
+
+    // 🔀 全站通用 Chrome / SortableJS FLIP 拖拽换位 + Framer Motion 滑动激活指示条
+    attachFlipTabs(navEl, opts = {}) {
+      if (!navEl) return;
+      const storageKey = opts.storageKey || '';
+      const idAttr = opts.idAttr || 'data-tab';
+      const activeId = opts.activeId || '';
+      navEl.classList.add('wb-flip-tabs');
+      if (!navEl.title) navEl.title = '按住左右拖动可丝滑调换页签顺序（自动记住）';
+
+      const getTabs = () => Array.from(navEl.children).filter(el => el.nodeType === 1 && el.hasAttribute(idAttr));
+      getTabs().forEach(t => t.classList.add('wb-flip-tab'));
+
+      // 恢复已保存顺序
+      if (storageKey) {
+        try {
+          const saved = JSON.parse(localStorage.getItem(storageKey) || 'null');
+          if (Array.isArray(saved) && saved.length) {
+            const tabs = getTabs();
+            const map = new Map(tabs.map(t => [t.getAttribute(idAttr), t]));
+            const ordered = saved.filter(id => map.has(id));
+            tabs.forEach(t => { const id = t.getAttribute(idAttr); if (!ordered.includes(id)) ordered.push(id); });
+            ordered.forEach(id => navEl.appendChild(map.get(id)));
+          }
+        } catch {}
+      }
+
+      // 滑动激活指示条（跨重渲染记住上次位置，实现丝滑滑移！）
+      const syncIndicator = (instant = false) => {
+        let ind = navEl.querySelector(':scope > .wb-flip-indicator');
+        if (!ind) {
+          ind = document.createElement('span');
+          ind.className = 'wb-flip-indicator';
+          navEl.appendChild(ind);
+        }
+        const activeBtn = (activeId && navEl.querySelector(`[${idAttr}="${CSS.escape(activeId)}"]`)) || getTabs().find(t => t.classList.contains('btn-primary')) || getTabs()[0];
+        if (!activeBtn) return;
+        const navRect = navEl.getBoundingClientRect();
+        const btnRect = activeBtn.getBoundingClientRect();
+        if (btnRect.width <= 0) return;
+        const left = btnRect.left - navRect.left + 6;
+        const width = Math.max(16, btnRect.width - 12);
+        const cacheKey = storageKey || navEl.id || 'default';
+        const prev = window._wbFlipIndCache && window._wbFlipIndCache[cacheKey];
+        if (!window._wbFlipIndCache) window._wbFlipIndCache = {};
+        if (!instant && prev && (Math.abs(prev.left - left) > 1 || Math.abs(prev.width - width) > 1)) {
+          ind.style.transition = 'none';
+          ind.style.width = `${prev.width}px`;
+          ind.style.transform = `translate3d(${prev.left}px, 0, 0)`;
+          ind.style.opacity = '1';
+          void ind.offsetWidth;
+          ind.style.transition = '';
+        }
+        ind.style.width = `${width}px`;
+        ind.style.transform = `translate3d(${left}px, 0, 0)`;
+        ind.style.opacity = '1';
+        window._wbFlipIndCache[cacheKey] = { left, width };
+      };
+      requestAnimationFrame(() => syncIndicator(false));
+
+      if (navEl.dataset.wbFlipBound === '1') return;
+      navEl.dataset.wbFlipBound = '1';
+
+      let suppressClickUntil = 0;
+      navEl.addEventListener('click', ev => {
+        if (Date.now() < suppressClickUntil) {
+          ev.preventDefault();
+          ev.stopPropagation();
+        }
+      }, true);
+
+      let dragBtn = null, pointerId = null, startX = 0, lastClientX = 0, moved = false, orderChanged = false;
+
+      const flipSwap = (movingEl, refEl, insertAfter) => {
+        const tabs = getTabs();
+        const beforeRects = new Map();
+        tabs.forEach(t => beforeRects.set(t, t.getBoundingClientRect()));
+        const oldMovingLeft = beforeRects.get(movingEl).left;
+
+        if (insertAfter) navEl.insertBefore(movingEl, refEl.nextSibling);
+        else navEl.insertBefore(movingEl, refEl);
+
+        const oldTransform = movingEl.style.transform;
+        movingEl.style.transition = 'none';
+        movingEl.style.transform = '';
+        const newBaseLeft = movingEl.getBoundingClientRect().left;
+        const baseShift = newBaseLeft - (oldMovingLeft - (lastClientX - startX));
+        startX += baseShift;
+        movingEl.style.transform = oldTransform;
+
+        tabs.forEach(t => {
+          if (t === movingEl) return;
+          const prev = beforeRects.get(t);
+          const next = t.getBoundingClientRect();
+          const dx = prev.left - next.left;
+          const dy = prev.top - next.top;
+          if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
+          t.style.transition = 'none';
+          t.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+          void t.offsetWidth;
+          t.style.transition = 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)';
+          t.style.transform = 'translate3d(0, 0, 0)';
+        });
+        orderChanged = true;
+      };
+
+      const finishDrag = () => {
+        if (!dragBtn) return;
+        const el = dragBtn;
+        dragBtn = null;
+        if (pointerId !== null) {
+          try { el.releasePointerCapture(pointerId); } catch {}
+          pointerId = null;
+        }
+        if (moved) {
+          suppressClickUntil = Date.now() + 200;
+          el.style.transition = 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)';
+          el.style.transform = 'translate3d(0, 0, 0)';
+          setTimeout(() => {
+            el.classList.remove('wb-flip-tab-dragging');
+            el.style.transition = '';
+            el.style.transform = '';
+            syncIndicator(false);
+          }, 190);
+          if (orderChanged && storageKey) {
+            const ids = getTabs().map(t => t.getAttribute(idAttr));
+            try { localStorage.setItem(storageKey, JSON.stringify(ids)); } catch {}
+            Utils.toast('已调整页签顺序（自动记住）', 'info');
+          }
+        }
+        moved = false;
+        orderChanged = false;
+      };
+
+      navEl.addEventListener('pointerdown', ev => {
+        if (ev.button !== 0) return;
+        const btn = ev.target && ev.target.closest ? ev.target.closest('.wb-flip-tab') : null;
+        if (!btn || btn.parentElement !== navEl) return;
+        dragBtn = btn;
+        pointerId = ev.pointerId;
+        startX = ev.clientX;
+        lastClientX = ev.clientX;
+        moved = false;
+        orderChanged = false;
+      });
+
+      const onMove = ev => {
+        if (!dragBtn || ev.pointerId !== pointerId) return;
+        lastClientX = ev.clientX;
+        if (!moved) {
+          if (Math.abs(ev.clientX - startX) < 6) return;
+          moved = true;
+          dragBtn.classList.add('wb-flip-tab-dragging');
+          try { dragBtn.setPointerCapture(pointerId); } catch {}
+        }
+        ev.preventDefault();
+        const dx = ev.clientX - startX;
+        dragBtn.style.transition = 'none';
+        dragBtn.style.transform = `translate3d(${dx}px, -2px, 0) scale(1.03)`;
+
+        const dragRect = dragBtn.getBoundingClientRect();
+        const dragCenter = dragRect.left + dragRect.width / 2;
+        const tabs = getTabs();
+        const myIdx = tabs.indexOf(dragBtn);
+
+        if (myIdx < tabs.length - 1) {
+          const rightSib = tabs[myIdx + 1];
+          const rRect = rightSib.getBoundingClientRect();
+          if (dragCenter > rRect.left + rRect.width * 0.45) {
+            flipSwap(dragBtn, rightSib, true);
+            const adjDx = ev.clientX - startX;
+            dragBtn.style.transition = 'none';
+            dragBtn.style.transform = `translate3d(${adjDx}px, -2px, 0) scale(1.03)`;
+            return;
+          }
+        }
+        if (myIdx > 0) {
+          const leftSib = tabs[myIdx - 1];
+          const lRect = leftSib.getBoundingClientRect();
+          if (dragCenter < lRect.left + lRect.width * 0.55) {
+            flipSwap(dragBtn, leftSib, false);
+            const adjDx = ev.clientX - startX;
+            dragBtn.style.transition = 'none';
+            dragBtn.style.transform = `translate3d(${adjDx}px, -2px, 0) scale(1.03)`;
+          }
+        }
+      };
+      const onUp = ev => { if (ev.pointerId === pointerId) finishDrag(); };
+      window.addEventListener('pointermove', onMove, { passive: false });
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
     }
   };
 
@@ -1601,6 +1793,9 @@
     document.addEventListener('pointerdown', e => {
       window._wbLastPointerX = e.clientX;
       window._wbLastPointerY = e.clientY;
+    }, true);
+    document.addEventListener('copy', () => {
+      Utils.popCopyBadge('✓ 已复制');
     }, true);
   }
 

@@ -1534,10 +1534,10 @@
       <div class="panel">
         <div class="panel-title">
           <span>⚡ OST 物资工作台</span>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <button class="btn ${state.subTab === 'daily' ? 'btn-primary' : ''}" id="ost-sub-daily">📅 OST 每日物资筛选</button>
-            <button class="btn ${state.subTab === 'p9' ? 'btn-primary' : ''}" id="ost-sub-p9">🔍 OST P9 核对</button>
-            <button class="btn ${state.subTab === 'ledger' ? 'btn-primary' : ''}" id="ost-sub-ledger">📒 永久领料总账</button>
+          <div id="ost-subtab-bar" class="wb-flip-tabs" style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn ${state.subTab === 'daily' ? 'btn-primary' : ''}" id="ost-sub-daily" data-tab="daily">📅 OST 每日物资筛选</button>
+            <button class="btn ${state.subTab === 'p9' ? 'btn-primary' : ''}" id="ost-sub-p9" data-tab="p9">🔍 OST P9 核对</button>
+            <button class="btn ${state.subTab === 'ledger' ? 'btn-primary' : ''}" id="ost-sub-ledger" data-tab="ledger">📒 永久领料总账</button>
           </div>
         </div>
         <div class="toolbar" style="margin-bottom:0;">
@@ -1677,6 +1677,9 @@
     root.querySelector('#ost-sub-daily').onclick = () => { state.subTab = 'daily'; persistState(); renderModule(root); };
     root.querySelector('#ost-sub-p9').onclick = () => { state.subTab = 'p9'; persistState(); renderModule(root); };
     root.querySelector('#ost-sub-ledger').onclick = () => { state.subTab = 'ledger'; persistState(); renderModule(root); };
+    if (U.attachFlipTabs) {
+      U.attachFlipTabs(root.querySelector('#ost-subtab-bar'), { storageKey: 'wb_ost_subtab_order_v1', activeId: state.subTab });
+    }
 
     const updateLedgerBadgeText = (ls) => {
       const b = root.querySelector('#ost-sub-ledger');
