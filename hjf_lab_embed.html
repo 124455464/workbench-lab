@@ -2253,9 +2253,17 @@ function setupGridInteractions(grid) {
 
   wrap.addEventListener("mousedown", e => {
     if (e.target.closest("input, textarea, button")) return;
-    // 若当前已有正在编辑的单元格，点击任意其他位置时先立即提交保存，避免 e.preventDefault() 吞掉 blur
+    // 点击表格任意单元格时，必须释放页面上任何输入框/下拉框的焦点并把键盘焦点拉回 iframe，否则 e.preventDefault() 会让焦点卡在旧输入框导致 Ctrl+C 失效
     const activeInp = wrap.querySelector("td input");
     if (activeInp) activeInp.blur();
+    if (document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) {
+      try { document.activeElement.blur(); } catch {}
+    }
+    try { window.focus(); } catch {}
+    try {
+      const sel = window.getSelection && window.getSelection();
+      if (sel && sel.toString().trim()) sel.removeAllRanges();
+    } catch {}
 
     activeGrid = grid;
     lastClientX = e.clientX;
@@ -5648,6 +5656,7 @@ function copyPayloadSyncExec(plainText, htmlText) {
   const onCopy = ev => {
     try {
       ev.preventDefault();
+      ev.stopImmediatePropagation();
       if (ev.clipboardData) {
         ev.clipboardData.setData("text/plain", plainText);
         if (htmlText) ev.clipboardData.setData("text/html", htmlText);
@@ -5655,13 +5664,23 @@ function copyPayloadSyncExec(plainText, htmlText) {
       }
     } catch (_) {}
   };
+  const ta = document.createElement("textarea");
+  ta.value = plainText || " ";
+  ta.setAttribute("readonly", "");
+  ta.style.cssText = "position:fixed;left:-9999px;top:-9999px;opacity:0;pointer-events:none;";
+  document.body.appendChild(ta);
   document.addEventListener("copy", onCopy, true);
   try {
+    try { ta.focus({ preventScroll: true }); } catch { ta.focus(); }
+    ta.select();
+    ta.setSelectionRange(0, ta.value.length);
     const ok = document.execCommand("copy");
     if (ok && handled) return true;
   } catch (_) {
   } finally {
     document.removeEventListener("copy", onCopy, true);
+    ta.remove();
+    try { window.focus(); } catch {}
   }
   return false;
 }

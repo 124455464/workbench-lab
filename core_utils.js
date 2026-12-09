@@ -1478,6 +1478,9 @@
         tbl.addEventListener('mousedown', e => {
           if (e.button !== 0 || e.ctrlKey || e.altKey) return;
           if (e.target.closest('.col-resizer, button, a, input, select, textarea')) return;
+          if (document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) {
+            try { document.activeElement.blur(); } catch {}
+          }
           const td = e.target.closest('td[data-r][data-c]');
           if (td) {
             const r = Number(td.dataset.r), c = Number(td.dataset.c);
