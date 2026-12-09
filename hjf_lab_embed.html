@@ -1642,6 +1642,9 @@ document.addEventListener("pointerdown", e => {
 
 function popHjfCopyBadge(text = "✓ 已复制", x, y) {
   try {
+    const now = Date.now();
+    if (window._hjfCopyTs && now - window._hjfCopyTs < 900) return;
+    window._hjfCopyTs = now;
     const px = typeof x === "number" ? x : (_hjfLastPtrX || window.innerWidth / 2);
     const py = typeof y === "number" ? y : (_hjfLastPtrY || 120);
     const pop = document.createElement("div");
@@ -1655,11 +1658,14 @@ function popHjfCopyBadge(text = "✓ 已复制", x, y) {
 }
 window.popHjfCopyBadge = popHjfCopyBadge;
 
-document.addEventListener("copy", () => popHjfCopyBadge("✓ 已复制"), true);
-
 function showToast(msg, type) {
   const text = String(msg || "");
   if (!text) return;
+  if (/已复制|复制成功/.test(text)) {
+    const now = Date.now();
+    if (window._hjfCopyToastTs && now - window._hjfCopyToastTs < 900) return;
+    window._hjfCopyToastTs = now;
+  }
   let box = document.getElementById("hjfToastBox");
   if (!box) {
     box = document.createElement("div");

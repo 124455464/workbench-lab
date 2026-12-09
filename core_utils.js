@@ -1559,6 +1559,9 @@
 
     popCopyBadge(text = '✓ 已复制', x, y) {
       try {
+        const now = Date.now();
+        if (window._wbCopyTs && now - window._wbCopyTs < 900) return;
+        window._wbCopyTs = now;
         const px = typeof x === 'number' ? x : (window._wbLastPointerX || window.innerWidth / 2);
         const py = typeof y === 'number' ? y : (window._wbLastPointerY || 120);
         const pop = document.createElement('div');
@@ -1574,6 +1577,11 @@
     toast(msg, type = 'info') {
       const box = document.getElementById('wb-toast-box');
       if (!box) return;
+      if (/已复制|复制成功/.test(String(msg || ''))) {
+        const now = Date.now();
+        if (window._wbCopyToastTs && now - window._wbCopyToastTs < 900) return;
+        window._wbCopyToastTs = now;
+      }
       const el = document.createElement('div');
       el.className = `toast toast-${type}`;
       el.textContent = msg;
@@ -1793,9 +1801,6 @@
     document.addEventListener('pointerdown', e => {
       window._wbLastPointerX = e.clientX;
       window._wbLastPointerY = e.clientY;
-    }, true);
-    document.addEventListener('copy', () => {
-      Utils.popCopyBadge('✓ 已复制');
     }, true);
   }
 
