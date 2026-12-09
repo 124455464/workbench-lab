@@ -1984,16 +1984,93 @@ function persistAllState(pushCloud = true) {
   }
 }
 
+function normalizeQtyKey(q) {
+  const s = String(q ?? "").trim();
+  if (!s) return "";
+  const n = Number(s);
+  if (!Number.isNaN(n) && Number.isFinite(n)) return String(Number(n.toFixed(6)));
+  return s;
+}
+
+function dedupMergedName(nameStr) {
+  const s = String(nameStr || "").trim();
+  const spIdx = s.indexOf(" ");
+  if (spIdx <= 0) return s;
+  const p1 = s.slice(0, spIdx).trim();
+  const p2 = s.slice(spIdx + 1).trim();
+  if (!p1 || !p2) return s;
+  if (typeof mergeNameAndSpec === "function") return mergeNameAndSpec(p1, p2);
+  return s;
+}
+
 function mergeRecordsById(localArr, remoteArr) {
-  const map = new Map();
+  const list = [];
+  const byId = new Map();
+  const byExact = new Map();
+  const byBaseCode = new Map(); // date|dept|code -> index in list
+
   const addItem = r => {
-    if (!r || typeof r !== "object") return;
-    const id = r._id || `${r.date || ""}|${r.dept || ""}|${r.code || ""}|${r.qty || ""}|${r.name || ""}`;
-    map.set(id, { ...r, _id: id });
+    if (!r || typeof r !== "object" || r._isBlank) return;
+    const nq = normalizeQtyKey(r.qty);
+    const cleanedName = dedupMergedName(r.name);
+    const id = r._id || `${r.date || ""}|${r.dept || ""}|${r.code || ""}|${nq}|${cleanedName}`;
+    const rec = { ...r, name: cleanedName, _id: id };
+    const code = String(r.code || "").trim();
+    const exactKey = code
+      ? `${r.date || ""}|${r.dept || ""}|${code}|${nq}|${String(r.remark || "").trim()}`
+      : `${r.date || ""}|${r.dept || ""}|${cleanedName}|${nq}|${String(r.remark || "").trim()}`;
+    const baseKey = code ? `${r.date || ""}|${r.dept || ""}|${code}` : "";
+
+    // 1) 同 _id 直接合并（保留已有 _intakeDate，不让空数量覆盖已有实发数）
+    if (byId.has(id)) {
+      const idx = byId.get(id);
+      const prev = list[idx];
+      if (normalizeQtyKey(prev.qty) && !nq) return;
+      const bestName = (prev.name && prev.name.length > rec.name.length && prev.name.includes(rec.name.replace(/^[\[【]停用[\]】]/, ""))) ? prev.name : rec.name;
+      list[idx] = { ...prev, ...rec, name: bestName, _intakeDate: prev._intakeDate || rec._intakeDate };
+      return;
+    }
+
+    // 2) 同业务指纹（含 50 vs 50.0000 归一化）合并去重（不让空数量覆盖已升级的实发数行）
+    if (byExact.has(exactKey)) {
+      const idx = byExact.get(exactKey);
+      const prev = list[idx];
+      if (normalizeQtyKey(prev.qty) && !nq) return;
+      const bestName = (prev.name && prev.name.length > rec.name.length && prev.name.includes(rec.name.replace(/^[\[【]停用[\]】]/, ""))) ? prev.name : rec.name;
+      list[idx] = { ...prev, ...rec, name: bestName, _id: prev._id, _intakeDate: prev._intakeDate || rec._intakeDate };
+      byId.set(id, idx);
+      return;
+    }
+
+    // 3) 同日期+同车间+同编码：若旧行数量为空而新行填了实发数，用新行覆盖旧空行；若已有实发数而新行数量为空，则跳过空行防止重复
+    if (baseKey && byBaseCode.has(baseKey)) {
+      const prevIdx = byBaseCode.get(baseKey);
+      const prev = list[prevIdx];
+      const prevQ = normalizeQtyKey(prev.qty);
+      if (!prevQ && nq) {
+        const bestName = (prev.name && prev.name.length > rec.name.length && prev.name.includes(rec.name.replace(/^[\[【]停用[\]】]/, ""))) ? prev.name : rec.name;
+        list[prevIdx] = { ...prev, ...rec, name: bestName, _intakeDate: prev._intakeDate || rec._intakeDate };
+        byId.set(id, prevIdx);
+        byExact.set(exactKey, prevIdx);
+        return;
+      }
+      if (prevQ && !nq) {
+        return;
+      }
+    }
+
+    const idx = list.length;
+    list.push(rec);
+    byId.set(id, idx);
+    byExact.set(exactKey, idx);
+    if (baseKey && (!byBaseCode.has(baseKey) || !normalizeQtyKey(list[byBaseCode.get(baseKey)].qty))) {
+      byBaseCode.set(baseKey, idx);
+    }
   };
+
   (localArr || []).forEach(addItem);
   (remoteArr || []).forEach(addItem);
-  return Array.from(map.values());
+  return list;
 }
 
 window.__applyRemoteLedger = function(data) {
@@ -3036,6 +3113,22 @@ function mergeNameAndSpec(rawName, rawSpec) {
   if (!n) return sp;
   if (sp.includes(n)) return sp;
   if (n.includes(sp)) return n;
+  const tagRe = /^([\[【]停用[\]】])\s*/;
+  const nTagMatch = n.match(tagRe);
+  const spTagMatch = sp.match(tagRe);
+  const stripCore = (s) => s.replace(tagRe, "").replace(/[。，,;；:：\s]+$/g, "").trim();
+  const nCore = stripCore(n);
+  const spCore = stripCore(sp);
+  if (nCore && spCore) {
+    const nLow = nCore.toLowerCase();
+    const spLow = spCore.toLowerCase();
+    if (spLow.includes(nLow)) {
+      return (!spTagMatch && nTagMatch) ? `${nTagMatch[1]}${sp}` : sp;
+    }
+    if (nLow.includes(spLow)) {
+      return (!nTagMatch && spTagMatch) ? `${spTagMatch[1]}${n}` : n;
+    }
+  }
   return `${n} ${sp}`;
 }
 
@@ -3836,8 +3929,13 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
       special: specialVal
     }, rowDeptCfg, targetDate, origOffset + r);
 
-    const fp = `${item.date}|${item.dept}|${item.code}|${item.qty}|${item.name}|${item.remark || ""}`;
-    if (existingKeys.has(fp)) {
+    const itemCode = String(item.code || "").trim();
+    const itemNq = normalizeQtyKey(item.qty);
+    const fp = itemCode
+      ? `${item.date}|${item.dept}|${itemCode}|${itemNq}|${String(item.remark || "").trim()}`
+      : `${item.date}|${item.dept}|${item.name}|${itemNq}|${String(item.remark || "").trim()}`;
+    const baseCodeKey = itemCode ? `${item.date}|${item.dept}|${itemCode}` : "";
+    if (existingKeys.has(fp) || (baseCodeKey && !itemNq && state.existingFilledCodes && state.existingFilledCodes.has(baseCodeKey))) {
       item._alreadyInMaster = true;
       state.dupSkipped++;
     }
@@ -3855,9 +3953,17 @@ function runAudit() {
   if (!sheetName) return setStatusBox("error", "❌ 请先选择目标工作表 (Sheet)。");
   if (!targetDate) return setStatusBox("error", "❌ 请先填写目标业务日期。");
 
-  const existingKeys = new Set(
-    masterRecords.filter(r => !r._isBlank).map(r => `${r.date}|${r.dept}|${r.code}|${r.qty}|${r.name}|${r.remark || ""}`)
-  );
+  const existingKeys = new Set();
+  const existingFilledCodes = new Set();
+  masterRecords.filter(r => !r._isBlank).forEach(r => {
+    const c = String(r.code || "").trim();
+    const nq = normalizeQtyKey(r.qty);
+    const fp = c
+      ? `${r.date}|${r.dept}|${c}|${nq}|${String(r.remark || "").trim()}`
+      : `${r.date}|${r.dept}|${dedupMergedName(r.name)}|${nq}|${String(r.remark || "").trim()}`;
+    existingKeys.add(fp);
+    if (c && nq) existingFilledCodes.add(`${r.date}|${r.dept}|${c}`);
+  });
 
   const state = {
     foundDates: new Set(),
@@ -3868,7 +3974,8 @@ function runAudit() {
     zeroQtySkipped: 0,
     anyHeaderless: false,
     filesProcessed: 0,
-    qtyLockNotes: []
+    qtyLockNotes: [],
+    existingFilledCodes
   };
 
   const isBatchMode = wbBatchCache.length > 1 && sheetName === "__BATCH_AUTO__";
@@ -3888,6 +3995,47 @@ function runAudit() {
       return setStatusBox("error", "❌ 未在当前工作表中识别到标准表头或物料编码列，请切换正确的工作表 (Sheet)。");
     }
     state.filesProcessed = 1;
+  }
+
+  // 本次批量/单表识别结果内部去重：同(日期+车间+编码+数量+备注)只保留一条；同(日期+车间+编码)若有实发数行则自动顶替空数量行
+  if (state.candidates.length > 1) {
+    const deduped = [];
+    const seenExact = new Map();
+    const seenBase = new Map();
+    state.candidates.forEach(it => {
+      const c = String(it.code || "").trim();
+      const nq = normalizeQtyKey(it.qty);
+      const exKey = c
+        ? `${it.date}|${it.dept}|${c}|${nq}|${String(it.remark || "").trim()}`
+        : `${it.date}|${it.dept}|${it.name}|${nq}|${String(it.remark || "").trim()}`;
+      const baseKey = c ? `${it.date}|${it.dept}|${c}` : "";
+      if (seenExact.has(exKey)) {
+        state.dupSkipped++;
+        return;
+      }
+      if (baseKey && seenBase.has(baseKey)) {
+        const prevIdx = seenBase.get(baseKey);
+        const prev = deduped[prevIdx];
+        const prevQ = normalizeQtyKey(prev.qty);
+        if (!prevQ && nq) {
+          deduped[prevIdx] = it;
+          seenExact.set(exKey, prevIdx);
+          state.dupSkipped++;
+          return;
+        }
+        if (prevQ && !nq) {
+          state.dupSkipped++;
+          return;
+        }
+      }
+      const idx = deduped.length;
+      deduped.push(it);
+      seenExact.set(exKey, idx);
+      if (baseKey && (!seenBase.has(baseKey) || !normalizeQtyKey(deduped[seenBase.get(baseKey)].qty))) {
+        seenBase.set(baseKey, idx);
+      }
+    });
+    state.candidates = deduped;
   }
 
   const { candidates, foundDates, unknownPersons, dupSkipped, excludedSkipped } = state;
@@ -5238,8 +5386,17 @@ async function bootApp() {
   setupGridInteractions("today");
   setupGridInteractions("master");
 
-  masterRecords = await loadKv(STORAGE_KEYS.MASTER, []);
-  workRows = await loadKv(STORAGE_KEYS.WORK, []);
+  const rawMaster = await loadKv(STORAGE_KEYS.MASTER, []);
+  masterRecords = mergeRecordsById([], rawMaster);
+  const masterChanged = masterRecords.length !== rawMaster.length || masterRecords.some((r, i) => rawMaster[i] && r.name !== rawMaster[i].name);
+  if (masterChanged) saveKv(STORAGE_KEYS.MASTER, masterRecords);
+
+  const rawWork = await loadKv(STORAGE_KEYS.WORK, []);
+  const workRealRaw = rawWork.filter(r => r && !r._isBlank);
+  const workRealCleaned = mergeRecordsById([], workRealRaw);
+  const workChanged = workRealCleaned.length !== workRealRaw.length || workRealCleaned.some((r, i) => workRealRaw[i] && r.name !== workRealRaw[i].name);
+  workRows = workChanged ? sortAndInsertBlankRows(workRealCleaned) : rawWork;
+  if (workChanged) saveKv(STORAGE_KEYS.WORK, workRows);
   p3Items = await loadKv(STORAGE_KEYS.P3, []);
   gd1Items = await loadKv(STORAGE_KEYS.GD1, []);
   customPersonMaps = await loadKv(STORAGE_KEYS.CUSTOM_MAP, []);
