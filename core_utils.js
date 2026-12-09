@@ -511,7 +511,29 @@
 
     parseNum(val) {
       if (typeof val === 'number') return isNaN(val) ? 0 : val;
-      const s = Utils.cleanStr(val).replace(/,/g, '');
+      let s = Utils.cleanStr(val)
+        .replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+        .replace(/[．。·]/g, '.')
+        .replace(/[，、]/g, ',')
+        .replace(/\s+/g, '');
+      if (!s) return 0;
+      if (s.includes('.') && s.includes(',')) {
+        s = s.lastIndexOf('.') > s.lastIndexOf(',') ? s.replace(/,/g, '') : s.replace(/\./g, '').replace(/,/g, '.');
+      } else if (s.includes(',')) {
+        if (/^[+-]?[1-9]\d{0,2}(,\d{3}){2,}$/.test(s)) {
+          s = s.replace(/,/g, '');
+        } else {
+          const m = s.match(/^([+-]?\d+),(\d+)$/);
+          if (m) {
+            const ip = m[1].replace(/^[+-]/, '');
+            s = (m[2].length !== 3 || ip === '0' || ip.length >= 4) ? `${m[1]}.${m[2]}` : `${m[1]}${m[2]}`;
+          } else {
+            s = s.replace(/,/g, '');
+          }
+        }
+      } else if (/^[+-]?\d{1,3}(\.\d{3}){2,}$/.test(s)) {
+        s = s.replace(/\./g, '');
+      }
       const n = parseFloat(s);
       return isNaN(n) ? 0 : n;
     },

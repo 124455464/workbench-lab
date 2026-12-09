@@ -111,8 +111,29 @@
   function parseNumber(val) {
     if (val === null || val === undefined) return null;
     if (typeof val === 'number' && !Number.isNaN(val)) return val;
-    const s = cleanStr(val).replace(/,/g, '');
+    let s = cleanStr(val)
+      .replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+      .replace(/[．。·]/g, '.')
+      .replace(/[，、]/g, ',')
+      .replace(/\s+/g, '');
     if (!s) return null;
+    if (s.includes('.') && s.includes(',')) {
+      s = s.lastIndexOf('.') > s.lastIndexOf(',') ? s.replace(/,/g, '') : s.replace(/\./g, '').replace(/,/g, '.');
+    } else if (s.includes(',')) {
+      if (/^[+-]?[1-9]\d{0,2}(,\d{3}){2,}$/.test(s)) {
+        s = s.replace(/,/g, '');
+      } else {
+        const m = s.match(/^([+-]?\d+),(\d+)$/);
+        if (m) {
+          const ip = m[1].replace(/^[+-]/, '');
+          s = (m[2].length !== 3 || ip === '0' || ip.length >= 4) ? `${m[1]}.${m[2]}` : `${m[1]}${m[2]}`;
+        } else {
+          s = s.replace(/,/g, '');
+        }
+      }
+    } else if (/^[+-]?\d{1,3}(\.\d{3}){2,}$/.test(s)) {
+      s = s.replace(/\./g, '');
+    }
     if (!/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(s)) return null;
     const n = Number(s);
     return Number.isFinite(n) ? n : null;
