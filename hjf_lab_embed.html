@@ -2912,49 +2912,112 @@ function formatDateIso(y, m, d) {
 
 function pDate(v, allowDotMonthDay = false) {
   if (v === null || v === undefined || v === "") return "";
+  const checkValidYmd = (y, m, d) => {
+    const yy = Number(y), mm = Number(m), dd = Number(d);
+    if (yy < 2000 || yy > 2099 || mm < 1 || mm > 12 || dd < 1 || dd > 31) return "";
+    const dt = new Date(Date.UTC(yy, mm - 1, dd));
+    if (dt.getUTCFullYear() !== yy || dt.getUTCMonth() + 1 !== mm || dt.getUTCDate() !== dd) return "";
+    return formatDateIso(yy, mm, dd);
+  };
   if (v instanceof Date && !isNaN(v.getTime())) {
     // 修复 SheetJS cellDates:true 在中国/印尼时区(UTC+7/+8/+9)因 1899 LMT 偏移导致 23:59:xx 少一天的问题
     const adj = (v.getHours() === 23 && v.getMinutes() >= 55)
       ? new Date(v.getTime() + 10 * 60 * 1000)
       : v;
-    const yr = adj.getFullYear();
-    if (yr < 2000 || yr > 2099) return "";
-    return formatDateIso(yr, adj.getMonth() + 1, adj.getDate());
+    return checkValidYmd(adj.getFullYear(), adj.getMonth() + 1, adj.getDate());
   }
   if (typeof v === "number" && v > 36526 && v < 73050) {
-    const dt = new Date(Math.round((v - 25569) * 86400 * 1000));
+    const dt = new Date((Math.floor(v) - 25569) * 86400 * 1000);
     if (!isNaN(dt.getTime())) {
-      const yr = dt.getUTCFullYear();
-      if (yr >= 2000 && yr <= 2099) {
-        return formatDateIso(yr, dt.getUTCMonth() + 1, dt.getUTCDate());
+      return checkValidYmd(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
+    }
+  }
+  // 全角数字转半角，兼容全角逗号，/半角逗号,/顿号、/句号。/全角点．/中点·/全角杠－/斜杠／/反斜杠\/下划线_/冒号:：等所有手敲分隔符
+  const s = kText(v).replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0));
+  if (!s) return "";
+  if (/^\d{5}(?:\.\d+)?$/.test(s)) {
+    const num = Number(s);
+    if (num > 36526 && num < 73050) {
+      const dt = new Date((Math.floor(num) - 25569) * 86400 * 1000);
+      if (!isNaN(dt.getTime())) {
+        return checkValidYmd(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
       }
     }
   }
-  const s = kText(v);
-  if (!s) return "";
-  let m = s.match(/(20\d{2})\s*[年\/\-\.]\s*(\d{1,2})\s*[月\/\-\.]\s*(\d{1,2})日?/);
-  if (m && Number(m[2]) >= 1 && Number(m[2]) <= 12 && Number(m[3]) >= 1 && Number(m[3]) <= 31) {
-    return formatDateIso(m[1], m[2], m[3]);
+  // 1) YYYY + 显式分隔符 + M + 显式分隔符 + D（如 2026，12，7 / 2026,12,09 / 2026、12、9 / 2026.12.9 / 2026-12-9 / 2026年12月9日）
+  let m = s.match(/(20\d{2})\s*(?:年|[\/\-\.\,，、。．·—–－／\\_:：]+)\s*(\d{1,2})\s*(?:月|[\/\-\.\,，、。．·—–－／\\_:：]+)\s*(\d{1,2})\s*[日号]?/);
+  if (m) {
+    const res = checkValidYmd(m[1], m[2], m[3]);
+    if (res) return res;
   }
-  // 8 位纯数字日期 20261125
-  m = s.match(/^(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])$/);
-  if (m) return formatDateIso(m[1], m[2], m[3]);
-  // 2 位年份 26.11.25 / 26-11-25 / 26/11/25
-  m = s.match(/^(\d{2})\s*[\/\-\.]\s*(\d{1,2})\s*[\/\-\.]\s*(\d{1,2})日?$/);
-  if (m && Number(m[1]) >= 20 && Number(m[1]) <= 39 && Number(m[2]) >= 1 && Number(m[2]) <= 12 && Number(m[3]) >= 1 && Number(m[3]) <= 31) {
-    return formatDateIso("20" + m[1], m[2], m[3]);
+  // 1b) 纯空格分隔的整格日期（如 "2026 12 9"）
+  m = s.match(/^(20\d{2})\s+(\d{1,2})\s+(\d{1,2})$/);
+  if (m) {
+    const res = checkValidYmd(m[1], m[2], m[3]);
+    if (res) return res;
   }
-  // 欧美日/月/年格式 25/11/2026
-  m = s.match(/^(\d{1,2})\s*[\/\-\.]\s*(\d{1,2})\s*[\/\-\.]\s*(20\d{2})$/);
-  if (m && Number(m[2]) >= 1 && Number(m[2]) <= 12 && Number(m[1]) >= 1 && Number(m[1]) <= 31) {
-    return formatDateIso(m[3], m[2], m[1]);
+  // 2) 8 位纯数字日期 20261209
+  m = s.match(/(?:^|\D)(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?:\D|$)/);
+  if (m) {
+    const res = checkValidYmd(m[1], m[2], m[3]);
+    if (res) return res;
   }
-  // 月日格式 11月25日 / 11-25 / 11/25（已知日期列还支持 12.2 / 12.02 / 12. 2）
-  const mdRe = allowDotMonthDay ? /^(\d{1,2})\s*(?:月|[\/\-\.])\s*(\d{1,2})日?$/ : /^(\d{1,2})\s*(?:月|[\/\-])\s*(\d{1,2})日?$/;
+  // 3) 印尼语 / 英语月份名（如 09 Des 2026 / 9 Desember 2026 / 09-Dec-2026 / Dec 9, 2026）
+  const monMap = {
+    jan: 1, januari: 1, january: 1,
+    feb: 2, peb: 2, februari: 2, february: 2,
+    mar: 3, maret: 3, march: 3,
+    apr: 4, april: 4,
+    mei: 5, may: 5,
+    jun: 6, juni: 6, june: 6,
+    jul: 7, juli: 7, july: 7,
+    agu: 8, agt: 8, aug: 8, agustus: 8, august: 8,
+    sep: 9, sept: 9, september: 9,
+    okt: 10, oct: 10, oktober: 10, october: 10,
+    nov: 11, nop: 11, november: 11,
+    des: 12, dec: 12, desember: 12, december: 12
+  };
+  m = s.match(/(\d{1,2})\s*[\-\/\.\s,，]+\s*([A-Za-z]{3,9})\s*[\-\/\.\s,，]+\s*(20\d{2}|\d{2})/);
+  if (m && monMap[m[2].toLowerCase()]) {
+    const yr = m[3].length === 2 ? "20" + m[3] : m[3];
+    const res = checkValidYmd(yr, monMap[m[2].toLowerCase()], m[1]);
+    if (res) return res;
+  }
+  m = s.match(/([A-Za-z]{3,9})\s*[\-\/\.\s,，]+\s*(\d{1,2})\s*[\-\/\.\s,，]+\s*(20\d{2}|\d{2})/);
+  if (m && monMap[m[1].toLowerCase()]) {
+    const yr = m[3].length === 2 ? "20" + m[3] : m[3];
+    const res = checkValidYmd(yr, monMap[m[1].toLowerCase()], m[2]);
+    if (res) return res;
+  }
+  // 4) 2 位年份 26.12.9 / 26，12，9 / 26-12-09 / 26/12/09
+  m = s.match(/^(\d{2})\s*[\/\-\.\,，、。．·—–－／\\_]+\s*(\d{1,2})\s*[\/\-\.\,，、。．·—–－／\\_]+\s*(\d{1,2})\s*[日号]?$/);
+  if (m && Number(m[1]) >= 20 && Number(m[1]) <= 39) {
+    const res = checkValidYmd("20" + m[1], m[2], m[3]);
+    if (res) return res;
+  }
+  // 5) 6 位纯数字日期 261209（仅限已知日期列）
+  if (allowDotMonthDay) {
+    m = s.match(/^([23]\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])$/);
+    if (m) {
+      const res = checkValidYmd("20" + m[1], m[2], m[3]);
+      if (res) return res;
+    }
+  }
+  // 6) 欧美/印尼 日/月/年 格式 09/12/2026 / 9，12，2026
+  m = s.match(/^(\d{1,2})\s*[\/\-\.\,，、。．·—–－／\\_]+\s*(\d{1,2})\s*[\/\-\.\,，、。．·—–－／\\_]+\s*(20\d{2})$/);
+  if (m) {
+    const res = checkValidYmd(m[3], m[2], m[1]);
+    if (res) return res;
+  }
+  // 7) 月日格式 12月9日 / 12-9 / 12/9（已知日期列还支持 12.9 / 12，9 / 12,9 / 12、9 / 12。9）
+  const mdRe = allowDotMonthDay
+    ? /^(\d{1,2})\s*(?:月|[\/\-\.\,，、。．·—–－／\\_]+)\s*(\d{1,2})\s*[日号]?$/
+    : /^(\d{1,2})\s*(?:月|[\/\-／—–－]+)\s*(\d{1,2})\s*[日号]?$/;
   m = s.match(mdRe);
-  if (m && Number(m[1]) >= 1 && Number(m[1]) <= 12 && Number(m[2]) >= 1 && Number(m[2]) <= 31) {
+  if (m) {
     const baseYear = (document.getElementById("dateInput")?.value || "").slice(0, 4) || String(new Date().getFullYear());
-    return formatDateIso(baseYear, m[1], m[2]);
+    const res = checkValidYmd(baseYear, m[1], m[2]);
+    if (res) return res;
   }
   return "";
 }
@@ -4278,15 +4341,25 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
     }
   }
 
-  // 确认表内是否存在有效日期列数据（存在时严禁放行无日期行）
+  // 确认表内是否存在有效日期列数据（存在时严禁放行无日期行；若显式日期列存在无法识别的文本，也绝不静默放行）
   let hasAnyDateInCol = false;
+  let hasUnparsedDateTextInCol = false;
   if (c.date >= 0) {
     for (let r = det.dataStartRow; r < matrix.length; r++) {
-      if (isBizDateStr(pDate((matrix[r] || [])[c.date], true))) { hasAnyDateInCol = true; break; }
+      const cell = (matrix[r] || [])[c.date];
+      if (isBizDateStr(pDate(cell, true))) {
+        hasAnyDateInCol = true;
+      } else {
+        const rawT = kText(cell);
+        if (rawT && /\d/.test(rawT) && !/^\d{1,3}$/.test(rawT)) {
+          hasUnparsedDateTextInCol = true;
+        }
+      }
     }
   }
+  const strictDateColActive = hasAnyDateInCol || hasUnparsedDateTextInCol;
 
-  let carryDate = hasAnyDateInCol ? "" : (meta.metaDate || "");
+  let carryDate = strictDateColActive ? "" : (meta.metaDate || "");
   let carryPerson = meta.metaPerson || "";
   let carryDept = "";
 
@@ -4296,7 +4369,7 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
     const row = matrix[r] || [];
     const isCompletelyBlank = row.every(cell => !kText(cell));
     if (isCompletelyBlank) {
-      if (hasAnyDateInCol) carryDate = "";
+      if (strictDateColActive) carryDate = "";
       continue;
     }
 
@@ -4307,6 +4380,7 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
     }
 
     let ownDate = "";
+    let rawUnparsedDate = "";
     if (c.date >= 0) {
       const rawDateText = kText(row[c.date]);
       const rd = pDate(row[c.date], true);
@@ -4319,8 +4393,9 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
           state.ambiguousDates.add(String(rv));
         }
       } else if (rawDateText && !/^\d{1,3}$/.test(rawDateText)) {
-        // 遇到非日期文字分隔行时重置 carryDate
+        // 遇到非日期文字分隔行时重置 carryDate；若含数字则记为未识别日期格式
         carryDate = "";
+        if (/\d/.test(rawDateText)) rawUnparsedDate = rawDateText;
       }
     }
     if (c.person >= 0) {
@@ -4337,14 +4412,19 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
     if (!code && !name) continue;
     if (/^(合计|总计|小计|制表|审核|批准|备注|领料人|序号)$/.test(name) || /^(合计|总计|小计)$/.test(code)) continue;
 
-    // 日期铁律：有日期列时只认「本行自己」的日期；本行空白默认不纳入（可手动选择按上一行日期纳入）；无日期列时才用表头日期
-    const rowDate = hasAnyDateInCol
+    // 日期铁律：有日期列时只认「本行自己」的日期；本行空白或日期无法识别绝不静默放行
+    if (rawUnparsedDate) {
+      if (state.unparsedDates) state.unparsedDates.add(rawUnparsedDate);
+      state.dateCounts[`未识别(${rawUnparsedDate})`] = (state.dateCounts[`未识别(${rawUnparsedDate})`] || 0) + 1;
+      continue;
+    }
+    const rowDate = strictDateColActive
       ? (ownDate || (state.allowCarryDate ? carryDate : ""))
       : (meta.metaDate || "");
     if (rowDate) state.foundDates.add(rowDate);
     const dcKey = rowDate || "无日期";
     state.dateCounts[dcKey] = (state.dateCounts[dcKey] || 0) + 1;
-    if (hasAnyDateInCol && !rowDate) { state.noDateSkipped++; continue; }
+    if (strictDateColActive && !rowDate) { state.noDateSkipped++; continue; }
     if (rowDate && rowDate !== targetDate) continue;
 
     const rawDeptCell = c.dept >= 0 ? kText(row[c.dept]) : "";
@@ -4621,6 +4701,9 @@ function buildDateAuditHtml(state, targetDate) {
   if (state.ambiguousDates && state.ambiguousDates.size) {
     extra += ` <span style="color:#b45309;font-weight:700;">⚠️ 日期 ${Array.from(state.ambiguousDates).join(" / ")} 为数值格式，可能是 .10/.20/.30，请核对源单</span>`;
   }
+  if (state.unparsedDates && state.unparsedDates.size) {
+    extra += ` <span style="color:#dc2626;font-weight:700;">⛔ 发现未识别日期格式：${escapeHtml(Array.from(state.unparsedDates).slice(0, 5).join(" / "))}（已拦截未混入）</span>`;
+  }
   return `<div class="mt-1.5">📅 源单日期分布（目标 <b>${targetDate}</b>）：${chips}${extra}</div>`;
 }
 
@@ -4664,6 +4747,7 @@ function runAudit() {
     dateCounts: {},
     noDateSkipped: 0,
     ambiguousDates: new Set(),
+    unparsedDates: new Set(),
     allowCarryDate: !!window._hjfAllowCarryDate
   };
 

@@ -503,12 +503,13 @@
         if (!isNaN(d.getTime())) return d.toISOString().slice(0, 10);
       }
       const s = Utils.cleanStr(val)
+        .replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
         .replace(/年|月/g, '-')
-        .replace(/日/g, '')
-        .replace(/[\/.]/g, '-');
+        .replace(/[日号]/g, '')
+        .replace(/[\/.\,，、。．·—–－／\\_]+/g, '-');
       // YYYY-M-D
       const m1 = s.match(/(\d{4})-(\d{1,2})-(\d{1,2})/);
-      if (m1) {
+      if (m1 && Number(m1[2]) >= 1 && Number(m1[2]) <= 12 && Number(m1[3]) >= 1 && Number(m1[3]) <= 31) {
         return `${m1[1]}-${m1[2].padStart(2, '0')}-${m1[3].padStart(2, '0')}`;
       }
       // SheetJS raw:false 美式短日期 M-D-YY 或 M-D-YYYY

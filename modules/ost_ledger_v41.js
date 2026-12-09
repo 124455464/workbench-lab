@@ -156,10 +156,13 @@
   function parseDateStr(val) {
     if (val === null || val === undefined) return '';
     if (val instanceof Date && !Number.isNaN(val.getTime())) {
-      return `${val.getFullYear()}-${String(val.getMonth() + 1).padStart(2, '0')}-${String(val.getDate()).padStart(2, '0')}`;
+      const adj = (val.getHours() === 23 && val.getMinutes() >= 55)
+        ? new Date(val.getTime() + 10 * 60 * 1000)
+        : val;
+      return `${adj.getFullYear()}-${String(adj.getMonth() + 1).padStart(2, '0')}-${String(adj.getDate()).padStart(2, '0')}`;
     }
     if (typeof val === 'number') return excelSerialToDate(val);
-    const s = cleanStr(val);
+    const s = cleanStr(val).replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0));
     if (!s) return '';
     if (/^\d{5}(?:\.\d+)?$/.test(s)) {
       const d = excelSerialToDate(Number(s));
