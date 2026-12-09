@@ -210,6 +210,7 @@
     }
     body.wb-edit-mode .mod-pane.active > *.wb-panel-dragging { opacity: 0.45; }
     body.wb-edit-mode .mod-pane.active > *.wb-panel-dragover { outline: 3px solid #10b981 !important; }
+    body.wb-panel-dragging-active iframe { pointer-events: none !important; }
     body:not(.wb-edit-mode) .mod-pane.active > .wb-panel-hidden { display: none !important; }
     body.wb-edit-mode .mod-pane.active > .wb-panel-hidden { opacity: 0.35; outline-color: #94a3b8 !important; }
     body.wb-edit-mode th.col-hdr { cursor: grab; }
@@ -217,11 +218,11 @@
     th.col-hdr.wb-th-over { box-shadow: inset 3px 0 0 #10b981; background: #dcfce7 !important; }
     .wb-panel-handle {
       display: none;
-      position: absolute; top: 6px; right: 8px; z-index: 25;
+      position: absolute; top: 6px; right: 8px; z-index: 40;
       background: #1e40af; color: #fff; border-radius: 999px;
       padding: 2px 8px; font-size: 11px; font-weight: 700;
-      align-items: center; gap: 4px; box-shadow: 0 2px 8px rgba(0,0,0,.2);
-      user-select: none;
+      align-items: center; gap: 4px; box-shadow: 0 2px 8px rgba(0,0,0,.22);
+      user-select: none; cursor: grab;
     }
     body.wb-edit-mode .wb-panel-handle { display: inline-flex; }
     .wb-panel-handle button {
@@ -901,7 +902,7 @@
   <!-- 核心公共库 -->
   <script src="./core_utils.js?v=20261208c"></script>
   <!-- 7 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
-  <script src="./modules/mod_hjf_embed.js?v=20261208c"></script>
+  <script src="./modules/mod_hjf_embed.js?v=20261208d"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261205g"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261207f"></script>
   <script src="./modules/mod_photo_check.js?v=20261205g"></script>
@@ -3009,10 +3010,43 @@
           });
         };
 
-        const getPanelKey = (el, fallbackIdx) => {
+        const NON_PANEL_TAGS = new Set(['STYLE', 'SCRIPT', 'DATALIST', 'TEMPLATE', 'LINK']);
+        const isReorderablePanel = (el) => {
+          if (!el || el.nodeType !== 1) return false;
+          if (NON_PANEL_TAGS.has(el.tagName)) return false;
+          if (el.classList.contains('modal') || el.classList.contains('wb-modal') || el.classList.contains('modal-backdrop')) return false;
+          try {
+            const cs = getComputedStyle(el);
+            if (cs.position === 'fixed') return false;
+          } catch {}
+          return true;
+        };
+        const isVisibleInEditMode = (el) => {
+          if (!isReorderablePanel(el)) return false;
+          try {
+            return getComputedStyle(el).display !== 'none';
+          } catch { return true; }
+        };
+
+        const getPanelKey = (el, fallbackIdx, usedKeys) => {
+          if (el.dataset.wbPanelKey) {
+            if (!usedKeys.has(el.dataset.wbPanelKey)) { usedKeys.add(el.dataset.wbPanelKey); return el.dataset.wbPanelKey; }
+          }
           const t = el.querySelector('.panel-title, b, h2, h3');
           const txt = t ? t.textContent.replace(/\s+/g, ' ').trim().slice(0, 24) : '';
-          return el.dataset.panelKey || (txt ? `k_${txt}` : `idx_${fallbackIdx}`);
+          let base = el.dataset.panelKey || (el.id ? `id_${el.id}` : (txt ? `k_${txt}` : `idx_${fallbackIdx}`));
+          let key = base;
+          let seq = 2;
+          while (usedKeys.has(key)) { key = `${base}_${seq++}`; }
+          usedKeys.add(key);
+          return key;
+        };
+
+        const postEditToHjfIframe = (msg) => {
+          try {
+            const ifr = document.getElementById('wb-hjf-iframe');
+            if (ifr && ifr.contentWindow) ifr.contentWindow.postMessage(msg, '*');
+          } catch {}
         };
 
         let draggingPanelEl = null;
@@ -3023,12 +3057,13 @@
           applyingPanels = true;
           try {
             const modId = pane.dataset.modId;
-            const children = Array.from(pane.children);
+            const children = Array.from(pane.children).filter(isReorderablePanel);
             const savedMap = panelOrders[modId] || {};
             const styleMap = panelStyles[modId] || {};
+            const usedKeys = new Set();
 
             children.forEach((el, idx) => {
-              const key = getPanelKey(el, idx);
+              const key = getPanelKey(el, idx, usedKeys);
               el.dataset.wbPanelKey = key;
               el.style.order = String(savedMap[key] !== undefined ? savedMap[key] : idx);
 
@@ -3041,7 +3076,7 @@
               if (!handle) {
                 handle = document.createElement('div');
                 handle.className = 'wb-panel-handle';
-                handle.innerHTML = `<span>⋮⋮</span><button type="button" class="wb-ph-up" title="上移">⬆️</button><button type="button" class="wb-ph-dn" title="下移">⬇️</button><button type="button" class="wb-ph-sm" title="缩小此块">🔍-</button><span class="wb-ph-scale" style="min-width:34px;text-align:center;">${curScale}%</span><button type="button" class="wb-ph-lg" title="放大此块">🔍+</button><button type="button" class="wb-ph-hide" title="${st.hidden ? '显示此块' : '隐藏此块'}">${st.hidden ? '显示' : '👁️'}</button>`;
+                handle.innerHTML = `<span class="wb-ph-grip" title="按住拖拽换顺序">⋮⋮</span><button type="button" class="wb-ph-up" title="上移">⬆️</button><button type="button" class="wb-ph-dn" title="下移">⬇️</button><button type="button" class="wb-ph-sm" title="缩小此块">🔍-</button><span class="wb-ph-scale" style="min-width:34px;text-align:center;">${curScale}%</span><button type="button" class="wb-ph-lg" title="放大此块">🔍+</button><button type="button" class="wb-ph-hide" title="${st.hidden ? '显示此块' : '隐藏此块'}">${st.hidden ? '显示' : '👁️'}</button>`;
                 el.appendChild(handle);
               } else {
                 const scEl = handle.querySelector('.wb-ph-scale');
@@ -3074,19 +3109,31 @@
               };
 
               const moveStep = (dir) => {
-                const ordered = Array.from(pane.children).sort((a, b) => Number(a.style.order || 0) - Number(b.style.order || 0));
-                const curI = ordered.indexOf(el);
-                const tgtI = curI + dir;
-                if (tgtI < 0 || tgtI >= ordered.length) return;
-                [ordered[curI], ordered[tgtI]] = [ordered[tgtI], ordered[curI]];
+                const allOrdered = Array.from(pane.children).filter(isReorderablePanel).sort((a, b) => Number(a.style.order || 0) - Number(b.style.order || 0));
+                const visOrdered = allOrdered.filter(isVisibleInEditMode);
+                const curV = visOrdered.indexOf(el);
+                const tgtV = curV + dir;
+                if (curV < 0) return;
+                if (tgtV < 0) { WB.Utils.toast('已在最顶部', 'info'); return; }
+                if (tgtV >= visOrdered.length) { WB.Utils.toast('已在最底部', 'info'); return; }
+                const targetEl = visOrdered[tgtV];
+                const curA = allOrdered.indexOf(el);
+                const tgtA = allOrdered.indexOf(targetEl);
+                [allOrdered[curA], allOrdered[tgtA]] = [allOrdered[tgtA], allOrdered[curA]];
                 const nextMap = {};
-                ordered.forEach((c, i2) => {
+                allOrdered.forEach((c, i2) => {
                   c.style.order = String(i2);
                   nextMap[c.dataset.wbPanelKey] = i2;
                 });
                 panelOrders[modId] = nextMap;
                 savePanelOrders();
+                WB.Utils.toast(dir < 0 ? '已上移面板（自动记住）' : '已下移面板（自动记住）', 'info');
               };
+
+              handle.querySelectorAll('button').forEach(btn => {
+                btn.onmousedown = e => e.stopPropagation();
+                btn.draggable = false;
+              });
               handle.querySelector('.wb-ph-up').onclick = e => { e.stopPropagation(); moveStep(-1); };
               handle.querySelector('.wb-ph-dn').onclick = e => { e.stopPropagation(); moveStep(1); };
               handle.querySelector('.wb-ph-sm').onclick = e => {
@@ -3107,13 +3154,18 @@
               };
 
               el.ondragstart = e => {
-                if (!editMode) return;
+                if (!editMode) { e.preventDefault(); return; }
+                if (e.target && e.target.closest && e.target.closest('button, input, textarea, select')) {
+                  e.preventDefault(); return;
+                }
                 draggingPanelEl = el;
                 el.classList.add('wb-panel-dragging');
+                document.body.classList.add('wb-panel-dragging-active');
                 try { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', key); } catch {}
               };
               el.ondragend = () => {
                 draggingPanelEl = null;
+                document.body.classList.remove('wb-panel-dragging-active');
                 Array.from(pane.children).forEach(c => c.classList.remove('wb-panel-dragging', 'wb-panel-dragover'));
               };
               el.ondragover = e => {
@@ -3126,7 +3178,8 @@
               el.ondrop = e => {
                 if (!editMode || !draggingPanelEl || draggingPanelEl === el || draggingPanelEl.parentElement !== pane) return;
                 e.preventDefault(); e.stopPropagation();
-                const ordered = Array.from(pane.children).sort((a, b) => Number(a.style.order || 0) - Number(b.style.order || 0));
+                document.body.classList.remove('wb-panel-dragging-active');
+                const ordered = Array.from(pane.children).filter(isReorderablePanel).sort((a, b) => Number(a.style.order || 0) - Number(b.style.order || 0));
                 const fromI = ordered.indexOf(draggingPanelEl);
                 const toI = ordered.indexOf(el);
                 if (fromI >= 0 && toI >= 0 && fromI !== toI) {
@@ -3159,6 +3212,7 @@
             pill.textContent = editMode ? '🎛️ 调整模式(排序中)' : '🎛️ 调整模式';
           }
           document.querySelectorAll('.mod-pane').forEach(p => decoratePanePanels(p));
+          postEditToHjfIframe({ type: 'wb-edit-mode', on: editMode });
         };
 
         const mainEl = document.getElementById('main-container');
@@ -3175,6 +3229,13 @@
           });
           mo.observe(mainEl, { childList: true, subtree: true });
         }
+
+        // HJF iframe 加载完后自动同步当前调整模式状态
+        window.addEventListener('message', (e) => {
+          if (e.data && e.data.type === 'hjf-ready') {
+            postEditToHjfIframe({ type: 'wb-edit-mode', on: editMode });
+          }
+        });
 
         document.getElementById('wb-layout-pill').onclick = () => {
           applyLayout();
@@ -3196,6 +3257,7 @@
           }
           const activePane = document.querySelector('.mod-pane.active');
           if (activePane) decoratePanePanels(activePane);
+          if (activeId === 'mod_hjf_embed') postEditToHjfIframe({ type: 'wb-edit-action', action: 'unhide' });
           WB.Utils.toast('已恢复显示本页所有隐藏功能块', 'info');
         };
         document.getElementById('wb-edit-reset-cols').onclick = () => {
@@ -3209,6 +3271,7 @@
           savePanelStyles();
           const activePane = document.querySelector('.mod-pane.active');
           if (activePane) decoratePanePanels(activePane);
+          if (activeId === 'mod_hjf_embed') postEditToHjfIframe({ type: 'wb-edit-action', action: 'reset' });
           WB.Utils.toast('已恢复本页默认功能顺序、大小与显隐', 'info');
         };
 
@@ -3232,6 +3295,7 @@
           if (WB.Utils && WB.Utils.resetColOrder) WB.Utils.resetColOrder();
           applyLayout(); renderTabs(); renderTabOrderList();
           document.querySelectorAll('.mod-pane').forEach(p => decoratePanePanels(p));
+          postEditToHjfIframe({ type: 'wb-edit-action', action: 'reset' });
           setEditMode(false);
           WB.Utils.toast('已恢复默认大小、位置、字体与顺序', 'info');
         };
