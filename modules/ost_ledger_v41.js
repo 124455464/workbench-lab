@@ -434,7 +434,8 @@
     const detailRows = [];
     const fileSummaryRows = [];
     let detailSeq = 1;
-    let sysNormalRows = 0, pendingCkRows = 0, suppRows = 0, partialRows = 0, manualRows = 0, issueRows = 0;
+    let sysNormalRows = 0, pendingCkRows = 0, suppRows = 0, partialRows = 0, manualRows = 0, restockedRows = 0, issueRows = 0;
+    const liveStockMap = (typeof window !== 'undefined' && window.__wbOstStockMap instanceof Map) ? window.__wbOstStockMap : null;
 
     bundles.forEach((bundle, bIdx) => {
       const { doc, unifiedDate, docSysRequesters, isLegacyDoc, hasSwappedFix } = bundle;
@@ -444,11 +445,11 @@
       if (bIdx > 0 && items.length > 0) {
         detailRows.push({
           cells: new Array(HEADERS.details.length).fill(''),
-          meta: { isSep: true, docId: doc.id, itemUid: '', statusColor: '', remarkColor: '', issueColor: '', dateColor: '', isLegacyDoc: false, hasIssue: false, isPartialBox: false, isPendingCk: false }
+          meta: { isSep: true, docId: doc.id, itemUid: '', statusColor: '', remarkColor: '', issueColor: '', dateColor: '', isLegacyDoc: false, hasIssue: false, isPartialBox: false, isPendingCk: false, isRestocked: false }
         });
       }
 
-      let docSysNormal = 0, docPendingCk = 0, docSupp = 0, docPartial = 0, docManual = 0, docNoCode = 0;
+      let docSysNormal = 0, docPendingCk = 0, docSupp = 0, docPartial = 0, docManual = 0, docRestocked = 0, docNoCode = 0;
       let docHasPartialBox = false;
       const docEarlierDates = [], docLaterDates = [], docCks = [], docFinalRequesters = [];
 
@@ -464,6 +465,13 @@
         const isPartial = !isManual && unissued > 1e-6;
         const laterDates = sysDates.filter(d => unifiedDate && d > unifiedDate);
         const earlierThanFile = doc.reqDate ? sysDates.filter(d => d < doc.reqDate) : [];
+        const liveCode = String(it.materialCode || '').trim();
+        let liveStockQty = 0;
+        if (isManual && liveStockMap && liveCode && !ckNos.length) {
+          const stkHits = liveStockMap.get(liveCode) || [];
+          liveStockQty = stkHits.reduce((s, h) => s + (Number(h.qty) || 0), 0);
+        }
+        const isRestocked = isManual && liveStockQty > 0;
 
         const finalRequester =
           (it.requester && it.requester !== '未填')
@@ -483,7 +491,9 @@
 
         let statusText, statusColor;
         if (isManual) {
-          statusText = '手工单'; statusColor = 'red'; docManual++; manualRows++;
+          statusText = isRestocked ? `手工单·可补系统单(现存${fmtNum(liveStockQty)})` : '手工单';
+          statusColor = 'red'; docManual++; manualRows++;
+          if (isRestocked) { docRestocked++; restockedRows++; }
         } else if (laterDates.length > 0) {
           statusText = isPartial
             ? `手工单已补单(部分)(${laterDates.join('/')})`
@@ -505,6 +515,10 @@
         const issues = [];
         let issueColor = '';
         const setIssueColor = c => { if (!issueColor) issueColor = c; };
+        if (isRestocked) {
+          issues.push(`💡现存${fmtNum(liveStockQty)}可补系统单`);
+          setIssueColor('blue');
+        }
         if (earlierThanFile.length > 0) {
           issues.push(`出库早于文件日期(文件:${doc.reqDate},出库:${earlierThanFile.join('/')})`);
           setIssueColor('blue');
@@ -567,7 +581,7 @@
             isSep: false, docId: doc.id, itemUid: it.uid,
             statusColor, remarkColor: remarkText === '同一唛头部分出库' ? 'orange' : '', issueColor,
             dateColor: earlierThanFile.length > 0 ? 'blue' : '',
-            isLegacyDoc, hasIssue: issues.length > 0, isPartialBox, isPendingCk
+            isLegacyDoc, hasIssue: issues.length > 0, isPartialBox, isPendingCk, isRestocked, liveStockQty
           }
         });
       }
@@ -577,7 +591,8 @@
         docStatusText = docPendingCk > 0 ? `待填单号(${docPendingCk}行)` : '系统出库单';
         docStatusColor = docPendingCk > 0 ? 'teal' : 'green';
       } else if (docSysNormal === 0 && docSupp === 0) {
-        docStatusText = '手工单'; docStatusColor = 'red';
+        docStatusText = docRestocked > 0 ? `手工单(可补${docRestocked}项)` : '手工单';
+        docStatusColor = 'red';
       } else if (docSupp > 0) {
         docStatusText = '含跨日补单'; docStatusColor = 'yellow';
       } else if (docPendingCk > 0) {
@@ -589,6 +604,7 @@
       const docIssues = [];
       let docIssueColor = '';
       const setDocIssueColor = c => { if (!docIssueColor) docIssueColor = c; };
+      if (docRestocked > 0) { docIssues.push(`💡可补系统单(${docRestocked}项)`); setDocIssueColor('blue'); }
       if (docEarlierDates.length > 0) { docIssues.push(`出库早于文件日期(文件:${doc.reqDate},出库:${docEarlierDates.join('/')})`); setDocIssueColor('blue'); }
       if (docLaterDates.length > 0) { docIssues.push(`手工单已补单(${docLaterDates.join('/')})`); setDocIssueColor('yellow'); }
       if (docPartial > 0) { docIssues.push(`部分出库(${docPartial}行)`); setDocIssueColor('orange'); }
@@ -613,7 +629,7 @@
           isSep: false, docId: doc.id,
           statusColor: docStatusColor, issueColor: docIssueColor,
           dateColor: docEarlierDates.length > 0 ? 'blue' : '',
-          isLegacyDoc, hasIssue: docIssues.length > 0, isPartialBox: docHasPartialBox, isPendingCk: docPendingCk > 0
+          isLegacyDoc, hasIssue: docIssues.length > 0, isPartialBox: docHasPartialBox, isPendingCk: docPendingCk > 0, isRestocked: docRestocked > 0
         }
       });
     });
@@ -626,6 +642,7 @@
     state.suppRows = suppRows;
     state.partialRows = partialRows;
     state.manualRows = manualRows;
+    state.restockedRows = restockedRows;
     state.issueRows = issueRows;
     state.healthAlerts = runLedgerHealthAudit();
   }
@@ -752,8 +769,8 @@
       alerts.push({
         level: 'info', code: 'RESTOCKED_MANUAL', count: restockedManuals.length,
         title: `💡 现存量联动提醒：${restockedManuals.length} 项历史「手工单」现已入账有库存，可补开系统单！`,
-        detail: `可补单编码：${restockedManuals.slice(0, 6).join('、')}${restockedManuals.length > 6 ? ' 等' : ''}。开单后导入《材料出库单》即可自动升级为【手工单已补单】。`,
-        filter: 'RED'
+        detail: `可补单编码：${restockedManuals.slice(0, 6).join('、')}${restockedManuals.length > 6 ? ' 等' : ''}。`,
+        filter: 'RESTOCKED'
       });
     }
     return alerts;
@@ -2762,6 +2779,7 @@
         if (natureFilter === 'YELLOW' && (!meta || meta.statusColor !== 'yellow')) return false;
         if (natureFilter === 'ORANGE' && (!meta || meta.statusColor !== 'orange')) return false;
         if (natureFilter === 'RED' && (!meta || meta.statusColor !== 'red')) return false;
+        if (natureFilter === 'RESTOCKED' && (!meta || !meta.isRestocked)) return false;
         if (natureFilter === 'PARTIAL_BOX' && (!meta || !meta.isPartialBox)) return false;
         if (natureFilter === 'ISSUE' && (!meta || !meta.hasIssue)) return false;
       }
@@ -2883,19 +2901,22 @@
         })()}
 
         <!-- KPI 统计看板 -->
-        <div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:10px;">
+        <div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(140px,1fr));margin-bottom:10px;">
           <div class="kpi-card blue"><div class="kpi-label">永久总账（文件 / 明细）</div><div class="kpi-val">${state.docs.length} / ${state.realDetailCount}</div></div>
           <div class="kpi-card green"><div class="kpi-label">系统出库单（含待填）</div><div class="kpi-val">${state.sysNormalRows}${state.pendingCkRows ? ` <span style="font-size:12px;color:#0369a1;">(待填${state.pendingCkRows})</span>` : ''}</div></div>
           <div class="kpi-card orange"><div class="kpi-label">跨日补单 / 部分出库</div><div class="kpi-val">${state.suppRows} / ${state.partialRows}</div></div>
           <div class="kpi-card red"><div class="kpi-label">手工单（待补单）</div><div class="kpi-val">${state.manualRows}</div></div>
+          <div class="kpi-card blue" id="ol-kpi-restocked" style="cursor:pointer;${state.restockedRows ? 'border-color:#3b82f6;background:#eff6ff;' : ''}" title="点击只看现已入账可补系统单的历史手工单"><div class="kpi-label">💡 可补系统单</div><div class="kpi-val" style="${state.restockedRows ? 'color:#1d4ed8;' : ''}">${state.restockedRows || 0}</div></div>
           <div class="kpi-card ${state.issueRows ? 'orange' : 'blue'}"><div class="kpi-label">含异常标注行</div><div class="kpi-val">${state.issueRows}</div></div>
         </div>
 
         <!-- 工具栏 + 视图切换 -->
         <div class="toolbar" style="margin-bottom:8px;">
-          <button type="button" class="btn ${activeTab === 'details' ? 'btn-primary' : ''}" id="ol-tab-details">📋 总账明细 (${state.realDetailCount})</button>
-          <button type="button" class="btn ${activeTab === 'fileSummary' ? 'btn-primary' : ''}" id="ol-tab-summary">📁 按文件汇总 (${state.docs.length})</button>
-          ${state.errors.length ? `<button type="button" class="btn ${activeTab === 'errors' ? 'btn-primary' : ''}" id="ol-tab-errors" style="${activeTab !== 'errors' ? 'background:#fee2e2;color:#991b1b;border-color:#fca5a5;' : ''}">⚠️ 格式报错 (${state.errors.length})</button>` : ''}
+          <div id="ol-view-tabs" class="wb-flip-tabs" style="display:inline-flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn ${activeTab === 'details' ? 'btn-primary' : ''}" id="ol-tab-details" data-tab="details">📋 总账明细 (${state.realDetailCount})</button>
+            <button type="button" class="btn ${activeTab === 'fileSummary' ? 'btn-primary' : ''}" id="ol-tab-summary" data-tab="fileSummary">📁 按文件汇总 (${state.docs.length})</button>
+            ${state.errors.length ? `<button type="button" class="btn ${activeTab === 'errors' ? 'btn-primary' : ''}" id="ol-tab-errors" data-tab="errors" style="${activeTab !== 'errors' ? 'background:#fee2e2;color:#991b1b;border-color:#fca5a5;' : ''}">⚠️ 格式报错 (${state.errors.length})</button>` : ''}
+          </div>
           <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#475569;cursor:pointer;margin-left:6px;">
             <input type="checkbox" id="ol-strict" ${strictMode ? 'checked' : ''} />
             <span>严格校验</span>
@@ -2907,19 +2928,18 @@
           <button type="button" class="btn" id="ol-exp-csv" ${!dataCount ? 'disabled' : ''}>📄 CSV</button>
         </div>
 
-        <!-- 6 色图例 + 筛选胶囊 -->
+        <!-- 6 色图例 -->
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;padding:6px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:11.5px;color:#475569;">
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-            <b>颜色说明：</b>
+            <b>图例：</b>
             <span><i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#dcfce7;border:1px solid #86efac;margin-right:3px;"></i>系统出库单</span>
             <span><i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#e0f2fe;border:1px solid #7dd3fc;margin-right:3px;"></i>待填单号</span>
             <span><i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#fef9c3;border:1px solid #fde047;margin-right:3px;"></i>手工单已补单(跨日)</span>
-            <span><i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#dbeafe;border:1px solid #93c5fd;margin-right:3px;"></i>早于文件日</span>
+            <span><i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#dbeafe;border:1px solid #93c5fd;margin-right:3px;"></i>可补系统单/早于文件日</span>
             <span><i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#ffedd5;border:1px solid #fdba74;margin-right:3px;"></i>部分/同唛头部分</span>
             <span><i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#fee2e2;border:1px solid #fca5a5;margin-right:3px;"></i>手工单</span>
             <span><i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#f3e8ff;border:1px solid #d8b4fe;margin-right:3px;"></i>旧页/无编码/填反</span>
           </div>
-          <span style="color:#1d4ed8;font-weight:600;">💡 双击任意单元格（或选中按回车）直接修改并自动保存；点行首 ✏️/🗑️ 可编整行或删行</span>
         </div>
 
         <div class="toolbar" style="margin-bottom:8px;">
@@ -2932,6 +2952,7 @@
               ${pillBtn('YELLOW', '手工单已补单')}
               ${pillBtn('ORANGE', '部分出库')}
               ${pillBtn('RED', '手工单')}
+              ${pillBtn('RESTOCKED', `💡 可补系统单(${state.restockedRows || 0})`)}
               ${pillBtn('PARTIAL_BOX', '同一唛头部分出库')}
               ${pillBtn('ISSUE', '仅看异常')}
             </div>
@@ -3020,9 +3041,14 @@
       U.toast('🗑️ 已清空永久领料总账', 'info');
     };
 
+    const kpiRestocked = container.querySelector('#ol-kpi-restocked');
+    if (kpiRestocked) kpiRestocked.onclick = () => { activeTab = 'details'; natureFilter = 'RESTOCKED'; curPage = 1; renderPanel(container); };
     container.querySelector('#ol-strict').onchange = e => { strictMode = !!e.target.checked; persistLedger(); renderPanel(container); };
     container.querySelector('#ol-tab-details').onclick = () => { activeTab = 'details'; curPage = 1; renderPanel(container); };
     container.querySelector('#ol-tab-summary').onclick = () => { activeTab = 'fileSummary'; curPage = 1; renderPanel(container); };
+    if (U.attachFlipTabs) {
+      U.attachFlipTabs(container.querySelector('#ol-view-tabs'), { storageKey: 'wb_ol_view_tabs_v1', activeId: activeTab });
+    }
     const tabErr = container.querySelector('#ol-tab-errors');
     if (tabErr) tabErr.onclick = () => { activeTab = 'errors'; curPage = 1; renderPanel(container); };
 
