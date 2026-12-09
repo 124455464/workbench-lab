@@ -37,12 +37,12 @@
     .blank-sep-row td { background-color: #f8fafc; color: #94a3b8; height: 26px; }
     .pg-hit-badge { background-color: #ecfdf5; color: #047857; font-weight: 600; }
     /* 全局信息面板 / 弹窗可点击单元格：悬停蓝框，单击直接复制并闪绿提示 */
-    table:not(#workTable):not(#masterTable) tbody td {
+    table:not(#workTable):not(#todayTable):not(#masterTable) tbody td {
       user-select: text;
       -webkit-user-select: text;
       transition: background-color 0.12s ease, outline-color 0.12s ease;
     }
-    table:not(#workTable):not(#masterTable) tbody td:not(:has(input,select,textarea,button)):hover {
+    table:not(#workTable):not(#todayTable):not(#masterTable) tbody td:not(:has(input,select,textarea,button)):hover {
       background-color: #eff6ff !important;
       outline: 1.5px solid #93c5fd;
       outline-offset: -1.5px;
@@ -69,6 +69,7 @@
     html.has-wallpaper, body.has-wallpaper { background: transparent !important; }
     body.has-wallpaper > div.max-w-\[1680px\],
     body.has-wallpaper #pageWork,
+    body.has-wallpaper #pageToday,
     body.has-wallpaper #pageMaster,
     body.has-wallpaper #pageProc {
       background: transparent !important;
@@ -140,11 +141,13 @@
     /* 工作表区域适当加深但不过度，保证方管/规格等文字清晰好读 */
     body.has-wallpaper .grid-scroll,
     body.has-wallpaper #workTable,
+    body.has-wallpaper #todayTable,
     body.has-wallpaper #masterTable,
     body.has-wallpaper #procTable {
       background-color: rgba(255, 255, 255, calc(min(0.92, var(--wp-alpha, 0.72) + 0.16))) !important;
     }
     body.has-wallpaper #workTable td,
+    body.has-wallpaper #todayTable td,
     body.has-wallpaper #masterTable td {
       background-color: transparent !important;
     }
@@ -173,7 +176,7 @@
       background: #f8fafc !important;
       border-bottom: 1px solid #e2e8f0 !important;
     }
-    #pageWork button, #pageMaster button, #pageProc button, .hjf-quick-bar button, .hjf-quick-bar label {
+    #pageWork button, #pageToday button, #pageMaster button, #pageProc button, .hjf-quick-bar button, .hjf-quick-bar label {
       transition: background-color 160ms cubic-bezier(.22, 1, .36, 1), border-color 160ms ease, color 160ms ease, transform 160ms cubic-bezier(.22, 1, .36, 1), box-shadow 160ms ease !important;
     }
     /* 次要动作按钮去高饱和紫/黑/橙实底，改为清爽白底+语义边框文字 */
@@ -244,6 +247,7 @@
     body.has-wallpaper > div.max-w-7xl,
     body.has-wallpaper > div.max-w-\[1680px\],
     body.has-wallpaper #pageWork,
+    body.has-wallpaper #pageToday,
     body.has-wallpaper #pageMaster,
     body.has-wallpaper #pageProc {
       background: transparent !important;
@@ -267,6 +271,7 @@
     }
     body.has-wallpaper .grid-scroll,
     body.has-wallpaper #workTable,
+    body.has-wallpaper #todayTable,
     body.has-wallpaper #masterTable,
     body.has-wallpaper #procTable {
       background-color: rgba(255, 255, 255, calc(min(0.90, var(--wp-alpha, 0.68) * 0.90))) !important;
@@ -317,6 +322,7 @@
           else if (c === 'openTools' && typeof toggleHjfToolsModal === 'function') toggleHjfToolsModal(true);
           else if (c === 'openShot' && typeof openHjfScreenshotTaskModal === 'function') openHjfScreenshotTaskModal();
           else if (c === 'switchWork' && typeof switchPage === 'function') switchPage('work');
+          else if (c === 'switchToday' && typeof switchPage === 'function') switchPage('today');
           else if (c === 'switchMaster' && typeof switchPage === 'function') switchPage('master');
           else if (c === 'switchProc' && typeof switchPage === 'function') switchPage('proc');
           else if (c === 'sendProc' && typeof openSendSelectedToProcModal === 'function') openSendSelectedToProcModal();
@@ -401,12 +407,16 @@
       <button id="tabBtnWork" onclick="switchPage('work')" class="px-3 py-1.5 text-xs sm:text-sm font-bold rounded-t-lg border-t border-l border-r border-slate-200 bg-white text-blue-700 whitespace-nowrap">
         1. 领料核算工作台
       </button>
+      <button id="tabBtnToday" onclick="switchPage('today')" class="px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-t-lg text-slate-600 hover:text-slate-900 flex items-center gap-1.5 whitespace-nowrap" title="今天本机日期内提供的全部物资汇总（含补录前几天日期的表格），零点自动刷新">
+        <span>2. 📅 今日汇总表</span>
+        <span id="todayCountBadge" class="px-1.5 py-0.5 text-[11px] rounded-full bg-emerald-100 text-emerald-700 font-bold">0</span>
+      </button>
       <button id="tabBtnMaster" onclick="switchPage('master')" class="px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-t-lg text-slate-600 hover:text-slate-900 flex items-center gap-1.5 whitespace-nowrap">
-        <span>2. 历史出库底表</span>
+        <span>3. 历史出库底表</span>
         <span id="ledgerCountBadge" class="px-1.5 py-0.5 text-[11px] rounded-full bg-blue-100 text-blue-700 font-bold">0</span>
       </button>
       <button id="tabBtnProc" onclick="switchPage('proc')" class="px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-t-lg text-slate-600 hover:text-slate-900 flex items-center gap-1.5 whitespace-nowrap">
-        <span>3. 请购审批 / 未开单</span>
+        <span>4. 请购审批 / 未开单</span>
         <span id="procPendingBadge" class="px-1.5 py-0.5 text-[11px] rounded-full bg-amber-100 text-amber-800 font-bold">0</span>
       </button>
     </div>
@@ -651,7 +661,74 @@
     </div>
   </div>
 
-  <!-- ==================== 页面 2：历史出库底表（总账可编辑） ==================== -->
+  <!-- ==================== 页面 2：今日提供物资汇总表（按本机日期零点自动刷新） ==================== -->
+  <div id="pageToday" class="hidden p-4 sm:p-6 space-y-4">
+    <div class="bg-emerald-50/70 border border-emerald-200 rounded-xl p-4 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="text-sm font-bold text-emerald-950">📅 今日提供物资汇总表（本机日期：<span id="todayDateLabel" class="font-mono text-emerald-700">--</span> · 零点自动刷新）</h2>
+          <p class="text-xs text-slate-600 mt-0.5">今天本机日期内所有「一键核算」放行、手工新增与请购通过的物资都会累计汇总在此（<b>哪怕今天导入前几天日期的表格也会显示</b>）；跨过本机 00:00 自动清空开启新的一天，所有历史记录永久保留在「历史出库底表」。</p>
+        </div>
+        <span id="todayBackdateNote" class="hidden px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-xs font-semibold"></span>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+        <select id="todayBizDateFilter" onchange="renderTodayTable()" class="h-9 px-3 border border-slate-300 rounded-lg bg-white text-slate-800">
+          <option value="ALL">今日全部提供 (0 条)</option>
+        </select>
+        <input type="text" id="todaySearchInput" oninput="renderTodayTable()" placeholder="搜索今日车间 / 领料人 / 物料编码 / 物资名称 / 业务日期..." class="h-9 px-3 border border-slate-300 rounded-lg bg-white text-slate-800 sm:col-span-2" />
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 text-xs pt-1">
+        <button onclick="addBlankTodayRow()" class="h-8 px-3 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg">+ 今日新增一行</button>
+        <button onclick="openSendSelectedToProcModal('today')" class="h-8 px-3 bg-amber-500 hover:bg-amber-600 text-white font-semibold rounded-lg">📨 选中行询问请购</button>
+        <button onclick="deleteSelectedTodayRows()" class="h-8 px-3 bg-rose-100 hover:bg-rose-200 text-rose-800 font-semibold rounded-lg">- 删除选中行（同步底表）</button>
+        <button onclick="selectAllGrid('today')" class="h-8 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg">全选今日表</button>
+        <button onclick="togglePanMode()" class="pan-mode-btn h-8 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 font-semibold rounded-lg">🖱️ Excel 选格模式</button>
+        <button onclick="copyTodayTable()" class="h-8 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg">📋 复制今日汇总 (14列)</button>
+        <button onclick="exportTodayWorkbook()" class="h-8 px-3 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg">📥 导出今日汇总 .xlsx</button>
+      </div>
+    </div>
+
+    <div id="todayBulkBar" class="hidden bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 flex flex-wrap items-center gap-2 text-xs">
+      <span id="todaySelInfo" class="font-bold text-emerald-900">已选中 0 格</span>
+      <input type="text" id="todayBulkInput" placeholder="输入批量填充内容（留空则清空选中格，同步历史底表）..." class="h-7 px-2.5 border border-emerald-300 rounded bg-white text-slate-800 w-64" />
+      <button onclick="applyBulkFill('today')" class="h-7 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded">批量填充选中格</button>
+      <button onclick="openSendSelectedToProcModal('today')" class="h-7 px-2.5 bg-amber-500 hover:bg-amber-600 text-white font-semibold rounded">📨 选中行询问请购</button>
+      <button onclick="copySelectedRange('today')" class="h-7 px-2.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded">复制选中区域</button>
+      <button onclick="clearSelection('today')" class="h-7 px-2 bg-white border border-slate-300 rounded text-slate-600">取消框选</button>
+    </div>
+
+    <div id="todayScrollWrap" class="grid-scroll border border-slate-300 rounded-xl overflow-auto max-h-[72vh] bg-white">
+      <table id="todayTable" class="excel-grid w-full text-xs">
+        <thead class="bg-slate-800 text-white sticky top-0 z-20">
+          <tr>
+            <th class="px-2 py-2 w-10 text-center" onclick="selectAllGrid('today')" title="点击全选今日表">#</th>
+            <th data-col="0" class="px-2.5 py-2">业务日期</th>
+            <th data-col="1" class="px-2.5 py-2">1.车间</th>
+            <th data-col="2" class="px-2.5 py-2">2.领料人</th>
+            <th data-col="3" class="px-2.5 py-2">3.仓库</th>
+            <th data-col="4" class="px-2.5 py-2">4.物料编码</th>
+            <th data-col="5" class="px-2.5 py-2">5.物资名称</th>
+            <th data-col="6" class="px-2.5 py-2">6.数量</th>
+            <th data-col="7" class="px-2.5 py-2">7.单位</th>
+            <th data-col="8" class="px-2.5 py-2">8.实际项目号</th>
+            <th data-col="9" class="px-2.5 py-2">9.生产线</th>
+            <th data-col="10" class="px-2.5 py-2">10.使用位置</th>
+            <th data-col="11" class="px-2.5 py-2">11.收支项目</th>
+            <th data-col="12" class="px-2.5 py-2">12.备注</th>
+            <th data-col="13" class="px-2.5 py-2">13.自取/补单</th>
+            <th data-col="14" class="px-2.5 py-2">14.特殊情况</th>
+          </tr>
+        </thead>
+        <tbody id="todayTbody">
+          <tr><td colspan="16" class="text-center py-8 text-slate-400">今日暂无新增物资记录（在工作台点击「一键核算」或「+ 今日新增一行」后将自动汇总于此）</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- ==================== 页面 3：历史出库底表（总账可编辑） ==================== -->
   <div id="pageMaster" class="hidden p-4 sm:p-6 space-y-4">
     <div class="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
       <div>
@@ -1066,6 +1143,47 @@ let pgList = [];
 let workRows = [];
 let masterRecords = [];
 let masterViewRows = [];
+let todayViewRows = [];
+
+function getLocalTodayDateStr() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+let _activeLocalDay = getLocalTodayDateStr();
+
+function getGridDom(grid) {
+  if (grid === "work") {
+    return {
+      table: document.getElementById("workTable"),
+      tbody: document.getElementById("workTbody"),
+      wrap: document.getElementById("workScrollWrap"),
+      bar: document.getElementById("workBulkBar"),
+      info: document.getElementById("workSelInfo"),
+      bulkInput: document.getElementById("workBulkInput")
+    };
+  }
+  if (grid === "today") {
+    return {
+      table: document.getElementById("todayTable"),
+      tbody: document.getElementById("todayTbody"),
+      wrap: document.getElementById("todayScrollWrap"),
+      bar: document.getElementById("todayBulkBar"),
+      info: document.getElementById("todaySelInfo"),
+      bulkInput: document.getElementById("todayBulkInput")
+    };
+  }
+  return {
+    table: document.getElementById("masterTable"),
+    tbody: document.getElementById("masterTbody"),
+    wrap: document.getElementById("masterScrollWrap"),
+    bar: document.getElementById("masterBulkBar"),
+    info: document.getElementById("masterSelInfo"),
+    bulkInput: document.getElementById("masterBulkInput")
+  };
+}
 let customPersonMaps = [];
 let dedupEnabled = true;
 let activeGrid = "work";
@@ -1377,7 +1495,7 @@ window.addEventListener("keyup", e => {
 
 function togglePanMode() {
   panModeEnabled = !panModeEnabled;
-  const wraps = [document.getElementById("workScrollWrap"), document.getElementById("masterScrollWrap")];
+  const wraps = [document.getElementById("workScrollWrap"), document.getElementById("todayScrollWrap"), document.getElementById("masterScrollWrap")];
   wraps.forEach(w => {
     if (w) w.classList.toggle("pan-mode-active", panModeEnabled);
   });
@@ -1394,7 +1512,7 @@ function togglePanMode() {
 }
 
 function startInlineEdit(grid, r, c, initChar = null) {
-  const tbody = document.getElementById(grid === "work" ? "workTbody" : "masterTbody");
+  const { tbody } = getGridDom(grid);
   if (!tbody) return;
   const td = tbody.querySelector(`td[data-r="${r}"][data-c="${c}"]`);
   if (!td) return;
@@ -1457,9 +1575,7 @@ function startInlineEdit(grid, r, c, initChar = null) {
 }
 
 function setupGridInteractions(grid) {
-  const table = document.getElementById(grid === "work" ? "workTable" : "masterTable");
-  const tbody = document.getElementById(grid === "work" ? "workTbody" : "masterTbody");
-  const wrap = document.getElementById(grid === "work" ? "workScrollWrap" : "masterScrollWrap");
+  const { table, tbody, wrap } = getGridDom(grid);
   if (!table || !tbody || !wrap) return;
 
   let mode = null; // 'cell' | 'row' | 'col' | 'fill' | 'pan'
@@ -1695,7 +1811,7 @@ function getFillBounds(grid, target) {
 }
 
 function renderFillPreview(grid, target) {
-  const tbody = document.getElementById(grid === "work" ? "workTbody" : "masterTbody");
+  const { tbody } = getGridDom(grid);
   if (!tbody) return;
   tbody.querySelectorAll("td.fill-preview").forEach(td => td.classList.remove("fill-preview"));
   const fb = getFillBounds(grid, target);
@@ -1711,7 +1827,7 @@ function renderFillPreview(grid, target) {
 }
 
 function commitFillHandle(grid, target) {
-  const tbody = document.getElementById(grid === "work" ? "workTbody" : "masterTbody");
+  const { tbody } = getGridDom(grid);
   if (tbody) tbody.querySelectorAll("td.fill-preview").forEach(td => td.classList.remove("fill-preview"));
   const src = getSelBounds(grid);
   const fb = getFillBounds(grid, target);
@@ -1938,6 +2054,7 @@ window.__applyRemoteLedger = function(data) {
   saveKv(STORAGE_KEYS.CUSTOM_MAP, customPersonMaps);
   refreshMasterDateOptions();
   renderWorkTable();
+  renderTodayTable();
   renderMasterTable();
   updateLedgerBadge();
 };
@@ -1945,6 +2062,11 @@ window.__applyRemoteLedger = function(data) {
 function updateLedgerBadge() {
   const b = document.getElementById("ledgerCountBadge");
   if (b) b.textContent = String(masterRecords.filter(r => !r._isBlank).length);
+  const todayStr = getLocalTodayDateStr();
+  const tb = document.getElementById("todayCountBadge");
+  if (tb) tb.textContent = String(masterRecords.filter(r => !r._isBlank && r._intakeDate === todayStr).length);
+  const dl = document.getElementById("todayDateLabel");
+  if (dl) dl.textContent = todayStr;
 }
 
 // =========================================================================
@@ -3799,6 +3921,7 @@ function runAudit() {
 
   workRows = sortAndInsertBlankRows(displayCandidates);
 
+  const intakeDay = getLocalTodayDateStr();
   const newRealRows = displayCandidates
     .filter(it => {
       if (typeof isBlockedByProcApproval === "function" && isBlockedByProcApproval(it)) return false;
@@ -3806,7 +3929,7 @@ function runAudit() {
       return true;
     })
     .map(it => {
-      const copy = { ...it };
+      const copy = { ...it, _intakeDate: it._intakeDate || intakeDay };
       delete copy._alreadyInMaster;
       delete copy._procStatus;
       return copy;
@@ -3818,6 +3941,7 @@ function runAudit() {
   persistAllState(true);
   refreshMasterDateOptions();
   renderWorkTable();
+  renderTodayTable();
   renderMasterTable();
   if (typeof renderHjfStockBadge === "function") renderHjfStockBadge();
 
@@ -3965,24 +4089,31 @@ function switchPage(page) {
     _savedWorkScrollY = window.scrollY || document.documentElement.scrollTop || 0;
   }
   _currentPage = page;
-  activeGrid = page === "master" ? "master" : "work";
+  activeGrid = page === "master" ? "master" : (page === "today" ? "today" : "work");
   const pWork = document.getElementById("pageWork");
+  const pToday = document.getElementById("pageToday");
   const pMaster = document.getElementById("pageMaster");
   const pProc = document.getElementById("pageProc");
   const bWork = document.getElementById("tabBtnWork");
+  const bToday = document.getElementById("tabBtnToday");
   const bMaster = document.getElementById("tabBtnMaster");
   const bProc = document.getElementById("tabBtnProc");
   const activeCls = "px-4 py-2 text-xs sm:text-sm font-bold rounded-t-lg border-t border-l border-r border-slate-200 bg-white text-blue-700 -mb-px flex items-center gap-1.5 whitespace-nowrap";
   const idleCls = "px-4 py-2 text-xs sm:text-sm font-semibold rounded-t-lg text-slate-600 hover:text-slate-900 flex items-center gap-1.5 whitespace-nowrap";
 
   pWork?.classList.toggle("hidden", page !== "work");
+  pToday?.classList.toggle("hidden", page !== "today");
   pMaster?.classList.toggle("hidden", page !== "master");
   pProc?.classList.toggle("hidden", page !== "proc");
   if (bWork) bWork.className = page === "work" ? activeCls : idleCls;
+  if (bToday) bToday.className = page === "today" ? activeCls : idleCls;
   if (bMaster) bMaster.className = page === "master" ? activeCls : idleCls;
   if (bProc) bProc.className = page === "proc" ? activeCls : idleCls;
 
-  if (page === "master") {
+  if (page === "today") {
+    checkLocalDayRollover(false);
+    renderTodayTable();
+  } else if (page === "master") {
     refreshMasterDateOptions();
     renderMasterTable();
   } else if (page === "proc") {
@@ -3995,6 +4126,7 @@ function switchPage(page) {
 
 const selState = {
   work: { active: false, dragging: false, r0: -1, c0: -1, r1: -1, c1: -1 },
+  today: { active: false, dragging: false, r0: -1, c0: -1, r1: -1, c1: -1 },
   master: { active: false, dragging: false, r0: -1, c0: -1, r1: -1, c1: -1 }
 };
 
@@ -4003,7 +4135,9 @@ function getGridKeys(grid) {
 }
 
 function getGridRows(grid) {
-  return grid === "work" ? workRows : masterViewRows;
+  if (grid === "work") return workRows;
+  if (grid === "today") return todayViewRows;
+  return masterViewRows;
 }
 
 function escapeHtml(s) {
@@ -4040,6 +4174,94 @@ function renderWorkTable() {
   }).join("");
   tbody.innerHTML = html;
   applySelectionStyles("work");
+}
+
+function renderTodayTable() {
+  const tbody = document.getElementById("todayTbody");
+  const todayStr = getLocalTodayDateStr();
+  const dl = document.getElementById("todayDateLabel");
+  if (dl) dl.textContent = todayStr;
+
+  const todayAll = masterRecords.filter(r => !r._isBlank && r._intakeDate === todayStr);
+  const tb = document.getElementById("todayCountBadge");
+  if (tb) tb.textContent = String(todayAll.length);
+
+  // 更新今日表内的「按表格业务日期筛选」下拉选项（默认显示今日提供的全部表格，含前几天补录）
+  const sel = document.getElementById("todayBizDateFilter");
+  if (sel) {
+    const prev = sel.value || "ALL";
+    const counts = {};
+    todayAll.forEach(r => {
+      const d = r.date || "未标注日期";
+      counts[d] = (counts[d] || 0) + 1;
+    });
+    const dates = Object.keys(counts).sort().reverse();
+    sel.innerHTML = `<option value="ALL">今日全部提供 (${todayAll.length} 条)</option>` +
+      dates.map(d => `<option value="${d}">${d}${d !== todayStr && d !== "未标注日期" ? " (补录/往期)" : ""} (${counts[d]} 条)</option>`).join("");
+    if (prev === "ALL" || counts[prev]) sel.value = prev;
+  }
+
+  // 若今天包含往期日期的表格，右上角亮起友好提示
+  const backdatedCnt = todayAll.filter(r => r.date && r.date !== todayStr).length;
+  const bn = document.getElementById("todayBackdateNote");
+  if (bn) {
+    if (backdatedCnt > 0) {
+      bn.textContent = `📌 含往期业务日期表格 ${backdatedCnt} 条（今日提供均已汇总显示）`;
+      bn.classList.remove("hidden");
+    } else {
+      bn.classList.add("hidden");
+    }
+  }
+
+  if (!tbody) return;
+  const bizFilter = sel?.value || "ALL";
+  const kw = kText(document.getElementById("todaySearchInput")?.value).toLowerCase();
+
+  let filtered = todayAll;
+  if (bizFilter !== "ALL") filtered = filtered.filter(r => (r.date || "未标注日期") === bizFilter);
+  if (kw) {
+    filtered = filtered.filter(r =>
+      `${r.date} ${r.dept} ${r.person} ${r.warehouse} ${r.code} ${r.name} ${r.usage} ${r.remark}`.toLowerCase().includes(kw)
+    );
+  }
+
+  todayViewRows = sortAndInsertBlankRows(filtered);
+
+  if (todayViewRows.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="16" class="text-center py-8 text-slate-400">今日（${escapeHtml(todayStr)}）暂无新增物资记录；在工作台点击「一键核算」放行后将自动汇总于此</td></tr>`;
+    applySelectionStyles("today");
+    return;
+  }
+
+  const keys = getGridKeys("today");
+  const html = todayViewRows.map((row, rIdx) => {
+    const cls = row._isBlank ? "blank-sep-row" : "hover:bg-emerald-50/40";
+    const isBackdated = !row._isBlank && row.date && row.date !== todayStr;
+    const tds = keys.map((k, cIdx) => {
+      const extra = k === "date"
+        ? (isBackdated ? " text-amber-700 font-bold" : " text-emerald-700 font-medium")
+        : ((k === "code" && row._pgHit) ? " pg-hit-badge" : "");
+      return `<td data-grid="today" data-r="${rIdx}" data-c="${cIdx}" class="px-2.5 py-1.5${extra}">${escapeHtml(row[k])}</td>`;
+    }).join("");
+    return `<tr class="${cls}"><td data-rowidx="${rIdx}" class="row-idx-cell px-2 py-1.5 text-center text-slate-400 select-none">${rIdx + 1}</td>${tds}</tr>`;
+  }).join("");
+  tbody.innerHTML = html;
+  applySelectionStyles("today");
+}
+
+function checkLocalDayRollover(notify = true) {
+  const nowDay = getLocalTodayDateStr();
+  if (nowDay !== _activeLocalDay) {
+    _activeLocalDay = nowDay;
+    clearSelection("today");
+    const sel = document.getElementById("todayBizDateFilter");
+    if (sel) sel.value = "ALL";
+    renderTodayTable();
+    updateLedgerBadge();
+    if (notify) {
+      showToast(`🌅 已进入新的一天（${nowDay}），「📅 今日汇总表」已自动刷新，昨日记录永久保存在历史底表总账`);
+    }
+  }
 }
 
 function refreshMasterDateOptions() {
@@ -4105,9 +4327,7 @@ function getSelBounds(grid) {
 }
 
 function applySelectionStyles(grid) {
-  const tbody = document.getElementById(grid === "work" ? "workTbody" : "masterTbody");
-  const bar = document.getElementById(grid === "work" ? "workBulkBar" : "masterBulkBar");
-  const info = document.getElementById(grid === "work" ? "workSelInfo" : "masterSelInfo");
+  const { tbody, bar, info } = getGridDom(grid);
   if (!tbody) return;
 
   tbody.querySelectorAll("td.excel-cell-selected, td.excel-cell-active, td.sel-top, td.sel-bottom, td.sel-left, td.sel-right").forEach(td => {
@@ -4167,17 +4387,16 @@ function selectAllGrid(grid) {
 function syncMasterRowEdit(rowObj) {
   if (!rowObj || rowObj._isBlank) return;
   const idx = masterRecords.findIndex(m => m._id === rowObj._id);
-  if (idx >= 0) masterRecords[idx] = { ...rowObj };
+  if (idx >= 0) masterRecords[idx] = { ...masterRecords[idx], ...rowObj };
 }
 
 function applyBulkFill(grid) {
   const b = getSelBounds(grid);
   if (!b) return showToast("请先点击或框选单元格");
-  const inputEl = document.getElementById(grid === "work" ? "workBulkInput" : "masterBulkInput");
+  const { bulkInput: inputEl, tbody } = getGridDom(grid);
   const newVal = inputEl ? inputEl.value : "";
   const rows = getGridRows(grid);
   const keys = getGridKeys(grid);
-  const tbody = document.getElementById(grid === "work" ? "workTbody" : "masterTbody");
 
   for (let r = b.rMin; r <= b.rMax; r++) {
     const row = rows[r];
@@ -4187,8 +4406,7 @@ function applyBulkFill(grid) {
       const td = tbody?.children[r]?.children[c + 1];
       if (td) td.textContent = newVal;
     }
-    if (grid === "master") syncMasterRowEdit(row);
-    else if (!row._isBlank) syncMasterRowEdit(row);
+    if (!row._isBlank) syncMasterRowEdit(row);
   }
 
   persistAllState(true);
@@ -4197,10 +4415,11 @@ function applyBulkFill(grid) {
 }
 
 function addBlankWorkRow() {
-  const targetDate = document.getElementById("dateInput").value || new Date().toISOString().slice(0, 10);
+  const targetDate = document.getElementById("dateInput").value || getLocalTodayDateStr();
   const dept = kText(document.getElementById("deptInput").value);
   const newRow = {
     _id: `manual_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    _intakeDate: getLocalTodayDateStr(),
     date: targetDate, dept, person: "", warehouse: "", code: "", name: "", qty: "", unit: "",
     project: "HF999999999NT9999", line: "镍铁冶炼共用", usage: "其他综合物资", subject: "510107",
     remark: "", pickup: "", special: ""
@@ -4209,8 +4428,9 @@ function addBlankWorkRow() {
   masterRecords.push({ ...newRow });
   persistAllState(true);
   renderWorkTable();
+  renderTodayTable();
   refreshMasterDateOptions();
-  showToast("已在工作台末尾新增一行（双击单元格可直接填写）");
+  showToast("已在工作台末尾新增一行（同步计入今日汇总表与历史底表）");
 }
 
 function deleteSelectedWorkRows() {
@@ -4225,10 +4445,11 @@ function deleteSelectedWorkRows() {
   clearSelection("work");
   persistAllState(true);
   renderWorkTable();
+  renderTodayTable();
   refreshMasterDateOptions();
   renderMasterTable();
   renderHjfStockBadge();
-  showToast(`已删除选中的 ${removed.length} 行（已同步移出历史底表，不扣现存量）`);
+  showToast(`已删除选中的 ${removed.length} 行（已同步移出今日汇总与历史底表，不扣现存量）`);
 }
 
 async function markSelectedWorkRowsUnopened() {
@@ -4298,6 +4519,7 @@ async function cancelSelectedWorkRows() {
   clearSelection("work");
   persistAllState(true);
   renderWorkTable();
+  renderTodayTable();
   refreshMasterDateOptions();
   renderMasterTable();
   await persistProcApprovals();
@@ -4305,11 +4527,13 @@ async function cancelSelectedWorkRows() {
 }
 window.cancelSelectedWorkRows = cancelSelectedWorkRows;
 
-function addBlankMasterRow() {
-  const df = document.getElementById("masterDateFilter")?.value;
-  const dateStr = (df && df !== "ALL") ? df : (document.getElementById("dateInput").value || new Date().toISOString().slice(0, 10));
+function addBlankTodayRow() {
+  const todayStr = getLocalTodayDateStr();
+  const bf = document.getElementById("todayBizDateFilter")?.value;
+  const dateStr = (bf && bf !== "ALL" && bf !== "未标注日期") ? bf : (document.getElementById("dateInput")?.value || todayStr);
   const newRow = {
-    _id: `master_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    _id: `today_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    _intakeDate: todayStr,
     date: dateStr, dept: "", person: "", warehouse: "", code: "", name: "", qty: "", unit: "",
     project: "HF999999999NT9999", line: "镍铁冶炼共用", usage: "其他综合物资", subject: "510107",
     remark: "", pickup: "", special: ""
@@ -4317,8 +4541,46 @@ function addBlankMasterRow() {
   masterRecords.push(newRow);
   persistAllState(true);
   refreshMasterDateOptions();
+  renderTodayTable();
   renderMasterTable();
-  showToast("已在底表新增一行");
+  showToast("已在今日汇总表新增一行（已同步归档至历史底表）");
+}
+
+function deleteSelectedTodayRows() {
+  const b = getSelBounds("today");
+  if (!b) return showToast("请先点击或框选要删除的今日表行");
+  const ids = new Set();
+  for (let r = b.rMin; r <= b.rMax; r++) {
+    const row = todayViewRows[r];
+    if (row && !row._isBlank && row._id) ids.add(row._id);
+  }
+  if (ids.size === 0) return showToast("选中的仅为空行，未删除数据记录");
+  masterRecords = masterRecords.filter(m => !ids.has(m._id));
+  clearSelection("today");
+  persistAllState(true);
+  refreshMasterDateOptions();
+  renderTodayTable();
+  renderMasterTable();
+  renderHjfStockBadge();
+  showToast(`已删除今日表选中的 ${ids.size} 条记录（已同步移出历史底表）`);
+}
+
+function addBlankMasterRow() {
+  const df = document.getElementById("masterDateFilter")?.value;
+  const dateStr = (df && df !== "ALL") ? df : (document.getElementById("dateInput").value || getLocalTodayDateStr());
+  const newRow = {
+    _id: `master_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    _intakeDate: getLocalTodayDateStr(),
+    date: dateStr, dept: "", person: "", warehouse: "", code: "", name: "", qty: "", unit: "",
+    project: "HF999999999NT9999", line: "镍铁冶炼共用", usage: "其他综合物资", subject: "510107",
+    remark: "", pickup: "", special: ""
+  };
+  masterRecords.push(newRow);
+  persistAllState(true);
+  refreshMasterDateOptions();
+  renderTodayTable();
+  renderMasterTable();
+  showToast("已在底表新增一行（同步计入今日汇总表）");
 }
 
 function deleteSelectedMasterRows() {
@@ -4334,6 +4596,7 @@ function deleteSelectedMasterRows() {
   clearSelection("master");
   persistAllState(true);
   refreshMasterDateOptions();
+  renderTodayTable();
   renderMasterTable();
   showToast(`已从历史底表删除 ${ids.size} 条记录`);
 }
@@ -4347,6 +4610,7 @@ function clearMasterBySelectedDate() {
   clearSelection("master");
   persistAllState(true);
   refreshMasterDateOptions();
+  renderTodayTable();
   renderMasterTable();
   showToast(`已清除 ${df} 的 ${removed} 条后台记录`);
 }
@@ -4356,11 +4620,12 @@ function pruneMasterKeepRecent7Days() {
   cutoff.setDate(cutoff.getDate() - 7);
   const cutoffStr = formatDateIso(cutoff.getFullYear(), cutoff.getMonth() + 1, cutoff.getDate());
   const before = masterRecords.length;
-  masterRecords = masterRecords.filter(r => !r.date || r.date >= cutoffStr);
+  masterRecords = masterRecords.filter(r => !r.date || r.date >= cutoffStr || r._intakeDate === getLocalTodayDateStr());
   const removed = before - masterRecords.length;
   clearSelection("master");
   persistAllState(true);
   refreshMasterDateOptions();
+  renderTodayTable();
   renderMasterTable();
   showToast(`已清理 ${cutoffStr} 之前的 ${removed} 条过期记录`);
 }
@@ -4532,6 +4797,13 @@ function copyWorkTable() {
   showToast(`已复制工作台全部 ${workRows.length} 行（14列格式，可直接粘贴至 Excel）`);
 }
 
+function copyTodayTable() {
+  if (!todayViewRows.length) return showToast("今日汇总表暂无数据可复制");
+  const matrix = todayViewRows.map(r => COLS_14.map(k => r[k] ?? ""));
+  copyMatrixWithHjfFormat(matrix, 0);
+  showToast(`已复制今日汇总表 ${todayViewRows.length} 行（14列格式，可直接粘贴至 Excel）`);
+}
+
 function copyMasterTable() {
   if (!masterViewRows.length) return showToast("当前底表暂无数据可复制");
   const matrix = masterViewRows.map(r => COLS_14.map(k => r[k] ?? ""));
@@ -4553,7 +4825,7 @@ function hasNativeNonGridSelection() {
   const node = sel.anchorNode;
   const el = node && (node.nodeType === 1 ? node : node.parentElement);
   if (!el) return true;
-  return !el.closest("#workTable, #masterTable, #workTableBody, #masterTableBody");
+  return !el.closest("#workTable, #todayTable, #masterTable, #workTableBody, #masterTableBody");
 }
 
 // 原生 copy 事件兜底：确保在 iframe 中直接按 Ctrl+C（即使焦点在表格任意区域）也能 100% 同步写入剪贴板
@@ -4579,6 +4851,13 @@ document.addEventListener("copy", e => {
     e.clipboardData.setData("text/plain", plainText);
     e.clipboardData.setData("text/html", htmlText);
     showToast(`已复制工作台全部 ${workRows.length} 行（14列格式）`);
+  } else if (grid === "today" && todayViewRows.length > 0 && e.clipboardData) {
+    const matrix = todayViewRows.map(r => COLS_14.map(k => r[k] ?? ""));
+    const { plainText, htmlText } = buildHjfCopyPayload(matrix, 0);
+    e.preventDefault();
+    e.clipboardData.setData("text/plain", plainText);
+    e.clipboardData.setData("text/html", htmlText);
+    showToast(`已复制今日汇总表 ${todayViewRows.length} 行（14列格式）`);
   } else if (grid === "master" && masterViewRows.length > 0 && e.clipboardData) {
     const matrix = masterViewRows.map(r => COLS_14.map(k => r[k] ?? ""));
     const { plainText, htmlText } = buildHjfCopyPayload(matrix, 0);
@@ -4621,6 +4900,9 @@ document.addEventListener("keydown", e => {
     if (grid === "work" && workRows.length > 0) {
       e.preventDefault();
       copyWorkTable();
+    } else if (grid === "today" && todayViewRows.length > 0) {
+      e.preventDefault();
+      copyTodayTable();
     } else if (grid === "master" && masterViewRows.length > 0) {
       e.preventDefault();
       copyMasterTable();
@@ -4649,7 +4931,8 @@ document.addEventListener("keydown", e => {
     }
     persistAllState(true);
     if (grid === "work") renderWorkTable();
-    else renderMasterTable();
+    else if (grid === "today") { renderTodayTable(); renderMasterTable(); }
+    else { renderMasterTable(); renderTodayTable(); }
     showToast("已清空选中单元格内容");
     return;
   }
@@ -4681,7 +4964,7 @@ document.addEventListener("keydown", e => {
     const nc = Math.max(0, Math.min(keys.length - 1, st.c0 + dc));
     selState[grid] = { active: true, dragging: false, r0: nr, c0: nc, r1: nr, c1: nc };
     applySelectionStyles(grid);
-    const tbody = document.getElementById(grid === "work" ? "workTbody" : "masterTbody");
+    const { tbody } = getGridDom(grid);
     const td = tbody?.children[nr]?.children[nc + 1];
     if (td) td.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
@@ -4700,7 +4983,7 @@ document.addEventListener("paste", e => {
   e.preventDefault();
   const rows = getGridRows(grid);
   const keys = getGridKeys(grid);
-  const tbody = document.getElementById(grid === "work" ? "workTbody" : "masterTbody");
+  const { tbody } = getGridDom(grid);
   const pasteLines = text.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");
   let changed = 0;
 
@@ -4855,13 +5138,26 @@ async function exportWorkXlsx() {
   showToast("✅ 已导出带完整田字格与固定行高的 14 列核算结果 .xlsx");
 }
 
+async function exportTodayWorkbook() {
+  const todayStr = getLocalTodayDateStr();
+  const todayRows = sortAndInsertBlankRows(masterRecords.filter(r => !r._isBlank && r._intakeDate === todayStr));
+  if (!todayRows.length) return showToast(`今日（${todayStr}）暂无可导出的物资记录`);
+  const headers = ["业务日期", ...HEADERS_14];
+  const keys = ["date", ...COLS_14];
+  const aoa = [headers, ...todayRows.map(r => keys.map(k => r[k] ?? ""))];
+  await writeStyledHjfWorkbook([
+    { name: `今日汇总_${todayStr}`, aoa, textCols: [0, 4] }
+  ], `HJF今日提供物资汇总_${todayStr}.xlsx`);
+  showToast(`✅ 已导出今日（${todayStr}）提供物资汇总 .xlsx（共 ${todayRows.filter(r => !r._isBlank).length} 条）`);
+}
+
 async function exportWorkbookWithLedger() {
   const workAoa = [HEADERS_14, ...workRows.map(r => COLS_14.map(k => r[k] ?? ""))];
   const sortedLedger = sortAndInsertBlankRows(masterRecords);
   const ledgerHeaders = ["业务日期", ...HEADERS_14];
   const ledgerKeys = ["date", ...COLS_14];
   const ledgerAoa = [ledgerHeaders, ...sortedLedger.map(r => ledgerKeys.map(k => r[k] ?? ""))];
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getLocalTodayDateStr();
   await writeStyledHjfWorkbook([
     { name: "HJF标准14列", aoa: workAoa, textCols: [3] },
     { name: "历史出库底表总账", aoa: ledgerAoa, textCols: [0, 4] }
@@ -4939,6 +5235,7 @@ async function bootApp() {
   document.getElementById("hjfStockFileInput")?.addEventListener("change", e => handleHjfStockUpload(e.target.files?.[0]));
 
   setupGridInteractions("work");
+  setupGridInteractions("today");
   setupGridInteractions("master");
 
   masterRecords = await loadKv(STORAGE_KEYS.MASTER, []);
@@ -4954,10 +5251,18 @@ async function bootApp() {
   rebuildPgMap();
   refreshMasterDateOptions();
   renderWorkTable();
+  renderTodayTable();
   renderMasterTable();
   renderHjfStockBadge();
   renderProcApprovalTable();
   renderSteelDictBadge();
+
+  // 本机自然日 00:00 自动刷新「今日汇总表」（切日后自动清空今日表，历史记录永久保留在底表总账）
+  setInterval(() => checkLocalDayRollover(true), 30000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") checkLocalDayRollover(true);
+  });
+  window.addEventListener("focus", () => checkLocalDayRollover(true));
 
   const hb = document.getElementById("engineHealthBadge");
   if (hb) {
@@ -5600,19 +5905,21 @@ window.updateProcSlipDept = updateProcSlipDept;
 async function commitProcItemsToApproved(items, tipLabel = "") {
   if (!items || !items.length) return;
   const nowStr = new Date().toLocaleString("zh-CN", { hour12: false });
+  const intakeDay = getLocalTodayDateStr();
   const toAdd = [];
   items.forEach(p => {
     p.status = "approved";
     p.preApproved = false;
     p.updatedAt = nowStr;
-    toAdd.push({ ...p.row });
+    toAdd.push({ ...p.row, _intakeDate: intakeDay });
   });
   masterRecords = mergeRecordsById(masterRecords, toAdd);
   persistAllState(true);
   refreshMasterDateOptions();
+  renderTodayTable();
   renderMasterTable();
   await persistProcApprovals();
-  showToast(tipLabel || `✅ 已同意/开单 ${items.length} 项物资，已写入历史出库底表并扣减在账现存量`);
+  showToast(tipLabel || `✅ 已同意/开单 ${items.length} 项物资，已写入今日汇总与历史出库底表并扣减在账现存量`);
 }
 
 async function approveProcItem(id) {
@@ -6233,10 +6540,10 @@ function appendQuickProcDeptTag(tag) {
 window.appendQuickProcDeptTag = appendQuickProcDeptTag;
 
 function openSendSelectedToProcModal(gridOverride) {
-  const grid = gridOverride || (getSelBounds(activeGrid) ? activeGrid : (getSelBounds("work") ? "work" : "master"));
+  const grid = gridOverride || (getSelBounds(activeGrid) ? activeGrid : (getSelBounds("work") ? "work" : (getSelBounds("today") ? "today" : "master")));
   const b = getSelBounds(grid);
   if (!b) return showToast("请先在表格中点击或框选要转入请购的 1 行或多行");
-  const srcRows = grid === "master" ? masterViewRows : workRows;
+  const srcRows = getGridRows(grid);
   const realRows = srcRows.slice(b.rMin, b.rMax + 1).filter(r => r && !r._isBlank && (r.name || r.code));
   if (!realRows.length) return showToast("选中的范围里没有有效物资行");
 
@@ -8747,7 +9054,7 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
 document.addEventListener("click", e => {
   if (e.target.closest("button, a, input, select, textarea, label, [onclick], .hjf-sm-cp-code, .hjf-sm-cp-row, .hjf-sm-cp-cell")) return;
   if (window.getSelection && window.getSelection().toString().trim()) return;
-  const td = e.target.closest("table:not(#workTable):not(#masterTable) tbody td");
+  const td = e.target.closest("table:not(#workTable):not(#todayTable):not(#masterTable) tbody td");
   if (!td) return;
   if (td.querySelector("input, select, textarea, button")) return;
   const txt = (td.innerText || td.textContent || "").replace(/\s+/g, " ").trim();
