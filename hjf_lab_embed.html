@@ -327,6 +327,34 @@
       border-radius: 4px; cursor: pointer; padding: 1px 5px; font-size: 11px; font-weight: 700;
     }
     .hjf-panel-handle button:hover { background: rgba(255,255,255,.35); }
+    /* 🔀 Chrome / SortableJS 风格 FLIP 丝滑拖拽换位页签 */
+    #hjfTabNavGroup { position: relative; }
+    .hjf-tab-btn {
+      position: relative;
+      user-select: none;
+      touch-action: none;
+      will-change: transform;
+      cursor: pointer;
+    }
+    body.wb-edit-mode .hjf-tab-btn {
+      outline: 2px dashed #3b82f6 !important;
+      outline-offset: 1px;
+      cursor: grab !important;
+    }
+    body.wb-edit-mode .hjf-tab-btn::before {
+      content: "⋮⋮";
+      font-size: 10px;
+      color: #2563eb;
+      margin-right: 4px;
+      font-weight: 800;
+      opacity: 0.85;
+    }
+    .hjf-tab-btn.hjf-tab-dragging {
+      z-index: 60 !important;
+      cursor: grabbing !important;
+      box-shadow: 0 10px 24px rgba(37, 99, 235, 0.24), 0 2px 6px rgba(15, 23, 42, 0.12) !important;
+      outline: 2px solid #2563eb !important;
+    }
   </style>
   <script>
     (function () {
@@ -506,8 +534,193 @@
         decorateHjfZones();
       }
 
+      // 🔀 Chrome / SortableJS 风格 FLIP 丝滑拖拽换位：4 个顶部页签随时可左右拖拽跳动换位（调整模式下高亮提示）
+      const HJF_TAB_ORD_KEY = 'wb_hjf_tab_order_v1';
+      const HJF_DEFAULT_TABS = ['work', 'today', 'master', 'proc'];
+      let suppressTabClickUntil = 0;
+
+      function renumberHjfTabs() {
+        const nav = document.getElementById('hjfTabNavGroup');
+        if (!nav) return;
+        Array.from(nav.querySelectorAll(':scope > .hjf-tab-btn')).forEach((btn, idx) => {
+          const numEl = btn.querySelector('.hjf-tab-num');
+          if (numEl) numEl.textContent = `${idx + 1}.`;
+        });
+      }
+
+      function applyHjfTabOrder(orderArr) {
+        const nav = document.getElementById('hjfTabNavGroup');
+        if (!nav) return;
+        const btns = Array.from(nav.querySelectorAll(':scope > .hjf-tab-btn'));
+        const map = new Map(btns.map(b => [b.dataset.tabId, b]));
+        const valid = Array.isArray(orderArr) ? orderArr.filter(id => map.has(id)) : [];
+        HJF_DEFAULT_TABS.forEach(id => { if (!valid.includes(id) && map.has(id)) valid.push(id); });
+        valid.forEach(id => nav.appendChild(map.get(id)));
+        renumberHjfTabs();
+      }
+
+      function saveCurrentHjfTabOrder() {
+        const nav = document.getElementById('hjfTabNavGroup');
+        if (!nav) return;
+        const ids = Array.from(nav.querySelectorAll(':scope > .hjf-tab-btn')).map(b => b.dataset.tabId).filter(Boolean);
+        try { localStorage.setItem(HJF_TAB_ORD_KEY, JSON.stringify(ids)); } catch {}
+      }
+
+      function initSortableHjfTabs() {
+        const nav = document.getElementById('hjfTabNavGroup');
+        if (!nav || nav.dataset.flipBound === '1') return;
+        nav.dataset.flipBound = '1';
+
+        // 恢复上次记住的页签顺序
+        try {
+          const saved = JSON.parse(localStorage.getItem(HJF_TAB_ORD_KEY) || 'null');
+          if (Array.isArray(saved) && saved.length) applyHjfTabOrder(saved);
+          else renumberHjfTabs();
+        } catch { renumberHjfTabs(); }
+
+        // 拖拽刚结束时拦截 click，避免误触发切换
+        nav.addEventListener('click', ev => {
+          if (Date.now() < suppressTabClickUntil) {
+            ev.preventDefault();
+            ev.stopPropagation();
+          }
+        }, true);
+
+        let dragBtn = null;
+        let pointerId = null;
+        let startX = 0;
+        let lastClientX = 0;
+        let moved = false;
+        let orderChanged = false;
+
+        const flipSwap = (movingEl, refEl, insertAfter) => {
+          const tabs = Array.from(nav.querySelectorAll(':scope > .hjf-tab-btn'));
+          // 1. First: 记录所有兄弟页签交换前的精确位置
+          const beforeRects = new Map();
+          tabs.forEach(t => beforeRects.set(t, t.getBoundingClientRect()));
+          const oldMovingLeft = beforeRects.get(movingEl).left;
+
+          // 2. Last: 真实移动 DOM 节点位置
+          if (insertAfter) nav.insertBefore(movingEl, refEl.nextSibling);
+          else nav.insertBefore(movingEl, refEl);
+
+          // 修正 startX，保证被拖页签死死跟手不跳帧
+          const oldTransform = movingEl.style.transform;
+          movingEl.style.transition = 'none';
+          movingEl.style.transform = '';
+          const newBaseLeft = movingEl.getBoundingClientRect().left;
+          const baseShift = newBaseLeft - (oldMovingLeft - (lastClientX - startX));
+          startX += baseShift;
+          movingEl.style.transform = oldTransform;
+
+          // 3. Invert + 4. Play: 其余页签从旧位置丝滑跳动到新位置 (FLIP)
+          tabs.forEach(t => {
+            if (t === movingEl) return;
+            const prev = beforeRects.get(t);
+            const next = t.getBoundingClientRect();
+            const dx = prev.left - next.left;
+            const dy = prev.top - next.top;
+            if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
+            t.style.transition = 'none';
+            t.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+            void t.offsetWidth; // 强制回流
+            t.style.transition = 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)';
+            t.style.transform = 'translate3d(0, 0, 0)';
+          });
+
+          renumberHjfTabs();
+          orderChanged = true;
+        };
+
+        const finishDrag = () => {
+          if (!dragBtn) return;
+          const el = dragBtn;
+          dragBtn = null;
+          if (pointerId !== null) {
+            try { el.releasePointerCapture(pointerId); } catch {}
+            pointerId = null;
+          }
+          if (moved) {
+            suppressTabClickUntil = Date.now() + 200;
+            el.style.transition = 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)';
+            el.style.transform = 'translate3d(0, 0, 0)';
+            setTimeout(() => {
+              el.classList.remove('hjf-tab-dragging');
+              el.style.transition = '';
+              el.style.transform = '';
+            }, 190);
+            if (orderChanged) {
+              saveCurrentHjfTabOrder();
+              if (typeof showToast === 'function') showToast('已调整页签顺序（自动记住）');
+            }
+          }
+          moved = false;
+          orderChanged = false;
+        };
+
+        nav.addEventListener('pointerdown', ev => {
+          if (ev.button !== 0) return;
+          const btn = ev.target && ev.target.closest ? ev.target.closest('.hjf-tab-btn') : null;
+          if (!btn || btn.parentElement !== nav) return;
+          dragBtn = btn;
+          pointerId = ev.pointerId;
+          startX = ev.clientX;
+          lastClientX = ev.clientX;
+          moved = false;
+          orderChanged = false;
+        });
+
+        window.addEventListener('pointermove', ev => {
+          if (!dragBtn || ev.pointerId !== pointerId) return;
+          lastClientX = ev.clientX;
+          const rawDx = ev.clientX - startX;
+          if (!moved) {
+            if (Math.abs(rawDx) < 6) return;
+            moved = true;
+            dragBtn.classList.add('hjf-tab-dragging');
+            try { dragBtn.setPointerCapture(pointerId); } catch {}
+          }
+          ev.preventDefault();
+          const dx = ev.clientX - startX;
+          dragBtn.style.transition = 'none';
+          dragBtn.style.transform = `translate3d(${dx}px, -2px, 0) scale(1.03)`;
+
+          // 检测被拖页签中心点是否越过相邻页签中线，实时触发 FLIP 跳动换位
+          const dragRect = dragBtn.getBoundingClientRect();
+          const dragCenter = dragRect.left + dragRect.width / 2;
+          const tabs = Array.from(nav.querySelectorAll(':scope > .hjf-tab-btn'));
+          const myIdx = tabs.indexOf(dragBtn);
+
+          if (myIdx < tabs.length - 1) {
+            const rightSib = tabs[myIdx + 1];
+            const rRect = rightSib.getBoundingClientRect();
+            if (dragCenter > rRect.left + rRect.width * 0.45) {
+              flipSwap(dragBtn, rightSib, true);
+              const adjDx = ev.clientX - startX;
+              dragBtn.style.transition = 'none';
+              dragBtn.style.transform = `translate3d(${adjDx}px, -2px, 0) scale(1.03)`;
+              return;
+            }
+          }
+          if (myIdx > 0) {
+            const leftSib = tabs[myIdx - 1];
+            const lRect = leftSib.getBoundingClientRect();
+            if (dragCenter < lRect.left + lRect.width * 0.55) {
+              flipSwap(dragBtn, leftSib, false);
+              const adjDx = ev.clientX - startX;
+              dragBtn.style.transition = 'none';
+              dragBtn.style.transform = `translate3d(${adjDx}px, -2px, 0) scale(1.03)`;
+            }
+          }
+        }, { passive: false });
+
+        window.addEventListener('pointerup', ev => { if (ev.pointerId === pointerId) finishDrag(); });
+        window.addEventListener('pointercancel', ev => { if (ev.pointerId === pointerId) finishDrag(); });
+      }
+
       document.addEventListener('DOMContentLoaded', () => {
         decorateHjfZones();
+        initSortableHjfTabs();
         try { window.parent && window.parent !== window && window.parent.postMessage({ type: 'hjf-ready' }, '*'); } catch {}
       });
 
@@ -527,6 +740,8 @@
             hjfPanelStyles = {};
             saveHjfOrders();
             saveHjfStyles();
+            try { localStorage.removeItem(HJF_TAB_ORD_KEY); } catch {}
+            applyHjfTabOrder(HJF_DEFAULT_TABS);
             decorateHjfZones();
           }
         }
@@ -622,20 +837,20 @@
 
   <!-- 顶部三页面导航页签 + 精简主操作 -->
   <div id="hjfStickyTabBar" class="sticky top-0 z-30 bg-slate-100/95 backdrop-blur-xs border-b border-slate-300 shadow-xs px-3 sm:px-5 pt-1.5 flex flex-wrap items-center justify-between gap-2">
-    <div class="flex items-center gap-1.5 flex-wrap">
-      <button id="tabBtnWork" onclick="switchPage('work')" class="px-3 py-1.5 text-xs sm:text-sm font-bold rounded-t-lg border-t border-l border-r border-slate-200 bg-white text-blue-700 whitespace-nowrap">
-        1. 领料核算工作台
+    <div id="hjfTabNavGroup" class="flex items-center gap-1.5 flex-wrap" title="按住左右拖动可丝滑调换这 4 个页签顺序（自动记住）">
+      <button id="tabBtnWork" data-tab-id="work" onclick="switchPage('work')" class="hjf-tab-btn px-3 py-1.5 text-xs sm:text-sm font-bold rounded-t-lg border-t border-l border-r border-slate-200 bg-white text-blue-700 whitespace-nowrap flex items-center gap-1">
+        <span class="hjf-tab-num">1.</span><span>领料核算工作台</span>
       </button>
-      <button id="tabBtnToday" onclick="switchPage('today')" class="px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-t-lg text-slate-600 hover:text-slate-900 flex items-center gap-1.5 whitespace-nowrap" title="今天本机日期内提供的全部物资汇总（含补录前几天日期的表格），零点自动刷新">
-        <span>2. 📅 今日汇总表</span>
+      <button id="tabBtnToday" data-tab-id="today" onclick="switchPage('today')" class="hjf-tab-btn px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-t-lg text-slate-600 hover:text-slate-900 flex items-center gap-1.5 whitespace-nowrap" title="今天本机日期内提供的全部物资汇总（含补录前几天日期的表格），零点自动刷新">
+        <span><span class="hjf-tab-num">2.</span> 📅 今日汇总表</span>
         <span id="todayCountBadge" class="px-1.5 py-0.5 text-[11px] rounded-full bg-emerald-100 text-emerald-700 font-bold">0</span>
       </button>
-      <button id="tabBtnMaster" onclick="switchPage('master')" class="px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-t-lg text-slate-600 hover:text-slate-900 flex items-center gap-1.5 whitespace-nowrap">
-        <span>3. 历史出库底表</span>
+      <button id="tabBtnMaster" data-tab-id="master" onclick="switchPage('master')" class="hjf-tab-btn px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-t-lg text-slate-600 hover:text-slate-900 flex items-center gap-1.5 whitespace-nowrap">
+        <span><span class="hjf-tab-num">3.</span> 历史出库底表</span>
         <span id="ledgerCountBadge" class="px-1.5 py-0.5 text-[11px] rounded-full bg-blue-100 text-blue-700 font-bold">0</span>
       </button>
-      <button id="tabBtnProc" onclick="switchPage('proc')" class="px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-t-lg text-slate-600 hover:text-slate-900 flex items-center gap-1.5 whitespace-nowrap">
-        <span>4. 请购审批 / 未开单</span>
+      <button id="tabBtnProc" data-tab-id="proc" onclick="switchPage('proc')" class="hjf-tab-btn px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-t-lg text-slate-600 hover:text-slate-900 flex items-center gap-1.5 whitespace-nowrap">
+        <span><span class="hjf-tab-num">4.</span> 请购审批 / 未开单</span>
         <span id="procPendingBadge" class="px-1.5 py-0.5 text-[11px] rounded-full bg-amber-100 text-amber-800 font-bold">0</span>
       </button>
     </div>
