@@ -1791,7 +1791,7 @@
       return { ok: false, error: '出库单号不能包含中文，请填写正确的 CK 单号（如 CK261207001）' };
     }
     const ckList = parseCkList(cleanRaw);
-    const dt = parseDateStr(optDate) || parseDateStr(p9Payload.reqDate) || new Date().toISOString().slice(0, 10);
+    const dt = parseDateStr(optDate) || parseDateStr(p9Payload.reqDate) || U.localTodayStr();
     const reqPerson = collapseWs(optRequester);
 
     // 若总账里尚未有此单，先自动实时写入再补填单号
@@ -1847,7 +1847,7 @@
     const sysCnt = items.filter(it => it.hasStockOnScreen).length;
     const manualCnt = items.length - sysCnt;
     const alreadyExists = hasDocInLedger(p9Payload.sourceFile, p9Payload.sheetName, p9Payload.reqNo);
-    const defaultDate = p9Payload.reqDate || new Date().toISOString().slice(0, 10);
+    const defaultDate = p9Payload.reqDate || U.localTodayStr();
 
     const overlay = document.createElement('div');
     overlay.id = 'ost-p9-save-ledger-modal';
@@ -2115,11 +2115,11 @@
         } else if (/系统|在账/.test(val)) {
           it.allocated = Number(it.qty) || 0;
           it.hasStockOnScreen = true;
-          if (!it.sysDates || !it.sysDates.length) it.sysDates = doc.reqDate ? [doc.reqDate] : [new Date().toISOString().slice(0, 10)];
+          if (!it.sysDates || !it.sysDates.length) it.sysDates = doc.reqDate ? [doc.reqDate] : [U.localTodayStr()];
         } else if (/补单/.test(val)) {
           const m = val.match(/20\d{2}-\d{2}-\d{2}/g);
           it.allocated = Number(it.qty) || 0;
-          it.sysDates = m && m.length ? m : [new Date().toISOString().slice(0, 10)];
+          it.sysDates = m && m.length ? m : [U.localTodayStr()];
         } else {
           if (container) renderPanel(container);
           U.toast('⚠️ 单据状态请填「系统出库单 / 手工单 / 补单(YYYY-MM-DD)」', 'warn');
@@ -2145,7 +2145,7 @@
             it.hasStockOnScreen = true;
           }
           if (cks.length > 0 && (!it.sysDates || !it.sysDates.length)) {
-            it.sysDates = [doc.reqDate || new Date().toISOString().slice(0, 10)];
+            it.sysDates = [doc.reqDate || U.localTodayStr()];
           }
         }
         break;
@@ -2191,7 +2191,7 @@
         }
         it.allocated = Math.min(curQty || n, n);
         if (it.allocated <= 0) { it.ckNos = []; it.sysDates = []; }
-        else if (!it.sysDates || !it.sysDates.length) it.sysDates = [doc.reqDate || new Date().toISOString().slice(0, 10)];
+        else if (!it.sysDates || !it.sysDates.length) it.sysDates = [doc.reqDate || U.localTodayStr()];
         break;
       }
       case 12: { // 手工/未出数
@@ -2327,7 +2327,7 @@
 
     overlay.querySelector('#oer-set-sys').onclick = () => {
       allocIn.value = qtyIn.value || fmtNum(it.qty);
-      if (!dtIn.value.trim()) dtIn.value = doc.reqDate || new Date().toISOString().slice(0, 10);
+      if (!dtIn.value.trim()) dtIn.value = doc.reqDate || U.localTodayStr();
     };
     overlay.querySelector('#oer-set-manual').onclick = () => {
       allocIn.value = '0'; ckIn.value = ''; dtIn.value = '';
@@ -2373,7 +2373,7 @@
   function openAddRowModal(container) {
     const old = document.getElementById('ost-add-row-modal');
     if (old) old.remove();
-    const today = new Date().toISOString().slice(0, 10);
+    const today = U.localTodayStr();
     const overlay = document.createElement('div');
     overlay.id = 'ost-add-row-modal';
     overlay.className = 'modal-overlay';
@@ -2654,7 +2654,7 @@
     if (state.errors.length) {
       sheetsCfg.push({ tabKey: 'errors', title: TAB_TITLES.errors, headers: HEADERS.errors, widths: COL_WIDTHS_EXCEL.errors, rows: state.errors });
     }
-    const todayTag = new Date().toISOString().slice(0, 10);
+    const todayTag = U.localTodayStr();
     const outName = `OST领料总账_${todayTag}.xlsx`;
 
     if (window.ExcelJS) {

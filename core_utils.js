@@ -485,8 +485,19 @@
       return s;
     },
 
+    localTodayStr() {
+      const d = new Date();
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    },
+
     formatDate(val) {
       if (val === null || val === undefined || val === '') return '';
+      if (val instanceof Date && !isNaN(val.getTime())) {
+        const adj = (val.getHours() === 23 && val.getMinutes() >= 55)
+          ? new Date(val.getTime() + 10 * 60 * 1000)
+          : val;
+        return `${adj.getFullYear()}-${String(adj.getMonth() + 1).padStart(2, '0')}-${String(adj.getDate()).padStart(2, '0')}`;
+      }
       if (typeof val === 'number' && val > 20000 && val < 80000) {
         const d = new Date(Math.round((val - 25569) * 86400 * 1000));
         if (!isNaN(d.getTime())) return d.toISOString().slice(0, 10);

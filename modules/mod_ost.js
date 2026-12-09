@@ -1610,7 +1610,7 @@
             const pendingCnt = ls ? ls.pendingCkCnt : sysCnt;
             const filledCnt = ls ? ls.filledCkCnt : 0;
             const curCks = (ls && ls.ckNos && ls.ckNos.length) ? ls.ckNos.join('、') : '';
-            const curDate = (ls && ls.reqDate) || meta.reqDate || new Date().toISOString().slice(0, 10);
+            const curDate = (ls && ls.reqDate) || meta.reqDate || U.localTodayStr();
             const curReq = (meta.requester && meta.requester !== '未填') ? meta.requester : '';
             const needsCk = sysCnt > 0 && pendingCnt > 0;
             const cardBorder = needsCk ? '#3b82f6' : (sysCnt > 0 ? '#22c55e' : '#f59e0b');
