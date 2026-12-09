@@ -1557,19 +1557,52 @@
       }
     },
 
+    popCopyBadge(text = '✓ 已复制', x, y) {
+      try {
+        const px = typeof x === 'number' ? x : (window._wbLastPointerX || window.innerWidth / 2);
+        const py = typeof y === 'number' ? y : (window._wbLastPointerY || 120);
+        const pop = document.createElement('div');
+        pop.className = 'wb-copy-pop';
+        pop.textContent = text;
+        pop.style.left = `${Math.min(window.innerWidth - 60, Math.max(60, px))}px`;
+        pop.style.top = `${Math.max(24, py - 8)}px`;
+        document.body.appendChild(pop);
+        setTimeout(() => pop.remove(), 700);
+      } catch {}
+    },
+
     toast(msg, type = 'info') {
       const box = document.getElementById('wb-toast-box');
       if (!box) return;
       const el = document.createElement('div');
       el.className = `toast toast-${type}`;
       el.textContent = msg;
+      el.title = '点击立即关闭';
       box.appendChild(el);
-      setTimeout(() => {
+      if (type === 'success' && /已复制/.test(String(msg || ''))) {
+        Utils.popCopyBadge('✓ 已复制');
+      }
+      let closed = false;
+      const dismiss = () => {
+        if (closed) return;
+        closed = true;
         el.classList.add('fade-out');
-        setTimeout(() => el.remove(), 300);
-      }, 3200);
+        setTimeout(() => el.remove(), 260);
+      };
+      el.onclick = dismiss;
+      let timer = setTimeout(dismiss, 3200);
+      el.onmouseenter = () => clearTimeout(timer);
+      el.onmouseleave = () => { timer = setTimeout(dismiss, 1400); };
     }
   };
+
+  if (typeof document !== 'undefined' && !window._wbPointerTrackBound) {
+    window._wbPointerTrackBound = true;
+    document.addEventListener('pointerdown', e => {
+      window._wbLastPointerX = e.clientX;
+      window._wbLastPointerY = e.clientY;
+    }, true);
+  }
 
   // --- 分板块独立格式刷引擎（支持 Ctrl+V 粘贴单元格自动吸取字体/字号/对齐/框线，按模块独立生效） ---
   const memFmt = {};

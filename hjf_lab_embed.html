@@ -355,6 +355,37 @@
       box-shadow: 0 10px 24px rgba(37, 99, 235, 0.24), 0 2px 6px rgba(15, 23, 42, 0.12) !important;
       outline: 2px solid #2563eb !important;
     }
+    /* ✨ Framer Motion / Linear 风格滑动激活指示条 + 切页淡入 + macOS 纤细滚动条 + 触感按压 */
+    #hjfTabIndicator {
+      position: absolute;
+      left: 0;
+      bottom: -1px;
+      height: 2.5px;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #2563eb 0%, #38bdf8 100%);
+      box-shadow: 0 1px 6px rgba(37, 99, 235, 0.45);
+      pointer-events: none;
+      z-index: 35;
+      transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), width 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+      opacity: 0;
+    }
+    button:not(.hjf-tab-btn) {
+      transition: transform .13s cubic-bezier(0.22, 1, 0.36, 1), background-color .15s ease, box-shadow .15s ease;
+    }
+    button:not(.hjf-tab-btn):active:not(:disabled) {
+      transform: scale(0.97);
+    }
+    @keyframes hjfPageIn {
+      from { opacity: 0.55; transform: translateY(4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    #pageWork:not(.hidden), #pageToday:not(.hidden), #pageMaster:not(.hidden), #pageProc:not(.hidden) {
+      animation: hjfPageIn 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    ::-webkit-scrollbar { width: 7px; height: 7px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(100, 116, 139, .34); border-radius: 999px; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(71, 85, 105, .58); }
   </style>
   <script>
     (function () {
@@ -548,6 +579,28 @@
         });
       }
 
+      window.syncHjfTabIndicator = function (activePage) {
+        const nav = document.getElementById('hjfTabNavGroup');
+        if (!nav) return;
+        let ind = document.getElementById('hjfTabIndicator');
+        if (!ind) {
+          ind = document.createElement('span');
+          ind.id = 'hjfTabIndicator';
+          nav.appendChild(ind);
+        }
+        const cur = activePage || (typeof _currentPage === 'string' ? _currentPage : 'work');
+        const activeBtn = nav.querySelector(`.hjf-tab-btn[data-tab-id="${cur}"]`) || nav.querySelector('.hjf-tab-btn');
+        if (!activeBtn) return;
+        const navRect = nav.getBoundingClientRect();
+        const btnRect = activeBtn.getBoundingClientRect();
+        if (btnRect.width <= 0) return;
+        const left = btnRect.left - navRect.left + 8;
+        const width = Math.max(16, btnRect.width - 16);
+        ind.style.width = `${width}px`;
+        ind.style.transform = `translate3d(${left}px, 0, 0)`;
+        ind.style.opacity = '1';
+      };
+
       function applyHjfTabOrder(orderArr) {
         const nav = document.getElementById('hjfTabNavGroup');
         if (!nav) return;
@@ -557,6 +610,7 @@
         HJF_DEFAULT_TABS.forEach(id => { if (!valid.includes(id) && map.has(id)) valid.push(id); });
         valid.forEach(id => nav.appendChild(map.get(id)));
         renumberHjfTabs();
+        requestAnimationFrame(() => window.syncHjfTabIndicator());
       }
 
       function saveCurrentHjfTabOrder() {
@@ -648,6 +702,7 @@
               el.classList.remove('hjf-tab-dragging');
               el.style.transition = '';
               el.style.transform = '';
+              window.syncHjfTabIndicator();
             }, 190);
             if (orderChanged) {
               saveCurrentHjfTabOrder();
@@ -721,6 +776,8 @@
       document.addEventListener('DOMContentLoaded', () => {
         decorateHjfZones();
         initSortableHjfTabs();
+        requestAnimationFrame(() => window.syncHjfTabIndicator());
+        window.addEventListener('resize', () => window.syncHjfTabIndicator());
         try { window.parent && window.parent !== window && window.parent.postMessage({ type: 'hjf-ready' }, '*'); } catch {}
       });
 
@@ -4722,8 +4779,8 @@ function switchPage(page) {
   const bToday = document.getElementById("tabBtnToday");
   const bMaster = document.getElementById("tabBtnMaster");
   const bProc = document.getElementById("tabBtnProc");
-  const activeCls = "px-4 py-2 text-xs sm:text-sm font-bold rounded-t-lg border-t border-l border-r border-slate-200 bg-white text-blue-700 -mb-px flex items-center gap-1.5 whitespace-nowrap";
-  const idleCls = "px-4 py-2 text-xs sm:text-sm font-semibold rounded-t-lg text-slate-600 hover:text-slate-900 flex items-center gap-1.5 whitespace-nowrap";
+  const activeCls = "hjf-tab-btn px-4 py-2 text-xs sm:text-sm font-bold rounded-t-lg border-t border-l border-r border-slate-200 bg-white text-blue-700 -mb-px flex items-center gap-1.5 whitespace-nowrap";
+  const idleCls = "hjf-tab-btn px-4 py-2 text-xs sm:text-sm font-semibold rounded-t-lg text-slate-600 hover:text-slate-900 flex items-center gap-1.5 whitespace-nowrap";
 
   pWork?.classList.toggle("hidden", page !== "work");
   pToday?.classList.toggle("hidden", page !== "today");
@@ -4733,6 +4790,7 @@ function switchPage(page) {
   if (bToday) bToday.className = page === "today" ? activeCls : idleCls;
   if (bMaster) bMaster.className = page === "master" ? activeCls : idleCls;
   if (bProc) bProc.className = page === "proc" ? activeCls : idleCls;
+  if (typeof window.syncHjfTabIndicator === "function") requestAnimationFrame(() => window.syncHjfTabIndicator(page));
 
   if (page === "today") {
     checkLocalDayRollover(false);

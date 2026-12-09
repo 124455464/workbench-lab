@@ -455,16 +455,71 @@
 
     #wb-toast-box {
       position: fixed; right: 18px; bottom: 18px; z-index: 99999; display: flex; flex-direction: column; gap: 8px;
+      pointer-events: none;
     }
     .toast {
-      background: #0f172a; color: #fff; padding: 10px 16px; border-radius: 10px;
-      box-shadow: 0 10px 28px rgba(15, 23, 42, .28); font-size: 12.5px; font-weight: 600;
-      transition: opacity .3s, transform .2s; border: 1px solid rgba(255, 255, 255, .1);
+      position: relative; overflow: hidden; pointer-events: auto; cursor: pointer;
+      background: rgba(15, 23, 42, .90); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+      color: #fff; padding: 10px 16px 12px; border-radius: 12px; max-width: 420px;
+      box-shadow: 0 12px 32px rgba(15, 23, 42, .26), 0 2px 8px rgba(15, 23, 42, .12);
+      font-size: 12.5px; font-weight: 600; line-height: 1.4;
+      border: 1px solid rgba(255, 255, 255, .14); border-left: 3.5px solid #38bdf8;
+      animation: wbToastIn .26s cubic-bezier(0.22, 1, 0.36, 1) both;
+      transition: opacity .26s ease, transform .26s cubic-bezier(0.22, 1, 0.36, 1);
     }
-    .toast-success { background: #047857; }
-    .toast-warn { background: #b45309; }
-    .toast-error { background: #b91c1c; }
-    .toast.fade-out { opacity: 0; transform: translateY(4px); }
+    .toast::after {
+      content: ""; position: absolute; left: 0; bottom: 0; height: 2.5px; width: 100%;
+      background: rgba(255, 255, 255, .42); transform-origin: left center;
+      animation: wbToastBar 3.2s linear forwards;
+    }
+    .toast:hover::after { animation-play-state: paused; }
+    .toast-success { background: rgba(4, 120, 87, .92); border-left-color: #6ee7b7; }
+    .toast-warn { background: rgba(180, 83, 9, .92); border-left-color: #fde68a; }
+    .toast-error { background: rgba(185, 28, 28, .92); border-left-color: #fca5a5; }
+    .toast.fade-out { opacity: 0; transform: translateY(6px) scale(.97); }
+    @keyframes wbToastIn {
+      from { opacity: 0; transform: translateY(12px) scale(.95); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    @keyframes wbToastBar {
+      from { transform: scaleX(1); }
+      to { transform: scaleX(0); }
+    }
+
+    /* ✨ Linear / macOS / GitHub 风格微交互：触感按压 + 纤细滚动条 + 丝滑切页 + 光标旁已复制浮标 */
+    .btn, .btn-sm, .top-util-btn, .wb-side-item, .wb-role-tab {
+      transition: transform .14s cubic-bezier(0.22, 1, 0.36, 1), background-color .16s ease, box-shadow .16s ease, border-color .16s ease;
+    }
+    .btn:active:not(:disabled), .btn-sm:active:not(:disabled), .top-util-btn:active:not(:disabled), .wb-side-item:active {
+      transform: scale(0.97);
+    }
+    .mod-pane.active {
+      animation: wbPaneIn .18s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    @keyframes wbPaneIn {
+      from { opacity: 0.45; transform: translateY(4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .wb-copy-pop {
+      position: fixed; z-index: 999999; pointer-events: none;
+      padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700;
+      background: rgba(15, 23, 42, .88); color: #6ee7b7;
+      border: 1px solid rgba(110, 231, 183, .35);
+      box-shadow: 0 6px 16px rgba(15, 23, 42, .22);
+      animation: wbCopyPop .68s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+    @keyframes wbCopyPop {
+      0% { opacity: 0; transform: translate(-50%, 4px) scale(.88); }
+      22% { opacity: 1; transform: translate(-50%, -8px) scale(1); }
+      100% { opacity: 0; transform: translate(-50%, -22px) scale(.96); }
+    }
+    ::-webkit-scrollbar { width: 7px; height: 7px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(100, 116, 139, .34); border-radius: 999px; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(71, 85, 105, .58); }
+    @media (prefers-reduced-motion: reduce) {
+      .toast, .mod-pane.active, .wb-copy-pop { animation: none !important; }
+    }
 
     input[type="file"].hidden-input { display: none; }
     select, input[type="text"], input[type="date"], input[type="password"], textarea {
@@ -900,9 +955,9 @@
   <!-- Excel 样式保留导出引擎 (ExcelJS 本地托管) -->
   <script defer src="./vendor/exceljs.min.js"></script>
   <!-- 核心公共库 -->
-  <script src="./core_utils.js?v=20261208c"></script>
+  <script src="./core_utils.js?v=20261208f"></script>
   <!-- 7 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
-  <script src="./modules/mod_hjf_embed.js?v=20261208e"></script>
+  <script src="./modules/mod_hjf_embed.js?v=20261208f"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261205g"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261207f"></script>
   <script src="./modules/mod_photo_check.js?v=20261205g"></script>
