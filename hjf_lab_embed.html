@@ -1202,10 +1202,7 @@
   <div id="pageToday" class="hidden p-4 sm:p-6 space-y-4">
     <div class="bg-emerald-50/70 border border-emerald-200 rounded-xl p-4 space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h2 class="text-sm font-bold text-emerald-950">📅 今日提供物资汇总表（本机日期：<span id="todayDateLabel" class="font-mono text-emerald-700">--</span> · 零点自动刷新）</h2>
-          <p class="text-xs text-slate-600 mt-0.5">今天本机日期内所有「一键核算」放行、手工新增与请购通过的物资都会累计汇总在此（<b>哪怕今天导入前几天日期的表格也会显示</b>）；跨过本机 00:00 自动清空开启新的一天，所有历史记录永久保留在「历史出库底表」。</p>
-        </div>
+        <h2 class="text-sm font-bold text-emerald-950">📅 今日汇总表 · <span id="todayDateLabel" class="font-mono text-emerald-700">--</span></h2>
         <span id="todayBackdateNote" class="hidden px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-xs font-semibold"></span>
       </div>
 
@@ -1259,7 +1256,7 @@
           </tr>
         </thead>
         <tbody id="todayTbody">
-          <tr><td colspan="16" class="text-center py-8 text-slate-400">今日暂无新增物资记录（在工作台点击「一键核算」或「+ 今日新增一行」后将自动汇总于此）</td></tr>
+          <tr><td colspan="16" class="text-center py-8 text-slate-400">暂无今日记录</td></tr>
         </tbody>
       </table>
     </div>
@@ -1268,10 +1265,7 @@
   <!-- ==================== 页面 3：历史出库底表（总账可编辑） ==================== -->
   <div id="pageMaster" class="hidden p-4 sm:p-6 space-y-4">
     <div class="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
-      <div>
-        <h2 class="text-sm font-bold text-blue-900">📚 历史物资出库底表总账（自动排序并保留组间分隔空行，支持批量修改）</h2>
-        <p class="text-xs text-slate-500 mt-0.5">每次“一键核算”放行的新增记录会自动归档至此底表；双击单元格可修改，左键单击/拖动可批量框选填充，按住 Ctrl+拖动可平移滑动表格。</p>
-      </div>
+      <h2 class="text-sm font-bold text-blue-900">📚 历史出库底表</h2>
 
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
         <select id="masterDateFilter" onchange="renderMasterTable()" class="h-9 px-3 border border-slate-300 rounded-lg bg-white text-slate-800">
@@ -5009,7 +5003,7 @@ function renderTodayTable() {
   todayViewRows = sortAndInsertBlankRows(filtered);
 
   if (todayViewRows.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="16" class="text-center py-8 text-slate-400">今日（${escapeHtml(todayStr)}）暂无新增物资记录；在工作台点击「一键核算」放行后将自动汇总于此</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="16" class="text-center py-8 text-slate-400">暂无今日记录</td></tr>`;
     applySelectionStyles("today");
     return;
   }
