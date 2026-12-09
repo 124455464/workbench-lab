@@ -237,14 +237,21 @@
     body.wb-edit-mode #wb-edit-banner { display: flex; }
 
     .panel {
-      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
-      padding: 15px 18px; margin-bottom: 14px; box-shadow: var(--shadow-card);
-      transition: box-shadow .18s ease, border-color .18s ease;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+      padding: 18px 22px; margin-bottom: 18px; box-shadow: 0 4px 18px rgba(15, 23, 42, .05);
+      transition: box-shadow 180ms ease, border-color 180ms ease;
+    }
+    body.has-wallpaper .panel {
+      background: rgba(255, 255, 255, 0.92) !important;
+      backdrop-filter: blur(18px) saturate(150%) !important;
+      -webkit-backdrop-filter: blur(18px) saturate(150%) !important;
+      border-color: rgba(226, 232, 240, 0.92) !important;
+      box-shadow: 0 8px 28px rgba(15, 23, 42, .12) !important;
     }
     .panel-title {
-      font-size: 14.5px; font-weight: 700; margin: 0 0 11px; display: flex;
-      align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
-      color: var(--text); letter-spacing: .1px;
+      font-size: 15px; font-weight: 700; margin: 0 0 14px; display: flex;
+      align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      color: var(--text); letter-spacing: -0.01em;
     }
     .kpi-grid {
       display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 10px; margin-bottom: 12px;
@@ -340,12 +347,12 @@
     }
     .data-table td {
       border-bottom: 1px solid #eef2f6; border-right: 1px solid #f1f5f9;
-      padding: 6px 10px; white-space: nowrap; max-width: 280px; overflow: hidden; text-overflow: ellipsis;
-      color: var(--text);
+      padding: 8px 11px; white-space: nowrap; max-width: 280px; overflow: hidden; text-overflow: ellipsis;
+      color: var(--text); line-height: 1.45;
     }
     .data-table td.wb-col-custom { max-width: none; }
     .data-table tbody tr:nth-child(even) td { background: rgba(248, 250, 252, .55); }
-    .data-table tbody tr:hover td { background: #eff6ff !important; }
+    .data-table tbody tr:hover td { background: #f1f5f9 !important; }
     .data-table tr.row-warn td { background: #fffbeb !important; }
     .data-table tr.row-ok td { background: #f0fdf4 !important; }
     .data-table tr.row-err td { background: #fef2f2 !important; }
@@ -624,30 +631,30 @@
     }
     body.has-wallpaper .panel,
     body.has-wallpaper .unrec-box {
-      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.68) * 0.78)) !important;
-      backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
-      border-color: rgba(255, 255, 255, 0.42);
+      background: rgba(255, 255, 255, 0.92) !important;
+      backdrop-filter: blur(18px) saturate(150%) !important; -webkit-backdrop-filter: blur(18px) saturate(150%) !important;
+      border-color: rgba(226, 232, 240, 0.92) !important;
+      box-shadow: 0 8px 28px rgba(15, 23, 42, .12) !important;
     }
     body.has-wallpaper .kpi-card,
     body.has-wallpaper .dropzone {
-      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.68) * 0.72)) !important;
-      backdrop-filter: blur(3px);
+      background: #f8fafc !important;
+      border-color: #e2e8f0 !important;
+      backdrop-filter: none !important;
     }
-    /* 工作内容区（表格/分页条/快填卡片/照片核对卡）轻通透，清晰透出壁纸同时保证文字可读 */
     body.has-wallpaper .table-wrap,
     body.has-wallpaper .unrec-item,
     body.has-wallpaper .photo-card {
-      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.68) * 0.86));
-      backdrop-filter: blur(3px);
+      background: rgba(255, 255, 255, 0.96);
+      backdrop-filter: blur(14px);
     }
     body.has-wallpaper .data-table th {
-      background: rgba(241, 245, 249, calc(min(0.92, var(--wp-alpha, 0.68) + 0.14)));
+      background: #f1f5f9;
     }
     body.has-wallpaper .pager-bar {
-      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.68) * 0.85));
-      backdrop-filter: blur(3px);
+      background: #f8fafc;
       color: #0f172a;
-      border-color: rgba(203, 213, 225, 0.7);
+      border-color: #e2e8f0;
     }
     body.has-wallpaper .data-table td,
     body.has-wallpaper .data-table tbody tr { background: transparent; }
@@ -1019,7 +1026,7 @@
   <!-- 核心公共库 -->
   <script src="./core_utils.js?v=20261208n"></script>
   <!-- 7 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
-  <script src="./modules/mod_hjf_embed.js?v=20261208n"></script>
+  <script src="./modules/mod_hjf_embed.js?v=20261209a"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261205g"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261208g"></script>
   <script src="./modules/mod_photo_check.js?v=20261205g"></script>

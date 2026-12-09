@@ -153,98 +153,226 @@
     }
     #engineHealthBadge { display: none !important; }
 
-    /* ===== gemini-frontend-design 全端视觉重排（收敛配色 / 拉高壁纸清晰度 / 紧凑布局腾出表格视野）===== */
+    /* ===== Clean Architectural Workspace Redesign (60-30-10 / Crisp Frosted Surface / Zero Button Soup) ===== */
     html { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
     body {
       font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-      background-color: #eef2f6;
+      background-color: #f4f6f9;
       color: #0f172a;
+      font-size: 13px;
     }
     .excel-grid { font-variant-numeric: tabular-nums; }
+    .excel-grid td {
+      padding: 8px 11px !important;
+      font-size: 13px !important;
+      line-height: 1.48 !important;
+      border-color: #eef2f6 !important;
+      color: #1e293b;
+    }
+    .excel-grid tbody tr:hover td { background-color: #f8fafc !important; }
+
+    /* Soft-slate spreadsheet headers (replaces harsh black header slabs) */
+    #workTable thead, #todayTable thead, #masterTable thead, #procTable thead, #steelConverterPanel table thead {
+      background: #f1f5f9 !important;
+      color: #334155 !important;
+      border-bottom: 1.5px solid #cbd5e1 !important;
+    }
+    #workTable thead th, #todayTable thead th, #masterTable thead th, #procTable thead th, #steelConverterPanel table thead th {
+      background: #f1f5f9 !important;
+      color: #334155 !important;
+      font-weight: 700 !important;
+      font-size: 12.5px !important;
+      padding: 10px 11px !important;
+      border-right: 1px solid #e2e8f0 !important;
+      border-bottom: 1.5px solid #cbd5e1 !important;
+    }
+
+    /* Clean light architectural top header (no double-dark-bar clash with parent navbar) */
     .hjf-top-banner {
-      background: linear-gradient(180deg, #0f172a 0%, #162238 100%) !important;
-      border-bottom: 1px solid rgba(148, 163, 184, 0.22) !important;
-      padding-top: 10px !important;
-      padding-bottom: 10px !important;
-    }
-    .hjf-top-banner h1 { font-size: 16px !important; font-weight: 800 !important; letter-spacing: -0.02em; }
-
-    /* 收敛五颜六色按钮墙：统一克制岩灰/白底按键，仅保留主操作（钴蓝）与状态（翠绿）强调 */
-    .hjf-quick-bar {
-      padding-top: 7px !important;
-      padding-bottom: 7px !important;
-      background: #f8fafc !important;
+      background: #ffffff !important;
+      color: #0f172a !important;
       border-bottom: 1px solid #e2e8f0 !important;
+      padding: 14px 22px !important;
+      border-radius: 14px 14px 0 0 !important;
     }
-    #pageWork button, #pageToday button, #pageMaster button, #pageProc button, .hjf-quick-bar button, .hjf-quick-bar label {
-      transition: background-color 160ms cubic-bezier(.22, 1, .36, 1), border-color 160ms ease, color 160ms ease, transform 160ms cubic-bezier(.22, 1, .36, 1), box-shadow 160ms ease !important;
+    .hjf-top-banner h1 {
+      font-size: 17px !important;
+      font-weight: 800 !important;
+      color: #0f172a !important;
+      letter-spacing: -0.02em;
     }
-    /* 次要动作按钮去高饱和紫/黑/橙实底，改为清爽白底+语义边框文字 */
-    .hjf-quick-bar .bg-amber-500, .hjf-quick-bar .bg-amber-600,
-    #pageWork .bg-amber-500, #pageWork .bg-amber-600 {
-      background: #fffbeb !important; color: #92400e !important; border: 1px solid #fcd34d !important;
-      box-shadow: 0 1px 2px rgba(15, 23, 42, .05) !important;
+    .hjf-top-banner #hjfStockBadge,
+    .hjf-top-banner #cloudStatusBadge,
+    .hjf-top-banner #pgBadge {
+      background: #f1f5f9 !important;
+      color: #475569 !important;
+      border: 1px solid #e2e8f0 !important;
+      font-weight: 600 !important;
+      font-size: 12px !important;
+      padding: 3px 10px !important;
     }
-    .hjf-quick-bar .bg-amber-500:hover, #pageWork .bg-amber-500:hover { background: #fef3c7 !important; border-color: #f59e0b !important; }
-    .hjf-quick-bar .bg-indigo-600, .hjf-quick-bar .bg-purple-600, .hjf-quick-bar .bg-violet-600,
-    #pageWork .bg-indigo-600, #pageWork .bg-purple-600, #pageWork .bg-violet-600 {
-      background: #f8fafc !important; color: #1e293b !important; border: 1px solid #cbd5e1 !important;
-      box-shadow: 0 1px 2px rgba(15, 23, 42, .05) !important;
-    }
-    .hjf-quick-bar .bg-indigo-600:hover, #pageWork .bg-purple-600:hover, #pageWork .bg-violet-600:hover {
-      background: #eff6ff !important; color: #1d4ed8 !important; border-color: #93c5fd !important;
-    }
-    #pageWork .bg-slate-800, #pageWork .bg-slate-900 {
-      background: #f1f5f9 !important; color: #334155 !important; border: 1px solid #cbd5e1 !important;
-    }
-    #pageWork .bg-slate-800:hover, #pageWork .bg-slate-900:hover { background: #e2e8f0 !important; color: #0f172a !important; }
 
-    /* 紧凑化导入表单区，腾出更大表格视野 */
-    #pageWork .p-5, #pageWork .p-4 { padding: 11px 14px !important; }
-    #pageWork .gap-4 { gap: 10px !important; }
-    #pageWork .mb-4 { margin-bottom: 10px !important; }
-    #pageWork input, #pageWork select {
-      border-color: #cbd5e1 !important;
+    /* Sticky tab bar integrated cleanly beneath header */
+    #hjfStickyTabBar {
+      background: #ffffff !important;
+      border-bottom: 1px solid #e2e8f0 !important;
+      padding: 8px 22px 0 !important;
+      box-shadow: 0 2px 10px rgba(15, 23, 42, .04) !important;
+      border-radius: 0 0 14px 14px !important;
+      margin-bottom: 6px;
+    }
+
+    /* Calm unified button system (60-30-10: neutral white buttons, only 1 primary cobalt CTA + subtle semantic hover) */
+    #hjfStickyTabBar button, #pageWork button, #pageToday button, #pageMaster button, #pageProc button, #steelConverterPanel label {
+      transition: background-color 160ms cubic-bezier(.22, 1, .36, 1), border-color 160ms ease, color 160ms ease, transform 160ms cubic-bezier(.22, 1, .36, 1), box-shadow 160ms ease !important;
       border-radius: 8px !important;
+    }
+    /* Secondary toolbar actions: unify rainbow buttons into crisp neutral white pills */
+    #hjfStickyTabBar .bg-blue-50, #hjfStickyTabBar .bg-emerald-600,
+    #pageWork #hjfWorkStickyBar button:not(.bg-blue-700):not(.bg-emerald-600),
+    #pageToday button:not(.bg-emerald-600):not(.bg-blue-600),
+    #pageMaster button:not(.bg-emerald-600):not(.bg-blue-600),
+    #steelConverterPanel button:not(.bg-emerald-600),
+    #steelConverterPanel label {
+      background: #ffffff !important;
+      color: #334155 !important;
+      border: 1px solid #dbe2ea !important;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, .04) !important;
+      font-weight: 600 !important;
+    }
+    #hjfStickyTabBar .bg-blue-50:hover, #hjfStickyTabBar .bg-emerald-600:hover,
+    #pageWork #hjfWorkStickyBar button:not(.bg-blue-700):not(.bg-emerald-600):hover,
+    #pageToday button:not(.bg-emerald-600):not(.bg-blue-600):hover,
+    #pageMaster button:not(.bg-emerald-600):not(.bg-blue-600):hover,
+    #steelConverterPanel button:not(.bg-emerald-600):hover,
+    #steelConverterPanel label:hover {
+      background: #f8fafc !important;
+      border-color: #94a3b8 !important;
       color: #0f172a !important;
     }
-    #pageWork input:focus, #pageWork select:focus {
-      outline: none !important;
-      border-color: #2563eb !important;
-      box-shadow: 0 0 0 3px rgba(37, 99, 235, .15) !important;
+    /* Subtle semantic hover accents */
+    #pageWork button[onclick*="deleteSelected"]:hover,
+    #pageToday button[onclick*="deleteSelected"]:hover,
+    #pageMaster button[onclick*="deleteSelected"]:hover,
+    #steelConverterPanel button[onclick*="clearSteel"]:hover {
+      background: #fef2f2 !important; border-color: #fca5a5 !important; color: #b91c1c !important;
+    }
+    #pageWork button[onclick*="openSendSelectedToProcModal"]:hover,
+    #pageToday button[onclick*="openSendSelectedToProcModal"]:hover {
+      background: #fffbeb !important; border-color: #fcd34d !important; color: #92400e !important;
+    }
+    /* Primary CTA: clean cobalt blue */
+    #pageWork button[onclick="runAudit()"],
+    #hjfStickyTabBar button[onclick="triggerQuickPickAndAudit()"] {
+      background: #1d4ed8 !important;
+      color: #ffffff !important;
+      border: 1px solid #1d4ed8 !important;
+      box-shadow: 0 2px 8px rgba(29, 78, 216, .25) !important;
+    }
+    #pageWork button[onclick="runAudit()"]:hover,
+    #hjfStickyTabBar button[onclick="triggerQuickPickAndAudit()"]:hover {
+      background: #1e40af !important;
+      border-color: #1e40af !important;
+    }
+    /* Copy / Replace primary confirm action: calm deep teal */
+    #pageWork button[onclick*="copySelectedRange"],
+    #pageToday button[onclick*="copyTodayTable"],
+    #steelConverterPanel button[onclick*="applySteelResultsToWorktable"] {
+      background: #0f766e !important;
+      color: #ffffff !important;
+      border: 1px solid #0f766e !important;
+      box-shadow: 0 2px 6px rgba(15, 118, 110, .22) !important;
+    }
+    #pageWork button[onclick*="copySelectedRange"]:hover,
+    #pageToday button[onclick*="copyTodayTable"]:hover,
+    #steelConverterPanel button[onclick*="applySteelResultsToWorktable"]:hover {
+      background: #115e59 !important;
     }
 
-    /* 开启壁纸时：外层大画布完全透明（绝不糊白雾遮挡壁纸），仅内层功能卡片保留通透轻磨砂 */
-    body.has-wallpaper .hjf-top-banner {
-      background: rgba(15, 23, 42, 0.74) !important;
-      backdrop-filter: blur(6px) !important;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.16) !important;
+    /* Steel converter panel light header */
+    #steelConverterPanel > div:first-child {
+      background: #f8fafc !important;
+      color: #0f172a !important;
+      border-bottom: 1px solid #e2e8f0 !important;
+      padding: 12px 18px !important;
     }
-    body.has-wallpaper .hjf-quick-bar {
-      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.68) * 0.84)) !important;
-      backdrop-filter: blur(4px) !important;
-      border-bottom: 1px solid rgba(203, 213, 225, 0.48) !important;
+    #steelConverterPanel #steelDictBadge {
+      background: #fef3c7 !important;
+      color: #92400e !important;
+      border-color: #fde68a !important;
     }
-    body.has-wallpaper #hjfStickyTabBar {
-      background-color: rgba(248, 250, 252, calc(var(--wp-alpha, 0.68) * 0.86)) !important;
-      backdrop-filter: blur(4px) !important;
+
+    /* Spacious inputs & calm form controls */
+    #pageWork input, #pageWork select, #pageToday input, #pageToday select, #pageMaster input, #pageMaster select {
+      border-color: #dbe2ea !important;
+      border-radius: 8px !important;
+      color: #0f172a !important;
+      background-color: #f8fafc !important;
     }
+    #pageWork input:focus, #pageWork select:focus, #pageToday input:focus, #pageToday select:focus, #pageMaster input:focus, #pageMaster select:focus {
+      outline: none !important;
+      background-color: #ffffff !important;
+      border-color: #1d4ed8 !important;
+      box-shadow: 0 0 0 3px rgba(29, 78, 216, .14) !important;
+    }
+
+    /* Status banner: crisp left-accent card */
+    #statusBox {
+      background: #ffffff !important;
+      border: 1px solid #e2e8f0 !important;
+      border-left: 4px solid #10b981 !important;
+      border-radius: 12px !important;
+      padding: 12px 18px !important;
+      color: #1e293b !important;
+      box-shadow: 0 2px 10px rgba(15, 23, 42, .04) !important;
+    }
+    #statusBox.bg-amber-50 { border-left-color: #f59e0b !important; }
+    #statusBox.bg-rose-50 { border-left-color: #ef4444 !important; }
+
+    /* Table toolbar & bulk bar: crisp unified surface */
+    #hjfWorkStickyBar {
+      background: #ffffff !important;
+      border: 1px solid #e2e8f0 !important;
+      border-radius: 12px !important;
+      margin-left: 0 !important;
+      margin-right: 0 !important;
+      padding: 12px 16px !important;
+      box-shadow: 0 2px 10px rgba(15, 23, 42, .05) !important;
+    }
+    #workBulkBar, #todayBulkBar, #masterBulkBar {
+      background: #f8fafc !important;
+      border: 1px solid #e2e8f0 !important;
+      border-radius: 9px !important;
+      padding: 8px 12px !important;
+    }
+    #workSelInfo, #todaySelInfo, #masterSelInfo { color: #334155 !important; }
+
+    /* Wallpaper mode: crisp Apple-grade elevated frosted cards (wallpaper stays atmospheric around edges, zero muddy text) */
+    body.has-wallpaper .hjf-top-banner,
+    body.has-wallpaper #hjfStickyTabBar,
+    body.has-wallpaper #hjfWorkStickyBar,
+    body.has-wallpaper #statusBox,
+    body.has-wallpaper #steelConverterPanel,
     body.has-wallpaper .bg-white,
     body.has-wallpaper .bg-slate-50,
+    body.has-wallpaper .bg-emerald-50\/70,
     body.has-wallpaper .bg-slate-100\/95 {
-      background-color: rgba(255, 255, 255, calc(var(--wp-alpha, 0.68) * 0.80)) !important;
-      backdrop-filter: blur(3px) !important;
-      -webkit-backdrop-filter: blur(3px) !important;
+      background-color: rgba(255, 255, 255, 0.92) !important;
+      backdrop-filter: blur(18px) saturate(150%) !important;
+      -webkit-backdrop-filter: blur(18px) saturate(150%) !important;
+      border-color: rgba(226, 232, 240, 0.92) !important;
+      box-shadow: 0 8px 28px rgba(15, 23, 42, 0.12) !important;
     }
-    /* 内嵌子卡片不再重复叠高不透明度，防止两层叠成纯白挡死壁纸 */
     body.has-wallpaper .bg-white .bg-white,
-    body.has-wallpaper .bg-white .bg-slate-50 {
-      background-color: rgba(255, 255, 255, calc(var(--wp-alpha, 0.68) * 0.55)) !important;
+    body.has-wallpaper .bg-white .bg-slate-50,
+    body.has-wallpaper .bg-slate-50 .bg-slate-50 {
+      background-color: #f8fafc !important;
       backdrop-filter: none !important;
-      -webkit-backdrop-filter: none !important;
+      box-shadow: none !important;
     }
-    /* 最外层画布容器强制 100% 透明无模糊（必须写在 .bg-white 之后，彻底放行壁纸！） */
+    /* Outer wrapper stays transparent so wallpaper frames the cards cleanly */
     body.has-wallpaper > div.max-w-7xl,
+    body.has-wallpaper > div.max-w-\[1580px\],
     body.has-wallpaper > div.max-w-\[1680px\],
     body.has-wallpaper #pageWork,
     body.has-wallpaper #pageToday,
@@ -261,22 +389,23 @@
     body.has-wallpaper #pageWork select,
     body.has-wallpaper #pageProc input,
     body.has-wallpaper #pageProc select {
-      background-color: rgba(255, 255, 255, calc(min(0.95, var(--wp-alpha, 0.68) + 0.14))) !important;
+      background-color: #ffffff !important;
       color: #0f172a !important;
-      border-color: rgba(148, 163, 184, 0.65) !important;
+      border-color: #cbd5e1 !important;
     }
     body.has-wallpaper #pageWork label {
-      color: #0f172a !important;
-      font-weight: 700 !important;
+      color: #475569 !important;
+      font-weight: 600 !important;
     }
     body.has-wallpaper .grid-scroll,
     body.has-wallpaper #workTable,
     body.has-wallpaper #todayTable,
     body.has-wallpaper #masterTable,
     body.has-wallpaper #procTable {
-      background-color: rgba(255, 255, 255, calc(min(0.90, var(--wp-alpha, 0.68) * 0.90))) !important;
+      background-color: rgba(255, 255, 255, 0.95) !important;
+      backdrop-filter: blur(16px) !important;
     }
-    /* 所有模态框/弹窗仍保持 100% 纯实底不透明，绝不透字 */
+    /* Modals: 100% solid opaque white */
     body.has-wallpaper .fixed.inset-0 .bg-white,
     body.has-wallpaper [id*="Modal"] .bg-white,
     body.has-wallpaper [id*="modal"] .bg-white,
@@ -294,11 +423,12 @@
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
     }
-    /* 🎛️ 调整模式：HJF 内部面板自由排序 / 缩放 / 显隐 */
+    /* 🎛️ 调整模式：HJF 内部面板自由排序 / 缩放 / 显隐（加宽垂直呼吸间距） */
     #pageWork:not(.hidden), #pageToday:not(.hidden), #pageMaster:not(.hidden), #pageProc:not(.hidden) {
       display: flex !important;
       flex-direction: column;
-      gap: 12px;
+      gap: 18px;
+      padding: 18px 0 32px !important;
     }
     #pageWork > * + *, #pageToday > * + *, #pageMaster > * + *, #pageProc > * + * {
       margin-top: 0 !important;
@@ -924,7 +1054,7 @@
 </head>
 <body class="bg-slate-100 text-slate-800 min-h-screen">
 
-<div class="max-w-7xl mx-auto bg-white shadow-md sm:my-3 sm:rounded-xl overflow-x-clip border border-slate-200">
+<div class="max-w-[1580px] mx-auto px-3 sm:px-5 my-3 overflow-x-clip">
   <!-- 顶部标题与状态（精简单行，次要工具统一收进 ⚙️ 工具箱弹窗） -->
   <div class="hjf-top-banner bg-gradient-to-r from-blue-800 to-blue-600 text-white px-4 py-2 sm:px-5 sm:rounded-t-xl flex flex-wrap items-center justify-between gap-2">
     <div class="flex items-center gap-2.5">
@@ -1015,39 +1145,39 @@
 
   <!-- ==================== 页面 1：领料核算工作台 ==================== -->
   <div id="pageWork" class="p-3 sm:p-4 space-y-3">
-    <!-- 紧凑单行参数导入栏（腾出大面积表格视野，现存量与防重收进右上「⚙️ 工具箱」） -->
-    <div class="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5">
-      <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs items-end">
+    <!-- 导入与核算控制栏 -->
+    <div class="bg-white border border-slate-200 rounded-2xl p-5 space-y-3 shadow-xs">
+      <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3.5 text-xs items-end">
         <div>
-          <label class="block font-semibold text-slate-700 mb-1">车间领料申报单</label>
-          <input type="file" id="fileInput" multiple accept=".xlsx,.xls" class="w-full h-9 px-2 py-1 border border-slate-300 rounded-lg bg-white text-slate-700 file:mr-2 file:py-0.5 file:px-2 file:rounded file:border-0 file:text-xs file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100" />
+          <label class="block font-semibold text-slate-600 mb-1.5">车间领料申报单</label>
+          <input type="file" id="fileInput" multiple accept=".xlsx,.xls" class="w-full h-10 px-2.5 py-1.5 border border-slate-200 rounded-lg bg-slate-50 text-slate-700 file:mr-2.5 file:py-1 file:px-2.5 file:rounded-md file:border-0 file:text-xs file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100" />
         </div>
 
         <div>
-          <label class="block font-semibold text-slate-700 mb-1">工作表 (Sheet)</label>
-          <select id="sheetSelect" class="w-full h-9 px-2.5 border border-slate-300 rounded-lg bg-white text-slate-800">
+          <label class="block font-semibold text-slate-600 mb-1.5">工作表 (Sheet)</label>
+          <select id="sheetSelect" class="w-full h-10 px-3 border border-slate-200 rounded-lg bg-slate-50 text-slate-800">
             <option value="">-- 请先选择申报单 --</option>
           </select>
         </div>
 
         <div>
-          <label class="block font-semibold text-slate-700 mb-1">目标业务日期</label>
-          <input type="date" id="dateInput" class="w-full h-9 px-2.5 border border-slate-300 rounded-lg bg-white text-slate-800" />
+          <label class="block font-semibold text-slate-600 mb-1.5">目标业务日期</label>
+          <input type="date" id="dateInput" class="w-full h-10 px-3 border border-slate-200 rounded-lg bg-slate-50 text-slate-800" />
         </div>
 
         <div>
-          <label class="block font-semibold text-slate-700 mb-1">申报部门</label>
-          <input type="text" id="deptInput" placeholder="留空自动识别" class="w-full h-9 px-2.5 border border-slate-300 rounded-lg bg-white text-slate-800" />
+          <label class="block font-semibold text-slate-600 mb-1.5">申报部门</label>
+          <input type="text" id="deptInput" placeholder="留空自动识别" class="w-full h-10 px-3 border border-slate-200 rounded-lg bg-slate-50 text-slate-800" />
         </div>
 
         <div>
-          <button onclick="runAudit()" class="w-full h-9 bg-blue-700 hover:bg-blue-800 active:scale-[0.99] text-white font-bold rounded-lg shadow-sm flex items-center justify-center gap-1.5 text-xs sm:text-sm">
+          <button onclick="runAudit()" class="w-full h-10 bg-blue-700 hover:bg-blue-800 active:scale-[0.99] text-white font-bold rounded-lg shadow-sm flex items-center justify-center gap-1.5 text-sm">
             <span>▶ 一键核算</span>
           </button>
         </div>
       </div>
 
-      <div id="hjfLoadedFileChips" class="hidden flex flex-wrap items-center gap-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5"></div>
+      <div id="hjfLoadedFileChips" class="hidden flex flex-wrap items-center gap-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg px-3 py-2"></div>
     </div>
 
     <!-- 状态反馈横幅 -->
