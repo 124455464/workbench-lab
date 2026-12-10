@@ -783,64 +783,11 @@
     .wb-cmd-fab { display: none !important; }
     .wb-side-edge-handle { opacity: 0.35; width: 10px; height: 48px; background: #94a3b8; border: none; box-shadow: none; }
 
-    /* 一步一步引导式顶部流程条 */
-    .wb-workflow-bar {
-      background: #ffffff;
-      border-bottom: 1px solid #e2e8f0;
-      padding: 8px 20px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      flex-wrap: wrap;
-      position: sticky;
-      top: 48px;
-      z-index: 9650;
-    }
-    .wb-steps-track {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      flex-wrap: wrap;
-      flex: 1;
-      min-width: 0;
-    }
-    .wb-step-btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 6px 11px;
-      border-radius: 7px;
-      border: 1px solid transparent;
-      background: transparent;
-      color: #475569;
-      font-size: 12.5px;
-      font-weight: 600;
-      cursor: pointer;
-      white-space: nowrap;
-      transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
-    }
-    .wb-step-btn:hover { background: #f1f5f9; color: #0f172a; }
-    .wb-step-btn.active {
-      background: #eff6ff;
-      color: #1d4ed8;
-      border-color: #bfdbfe;
-      font-weight: 700;
-    }
-    .wb-step-num {
-      width: 18px; height: 18px; border-radius: 50%;
-      background: #e2e8f0; color: #475569;
-      font-size: 11px; font-weight: 700;
-      display: inline-flex; align-items: center; justify-content: center;
-    }
-    .wb-step-btn.active .wb-step-num { background: #2563eb; color: #ffffff; }
-    .wb-step-arrow { color: #cbd5e1; font-size: 12px; user-select: none; padding: 0 1px; }
-    .wb-step-divider { width: 1px; height: 18px; background: #e2e8f0; margin: 0 6px; }
     .wb-next-btn {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
-      padding: 6px 14px;
+      gap: 5px;
+      padding: 5px 12px;
       border-radius: 7px;
       border: 1px solid #1d4ed8;
       background: #2563eb;
@@ -874,6 +821,7 @@
     </div>
     <div class="top-util-group" style="flex-wrap:nowrap;flex:0 0 auto;">
       <span id="wb-bg-pill" class="top-util-btn" title="点击跳转查看后台识别结果" style="display:none;background:rgba(37,99,235,.32);border-color:rgba(147,197,253,.5);color:#eff6ff;"></span>
+      <button type="button" id="wb-next-step-btn" class="wb-next-btn">下一步：OST 与 P9 →</button>
       <button type="button" id="wb-settings-btn" class="top-util-btn" title="壁纸 / 调整模式 / 格式刷 / 同步 / 账号设置">⚙️</button>
     </div>
   </header>
@@ -1131,23 +1079,6 @@
       </div>
     </aside>
     <div class="wb-content-wrap">
-      <div id="wb-workflow-bar" class="wb-workflow-bar">
-        <div class="wb-steps-track" id="wb-steps-track">
-          <button type="button" class="wb-step-btn" data-step-mod="mod_hjf_embed"><span class="wb-step-num">1</span>HJF 开单核算</button>
-          <span class="wb-step-arrow">→</span>
-          <button type="button" class="wb-step-btn" data-step-mod="mod_ost"><span class="wb-step-num">2</span>OST 与 P9</button>
-          <span class="wb-step-arrow">→</span>
-          <button type="button" class="wb-step-btn" data-step-mod="mod_16col_yellow"><span class="wb-step-num">3</span>16列精简</button>
-          <span class="wb-step-arrow">→</span>
-          <button type="button" class="wb-step-btn" data-step-mod="mod_photo_check"><span class="wb-step-num">4</span>出库照片核对</button>
-          <span class="wb-step-arrow">→</span>
-          <button type="button" class="wb-step-btn" data-step-mod="mod_yellow_slip"><span class="wb-step-num">5</span>黄单回收</button>
-          <span class="wb-step-divider"></span>
-          <button type="button" class="wb-step-btn" data-step-mod="mod_stagnant">呆滞核扣</button>
-          <button type="button" class="wb-step-btn" data-step-mod="mod_laobao">劳保统计</button>
-        </div>
-        <button type="button" id="wb-next-step-btn" class="wb-next-btn">下一步：OST 与 P9 →</button>
-      </div>
       <nav id="nav-tabs" class="nav-tabs"></nav>
       <main id="main-container" class="main-container">
         <div id="wb-boot-loading" style="padding:28px;text-align:center;color:#64748b;font-size:13px;">⏳ 正在加载工作台模块，请稍候…</div>
@@ -3599,10 +3530,6 @@
       function syncWorkflowBar() {
         var activeTab = document.querySelector('#nav-tabs .nav-tab.active');
         var activeModId = activeTab ? activeTab.dataset.modId : 'mod_hjf_embed';
-        var btns = document.querySelectorAll('#wb-steps-track .wb-step-btn');
-        btns.forEach(function (b) {
-          b.classList.toggle('active', b.dataset.stepMod === activeModId);
-        });
         var nextBtn = document.getElementById('wb-next-step-btn');
         if (!nextBtn) return;
         var idx = FLOW_ORDER.findIndex(function (x) { return x.id === activeModId; });
@@ -3611,13 +3538,6 @@
         nextBtn.dataset.nextMod = nextItem.id;
       }
       document.addEventListener('DOMContentLoaded', function () {
-        var track = document.getElementById('wb-steps-track');
-        if (track) {
-          track.addEventListener('click', function (e) {
-            var btn = e.target.closest('.wb-step-btn');
-            if (btn && btn.dataset.stepMod) jumpToModule(btn.dataset.stepMod);
-          });
-        }
         var nextBtn = document.getElementById('wb-next-step-btn');
         if (nextBtn) {
           nextBtn.addEventListener('click', function () {
