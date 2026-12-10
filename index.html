@@ -799,6 +799,9 @@
       transition: background-color 140ms ease;
     }
     .wb-next-btn:hover { background: #1d4ed8; }
+    .topbar > div:nth-child(2) { min-width: 0 !important; flex: 1 1 auto !important; }
+    .global-drop { min-width: 90px !important; }
+    @media (max-width: 1100px) { #wb-search-pill span { display: none; } }
     .wb-shell { min-height: calc(100vh - 48px); }
     .main-container { padding: var(--wb-top-pad, 14px) 20px 28px; }
     .panel { border-radius: 10px !important; box-shadow: 0 1px 3px rgba(15, 23, 42, .04) !important; padding: 16px 18px !important; margin-bottom: 14px !important; }
