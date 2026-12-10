@@ -9199,7 +9199,18 @@ window.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  function isAnyHjfModalOpen() {
+    return Array.from(document.querySelectorAll('.fixed.inset-0')).some(el => {
+      if (el.id === 'hjfPageDropOverlay') return false;
+      return !el.classList.contains('hidden') && el.style.display !== 'none';
+    });
+  }
+  function isNativeFileInputTarget(target) {
+    return Boolean(target && target.tagName === 'INPUT' && target.type === 'file');
+  }
+
   document.addEventListener("dragenter", e => {
+    if (isAnyHjfModalOpen()) return;
     if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes("Files")) return;
     e.preventDefault();
     _hjfDragDepth++;
@@ -9207,6 +9218,11 @@ window.addEventListener("DOMContentLoaded", () => {
   });
 
   document.addEventListener("dragover", e => {
+    if (isAnyHjfModalOpen()) {
+      if (isNativeFileInputTarget(e.target)) return;
+      e.preventDefault();
+      return;
+    }
     if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes("Files")) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "copy";
@@ -9223,6 +9239,11 @@ window.addEventListener("DOMContentLoaded", () => {
   document.addEventListener("drop", async e => {
     _hjfDragDepth = 0;
     document.getElementById("hjfPageDropOverlay")?.classList.add("hidden");
+    if (isAnyHjfModalOpen()) {
+      if (isNativeFileInputTarget(e.target)) return;
+      e.preventDefault();
+      return;
+    }
     const files = Array.from(e.dataTransfer?.files || []);
     if (!files.length) return;
 
