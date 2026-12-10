@@ -346,6 +346,10 @@
       padding: 8px 12px !important;
     }
     #workSelInfo, #todaySelInfo, #masterSelInfo { color: #334155 !important; }
+    #pageWork, #pageToday, #pageMaster, #pageProc { min-width: 0; max-width: 100%; }
+    #pageWork > *, #pageToday > *, #pageMaster > *, #pageProc > * { min-width: 0; max-width: 100%; }
+    #hjfWorkStickyBar, #workBulkBar, #todayBulkBar, #masterBulkBar { max-width: 100%; box-sizing: border-box; }
+    #workBulkInput, #todayBulkInput, #masterBulkInput { min-width: 140px; max-width: 100%; flex: 1 1 180px; }
 
     /* Wallpaper mode: crisp Apple-grade elevated frosted cards (wallpaper stays atmospheric around edges, zero muddy text) */
     body.has-wallpaper .hjf-top-banner,
