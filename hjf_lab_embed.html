@@ -4318,13 +4318,19 @@ function findBestSheetInWorkbook(wb) {
 async function handleMainFileChange(e) {
   const files = Array.from(e.target.files || []);
   if (!files.length) return;
+  const shouldAutoAudit = _quickPickAutoAudit;
+  _quickPickAutoAudit = false;
+  wbBatchCache = [];
+  wbCache = null;
+  fileNameCache = "";
   try {
-    wbBatchCache = [];
+    const nextBatch = [];
     for (const file of files) {
       const wb = await readWorkbookSafe(file, { cellDates: true });
       const bestSheet = findBestSheetInWorkbook(wb);
-      wbBatchCache.push({ fileName: file.name, wb, bestSheet });
+      nextBatch.push({ fileName: file.name, wb, bestSheet });
     }
+    wbBatchCache = nextBatch;
 
     const first = wbBatchCache[0];
     wbCache = first.wb;
@@ -4373,6 +4379,10 @@ async function handleMainFileChange(e) {
       showToast(`已批量加载 ${wbBatchCache.length} 个车间申报单文件，点击“▶ 一键核算”即可一次全部算完！`);
     }
     renderHjfLoadedFileChips();
+    if (shouldAutoAudit && wbBatchCache.length > 0) {
+      switchPage("work");
+      runAudit();
+    }
   } catch (err) {
     console.error(err);
     setStatusBox("error", "❌ 无法读取 Excel 文件，请确认文件未损坏且为 .xlsx / .xls 格式。");
@@ -4913,8 +4923,12 @@ function runAudit() {
       if (!res.failed) state.filesProcessed++;
     });
   } else {
-    const ws = wbCache.Sheets[sheetName];
-    const res = auditSingleSheet(ws, sheetName, fileNameCache, targetDate, manualDept, existingKeys, state, 0);
+    const activeEntry = wbBatchCache[0] || null;
+    const activeWb = wbCache || activeEntry?.wb;
+    const activeFile = fileNameCache || activeEntry?.fileName || "";
+    const ws = activeWb?.Sheets?.[sheetName];
+    if (!ws) return setStatusBox("error", "❌ 请重新选择申报单工作表。");
+    const res = auditSingleSheet(ws, sheetName, activeFile, targetDate, manualDept, existingKeys, state, 0);
     if (res.failed) {
       return setStatusBox("error", "❌ 未在当前工作表中识别到标准表头或物料编码列，请切换正确的工作表 (Sheet)。");
     }
@@ -9188,22 +9202,6 @@ async function handlePageDroppedExcelFiles(files) {
 
 window.addEventListener("DOMContentLoaded", () => {
   ensurePageDropOverlayDom();
-
-  // 选单快捷按钮触发的 fileInput 选择完成后自动一键核算
-  const fi = document.getElementById("fileInput");
-  if (fi) {
-    fi.addEventListener("change", () => {
-      if (_quickPickAutoAudit) {
-        _quickPickAutoAudit = false;
-        setTimeout(() => {
-          if (wbBatchCache && wbBatchCache.length > 0) {
-            switchPage("work");
-            runAudit();
-          }
-        }, 120);
-      }
-    });
-  }
 
   function isAnyHjfModalOpen() {
     return Array.from(document.querySelectorAll('.fixed.inset-0')).some(el => {
