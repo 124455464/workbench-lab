@@ -4841,7 +4841,10 @@ function buildDateAuditHtml(state, targetDate) {
   const entries = Object.entries(state.dateCounts || {}).sort((a, b) => (a[0] === "无日期") - (b[0] === "无日期") || b[0].localeCompare(a[0]));
   if (!entries.length) return "";
   const fmt = d => d === "无日期" ? "无日期" : d.slice(5);
-  const chips = entries.map(([d, n]) => `<span style="display:inline-block;margin:2px 4px 0 0;padding:1px 7px;border-radius:5px;border:1px solid ${d === targetDate ? "#10b981" : "#cbd5e1"};background:${d === targetDate ? "#d1fae5" : "#f8fafc"};font-weight:${d === targetDate ? 700 : 500};">${fmt(d)} × ${n}</span>`).join("");
+  const chips = entries.map(([d, n]) => d === "无日期"
+    ? `<span style="display:inline-block;margin:2px 4px 0 0;padding:1px 7px;border-radius:5px;border:1px solid #cbd5e1;background:#f8fafc;font-weight:500;">${fmt(d)} × ${n}</span>`
+    : `<button type="button" onclick="quickSwitchDateAndRun('${d}')" title="点击立即切换到 ${d} 并输出核算" style="display:inline-block;margin:2px 4px 0 0;padding:1px 7px;border-radius:5px;border:1px solid ${d === targetDate ? "#10b981" : "#cbd5e1"};background:${d === targetDate ? "#d1fae5" : "#f8fafc"};font-weight:${d === targetDate ? 700 : 500};cursor:pointer;">${fmt(d)} × ${n}</button>`
+  ).join("");
   let extra = "";
   if (state.noDateSkipped > 0 && !state.allowCarryDate) {
     extra += ` <button onclick="rerunAuditWithCarryDate()" class="ml-1.5 px-2 py-0.5 bg-amber-600 hover:bg-amber-700 text-white rounded font-semibold">无日期行 ${state.noDateSkipped} 条未纳入 · 点此按上一行日期纳入</button>`;
@@ -6308,6 +6311,9 @@ async function bootApp() {
     const now = new Date();
     dateEl.value = formatDateIso(now.getFullYear(), now.getMonth() + 1, now.getDate());
   }
+  dateEl?.addEventListener("change", () => {
+    if (wbCache || (wbBatchCache && wbBatchCache.length)) runAudit();
+  });
 
   document.getElementById("fileInput")?.addEventListener("change", handleMainFileChange);
   document.getElementById("sheetSelect")?.addEventListener("change", e => autoInspectSheet(e.target.value));
