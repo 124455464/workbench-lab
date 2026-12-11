@@ -4005,10 +4005,10 @@ function cleanRemark(rawRemark, deptStd) {
 function classifyRow(raw, deptCfg, targetDate, origIdx) {
   let code = normalizeMaterialCode(raw.code);
   const fullName = mergeNameAndSpec(raw.name, raw.spec);
-  // 「二氧化碳 / CO2」气体自动对应固定编码 05000119579（排除灭火器/阀/表/管件等非气体）
-  const isCo2Gas = /(二氧化碳|\bco2\b|karbon\s*dioksida)/i.test(fullName)
-    && !/(灭火器|压力表|减压阀|减压器|气管|软管|接头|瓶阀|传感器|检测仪|报警器|钢瓶|气瓶架)/.test(fullName);
-  if (isCo2Gas && (!code || (code !== "05000119579" && !p3Index.has(code) && !gd1Index.has(code)))) {
+  // 「二氧化碳 / CO2」气体自动对应固定编码 05000119579（排除灭火器/阀/表/管件/焊机焊把等非气体）
+  const isNonGasEquip = /(灭火器|压力表|减压阀|减压器|气管|软管|接头|瓶阀|传感器|检测仪|报警器|钢瓶|气瓶架|焊把|焊机|焊枪|保护焊|导电嘴|送丝|焊丝|割炬|割枪|焊炬)/.test(fullName);
+  const isCo2Gas = /(二氧化碳|\bco2\b|karbon\s*dioksida)/i.test(fullName) && !isNonGasEquip;
+  if (isCo2Gas && (!code || (code !== "05000119579" && !pgMap.has(code)))) {
     code = "05000119579";
   }
   const qtyParsed = parseQtyValue(raw.qty);
@@ -4137,7 +4137,7 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
     if (!specials.includes("大型钢材")) specials.push("大型钢材");
   }
 
-  if (!wh && GAS_KW.some(k => fullName.includes(k))) {
+  if (!wh && GAS_KW.some(k => fullName.includes(k)) && !isNonGasEquip) {
     wh = "不在账";
   }
 
@@ -4888,9 +4888,11 @@ function runAudit() {
   const sheetName = document.getElementById("sheetSelect").value;
   const targetDate = document.getElementById("dateInput").value;
   if (!sheetName) return setStatusBox("error", "❌ 请先选择目标工作表 (Sheet)。");
-  if (!targetDate) return setStatusBox("error", "❌ 请先填写目标业务日期。");
+     return setStatusBox("error", "❌ 请先填写目标业务日期。");
 
-  const existingKeys = new Set();
+
+  try {         
+const existingKeys = new Set();
   const existingFilledCodes = new Set();
   masterRecords.filter(r => !r._isBlank).forEach(r => {
     const c = String(r.code || "").trim();
@@ -5060,6 +5062,10 @@ function runAudit() {
     ? `工作台展示 <b>${displayCandidates.length}</b> 条新增行（新入底表 ${newRealRows.length} 条${hiddenParts.length ? `，${hiddenParts.join("，")}` : ""}）`
     : `工作台展示全部 <b>${displayCandidates.length}</b> 条（防重已关闭，已开/请购行已在左侧行号标注）`;
   setStatusBox("ok", `✅ 核算完成${modeNote}！${dedupSummary}。${qtyLockHtml}${state.zeroQtySkipped > 0 ? ` 已过滤0数量 ${state.zeroQtySkipped} 条。` : ""}${excludedSkipped > 0 ? ` 已过滤非 HJF/王雷 ${excludedSkipped} 条。` : ""}${pgHitCount > 0 ? ` 命中 P3/GD1 ${pgHitCount} 条。` : ""}${buildDateAuditHtml(state, targetDate)}${alertHtml}`);
+  } catch (err) {
+    console.error("runAudit failed:", err);
+    setStatusBox("error", `❌ 核算过程发生异常：${escapeHtml(err && err.message ? err.message : String(err))}（请核对源单异常行）`);
+  }
 }
 
 // =========================================================================
