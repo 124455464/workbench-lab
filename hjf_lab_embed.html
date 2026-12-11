@@ -4888,7 +4888,7 @@ function runAudit() {
   const sheetName = document.getElementById("sheetSelect").value;
   const targetDate = document.getElementById("dateInput").value;
   if (!sheetName) return setStatusBox("error", "❌ 请先选择目标工作表 (Sheet)。");
-     return setStatusBox("error", "❌ 请先填写目标业务日期。");
+  if (!targetDate) return setStatusBox("error", "❌ 请先填写目标业务日期。");
 
 
   try {         
