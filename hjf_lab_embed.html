@@ -3154,7 +3154,15 @@ function pDate(v, allowDotMonthDay = false) {
   // 6) 欧美/印尼 日/月/年 格式 09/12/2026 / 9，12，2026
   m = s.match(/^(\d{1,2})\s*[\/\-\.\,，、。．·—–－／\\_]+\s*(\d{1,2})\s*[\/\-\.\,，、。．·—–－／\\_]+\s*(20\d{2})$/);
   if (m) {
-    const res = checkValidYmd(m[3], m[2], m[1]);
+    const n1 = Number(m[1]), n2 = Number(m[2]);
+    let res = "";
+    if (n1 <= 12 && n2 <= 12) {
+      const td = document.getElementById("dateInput")?.value || "";
+      const preferMonthFirst = /^\d{4}-\d{2}-\d{2}$/.test(td) && Number(td.slice(5, 7)) === n1;
+      res = preferMonthFirst ? checkValidYmd(m[3], n1, n2) : checkValidYmd(m[3], n2, n1);
+    } else {
+      res = checkValidYmd(m[3], n2, n1);
+    }
     if (res) return res;
   }
   // 7) 月日格式 12月9日 / 12-9 / 12/9（已知日期列还支持 12.9 / 12，9 / 12,9 / 12、9 / 12。9）
@@ -4982,6 +4990,8 @@ function runAudit() {
     const dateBtns = Array.from(foundDates).sort().reverse().slice(0, 6).map(d =>
       `<button onclick="quickSwitchDateAndRun('${d}')" class="ml-1.5 mt-1 px-2 py-0.5 bg-amber-600 hover:bg-amber-700 text-white rounded font-semibold">切换为 ${d}</button>`
     ).join("");
+    workRows = [];
+    renderWorkTable();
     return setStatusBox("warn", `⚠️ 在 <b>${targetDate}</b> 下未筛选出有效领料行。${excludedSkipped > 0 ? `（已过滤非 HJF/王雷 记录 ${excludedSkipped} 条）` : ""}${foundDates.size > 0 ? `<br/>表内检测到的日期：${dateBtns}` : ""}${buildDateAuditHtml(state, targetDate)}`);
   }
 
