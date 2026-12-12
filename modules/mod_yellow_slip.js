@@ -1340,25 +1340,30 @@
     const fixYear = d => (curYear <= 2026
       ? d.replace(/^(CCHF|CK)(2006|2016|2028)/, '$12026')
       : d.replace(/^(CCHF|CK)(2006|2016)/, '$12026'));
-    const compact = String(rawText || '').replace(/[\r\n\t _-]+/g, '');
-    (compact.match(DOC_REGEX) || []).forEach(m => out.add(fixYear(m.toUpperCase())));
+    const nonDateText = String(rawText || '')
+      .replace(/(?:20\d{2}[-/.年]\s*\d{1,2}[-/.月]\s*\d{1,2}日?|\d{1,2}[/-]\d{1,2}[/-]20\d{2})/g, '\n')
+      .replace(/\s+(?=(?:0[1-9]\d{8,9}|[356789]00\d{7})\b)/g, '\n');
+    for (const ln of nonDateText.split(/[\r\n]+/)) {
+      const compact = ln.replace(/[\t _-]+/g, '');
+      (compact.match(DOC_REGEX) || []).forEach(m => out.add(fixYear(m.toUpperCase())));
 
-    const fuzzy = String(rawText || '').match(/(?:[CGOQ0]{2}[HNM][FEP]|C[KHX])[\s\-_]*[0-9OQDIlLSBGZ|]{4,12}[\s\-_]*[0-9OQDIlLSBGZ|]{4,14}/gi) || [];
-    fuzzy.forEach(m => {
-      const s = m.replace(/[\s\-_]+/g, '').toUpperCase();
-      const extractBody = body => {
-        const realDigits = (body.match(/[0-9]/g) || []).length;
-        if (realDigits < Math.ceil(body.length * 0.6)) return '';
-        return normOcrDigits(body);
-      };
-      if (s.length >= 14 && /^[CGOQ0]{2}[HNM][FEP]/.test(s)) {
-        const digits = extractBody(s.slice(4));
-        if (/^\d{10,22}$/.test(digits)) out.add(fixYear('CCHF' + digits));
-      } else if (s.length >= 12 && /^C[KHX]/.test(s)) {
-        const digits = extractBody(s.slice(2));
-        if (/^\d{10,22}$/.test(digits)) out.add(fixYear('CK' + digits));
-      }
-    });
+      const fuzzy = ln.match(/(?:[CGOQ0]{2}[HNM][FEP]|C[KHX])[\s\-_]*[0-9OQDIlLSBGZ|]{4,12}[\s\-_]*[0-9OQDIlLSBGZ|]{4,14}/gi) || [];
+      fuzzy.forEach(m => {
+        const s = m.replace(/[\s\-_]+/g, '').toUpperCase();
+        const extractBody = body => {
+          const realDigits = (body.match(/[0-9]/g) || []).length;
+          if (realDigits < Math.ceil(body.length * 0.6)) return '';
+          return normOcrDigits(body);
+        };
+        if (s.length >= 14 && /^[CGOQ0]{2}[HNM][FEP]/.test(s)) {
+          const digits = extractBody(s.slice(4));
+          if (/^\d{10,22}$/.test(digits)) out.add(fixYear('CCHF' + digits));
+        } else if (s.length >= 12 && /^C[KHX]/.test(s)) {
+          const digits = extractBody(s.slice(2));
+          if (/^\d{10,22}$/.test(digits)) out.add(fixYear('CK' + digits));
+        }
+      });
+    }
     return Array.from(out);
   }
 
