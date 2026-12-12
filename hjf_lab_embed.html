@@ -1084,7 +1084,7 @@
       <button id="tabBtnWork" data-tab-id="work" onclick="switchPage('work')" class="hjf-tab-btn px-3 py-1.5 text-xs sm:text-sm font-bold rounded-t-lg border-t border-l border-r border-slate-200 bg-white text-blue-700 whitespace-nowrap flex items-center gap-1">
         <span class="hjf-tab-num">1.</span><span>领料核算工作台</span>
       </button>
-      <button id="tabBtnToday" data-tab-id="today" onclick="switchPage('today')" class="hjf-tab-btn px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-t-lg text-slate-600 hover:text-slate-900 flex items-center gap-1.5 whitespace-nowrap" title="今天本机日期内提供的全部物资汇总（含补录前几天日期的表格），零点自动刷新">
+      <button id="tabBtnToday" data-tab-id="today" onclick="switchPage('today')" class="hjf-tab-btn px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-t-lg text-slate-600 hover:text-slate-900 flex items-center gap-1.5 whitespace-nowrap" title="汇总近2天（今日与昨日）本机日期内提供的全部物资（含补录前几天日期的表格），超2天零点自动从今日表清除，历史出库底表永久保留不清除">
         <span><span class="hjf-tab-num">2.</span> 📅 今日汇总表</span>
         <span id="todayCountBadge" class="px-1.5 py-0.5 text-[11px] rounded-full bg-emerald-100 text-emerald-700 font-bold">0</span>
       </button>
@@ -1338,7 +1338,7 @@
     </div>
   </div>
 
-  <!-- ==================== 页面 2：今日提供物资汇总表（按本机日期零点自动刷新） ==================== -->
+  <!-- ==================== 页面 2：今日提供物资汇总表（保留近2天，超期零点自动清除，底表不清除） ==================== -->
   <div id="pageToday" class="hidden p-4 sm:p-6 space-y-4">
     <div class="bg-emerald-50/70 border border-emerald-200 rounded-xl p-4 space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
@@ -1348,9 +1348,9 @@
 
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
         <select id="todayBizDateFilter" onchange="renderTodayTable()" class="h-9 px-3 border border-slate-300 rounded-lg bg-white text-slate-800">
-          <option value="ALL">今日全部提供 (0 条)</option>
+          <option value="ALL">近2天全部提供 (0 条)</option>
         </select>
-        <input type="text" id="todaySearchInput" oninput="renderTodayTable()" placeholder="搜索今日车间 / 领料人 / 物料编码 / 物资名称 / 业务日期..." class="h-9 px-3 border border-slate-300 rounded-lg bg-white text-slate-800 sm:col-span-2" />
+        <input type="text" id="todaySearchInput" oninput="renderTodayTable()" placeholder="搜索近2天车间 / 领料人 / 物料编码 / 物资名称 / 业务日期..." class="h-9 px-3 border border-slate-300 rounded-lg bg-white text-slate-800 sm:col-span-2" />
       </div>
 
       <div class="flex flex-wrap items-center gap-2 text-xs pt-1">
@@ -1396,7 +1396,7 @@
           </tr>
         </thead>
         <tbody id="todayTbody">
-          <tr><td colspan="16" class="text-center py-8 text-slate-400">暂无今日记录</td></tr>
+          <tr><td colspan="16" class="text-center py-8 text-slate-400">暂无近2天记录</td></tr>
         </tbody>
       </table>
     </div>
@@ -1883,6 +1883,37 @@ function getLocalTodayDateStr() {
   return `${y}-${m}-${day}`;
 }
 let _activeLocalDay = getLocalTodayDateStr();
+  
+const TODAY_RETENTION_DAYS = 2; // 今日汇总表自动维护保留近 2 天（含今日与昨日），超期自动清除（历史底表永久保留）
+
+function getLocalDateOffsetStr(offsetDays = 0) {
+  const d = new Date();
+  d.setHours(12, 0, 0, 0);
+  d.setDate(d.getDate() + offsetDays);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function getTodaySummaryWindowBounds() {
+  const todayStr = getLocalTodayDateStr();
+  const minKeepDate = getLocalDateOffsetStr(-(TODAY_RETENTION_DAYS - 1));
+  return { minKeepDate, todayStr };
+}
+
+function isWithinTodaySummaryWindow(intakeDateStr, todayStr = getLocalTodayDateStr()) {
+  const s = String(intakeDateStr || "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const minKeepDate = getLocalDateOffsetStr(-(TODAY_RETENTION_DAYS - 1));
+  return s >= minKeepDate;
+}
+
+function getTodaySummaryRecords() {
+  const todayStr = getLocalTodayDateStr();
+  return (masterRecords || []).filter(r => !r._isBlank && isWithinTodaySummaryWindow(r._intakeDate, todayStr));
+}
+
 
 function getGridDom(grid) {
   if (grid === "work") {
@@ -2877,11 +2908,11 @@ window.__applyRemoteLedger = function(data) {
 function updateLedgerBadge() {
   const b = document.getElementById("ledgerCountBadge");
   if (b) b.textContent = String(masterRecords.filter(r => !r._isBlank).length);
-  const todayStr = getLocalTodayDateStr();
+  const { minKeepDate, todayStr } = getTodaySummaryWindowBounds();
   const tb = document.getElementById("todayCountBadge");
-  if (tb) tb.textContent = String(masterRecords.filter(r => !r._isBlank && r._intakeDate === todayStr).length);
+  if (tb) tb.textContent = String(getTodaySummaryRecords().length);
   const dl = document.getElementById("todayDateLabel");
-  if (dl) dl.textContent = todayStr;
+  if (dl) dl.textContent = `${minKeepDate} ~ ${todayStr}（近${TODAY_RETENTION_DAYS}天自动维护）`;
 }
 
 // =========================================================================
@@ -5281,11 +5312,11 @@ function renderWorkTable() {
 
 function renderTodayTable() {
   const tbody = document.getElementById("todayTbody");
-  const todayStr = getLocalTodayDateStr();
+  const { minKeepDate, todayStr } = getTodaySummaryWindowBounds();
   const dl = document.getElementById("todayDateLabel");
-  if (dl) dl.textContent = todayStr;
+  if (dl) dl.textContent = `${minKeepDate} ~ ${todayStr}（近${TODAY_RETENTION_DAYS}天自动维护）`;
 
-  const todayAll = masterRecords.filter(r => !r._isBlank && r._intakeDate === todayStr);
+  const todayAll = getTodaySummaryRecords();
   const tb = document.getElementById("todayCountBadge");
   if (tb) tb.textContent = String(todayAll.length);
 
@@ -5299,17 +5330,17 @@ function renderTodayTable() {
       counts[d] = (counts[d] || 0) + 1;
     });
     const dates = Object.keys(counts).sort().reverse();
-    sel.innerHTML = `<option value="ALL">今日全部提供 (${todayAll.length} 条)</option>` +
-      dates.map(d => `<option value="${d}">${d}${d !== todayStr && d !== "未标注日期" ? " (补录/往期)" : ""} (${counts[d]} 条)</option>`).join("");
+    sel.innerHTML = `<option value="ALL">近${TODAY_RETENTION_DAYS}天全部提供 (${todayAll.length} 条)</option>` +
+      dates.map(d => `<option value="${d}">${d}${d !== todayStr && d !== "未标注日期" ? (d >= minKeepDate ? " (昨日)" : " (补录/往期)") : ""} (${counts[d]} 条)</option>`).join("");
     if (prev === "ALL" || counts[prev]) sel.value = prev;
   }
 
   // 若今天包含往期日期的表格，右上角亮起友好提示
-  const backdatedCnt = todayAll.filter(r => r.date && r.date !== todayStr).length;
+  const backdatedCnt = todayAll.filter(r => r.date && r.date < minKeepDate).length;
   const bn = document.getElementById("todayBackdateNote");
   if (bn) {
     if (backdatedCnt > 0) {
-      bn.textContent = `📌 含往期业务日期表格 ${backdatedCnt} 条（今日提供均已汇总显示）`;
+      bn.textContent = `📌 含更早业务日期表格 ${backdatedCnt} 条（近${TODAY_RETENTION_DAYS}天汇总均已显示）`;
       bn.classList.remove("hidden");
     } else {
       bn.classList.add("hidden");
@@ -5331,7 +5362,7 @@ function renderTodayTable() {
   todayViewRows = sortAndInsertBlankRows(filtered);
 
   if (todayViewRows.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="16" class="text-center py-8 text-slate-400">暂无今日记录</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="16" class="text-center py-8 text-slate-400">暂无近2天记录</td></tr>`;
     applySelectionStyles("today");
     return;
   }
@@ -5362,7 +5393,10 @@ function checkLocalDayRollover(notify = true) {
     renderTodayTable();
     updateLedgerBadge();
     if (notify) {
-      showToast(`🌅 已进入新的一天（${nowDay}），「📅 今日汇总表」已自动刷新，昨日记录永久保存在历史底表总账`);
+      const { minKeepDate } = getTodaySummaryWindowBounds();
+      
+showToast(`🌅 已进入新的一天（${nowDay}），「📅 今日汇总表」已自动清理超 ${TODAY_RETENTION_DAYS} 天记录（当前保留 ${minKeepDate} ~ ${nowDay}），历史底表永久保留不清除`);
+
     }
   }
 }
@@ -5723,7 +5757,7 @@ function pruneMasterKeepRecent7Days() {
   cutoff.setDate(cutoff.getDate() - 7);
   const cutoffStr = formatDateIso(cutoff.getFullYear(), cutoff.getMonth() + 1, cutoff.getDate());
   const before = masterRecords.length;
-  masterRecords = masterRecords.filter(r => !r.date || r.date >= cutoffStr || r._intakeDate === getLocalTodayDateStr());
+  masterRecords = masterRecords.filter(r => !r.date || r.date >= cutoffStr || isWithinTodaySummaryWindow(r._intakeDate));
   const removed = before - masterRecords.length;
   clearSelection("master");
   persistAllState(true);
@@ -6253,16 +6287,16 @@ async function exportWorkXlsx() {
 }
 
 async function exportTodayWorkbook() {
-  const todayStr = getLocalTodayDateStr();
-  const todayRows = sortAndInsertBlankRows(masterRecords.filter(r => !r._isBlank && r._intakeDate === todayStr));
-  if (!todayRows.length) return showToast(`今日（${todayStr}）暂无可导出的物资记录`);
+  const { minKeepDate, todayStr } = getTodaySummaryWindowBounds();
+  const todayRows = sortAndInsertBlankRows(getTodaySummaryRecords());
+  if (!todayRows.length) return showToast(`近${TODAY_RETENTION_DAYS}天（${minKeepDate} ~ ${todayStr}）暂无可导出的物资记录`);
   const headers = ["业务日期", ...HEADERS_14];
   const keys = ["date", ...COLS_14];
   const aoa = [headers, ...todayRows.map(r => keys.map(k => r[k] ?? ""))];
   await writeStyledHjfWorkbook([
-    { name: `今日汇总_${todayStr}`, aoa, textCols: [0, 4] }
-  ], `HJF今日提供物资汇总_${todayStr}.xlsx`);
-  showToast(`✅ 已导出今日（${todayStr}）提供物资汇总 .xlsx（共 ${todayRows.filter(r => !r._isBlank).length} 条）`);
+    { name: `今日汇总_${minKeepDate.slice(5)}至${todayStr.slice(5)}`, aoa, textCols: [0, 4] }
+  ], `HJF近2天汇总_${minKeepDate}_至_${todayStr}.xlsx`);
+  showToast(`✅ 已导出近${TODAY_RETENTION_DAYS}天（${minKeepDate} ~ ${todayStr}）提供物资汇总 .xlsx（共 ${todayRows.filter(r => !r._isBlank).length} 条）`);
 }
 
 async function exportWorkbookWithLedger() {
@@ -6383,7 +6417,7 @@ async function bootApp() {
   renderProcApprovalTable();
   renderSteelDictBadge();
 
-  // 本机自然日 00:00 自动刷新「今日汇总表」（切日后自动清空今日表，历史记录永久保留在底表总账）
+  // 本机自然日 00:00 自动刷新「今日汇总表」（自动维护近2天记录并清除超期记录，历史记录永久保留在底表总账不清除）
   setInterval(() => checkLocalDayRollover(true), 30000);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") checkLocalDayRollover(true);
