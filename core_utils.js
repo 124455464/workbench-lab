@@ -579,11 +579,33 @@
         const tables = Array.from(doc.querySelectorAll('table'));
         const sheets = {};
         const sheetNames = [];
+        const parseHtmlTableWithSpans = (tbl) => {
+          const grid = [];
+          const trs = Array.from(tbl.querySelectorAll('tr'));
+          for (let r = 0; r < trs.length; r++) {
+            if (!grid[r]) grid[r] = [];
+            let c = 0;
+            const cells = Array.from(trs[r].querySelectorAll('th,td'));
+            for (const td of cells) {
+              while (grid[r][c] !== undefined) c++;
+              const rs = Math.max(1, Math.min(200, parseInt(td.getAttribute('rowspan') || '1', 10) || 1));
+              const cs = Math.max(1, Math.min(30, parseInt(td.getAttribute('colspan') || '1', 10) || 1));
+              const txt = Utils.cleanStr(td.textContent);
+              for (let dr = 0; dr < rs; dr++) {
+                const rr = r + dr;
+                if (!grid[rr]) grid[rr] = [];
+                for (let dc = 0; dc < cs; dc++) {
+                  if (grid[rr][c + dc] === undefined) grid[rr][c + dc] = txt;
+                }
+              }
+              c += cs;
+            }
+          }
+          return grid.map(row => Array.from({ length: row.length }, (_, idx) => (row[idx] === undefined ? '' : row[idx])));
+        };
         tables.forEach((tbl, idx) => {
           const name = `HTML表_${idx + 1}`;
-          const rows = Array.from(tbl.querySelectorAll('tr')).map(tr =>
-            Array.from(tr.querySelectorAll('th,td')).map(td => Utils.cleanStr(td.textContent))
-          );
+          const rows = parseHtmlTableWithSpans(tbl);
           if (rows.length > 0) {
             sheetNames.push(name);
             sheets[name] = rows;
@@ -616,7 +638,27 @@
             }
           }
         }
-        sheets[name] = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false });
+        const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false });
+        if (ws && ws['!ref'] && Array.isArray(ws['!merges']) && ws['!merges'].length) {
+          const refRange = XLSX.utils.decode_range(ws['!ref']);
+          for (const mg of ws['!merges']) {
+            if (!mg || !mg.s || !mg.e) continue;
+            const r0 = mg.s.r - refRange.s.r;
+            const c0 = mg.s.c - refRange.s.c;
+            const r1 = mg.e.r - refRange.s.r;
+            const c1 = mg.e.c - refRange.s.c;
+            if (r0 < 0 || c0 < 0 || r1 - r0 > 200 || c1 - c0 > 30) continue;
+            const val = (rows[r0] && rows[r0][c0] !== undefined) ? rows[r0][c0] : '';
+            if (val === '' || val === null || val === undefined) continue;
+            for (let r = r0; r <= r1 && r < rows.length; r++) {
+              if (!rows[r]) rows[r] = [];
+              for (let c = c0; c <= c1; c++) {
+                if (rows[r][c] === undefined || rows[r][c] === '') rows[r][c] = val;
+              }
+            }
+          }
+        }
+        sheets[name] = rows;
       });
 
       // 自动吸取原 .xlsx 表格的真实样式模板（字体/字号/田字格框线/底色/对齐/行高/列宽），供导出时 100% 原样复刻
