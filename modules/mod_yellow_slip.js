@@ -43,7 +43,7 @@
   let paddleFailedReason = '';
   let paddleIdleTimer = null;
 
-  const MAX_IMG_CACHE = 2000;
+  const MAX_IMG_CACHE = 5000;
   const unrecPreviewCache = new Map(); // id -> { thumbUrl, fullUrl }
   const docPreviewCache = new Map();   // doc or pageLabel -> { thumbUrl, fullUrl, pageLabel }
   const rawXlsxMeta = { hjf: null, ost: null, off: null }; // 原样无损回填导出所需的原 .xlsx 缓存
@@ -149,12 +149,18 @@
     saveImgCacheToIdb('unrec', key, val);
   }
   function getDocPreview(primaryKey, fallbackKey) {
+    const pNorm = primaryKey ? normalizeDocKey(primaryKey) : '';
+    const fNorm = fallbackKey ? normalizeDocKey(fallbackKey) : '';
     if (primaryKey && docPreviewCache.has(primaryKey)) return docPreviewCache.get(primaryKey);
+    if (pNorm && docPreviewCache.has(pNorm)) return docPreviewCache.get(pNorm);
     if (fallbackKey && docPreviewCache.has(fallbackKey)) return docPreviewCache.get(fallbackKey);
+    if (fNorm && docPreviewCache.has(fNorm)) return docPreviewCache.get(fNorm);
     const cloudMap = state && state.unmatchedThumbs;
     if (cloudMap) {
       if (primaryKey && cloudMap[primaryKey]) return cloudMap[primaryKey];
+      if (pNorm && cloudMap[pNorm]) return cloudMap[pNorm];
       if (fallbackKey && cloudMap[fallbackKey]) return cloudMap[fallbackKey];
+      if (fNorm && cloudMap[fNorm]) return cloudMap[fNorm];
     }
     return null;
   }
@@ -280,40 +286,83 @@
   function buildCloudPreviewBackup() {
     const out = {};
     let count = 0;
-    const MAX_CLOUD_THUMBS = 30;
-    const put = (key, cache) => {
+    let usedBytes = 0;
+    const MAX_CLOUD_THUMBS = 150;
+    const MAX_CLOUD_BYTES = 750 * 1024;
+    const put = (key, cache, includeFull = false) => {
       if (!key || !cache || !cache.thumbUrl || count >= MAX_CLOUD_THUMBS || out[key]) return;
-      out[key] = { thumbUrl: cache.thumbUrl, fullUrl: cache.thumbUrl, pageLabel: cache.pageLabel || '' };
+      const entry = {
+        thumbUrl: cache.thumbUrl,
+        fullUrl: (includeFull && cache.fullUrl) ? cache.fullUrl : cache.thumbUrl,
+        pageLabel: cache.pageLabel || ''
+      };
+      const estBytes = key.length + (entry.thumbUrl ? entry.thumbUrl.length : 0) + (entry.fullUrl ? entry.fullUrl.length : 0) + (entry.pageLabel ? entry.pageLabel.length : 0) + 48;
+      if (usedBytes + estBytes > MAX_CLOUD_BYTES) {
+        if (includeFull && entry.fullUrl !== entry.thumbUrl) {
+          const fb = { thumbUrl: cache.thumbUrl, fullUrl: cache.thumbUrl, pageLabel: cache.pageLabel || '' };
+          const fbBytes = key.length + (fb.thumbUrl.length * 2) + fb.pageLabel.length + 48;
+          if (usedBytes + fbBytes <= MAX_CLOUD_BYTES) {
+            out[key] = fb;
+            usedBytes += fbBytes;
+            count++;
+          }
+        }
+        return;
+      }
+      out[key] = entry;
+      usedBytes += estBytes;
       count++;
     };
     const hjfSet = new Set(state.rows.map(r => normalizeDocKey(r[1])).filter(Boolean));
     const ostSet = new Set(state.ostRows.map(r => normalizeDocKey(r[1])).filter(Boolean));
 
-    // 1. OST 未核对上照片
+    // 1. OST 未核对上照片（保留高清原图，长期有效）
     for (const o of (state.ostRecoveredList || [])) {
       if (!o || !o.doc) continue;
-      if (ostSet.size > 0 && ostSet.has(o.doc)) continue;
-      const c = getDocPreview(o.doc, o.pageLabel);
-      if (c) put(o.doc, c);
+      const d = normalizeDocKey(o.doc);
+      if (!d || (ostSet.size > 0 && ostSet.has(d))) continue;
+      const c = getDocPreview(d, o.pageLabel);
+      if (c) put(d, c, true);
     }
-    // 2. HJF 未核对上照片
-    for (const d of state.recoveredSet) {
-      if (/^CK\d{10,22}$/.test(d)) continue;
+    // 2. HJF 未核对上照片（保留高清原图）
+    for (const rawD of state.recoveredSet) {
+      const d = normalizeDocKey(rawD);
+      if (!d || /^CK\d{10,22}$/.test(d)) continue;
       if (hjfSet.size > 0 && hjfSet.has(d)) continue;
       const c = getDocPreview(d, '');
-      if (c) put(d, c);
+      if (c) put(d, c, true);
     }
-    // 3. 不在帐未核对上照片
+    // 3. 不在帐未核对上照片（保留高清原图）
     for (const o of (state.offLedgerList || [])) {
       if (!o || !o.pageLabel || Number(o._matchedCount || 0) > 0) continue;
       const c = getDocPreview(o.pageLabel, o.doc);
-      if (c) put(o.pageLabel, c);
+      if (c) put(o.pageLabel, c, true);
     }
-    // 4. 未识别照片
+    // 4. 未识别照片（保留高清原图）
     for (const u of (state.unrecognizedPages || [])) {
       if (!u || !u.id) continue;
       const c = getUnrecPreview(u.id, u.pageLabel);
-      if (c) put(`unrec::${u.id}`, c);
+      if (c) put(`unrec::${u.id}`, c, true);
+    }
+    // 5. OST 已核对照片（保留缩略图，防止换表/换端丢失）
+    for (const o of (state.ostRecoveredList || [])) {
+      if (!o || !o.doc) continue;
+      const d = normalizeDocKey(o.doc);
+      if (!d || out[d]) continue;
+      const c = getDocPreview(d, o.pageLabel);
+      if (c) put(d, c, false);
+    }
+    // 6. HJF / 不在帐已核对照片（利用剩余预算保留缩略图）
+    for (const rawD of state.recoveredSet) {
+      const d = normalizeDocKey(rawD);
+      if (!d || /^CK\d{10,22}$/.test(d) || out[d]) continue;
+      const c = getDocPreview(d, '');
+      if (c) put(d, c, false);
+    }
+    for (const o of (state.offLedgerList || [])) {
+      if (!o || !o.pageLabel || out[o.pageLabel]) continue;
+      const c = getDocPreview(o.pageLabel, o.doc);
+      if (c) put(o.pageLabel, c, false);
     }
     return out;
   }
@@ -384,15 +433,25 @@
       recomputePdfDateInfoFromSlips();
     }
     await loadImgCacheFromIdb();
-    // 云端轻量缩略图兜底恢复（本地 IndexedDB 无图时直接补入，免重新导入 PDF）
+    // 云端缩略图兜底恢复（本地 IndexedDB 无图时补入并写回本地缓存，长期有效免重新导入 PDF）
     if (state.unmatchedThumbs && typeof state.unmatchedThumbs === 'object') {
       for (const [k, v] of Object.entries(state.unmatchedThumbs)) {
         if (!v || !v.thumbUrl) continue;
         if (k.startsWith('unrec::')) {
           const uid = k.slice(7);
-          if (!unrecPreviewCache.has(uid)) unrecPreviewCache.set(uid, v);
-        } else if (!docPreviewCache.has(k)) {
-          docPreviewCache.set(k, v);
+          const existing = unrecPreviewCache.get(uid);
+          const betterFull = v.fullUrl && v.fullUrl !== v.thumbUrl && (!existing || !existing.fullUrl || existing.fullUrl === existing.thumbUrl);
+          if (!existing || betterFull) setUnrecPreview(uid, v);
+        } else {
+          const normKey = normalizeDocKey(k);
+          const existing = docPreviewCache.get(k) || (normKey ? docPreviewCache.get(normKey) : null);
+          const betterFull = v.fullUrl && v.fullUrl !== v.thumbUrl && (!existing || !existing.fullUrl || existing.fullUrl === existing.thumbUrl);
+          if (!existing || betterFull) {
+            setDocPreview(k, v);
+            if (normKey && normKey !== k && !docPreviewCache.has(normKey)) {
+              setDocPreview(normKey, v);
+            }
+          }
         }
       }
     }
@@ -1277,7 +1336,10 @@
 
   function extractFullDocsFromText(rawText) {
     const out = new Set();
-    const fixYear = d => d.replace(/^(CCHF|CK)(2006|2016)/, '$12026');
+    const curYear = new Date().getFullYear();
+    const fixYear = d => (curYear <= 2026
+      ? d.replace(/^(CCHF|CK)(2006|2016|2028)/, '$12026')
+      : d.replace(/^(CCHF|CK)(2006|2016)/, '$12026'));
     const compact = String(rawText || '').replace(/[\r\n\t _-]+/g, '');
     (compact.match(DOC_REGEX) || []).forEach(m => out.add(fixYear(m.toUpperCase())));
 
@@ -1317,7 +1379,8 @@
     const d = Number(dStr);
     if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) return '';
     if (m < 1 || m > 12 || d < 1 || d > 31) return '';
-    if (y === 2006 || y === 2016) y = 2026;
+    const curY = new Date().getFullYear();
+    if (y === 2006 || y === 2016 || (curY <= 2026 && y === 2028)) y = 2026;
     if (y < 2025 || y > 2027) return '';
     const dt = new Date(y, m - 1, d);
     if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) return '';
@@ -1479,12 +1542,14 @@
   }
 
   function recordOstSlip({ doc, date = '', pageLabel = '', codes = [] }) {
-    const cleanDoc = String(doc || '').trim().toUpperCase();
+    const cleanDoc = normalizeDocKey(doc);
     if (!/^CK\d{10,22}$/.test(cleanDoc)) return false;
     state.recoveredSet.add(cleanDoc);
-    const existing = state.ostRecoveredList.find(x => x.doc === cleanDoc);
+    const existing = state.ostRecoveredList.find(x => normalizeDocKey(x.doc) === cleanDoc);
     if (existing) {
+      existing.doc = cleanDoc;
       if (!existing.date && date) existing.date = date;
+      if (!existing.pageLabel && pageLabel) existing.pageLabel = pageLabel;
       if (codes && codes.length) existing.codes = Array.from(new Set([...(existing.codes || []), ...codes]));
       return false;
     }
@@ -1706,7 +1771,7 @@
     const pageTextNorm = normOffMatchText(pageRawText);
 
     const addRecovered = (doc) => {
-      const up = String(doc || '').toUpperCase();
+      const up = normalizeDocKey(doc);
       if (!up) return;
       if (up.startsWith('CK') && /^CK\d{10,22}$/.test(up)) {
         if (recordOstSlip({ doc: up, date: pageDate, pageLabel, codes: pageCodes })) newlyOst++;
@@ -1739,11 +1804,14 @@
     const { hjfDocs, ostDocs } = splitDocsBySystem(fullDocs);
 
     ostDocs.forEach(d => {
-      const wasNew = recordOstSlip({ doc: d, date: pageDate, pageLabel, codes: pageCodes });
+      const up = normalizeDocKey(d);
+      if (!up) return;
+      const wasNew = recordOstSlip({ doc: up, date: pageDate, pageLabel, codes: pageCodes });
       if (wasNew) newlyOst++;
-      if (docMap.size === 0 || docMap.has(d)) {
+      if (!matchedDocs.includes(up)) matchedDocs.push(up);
+      if (docMap.size === 0 || docMap.has(up)) {
         if (wasNew) newlyRecovered++;
-        if (docMap.has(d) || docMap.size === 0) exactMatch = true;
+        if (docMap.has(up) || docMap.size === 0) exactMatch = true;
       }
       matchedAny = true;
     });
