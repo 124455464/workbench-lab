@@ -17,6 +17,20 @@
   const PADDLE_MODE_KEY = 'wb_ys_paddle_mode_v1';
   const CROP_FOCUS_KEY = 'wb_ys_crop4_mode_v1';
 
+  function normalizeDocKey(v) {
+    return U.cleanStr(v)
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .replace(/[\uFF01-\uFF5E]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+      .replace(/^['‘’`]+/, '')
+      .replace(/[\r\n\t\s]+/g, '')
+      .toUpperCase();
+  }
+
+  function isRecYesVal(v) {
+    const s = U.cleanStr(v).toUpperCase();
+    return s === '是' || s === '已回收' || s === 'Y' || s === 'YES';
+  }
+
   let activeRoot = null;
   let ocrWorkers = null;
   let chiOcrWorker = null;
@@ -272,8 +286,8 @@
       out[key] = { thumbUrl: cache.thumbUrl, fullUrl: cache.thumbUrl, pageLabel: cache.pageLabel || '' };
       count++;
     };
-    const hjfSet = new Set(state.rows.map(r => U.cleanStr(r[1]).toUpperCase()).filter(Boolean));
-    const ostSet = new Set(state.ostRows.map(r => U.cleanStr(r[1]).toUpperCase()).filter(Boolean));
+    const hjfSet = new Set(state.rows.map(r => normalizeDocKey(r[1])).filter(Boolean));
+    const ostSet = new Set(state.ostRows.map(r => normalizeDocKey(r[1])).filter(Boolean));
 
     // 1. OST 未核对上照片
     for (const o of (state.ostRecoveredList || [])) {
@@ -780,11 +794,29 @@
         const doc = new DOMParser().parseFromString(htmlText, 'text/html');
         const trs = Array.from(doc.querySelectorAll('tr'));
         if (trs.length > 0) {
-          const aoa = [];
-          for (const tr of trs) {
-            const cells = Array.from(tr.querySelectorAll('td,th')).map(td => (td.textContent || '').replace(/\u00a0/g, ' ').trim());
-            if (cells.some(c => c !== '')) aoa.push(cells);
+          const grid = [];
+          for (let r = 0; r < trs.length; r++) {
+            if (!grid[r]) grid[r] = [];
+            let c = 0;
+            const tds = Array.from(trs[r].querySelectorAll('td,th'));
+            for (const td of tds) {
+              while (grid[r][c] !== undefined) c++;
+              const rs = Math.max(1, Math.min(200, parseInt(td.getAttribute('rowspan') || '1', 10) || 1));
+              const cs = Math.max(1, Math.min(30, parseInt(td.getAttribute('colspan') || '1', 10) || 1));
+              const txt = (td.textContent || '').replace(/\u00a0/g, ' ').trim();
+              for (let dr = 0; dr < rs; dr++) {
+                const rr = r + dr;
+                if (!grid[rr]) grid[rr] = [];
+                for (let dc = 0; dc < cs; dc++) {
+                  if (grid[rr][c + dc] === undefined) grid[rr][c + dc] = txt;
+                }
+              }
+              c += cs;
+            }
           }
+          const aoa = grid
+            .map(row => Array.from({ length: row.length }, (_, idx) => (row[idx] === undefined ? '' : row[idx])))
+            .filter(cells => cells.some(v => v !== ''));
           if (aoa.length > 0) return aoa;
         }
       } catch (_) {}
@@ -845,8 +877,8 @@
     // 智能判断：如果用户只复制了少量新增行（且大部分单号不在旧表里），自动增量追加并防重；整表复制则直接覆盖更新
     let useAppend = mode === 'append';
     if (mode === 'auto' && existingRows.length > 0 && rows16.length < existingRows.length * 0.6) {
-      const oldDocSet = new Set(existingRows.map(r => U.cleanStr(r[1]).toUpperCase()).filter(Boolean));
-      const newDocs = rows16.map(r => U.cleanStr(r[1]).toUpperCase()).filter(Boolean);
+      const oldDocSet = new Set(existingRows.map(r => normalizeDocKey(r[1])).filter(Boolean));
+      const newDocs = rows16.map(r => normalizeDocKey(r[1])).filter(Boolean);
       const overlap = newDocs.filter(d => oldDocSet.has(d)).length;
       if (newDocs.length > 0 && overlap / newDocs.length < 0.35) useAppend = true;
     }
@@ -854,7 +886,7 @@
     let addedCnt = rows16.length;
     let skippedDup = 0;
     if (useAppend && existingRows.length > 0) {
-      const rowKey = r => `${U.cleanStr(r[1]).toUpperCase()}|${U.cleanStr(r[6]).toUpperCase()}|${U.parseNum(r[9])}|${U.cleanStr(r[15]).toUpperCase()}`;
+      const rowKey = r => `${normalizeDocKey(r[1])}|${U.cleanStr(r[6]).toUpperCase()}|${U.parseNum(r[9])}|${U.cleanStr(r[15]).toUpperCase()}`;
       const existingCount = new Map();
       existingRows.forEach(r => { const k = rowKey(r); existingCount.set(k, (existingCount.get(k) || 0) + 1); });
       const incomingSeen = new Map();
@@ -908,15 +940,47 @@
   }
 
   function applyYellowToRowList(rowList, origRecList) {
+    if (!Array.isArray(rowList)) return;
+    const recoveredNormSet = new Set();
+    if (state.recoveredSet && typeof state.recoveredSet.forEach === 'function') {
+      state.recoveredSet.forEach(d => {
+        const k = normalizeDocKey(d);
+        if (k) recoveredNormSet.add(k);
+      });
+    }
+    const reasonNormMap = new Map();
+    if (state.unrecReasons && typeof state.unrecReasons === 'object') {
+      Object.keys(state.unrecReasons).forEach(rawDoc => {
+        const k = normalizeDocKey(rawDoc);
+        const v = state.unrecReasons[rawDoc];
+        if (k && v !== undefined && v !== '') reasonNormMap.set(k, v);
+      });
+    }
+    // Pass 1: collect docs already marked '是' in origRecList so sibling rows of the same doc also get '是'
+    const allRecoveredDocs = new Set(recoveredNormSet);
     for (let i = 0; i < rowList.length; i++) {
       const row = rowList[i];
-      const doc = U.cleanStr(row[1]).toUpperCase();
+      if (!row || typeof row !== 'object') continue;
+      const doc = normalizeDocKey(row[1]);
       if (!doc) continue;
-      const orig = origRecList && origRecList[i] !== undefined ? origRecList[i] : U.cleanStr(row[13]);
-      if (state.recoveredSet.has(doc) || orig === '是') {
+      const orig = origRecList && origRecList[i] !== undefined ? U.cleanStr(origRecList[i]) : U.cleanStr(row[13]);
+      if (isRecYesVal(orig)) allRecoveredDocs.add(doc);
+    }
+    // Pass 2: apply whole-doc status uniformly across every row of the same slip
+    for (let i = 0; i < rowList.length; i++) {
+      const row = rowList[i];
+      if (!row || typeof row !== 'object') continue;
+      const doc = normalizeDocKey(row[1]);
+      const orig = origRecList && origRecList[i] !== undefined ? U.cleanStr(origRecList[i]) : U.cleanStr(row[13]);
+      if (!doc) {
+        if (isRecYesVal(orig)) row[13] = '是';
+        else if (orig !== undefined) row[13] = orig;
+        continue;
+      }
+      if (allRecoveredDocs.has(doc) || isRecYesVal(orig)) {
         row[13] = '是';
-      } else if (state.unrecReasons[doc] !== undefined && state.unrecReasons[doc] !== '') {
-        row[13] = state.unrecReasons[doc];
+      } else if (reasonNormMap.has(doc)) {
+        row[13] = reasonNormMap.get(doc);
       } else {
         row[13] = orig;
       }
@@ -1002,7 +1066,7 @@
    * 严禁按单号匹配！严格按「物资编码 + 物资名称 + 车间/部门（+日期校验）」综合识别回填「是」。
    */
   function applyOffLedgerTableMatches() {
-    if (!state.offTableRows.length) return;
+    if (!Array.isArray(state.offTableRows) || !state.offTableRows.length) return;
     ensureOffTableMeta();
     const { docCol, codeCol, dateCol, deptCol, nameCol, recCol } = state.offTableMeta;
     if (recCol < 0) return;
@@ -1015,11 +1079,13 @@
       return { o, codes, textNorm, date: o.date || '', dept: o.dept || '' };
     });
 
+    const rowMatched = new Array(state.offTableRows.length).fill(false);
+    const matchedDocs = new Set();
     for (let i = 0; i < state.offTableRows.length; i++) {
       const row = state.offTableRows[i];
-      const orig = state.origRecOff && state.origRecOff[i] !== undefined ? state.origRecOff[i] : U.cleanStr(row[recCol]);
-      const rDoc = docCol >= 0 ? U.cleanStr(row[docCol]).toUpperCase() : '';
-      const rowKey = rDoc || `ROW_${i}`;
+      if (!row || typeof row !== 'object') continue;
+      const orig = state.origRecOff && state.origRecOff[i] !== undefined ? U.cleanStr(state.origRecOff[i]) : U.cleanStr(row[recCol]);
+      const rDoc = docCol >= 0 ? normalizeDocKey(row[docCol]) : '';
 
       // 收集本行所有候选物资编码（编码列 + 行内任何 A030401 / 05000... 短/长编码）
       const rowCodes = new Set();
@@ -1039,7 +1105,7 @@
       const rDept = deptCol >= 0 ? U.cleanStr(row[deptCol]) : '';
       const rDate = dateCol >= 0 ? U.cleanStr(row[dateCol]) : '';
 
-      let matched = !!state.offManualRecRows[i] || orig === '是';
+      let matched = !!state.offManualRecRows[i] || isRecYesVal(orig);
       if (!matched && compiledSlips.length > 0) {
         for (const sl of compiledSlips) {
           if (!isOffDateCompatible(rDate, sl.date)) continue;
@@ -1088,6 +1154,18 @@
       }
 
       if (matched) {
+        rowMatched[i] = true;
+        if (rDoc) matchedDocs.add(rDoc);
+      }
+    }
+    // Same-doc propagation: if any row of a slip matched/marked '是', fill all rows of that slip
+    for (let i = 0; i < state.offTableRows.length; i++) {
+      const row = state.offTableRows[i];
+      if (!row || typeof row !== 'object') continue;
+      const orig = state.origRecOff && state.origRecOff[i] !== undefined ? U.cleanStr(state.origRecOff[i]) : U.cleanStr(row[recCol]);
+      const rDoc = docCol >= 0 ? normalizeDocKey(row[docCol]) : '';
+      const rowKey = rDoc || `ROW_${i}`;
+      if (rowMatched[i] || (rDoc && matchedDocs.has(rDoc))) {
         row[recCol] = '是';
       } else if (state.offReasons[rowKey] !== undefined && state.offReasons[rowKey] !== '') {
         row[recCol] = state.offReasons[rowKey];
@@ -1330,12 +1408,12 @@
     };
     const rowDateMap = new Map();
     for (const r of (state.rows || [])) {
-      const d = U.cleanStr(r[1]).toUpperCase();
+      const d = normalizeDocKey(r[1]);
       const dt = U.formatDate(r[2]);
       if (d && /^20\d{2}-\d{2}-\d{2}$/.test(dt)) rowDateMap.set(d, dt);
     }
     for (const r of (state.ostRows || [])) {
-      const d = U.cleanStr(r[1]).toUpperCase();
+      const d = normalizeDocKey(r[1]);
       const dt = U.formatDate(r[2]);
       if (d && /^20\d{2}-\d{2}-\d{2}$/.test(dt)) rowDateMap.set(d, dt);
     }
@@ -1538,7 +1616,7 @@
     const tail5Map = new Map();
     const indexRowList = (rowList, sys) => {
       rowList.forEach(row => {
-        const doc = U.cleanStr(row[1]).toUpperCase();
+        const doc = normalizeDocKey(row[1]);
         if (!doc) return;
         if (!docMap.has(doc)) {
           const tail5 = doc.length >= 5 ? doc.slice(-5) : doc;
@@ -2353,7 +2431,7 @@
                 ckDocs = extractCkBorrowDocs(docTxt);
                 headerTxtAll = docTxt;
 
-                const exactDocHitRoi = (docIndex.docMap.size > 0 && fullDocs.some(d => docIndex.docMap.has(d.toUpperCase())))
+                const exactDocHitRoi = (docIndex.docMap.size > 0 && fullDocs.some(d => docIndex.docMap.has(normalizeDocKey(d))))
                   || fullDocs.some(d => /^CK\d{10,22}$/.test(d.toUpperCase()));
                 if (!exactDocHitRoi) {
                   const rightHdrCanvas = cropAndEnhanceCanvas(canvas, { x: 0.50, y: 0.05, w: 0.48, h: 0.26 }, 2.0);
@@ -2405,7 +2483,7 @@
 
               const pageLabel = `${job.name} 第${job.p}页`;
               const isOffCandidate = ckDocs.length > 0 || (offCodes.length > 0 && fullDocs.length === 0);
-              const exactDocHit = (docIndex.docMap.size > 0 && fullDocs.some(d => docIndex.docMap.has(d.toUpperCase())))
+              const exactDocHit = (docIndex.docMap.size > 0 && fullDocs.some(d => docIndex.docMap.has(normalizeDocKey(d))))
                 || (docIndex.docMap.size === 0 && fullDocs.length > 0)
                 || fullDocs.some(d => /^CK\d{10,22}$/.test(d.toUpperCase()));
               const needCropPaddleRescue = state.cropFocusMode && state.paddleMode === 'auto' && !exactDocHit && !isOffCandidate;
@@ -2693,10 +2771,10 @@
       const date = U.cleanStr(row[2]);
       const dept = U.cleanStr(row[5]) || '未知车间';
       const wh = U.cleanStr(row[3]) || '未知仓';
-      const doc = U.cleanStr(row[1]).toUpperCase();
+      const doc = normalizeDocKey(row[1]);
       if (!doc) return;
       const isDeliv = U.cleanStr(row[12]) === '是';
-      const isRec = state.recoveredSet.has(doc) || U.cleanStr(row[13]) === '是';
+      const isRec = state.recoveredSet.has(doc) || isRecYesVal(row[13]);
       if (!isDeliv && !isRec) return;
 
       const ddKey = `${date}||${dept}`;
@@ -2710,7 +2788,7 @@
 
     const map = new Map();
     rows.forEach((row, idx) => {
-      const doc = U.cleanStr(row[1]).toUpperCase();
+      const doc = normalizeDocKey(row[1]);
       const isDeliv = U.cleanStr(row[12]) === '是';
       const nText = U.cleanStr(row[13]);
       const isRec = state.recoveredSet.has(doc) || nText === '是';
@@ -2976,7 +3054,7 @@
     const ostUnrec = getUnrecoveredGroups(state.ostRows);
     const ostBlankCnt = ostUnrec.filter(g => !g.isFilled).length;
     const ostRecRows = state.ostRows.filter(r => r[13] === '是').length;
-    const ostDocSetInTable = new Set(state.ostRows.map(r => U.cleanStr(r[1]).toUpperCase()).filter(Boolean));
+    const ostDocSetInTable = new Set(state.ostRows.map(r => normalizeDocKey(r[1])).filter(Boolean));
 
     const offUnrecAll = getOffTableUnrecItems();
     const offBlankItems = offUnrecAll.filter(x => !x.isFilled);
@@ -2996,12 +3074,12 @@
       const scan16 = (rowList, tag) => {
         const docMap = new Map();
         rowList.forEach(r => {
-          const doc = U.cleanStr(r[1]).toUpperCase();
+          const doc = normalizeDocKey(r[1]);
           if (!doc) return;
           if (!docMap.has(doc)) {
             docMap.set(doc, {
               type: '16col', tag, doc, date: U.cleanStr(r[2]), wh: U.cleanStr(r[3]), dept: U.cleanStr(r[5]),
-              isRec: state.recoveredSet.has(doc) || U.cleanStr(r[13]) === '是', items: [], matched: false
+              isRec: state.recoveredSet.has(doc) || isRecYesVal(r[13]), items: [], matched: false
             });
           }
           const rec = docMap.get(doc);
@@ -3045,7 +3123,7 @@
       const hjfDocDateMap = new Map();
       const hjfDocSetInTable = new Set();
       state.rows.forEach(r => {
-        const d = U.cleanStr(r[1]).toUpperCase();
+        const d = normalizeDocKey(r[1]);
         if (!d) return;
         hjfDocSetInTable.add(d);
         if (!hjfDocDateMap.has(d)) {
@@ -3356,9 +3434,9 @@
 
     // 汇总全部已上传照片（覆盖：核对成功 / 未核对成功 / 有问题未识别）
     const hjfDocSetAll = new Set();
-    state.rows.forEach(r => { const d = U.cleanStr(r[1]).toUpperCase(); if (d) hjfDocSetAll.add(d); });
+    state.rows.forEach(r => { const d = normalizeDocKey(r[1]); if (d) hjfDocSetAll.add(d); });
     const ostDocSetAll = new Set();
-    state.ostRows.forEach(r => { const d = U.cleanStr(r[1]).toUpperCase(); if (d) ostDocSetAll.add(d); });
+    state.ostRows.forEach(r => { const d = normalizeDocKey(r[1]); if (d) ostDocSetAll.add(d); });
 
     const allUploadedPhotos = [];
     const seenPhotoKeys = new Set();
@@ -3852,7 +3930,7 @@
     // 标记回收（HJF/OST 16列表）
     root.querySelectorAll('.y-mark-rec-btn').forEach(btn => {
       btn.onclick = () => {
-        const doc = String(btn.dataset.doc || '').toUpperCase();
+        const doc = normalizeDocKey(btn.dataset.doc);
         if (!doc) return;
         state.recoveredSet.add(doc);
         if (/^CK\d{10,22}$/.test(doc)) recordOstSlip({ doc, pageLabel: '人工标记' });
@@ -3896,7 +3974,7 @@
     // 人工确认 & 未识别页
     root.querySelectorAll('.y-confirm-amb').forEach(btn => {
       btn.onclick = () => {
-        const doc = String(btn.dataset.doc || '').toUpperCase();
+        const doc = normalizeDocKey(btn.dataset.doc);
         if (doc) {
           state.recoveredSet.add(doc);
           if (/^CK\d{10,22}$/.test(doc)) recordOstSlip({ doc, pageLabel: '人工确认' });
@@ -3932,7 +4010,7 @@
     };
     root.querySelectorAll('.y-del-hjf').forEach(btn => {
       btn.onclick = () => {
-        state.recoveredSet.delete(btn.dataset.doc);
+        state.recoveredSet.delete(normalizeDocKey(btn.dataset.doc)); state.recoveredSet.delete(btn.dataset.doc);
         applyYellowAndReasons();
         persistState();
         renderModule(root);
@@ -4126,35 +4204,48 @@
             const wb = new window.ExcelJS.Workbook();
             await wb.xlsx.load(activeMeta.buf.slice(0));
             const ws = wb.getWorksheet(activeMeta.sheetName) || wb.worksheets[0];
-            if (ws) {
-              const col1 = activeMeta.origRecCol;
-              if (activeMeta.recColAppended && activeMeta.hdrRow1 > 0) {
-                const hdrRow = ws.getRow(activeMeta.hdrRow1);
-                const hdrCell = hdrRow.getCell(col1);
-                hdrCell.value = '黄单是否回收';
-                if (col1 > 1) {
-                  const prevHdr = hdrRow.getCell(col1 - 1);
-                  if (prevHdr.style) hdrCell.style = JSON.parse(JSON.stringify(prevHdr.style));
-                }
-                const colObj = ws.getColumn(col1);
-                if (!colObj.width || colObj.width < 14) colObj.width = 14;
+            if (ws && activeRecIdx >= 0 && Number.isFinite(Number(activeMeta.origRecCol)) && Number(activeMeta.origRecCol) >= 1) {
+          const col1 = Number(activeMeta.origRecCol);
+          if (activeMeta.recColAppended && activeMeta.hdrRow1 > 0) {
+            const hdrRow = ws.getRow(activeMeta.hdrRow1);
+            const hdrCell = hdrRow.getCell(col1);
+            hdrCell.value = '黄单是否回收';
+            if (col1 > 1) {
+              const prevHdr = hdrRow.getCell(col1 - 1);
+              try { if (prevHdr.style) hdrCell.style = JSON.parse(JSON.stringify(prevHdr.style)); } catch {}
+            }
+            const colObj = ws.getColumn(col1);
+            if (!colObj.width || colObj.width < 14) colObj.width = 14;
+          }
+          let patched = 0;
+          for (let i = 0; i < activeRows.length; i++) {
+            const excelRowNum = Number(activeMeta.origRowIndices[i]);
+            if (!Number.isFinite(excelRowNum) || excelRowNum < 1) continue;
+            const newVal = U.cleanStr(activeRows[i][activeRecIdx]);
+            const rowObj = ws.getRow(excelRowNum);
+            const cell = rowObj.getCell(col1);
+            const targetCell = (cell.isMerged && cell.master) ? cell.master : cell;
+            const rawOld = targetCell.value;
+            let oldVal = '';
+            if (rawOld !== null && rawOld !== undefined) {
+              if (typeof rawOld === 'object') {
+                if (Array.isArray(rawOld.richText)) oldVal = U.cleanStr(rawOld.richText.map(t => t.text || '').join(''));
+                else if (rawOld.result !== undefined) oldVal = U.cleanStr(rawOld.result);
+                else if (rawOld.text !== undefined) oldVal = U.cleanStr(rawOld.text);
+                else oldVal = U.cleanStr(rawOld);
+              } else {
+                oldVal = U.cleanStr(rawOld);
               }
-              let patched = 0;
-              for (let i = 0; i < activeRows.length; i++) {
-                const excelRowNum = activeMeta.origRowIndices[i];
-                const newVal = U.cleanStr(activeRows[i][activeRecIdx]);
-                const rowObj = ws.getRow(excelRowNum);
-                const cell = rowObj.getCell(col1);
-                const oldVal = U.cleanStr(cell.value);
-                if (newVal !== oldVal || activeMeta.recColAppended) {
-                  cell.value = newVal || null;
-                  if (activeMeta.recColAppended && col1 > 1) {
-                    const prev = rowObj.getCell(col1 - 1);
-                    if (prev.style) cell.style = JSON.parse(JSON.stringify(prev.style));
-                  }
-                  patched++;
-                }
+            }
+            if ((newVal && newVal !== oldVal) || (!targetCell.isMerged && (newVal !== oldVal || activeMeta.recColAppended))) {
+              targetCell.value = newVal || null;
+              if (activeMeta.recColAppended && col1 > 1) {
+                const prev = rowObj.getCell(col1 - 1);
+                try { if (prev.style) targetCell.style = JSON.parse(JSON.stringify(prev.style)); } catch {}
               }
+              patched++;
+            }
+          }
               const outBuf = await wb.xlsx.writeBuffer();
               const baseName = String(activeMeta.fileName || '黄单表').replace(/\.xlsx$/i, '');
               const outName = `${baseName}_黄单核对结果.xlsx`;
