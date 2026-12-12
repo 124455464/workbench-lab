@@ -15,6 +15,7 @@
   const QUICK_REASONS = ['物资已领取', '自取延迟', '配送延迟', '开单延迟'];
   const DOC_REGEX = /(?:CCHF|CK)\d{10,22}(?![\-A-Z0-9])/gi;
   const PADDLE_MODE_KEY = 'wb_ys_paddle_mode_v1';
+  const CROP_FOCUS_KEY = 'wb_ys_crop4_mode_v1';
 
   let activeRoot = null;
   let ocrWorkers = null;
@@ -162,9 +163,7 @@
     return 'auto';
   }
 
-  function savePaddleMode(mode) {
-    try { localStorage.setItem(PADDLE_MODE_KEY, mode); } catch {}
-  }
+  function savePaddleMode(mode) {     try { localStorage.setItem(PADDLE_MODE_KEY, mode); } catch {}   }    function loadSavedCropFocusMode() {     try {       const v = localStorage.getItem(CROP_FOCUS_KEY);       if (v === '0' || v === 'false') return false;     } catch {}     return true;   }    function saveCropFocusMode(enabled) {     try { localStorage.setItem(CROP_FOCUS_KEY, enabled ? '1' : '0'); } catch {}   }
 
   function scheduleOcrWorkerCleanup() {
     clearTimeout(ocrIdleTimer);
@@ -236,6 +235,7 @@
     unmatchedThumbs: {},  // 轻量云端备份：未核对上 / 未识别照片缩略图（防换机/清缓存丢失）
 
     paddleMode: loadSavedPaddleMode(),
+    cropFocusMode: loadSavedCropFocusMode(),
     tailSearch: '',
     unrecReasons: {},
     showFilledUnrec: false,
@@ -1200,17 +1200,22 @@
   function extractFullDocsFromText(rawText) {
     const out = new Set();
     const fixYear = d => d.replace(/^(CCHF|CK)(2006|2016)/, '$12026');
-    const compact = String(rawText || '').replace(/[\r\n\t ]+/g, '');
+    const compact = String(rawText || '').replace(/[\r\n\t _-]+/g, '');
     (compact.match(DOC_REGEX) || []).forEach(m => out.add(fixYear(m.toUpperCase())));
 
-    const fuzzy = String(rawText || '').match(/(?:[CGOQ0]{2}[HNM][FEP]|C[KHX])\s*[0-9OILQD]{4,10}\s*[0-9OILQD]{4,14}/gi) || [];
+    const fuzzy = String(rawText || '').match(/(?:[CGOQ0]{2}[HNM][FEP]|C[KHX])[\s\-_]*[0-9OQDIlLSBGZ|]{4,12}[\s\-_]*[0-9OQDIlLSBGZ|]{4,14}/gi) || [];
     fuzzy.forEach(m => {
-      const s = m.replace(/\s+/g, '').toUpperCase();
+      const s = m.replace(/[\s\-_]+/g, '').toUpperCase();
+      const extractBody = body => {
+        const realDigits = (body.match(/[0-9]/g) || []).length;
+        if (realDigits < Math.ceil(body.length * 0.6)) return '';
+        return normOcrDigits(body);
+      };
       if (s.length >= 14 && /^[CGOQ0]{2}[HNM][FEP]/.test(s)) {
-        const digits = s.slice(4).replace(/[OQD]/g, '0').replace(/[IL]/g, '1');
+        const digits = extractBody(s.slice(4));
         if (/^\d{10,22}$/.test(digits)) out.add(fixYear('CCHF' + digits));
       } else if (s.length >= 12 && /^C[KHX]/.test(s)) {
-        const digits = s.slice(2).replace(/[OQD]/g, '0').replace(/[IL]/g, '1');
+        const digits = extractBody(s.slice(2));
         if (/^\d{10,22}$/.test(digits)) out.add(fixYear('CK' + digits));
       }
     });
@@ -1241,6 +1246,34 @@
     return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
   }
 
+  function extractTextDates(rawText) {
+    const out = new Set();
+    const text = String(rawText || '');
+    const ymdRe = /(20\d{2})[-/.年\s]+(\d{1,2})[-/.月\s]+(\d{1,2})[日号]?/g;
+    let m;
+    while ((m = ymdRe.exec(text)) !== null) {
+      const valid = normalizeValidYearDate(m[1], m[2], m[3]);
+      if (valid) out.add(valid);
+    }
+    const mdyRe = /(?<!\d)(\d{1,2})[/-](\d{1,2})[/-](20\d{2})(?!\d)/g;
+    while ((m = mdyRe.exec(text)) !== null) {
+      const n1 = Number(m[1]), n2 = Number(m[2]);
+      if (n2 > 12) {
+        const valid = normalizeValidYearDate(m[3], m[1], m[2]);
+        if (valid) out.add(valid);
+      } else if (n1 > 12) {
+        const valid = normalizeValidYearDate(m[3], m[2], m[1]);
+        if (valid) out.add(valid);
+      } else {
+        const valid = normalizeValidYearDate(m[3], m[1], m[2]);
+        if (valid) out.add(valid);
+        const validAlt = normalizeValidYearDate(m[3], m[2], m[1]);
+        if (validAlt) out.add(validAlt);
+      }
+    }
+    return Array.from(out).sort();
+  }
+
   function extractDatesFromTextAndDocs(rawText, docs) {
     const docDates = new Set();
     (docs || []).forEach(doc => {
@@ -1252,17 +1285,7 @@
     });
     // 若已从单据号（CCHF/CK）拿到 100% 精准日期，绝不再去抓 OCR 文本里的打印日期/模糊误读数字！
     if (docDates.size > 0) return Array.from(docDates).sort();
-
-    const out = new Set();
-    const textMatches = String(rawText || '').match(/(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})/g) || [];
-    textMatches.forEach(s => {
-      const m = s.match(/(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})/);
-      if (m) {
-        const valid = normalizeValidYearDate(m[1], m[2], m[3]);
-        if (valid) out.add(valid);
-      }
-    });
-    return Array.from(out).sort();
+    return extractTextDates(rawText);
   }
 
   function extractDatesFromPdfFileNames(fileNames) {
@@ -1450,11 +1473,17 @@
     const out = new Set();
     const lines = String(rawText || '').split(/[\r\n]+/);
     for (const line of lines) {
-      const cleaned = line.replace(/(?<!\d)0[1-9]\d{8,9}(?!\d)/g, ' ');
+      const hasDocPrefix = /(?:CCHF|CK|单号|NO)/i.test(line);
+      const cleaned = line
+        .replace(/(20\d{2})[-/.年\s]+\d{1,2}[-/.月\s]+\d{1,2}[日号]?/g, ' ')
+        .replace(/\d{1,2}[/-]\d{1,2}[/-]20\d{2}/g, ' ')
+        .replace(/\b20\d{6}\b/g, ' ')
+        .replace(/(?<!\d)(?:0[1-9]\d{8,9}|[356789]00\d{7})(?!\d)/g, ' ');
       const toks = cleaned.match(/[0-9OQDIlLSBGZ|]{5,22}/g) || [];
       for (const tok of toks) {
         const n = normOcrDigits(tok);
-        if (/^20\d{6}$/.test(n) || /^0[1-9]\d{8,9}$/.test(n)) continue;
+        if (/^20\d{6}$/.test(n) || /^0[1-9]\d{8,9}$/.test(n) || /^[356789]00\d{7}$/.test(n)) continue;
+        if (!hasDocPrefix && n.length === 5 && /0000$/.test(n)) continue;
         if (n.length >= 5) out.add(n.slice(-5));
       }
     }
@@ -1467,17 +1496,21 @@
     (text.match(/(?<!\d)0[1-9]\d{8,9}(?!\d)/g) || []).forEach(c => out.add(c));
     const lines = text.split(/[\r\n]+/);
     for (const line of lines) {
-      const stripped = line.replace(/(?:[CGOQ0]{2}[HN][FEP]|C[KH])\s*[0-9OIL]{8,22}/gi, ' ');
+      const stripped = line.replace(/(?:[CGOQ0]{2}[HN][FEP]|C[KH])[\s\-_]*[0-9OIL]{8,22}/gi, ' ');
       const solid = stripped.match(/[0-9OQDIlLSBGZ|]{10,12}/g) || [];
       for (const tok of solid) {
+        if ((tok.match(/[0-9]/g) || []).length < 7) continue;
         const n = normOcrDigits(tok);
         if (/^0[1-9]\d{8,9}$/.test(n)) out.add(n);
         else if (/^[356789]00\d{7}$/.test(n)) out.add('0' + n);
       }
-      const split = stripped.match(/[0OQ][1-9OQDIlLSBGZ|][0-9OQDIlLSBGZ|]{1,5}\s+[0-9OQDIlLSBGZ|]{4,8}/g) || [];
+      const split = stripped.match(/[0OQ356789][0-9OQDIlLSBGZ|]{2,6}[\s\-]+[0-9OQDIlLSBGZ|]{4,8}/g) || [];
       for (const tok of split) {
-        const n = normOcrDigits(tok).replace(/\s+/g, '');
+        const compactTok = tok.replace(/[\s\-]+/g, '');
+        if ((compactTok.match(/[0-9]/g) || []).length < 7) continue;
+        const n = normOcrDigits(compactTok);
         if (/^0[1-9]\d{8,9}$/.test(n)) out.add(n);
+        else if (/^[356789]00\d{7}$/.test(n)) out.add('0' + n);
       }
     }
     return Array.from(out);
@@ -1512,9 +1545,12 @@
           docMap.set(doc, {
             doc, sys, tail5,
             date: U.cleanStr(row[2]),
+            normDate: U.formatDate(row[2]),
             wh: U.cleanStr(row[3]) || '未知仓',
             dept: U.cleanStr(row[5]) || '未知车间',
             codes: new Set(),
+            namesNorm: new Set(),
+            nameTokens: new Set(),
             samples: [],
             rowCount: 0
           });
@@ -1527,6 +1563,10 @@
         rec.rowCount++;
         const code = U.formatCode(row[6]);
         if (/^0[1-9]\d{8,10}$/.test(code)) rec.codes.add(code);
+        const nameRaw = U.cleanStr(row[7]);
+        const nameNorm = normOffMatchText(nameRaw);
+        if (nameNorm.length >= 2) rec.namesNorm.add(nameNorm);
+        extractMeaningfulTokens(nameRaw).forEach(tk => rec.nameTokens.add(tk));
         if (rec.samples.length < 4) rec.samples.push(`${row[7]}(${row[9]}${row[8]})`);
       });
     };
@@ -1535,10 +1575,57 @@
     return { docMap, tail5Map };
   }
 
-  function resolveYellowPageMatch(pageLabel, fullDocs, tail5s, pageCodes, docIndex, pageDate = '') {
+  function isSlipDateCompatible(recDate, pageDates) {
+    const rd = U.formatDate(recDate);
+    const pList = Array.isArray(pageDates) ? pageDates : (pageDates ? [pageDates] : []);
+    const validP = pList.map(d => U.formatDate(d)).filter(d => /^20\d{2}-\d{2}-\d{2}$/.test(d));
+    if (!/^20\d{2}-\d{2}-\d{2}$/.test(rd) || validP.length === 0) {
+      return { compatible: true, bonus: 0, exact: false };
+    }
+    const rm = rd.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    const rt = Date.UTC(+rm[1], +rm[2] - 1, +rm[3]);
+    let minDiff = Infinity;
+    for (const pd of validP) {
+      const pm = pd.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      const pt = Date.UTC(+pm[1], +pm[2] - 1, +pm[3]);
+      const diffDays = Math.abs(rt - pt) / 86400000;
+      if (diffDays < minDiff) minDiff = diffDays;
+    }
+    if (minDiff <= 0.5) return { compatible: true, bonus: 8, exact: true };
+    if (minDiff <= 2.5) return { compatible: true, bonus: 2, exact: false };
+    if (minDiff <= 5.5) return { compatible: true, bonus: 0, exact: false };
+    return { compatible: false, bonus: -99, exact: false };
+  }
+
+  function scoreRecNameMatch(rec, pageTextNorm) {
+    if (!pageTextNorm || !rec) return { exactHits: 0, tokenHits: 0, nameScore: 0 };
+    let exactHits = 0;
+    if (rec.namesNorm) {
+      rec.namesNorm.forEach(nm => {
+        if (nm.length >= 2 && pageTextNorm.includes(nm)) exactHits++;
+      });
+    }
+    let tokenHits = 0;
+    if (rec.nameTokens) {
+      rec.nameTokens.forEach(tk => {
+        if (pageTextNorm.includes(tk)) tokenHits++;
+      });
+    }
+    return { exactHits, tokenHits, nameScore: exactHits * 8 + tokenHits * 2 };
+  }
+
+  function resolveYellowPageMatch(pageLabel, fullDocs, tail5s, pageCodes, docIndex, pageDatesOrStr = '', pageRawText = '', opts = {}) {
     const { docMap, tail5Map } = docIndex;
-    let newlyRecovered = 0, newlyOst = 0, newlyAmbiguous = 0, matchedAny = false;
+    let newlyRecovered = 0, newlyOst = 0, newlyAmbiguous = 0, matchedAny = false, exactMatch = false;
     const matchedDocs = [];
+
+    const rawDateList = Array.isArray(pageDatesOrStr) ? pageDatesOrStr : (pageDatesOrStr ? [pageDatesOrStr] : []);
+    const pageDates = Array.from(new Set([
+      ...rawDateList.map(d => U.formatDate(d)).filter(d => /^20\d{2}-\d{2}-\d{2}$/.test(d)),
+      ...extractDatesFromTextAndDocs(pageRawText, fullDocs)
+    ])).sort();
+    const pageDate = pageDates[0] || (typeof pageDatesOrStr === 'string' ? pageDatesOrStr : '');
+    const pageTextNorm = normOffMatchText(pageRawText);
 
     const addRecovered = (doc) => {
       const up = String(doc || '').toUpperCase();
@@ -1564,7 +1651,7 @@
         matchedCodes: Array.from(new Set(matchedCodes)).slice(0, 6),
         candidates: scoredCandidates.map(c => ({
           doc: c.rec.doc, dept: c.rec.dept, wh: c.rec.wh, date: c.rec.date,
-          hitCount: c.hitCount, totalItems: c.rec.rowCount, samples: c.rec.samples
+          hitCount: c.hitCount || c.codeHits || 0, totalItems: c.rec.rowCount, samples: c.rec.samples
         }))
       });
       newlyAmbiguous++;
@@ -1576,14 +1663,22 @@
     ostDocs.forEach(d => {
       const wasNew = recordOstSlip({ doc: d, date: pageDate, pageLabel, codes: pageCodes });
       if (wasNew) newlyOst++;
-      if (docMap.size === 0 || docMap.has(d)) { if (wasNew) newlyRecovered++; }
+      if (docMap.size === 0 || docMap.has(d)) {
+        if (wasNew) newlyRecovered++;
+        if (docMap.has(d) || docMap.size === 0) exactMatch = true;
+      }
       matchedAny = true;
     });
 
     hjfDocs.forEach(d => {
-      if (docMap.size === 0 || docMap.has(d)) addRecovered(d);
+      if (docMap.size === 0 || docMap.has(d)) {
+        addRecovered(d);
+        exactMatch = true;
+      }
     });
-    if (matchedAny || docMap.size === 0) return { newlyRecovered, newlyOst, newlyAmbiguous, matchedAny, matchedDocs };
+    if (matchedAny || docMap.size === 0 || (opts && opts.skipNonExact)) {
+      return { newlyRecovered, newlyOst, newlyAmbiguous, matchedAny, matchedDocs, exactMatch };
+    }
 
     for (const d of (fullDocs || [])) {
       const up = d.toUpperCase();
@@ -1594,19 +1689,31 @@
         let diff = Math.abs(docKey.length - up.length);
         for (let i = 0; i < minL; i++) { if (docKey[i] !== up[i]) { diff++; if (diff > 2) break; } }
         if (diff <= 2) {
+          const dateCompat = isSlipDateCompatible(rec.normDate || rec.date, pageDates);
+          if (!dateCompat.compatible) return;
           let codeHits = 0;
           rec.codes.forEach(c => { if (codeMatchScore(c, pageCodes) > 0) codeHits++; });
-          fuzzyHits.push({ rec, diff, codeHits });
+          const nameInfo = scoreRecNameMatch(rec, pageTextNorm);
+          const totalScore = codeHits * 10 + nameInfo.nameScore + dateCompat.bonus - diff * 4;
+          fuzzyHits.push({ rec, diff, codeHits, nameInfo, dateCompat, hitCount: codeHits + nameInfo.exactHits, totalScore });
         }
       });
-      if (fuzzyHits.length === 1 && (fuzzyHits[0].diff <= 1 || fuzzyHits[0].codeHits >= 1)) {
-        addRecovered(fuzzyHits[0].rec.doc);
-      } else if (fuzzyHits.length >= 2) {
-        const confirmed = fuzzyHits.filter(x => x.codeHits >= 1).sort((a, b) => b.codeHits - a.codeHits || a.diff - b.diff);
-        if (confirmed.length === 1) addRecovered(confirmed[0].rec.doc);
+      const valid = fuzzyHits.filter(x =>
+        x.diff <= 1
+          ? (x.codeHits >= 1 || x.nameInfo.nameScore >= 3 || x.dateCompat.exact || (x.rec.codes.size === 0 && !pageTextNorm))
+          : (x.codeHits >= 1 || x.nameInfo.nameScore >= 6)
+      ).sort((a, b) => b.totalScore - a.totalScore || a.diff - b.diff);
+      if (valid.length === 1) {
+        addRecovered(valid[0].rec.doc);
+      } else if (valid.length >= 2) {
+        if (valid[0].totalScore >= valid[1].totalScore + 6 && (valid[0].codeHits >= 1 || valid[0].nameInfo.nameScore >= 6)) {
+          addRecovered(valid[0].rec.doc);
+        } else {
+          addAmbiguous(up.slice(-5), [], valid.slice(0, 3));
+        }
       }
     }
-    if (matchedAny) return { newlyRecovered, newlyOst, newlyAmbiguous, matchedAny, matchedDocs };
+    if (matchedAny) return { newlyRecovered, newlyOst, newlyAmbiguous, matchedAny, matchedDocs, exactMatch };
 
     for (const t5 of (tail5s || [])) {
       let candDocs = tail5Map.get(t5) || [];
@@ -1623,48 +1730,68 @@
       }
       if (!candDocs.length) continue;
 
-      if (candDocs.length === 1 && !fuzzyTail) {
-        const rec = docMap.get(candDocs[0]);
-        if (state.recoveredSet.has(rec.doc)) { matchedAny = true; continue; }
-        let hits = 0;
-        rec.codes.forEach(c => { if (codeMatchScore(c, pageCodes) > 0) hits++; });
-        if (hits >= 1 || rec.codes.size === 0 || !pageCodes || pageCodes.length === 0) addRecovered(rec.doc);
-      } else {
-        const scored = candDocs.map(doc => {
-          const rec = docMap.get(doc);
-          const hitCodes = [];
-          rec.codes.forEach(c => { if (codeMatchScore(c, pageCodes) > 0) hitCodes.push(c); });
-          return { rec, hitCount: hitCodes.length, hitCodes };
-        }).filter(x => x.hitCount > 0).sort((a, b) => b.hitCount - a.hitCount);
-
-        if (scored.length === 1) addRecovered(scored[0].rec.doc);
-        else if (scored.length >= 2) {
-          if (scored[0].hitCount >= scored[1].hitCount + 2) addRecovered(scored[0].rec.doc);
-          else addAmbiguous(t5, scored.flatMap(x => x.hitCodes), scored);
-        }
-      }
-    }
-
-    if (!matchedAny && pageCodes && pageCodes.length >= 1) {
-      const codeScored = [];
-      docMap.forEach(rec => {
-        if (state.recoveredSet.has(rec.doc)) return;
+      const scored = candDocs.map(doc => {
+        const rec = docMap.get(doc);
+        const dateCompat = isSlipDateCompatible(rec.normDate || rec.date, pageDates);
+        if (!dateCompat.compatible) return null;
         const hitCodes = [];
         rec.codes.forEach(c => { if (codeMatchScore(c, pageCodes) > 0) hitCodes.push(c); });
-        if (hitCodes.length >= 2 || (hitCodes.length === 1 && rec.codes.size === 1)) {
-          codeScored.push({ rec, hitCount: hitCodes.length, hitCodes });
+        const nameInfo = scoreRecNameMatch(rec, pageTextNorm);
+        const totalScore = hitCodes.length * 10 + nameInfo.nameScore + dateCompat.bonus;
+        return { rec, hitCount: hitCodes.length, hitCodes, nameInfo, dateCompat, totalScore };
+      }).filter(Boolean).sort((a, b) => b.totalScore - a.totalScore || b.hitCount - a.hitCount);
+      if (!scored.length) continue;
+
+      if (candDocs.length === 1 && !fuzzyTail && scored.length === 1) {
+        const top = scored[0];
+        if (state.recoveredSet.has(top.rec.doc)) { matchedAny = true; continue; }
+        if (top.hitCount >= 1 || top.nameInfo.nameScore >= 3 || (top.dateCompat.exact && (!pageCodes || !pageCodes.length) && !pageTextNorm)) {
+          addRecovered(top.rec.doc);
         }
+      } else {
+        const corroborated = scored.filter(x => x.hitCount >= 1 || x.nameInfo.nameScore >= 3);
+        if (corroborated.length === 1) {
+          addRecovered(corroborated[0].rec.doc);
+        } else if (corroborated.length >= 2) {
+          if (corroborated[0].totalScore >= corroborated[1].totalScore + 6) addRecovered(corroborated[0].rec.doc);
+          else addAmbiguous(t5, corroborated.flatMap(x => x.hitCodes), corroborated.slice(0, 3));
+        }
+      }
+    }
+    if (matchedAny) return { newlyRecovered, newlyOst, newlyAmbiguous, matchedAny, matchedDocs, exactMatch };
+
+    if (!matchedAny && ((pageCodes && pageCodes.length >= 1) || pageTextNorm.length >= 4)) {
+      const scored = [];
+      docMap.forEach(rec => {
+        if (state.recoveredSet.has(rec.doc)) return;
+        const dateCompat = isSlipDateCompatible(rec.normDate || rec.date, pageDates);
+        if (!dateCompat.compatible) return;
+        const hitCodes = [];
+        rec.codes.forEach(c => { if (codeMatchScore(c, pageCodes) > 0) hitCodes.push(c); });
+        const nameInfo = scoreRecNameMatch(rec, pageTextNorm);
+        if (hitCodes.length === 0 && !(nameInfo.exactHits >= 1 && dateCompat.exact)) return;
+        const totalScore = hitCodes.length * 10 + nameInfo.exactHits * 8 + nameInfo.tokenHits * 2 + dateCompat.bonus;
+        scored.push({ rec, hitCount: hitCodes.length, codeHits: hitCodes.length, hitCodes, nameInfo, dateCompat, totalScore });
       });
-      codeScored.sort((a, b) => b.hitCount - a.hitCount);
-      if (codeScored.length === 1) addRecovered(codeScored[0].rec.doc);
-      else if (codeScored.length >= 2 && codeScored[0].hitCount >= 2 && codeScored[0].hitCount === codeScored[1].hitCount) {
-        addAmbiguous('', codeScored.flatMap(x => x.hitCodes), codeScored.slice(0, 3));
-      } else if (codeScored.length >= 2 && codeScored[0].hitCount >= codeScored[1].hitCount + 2) {
-        addRecovered(codeScored[0].rec.doc);
+      scored.sort((a, b) => b.totalScore - a.totalScore || b.codeHits - a.codeHits);
+      if (scored.length > 0) {
+        const top = scored[0];
+        const second = scored[1];
+        const len = scored.length;
+        const clearLead = len === 1 || top.totalScore >= second.totalScore + 6;
+        const uniqueWin =
+          (top.codeHits >= 2 && clearLead) ||
+          (top.codeHits === 1 && (top.rec.codes.size === 1 || top.nameInfo.exactHits >= 1 || top.nameInfo.tokenHits >= 2) && clearLead) ||
+          (top.codeHits === 0 && top.nameInfo.exactHits >= 1 && top.dateCompat.exact && len === 1 && top.rec.namesNorm && top.rec.namesNorm.size === 1);
+        if (uniqueWin) {
+          addRecovered(top.rec.doc);
+        } else if (top.codeHits >= 1 || top.nameInfo.exactHits >= 1) {
+          addAmbiguous('', scored.flatMap(x => x.hitCodes), scored.slice(0, 3));
+        }
       }
     }
 
-    return { newlyRecovered, newlyOst, newlyAmbiguous, matchedAny, matchedDocs };
+    return { newlyRecovered, newlyOst, newlyAmbiguous, matchedAny, matchedDocs, exactMatch };
   }
 
   function preprocessScanCanvas(src, rotateDeg = 0) {
@@ -1700,7 +1827,7 @@
         }
       }
 
-      const radius = Math.max(12, Math.min(34, Math.round(Math.min(w, h) / 26)));
+      const radius = Math.max(12, Math.min(52, Math.round(Math.min(w, h) / 26)));
       const tFactor = 0.89;
       const minDiff = 11;
 
@@ -1925,13 +2052,25 @@
     try { return await paddleLoadingPromise; } finally { paddleLoadingPromise = null; }
   }
 
+  async function renderPdfPageAdaptive(pdfPage, maxSideTarget = 2200, minScale = 1.35, maxScale = 2.6) {
+    const baseVp = pdfPage.getViewport({ scale: 1.0 });
+    const baseMax = Math.max(1, baseVp.width, baseVp.height);
+    const scale = Math.max(minScale, Math.min(maxScale, maxSideTarget / baseMax));
+    const viewport = pdfPage.getViewport({ scale });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(viewport.width));
+    canvas.height = Math.max(1, Math.round(viewport.height));
+    await pdfPage.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+    return canvas;
+  }
+
   async function runPaddleOnCanvas(handle, canvas) {
     if (!handle || !canvas) return '';
     try {
       let target = canvas;
       const maxSide = Math.max(canvas.width, canvas.height);
-      if (maxSide > 1400) {
-        const ratio = 1400 / maxSide;
+      if (maxSide > 1800) {
+        const ratio = 1800 / maxSide;
         target = document.createElement('canvas');
         target.width = Math.round(canvas.width * ratio);
         target.height = Math.round(canvas.height * ratio);
@@ -2133,7 +2272,7 @@
             updateDateInfo();
 
             if (fullDocs.length > 0 || pageCodes.length > 0 || ckDocs.length > 0 || offCodes.length > 0) {
-              const res = resolveYellowPageMatch(pageLabel, fullDocs, tail5s, pageCodes, docIndex, pDates[0] || '');
+              const res = resolveYellowPageMatch(pageLabel, fullDocs, tail5s, pageCodes, docIndex, pDates, pageText);
               newlyFound += res.newlyRecovered;
               newlyOst += res.newlyOst;
               newlyAmbiguous += res.newlyAmbiguous;
@@ -2167,68 +2306,137 @@
           async function runWorker(worker) {
             while (qIdx < ocrQueue.length) {
               const job = ocrQueue[qIdx++];
-              const viewport = job.page.getViewport({ scale: 2.0 });
-              const canvas = document.createElement('canvas');
-              canvas.width = viewport.width;
-              canvas.height = viewport.height;
-              await job.page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+              const canvas = await renderPdfPageAdaptive(job.page, state.cropFocusMode ? 2200 : 2400, state.cropFocusMode ? 1.4 : 1.8, 2.5);
+              let fullDocs = [], tail5s = [], ckDocs = [], pageCodes = [], offCodes = [];
+              let headerTxtAll = '';
 
-              const docCanvas = cropAndEnhanceCanvas(canvas, { x: 0.02, y: 0.06, w: 0.58, h: 0.36 }, 2.1);
-              const rDoc = worker ? await worker.recognize(docCanvas) : await Tesseract.recognize(docCanvas, 'eng');
-              const docTxt = rDoc.data.text || '';
-              let fullDocs = extractFullDocsFromText(docTxt);
-              let tail5s = extractTail5FromHeaderText(docTxt);
-              let ckDocs = extractCkBorrowDocs(docTxt);
-              let headerTxtAll = docTxt;
-
-              const exactDocHit = (docIndex.docMap.size > 0 && fullDocs.some(d => docIndex.docMap.has(d.toUpperCase())))
-                || fullDocs.some(d => /^CK\d{10,22}$/.test(d.toUpperCase()));
-              let pageCodes = [], offCodes = [];
-              if (!exactDocHit) {
-                const rightHdrCanvas = cropAndEnhanceCanvas(canvas, { x: 0.50, y: 0.05, w: 0.48, h: 0.26 }, 2.0);
-                const rRight = worker ? await worker.recognize(rightHdrCanvas) : await Tesseract.recognize(rightHdrCanvas, 'eng');
-                const rightTxt = rRight.data.text || '';
-                headerTxtAll += '\n' + rightTxt;
-                fullDocs = Array.from(new Set([...fullDocs, ...extractFullDocsFromText(rightTxt)]));
-                tail5s = Array.from(new Set([...tail5s, ...extractTail5FromHeaderText(rightTxt)]));
-                ckDocs = Array.from(new Set([...ckDocs, ...extractCkBorrowDocs(rightTxt)]));
-
-                const codeCanvas = cropAndEnhanceCanvas(canvas, { x: 0.03, y: 0.22, w: 0.28, h: 0.68 }, 2.2);
-                const rCode = worker ? await worker.recognize(codeCanvas) : await Tesseract.recognize(codeCanvas, 'eng');
-                const codeTxt = rCode.data.text || '';
-                pageCodes = extractCodesFromText(codeTxt);
-                offCodes = extractOffLedgerBinCodes(codeTxt);
-              }
-
-              if (fullDocs.length === 0 && tail5s.length === 0 && pageCodes.length === 0 && ckDocs.length === 0 && offCodes.length === 0) {
+              if (state.cropFocusMode) {
                 const enh = preprocessScanCanvas(canvas, 0);
                 const rFull = worker ? await worker.recognize(enh) : await Tesseract.recognize(enh, 'eng');
-                const tFull = rFull.data.text || '';
-                headerTxtAll += '\n' + tFull;
-                fullDocs = extractFullDocsFromText(tFull);
-                tail5s = extractTail5FromHeaderText(tFull);
-                ckDocs = extractCkBorrowDocs(tFull);
-                pageCodes = extractCodesFromText(tFull);
-                offCodes = extractOffLedgerBinCodes(tFull);
-              }
-              if (fullDocs.length === 0 && tail5s.length === 0 && pageCodes.length === 0 && ckDocs.length === 0 && offCodes.length === 0) {
-                const rot90 = preprocessScanCanvas(canvas, 90);
-                const rRot = worker ? await worker.recognize(rot90) : await Tesseract.recognize(rot90, 'eng');
-                const tRot = rRot.data.text || '';
-                headerTxtAll += '\n' + tRot;
-                fullDocs = extractFullDocsFromText(tRot);
-                tail5s = extractTail5FromHeaderText(tRot);
-                ckDocs = extractCkBorrowDocs(tRot);
-                pageCodes = extractCodesFromText(tRot);
-                offCodes = extractOffLedgerBinCodes(tRot);
+                enh.width = 0; enh.height = 0;
+                headerTxtAll = rFull.data.text || '';
+                fullDocs = extractFullDocsFromText(headerTxtAll);
+                tail5s = extractTail5FromHeaderText(headerTxtAll);
+                ckDocs = extractCkBorrowDocs(headerTxtAll);
+                pageCodes = extractCodesFromText(headerTxtAll);
+                offCodes = extractOffLedgerBinCodes(headerTxtAll);
+
+                if (fullDocs.length === 0 && tail5s.length === 0 && pageCodes.length === 0 && ckDocs.length === 0 && offCodes.length === 0) {
+                  const rRaw = worker ? await worker.recognize(canvas) : await Tesseract.recognize(canvas, 'eng');
+                  const tRaw = rRaw.data.text || '';
+                  headerTxtAll += '\n' + tRaw;
+                  fullDocs = extractFullDocsFromText(headerTxtAll);
+                  tail5s = extractTail5FromHeaderText(headerTxtAll);
+                  ckDocs = extractCkBorrowDocs(headerTxtAll);
+                  pageCodes = extractCodesFromText(headerTxtAll);
+                  offCodes = extractOffLedgerBinCodes(headerTxtAll);
+                }
+                if (fullDocs.length === 0 && tail5s.length === 0 && pageCodes.length === 0 && ckDocs.length === 0 && offCodes.length === 0) {
+                  const rot90 = preprocessScanCanvas(canvas, 90);
+                  const rRot = worker ? await worker.recognize(rot90) : await Tesseract.recognize(rot90, 'eng');
+                  rot90.width = 0; rot90.height = 0;
+                  const tRot = rRot.data.text || '';
+                  headerTxtAll += '\n' + tRot;
+                  fullDocs = extractFullDocsFromText(headerTxtAll);
+                  tail5s = extractTail5FromHeaderText(headerTxtAll);
+                  ckDocs = extractCkBorrowDocs(headerTxtAll);
+                  pageCodes = extractCodesFromText(headerTxtAll);
+                  offCodes = extractOffLedgerBinCodes(headerTxtAll);
+                }
+              } else {
+                const docCanvas = cropAndEnhanceCanvas(canvas, { x: 0.02, y: 0.06, w: 0.58, h: 0.36 }, 2.1);
+                const rDoc = worker ? await worker.recognize(docCanvas) : await Tesseract.recognize(docCanvas, 'eng');
+                docCanvas.width = 0; docCanvas.height = 0;
+                const docTxt = rDoc.data.text || '';
+                fullDocs = extractFullDocsFromText(docTxt);
+                tail5s = extractTail5FromHeaderText(docTxt);
+                ckDocs = extractCkBorrowDocs(docTxt);
+                headerTxtAll = docTxt;
+
+                const exactDocHitRoi = (docIndex.docMap.size > 0 && fullDocs.some(d => docIndex.docMap.has(d.toUpperCase())))
+                  || fullDocs.some(d => /^CK\d{10,22}$/.test(d.toUpperCase()));
+                if (!exactDocHitRoi) {
+                  const rightHdrCanvas = cropAndEnhanceCanvas(canvas, { x: 0.50, y: 0.05, w: 0.48, h: 0.26 }, 2.0);
+                  const rRight = worker ? await worker.recognize(rightHdrCanvas) : await Tesseract.recognize(rightHdrCanvas, 'eng');
+                  rightHdrCanvas.width = 0; rightHdrCanvas.height = 0;
+                  const rightTxt = rRight.data.text || '';
+                  headerTxtAll += '\n' + rightTxt;
+                  fullDocs = Array.from(new Set([...fullDocs, ...extractFullDocsFromText(rightTxt)]));
+                  tail5s = Array.from(new Set([...tail5s, ...extractTail5FromHeaderText(rightTxt)]));
+                  ckDocs = Array.from(new Set([...ckDocs, ...extractCkBorrowDocs(rightTxt)]));
+
+                  const codeCanvas = cropAndEnhanceCanvas(canvas, { x: 0.03, y: 0.22, w: 0.28, h: 0.68 }, 2.2);
+                  const rCode = worker ? await worker.recognize(codeCanvas) : await Tesseract.recognize(codeCanvas, 'eng');
+                  codeCanvas.width = 0; codeCanvas.height = 0;
+                  const codeTxt = rCode.data.text || '';
+                  pageCodes = extractCodesFromText(codeTxt);
+                  offCodes = extractOffLedgerBinCodes(codeTxt);
+                }
+                if (fullDocs.length === 0 && tail5s.length === 0 && pageCodes.length === 0 && ckDocs.length === 0 && offCodes.length === 0) {
+                  const enh = preprocessScanCanvas(canvas, 0);
+                  const rFull = worker ? await worker.recognize(enh) : await Tesseract.recognize(enh, 'eng');
+                  enh.width = 0; enh.height = 0;
+                  const tFull = rFull.data.text || '';
+                  headerTxtAll += '\n' + tFull;
+                  fullDocs = extractFullDocsFromText(tFull);
+                  tail5s = extractTail5FromHeaderText(tFull);
+                  ckDocs = extractCkBorrowDocs(tFull);
+                  pageCodes = extractCodesFromText(tFull);
+                  offCodes = extractOffLedgerBinCodes(tFull);
+                }
+                if (fullDocs.length === 0 && tail5s.length === 0 && pageCodes.length === 0 && ckDocs.length === 0 && offCodes.length === 0) {
+                  const rot90 = preprocessScanCanvas(canvas, 90);
+                  const rRot = worker ? await worker.recognize(rot90) : await Tesseract.recognize(rot90, 'eng');
+                  rot90.width = 0; rot90.height = 0;
+                  const tRot = rRot.data.text || '';
+                  headerTxtAll += '\n' + tRot;
+                  fullDocs = extractFullDocsFromText(tRot);
+                  tail5s = extractTail5FromHeaderText(tRot);
+                  ckDocs = extractCkBorrowDocs(tRot);
+                  pageCodes = extractCodesFromText(tRot);
+                  offCodes = extractOffLedgerBinCodes(tRot);
+                }
               }
 
               const pageDates = extractDatesFromTextAndDocs(headerTxtAll, [...fullDocs, ...ckDocs]);
+              const allTextDates = Array.from(new Set([...pageDates, ...extractTextDates(headerTxtAll)]));
               pageDates.forEach(d => pdfDatesSet.add(d));
               updateDateInfo();
 
               const pageLabel = `${job.name} 第${job.p}页`;
-              const res = resolveYellowPageMatch(pageLabel, fullDocs, tail5s, pageCodes, docIndex, pageDates[0] || '');
+              const isOffCandidate = ckDocs.length > 0 || (offCodes.length > 0 && fullDocs.length === 0);
+              const exactDocHit = (docIndex.docMap.size > 0 && fullDocs.some(d => docIndex.docMap.has(d.toUpperCase())))
+                || (docIndex.docMap.size === 0 && fullDocs.length > 0)
+                || fullDocs.some(d => /^CK\d{10,22}$/.test(d.toUpperCase()));
+              const needCropPaddleRescue = state.cropFocusMode && state.paddleMode === 'auto' && !exactDocHit && !isOffCandidate;
+              if (state.cropFocusMode && state.paddleMode === 'off' && !exactDocHit && !isOffCandidate && (pageCodes.length > 0 || tail5s.length > 0 || state.offTableRows.length > 0)) {
+                try {
+                  const cw = await getChiOcrWorker(msg => updateProgress(msg));
+                  if (cw) {
+                    const chiEnh = preprocessScanCanvas(canvas, 0);
+                    const rChi = await cw.recognize(chiEnh);
+                    chiEnh.width = 0; chiEnh.height = 0;
+                    if (rChi && rChi.data && rChi.data.text) {
+                      headerTxtAll += '\n' + rChi.data.text;
+                      fullDocs = Array.from(new Set([...fullDocs, ...extractFullDocsFromText(headerTxtAll)]));
+                      tail5s = Array.from(new Set([...tail5s, ...extractTail5FromHeaderText(headerTxtAll)]));
+                      ckDocs = Array.from(new Set([...ckDocs, ...extractCkBorrowDocs(headerTxtAll)]));
+                      pageCodes = Array.from(new Set([...pageCodes, ...extractCodesFromText(headerTxtAll)]));
+                      offCodes = Array.from(new Set([...offCodes, ...extractOffLedgerBinCodes(headerTxtAll)]));
+                      extractDatesFromTextAndDocs(headerTxtAll, [...fullDocs, ...ckDocs]).forEach(d => pdfDatesSet.add(d));
+                      extractTextDates(headerTxtAll).forEach(d => { if (!allTextDates.includes(d)) allTextDates.push(d); });
+                      updateDateInfo();
+                    }
+                  }
+                } catch (_) {}
+              }
+
+              const res = resolveYellowPageMatch(
+                pageLabel, fullDocs, tail5s, pageCodes, docIndex,
+                allTextDates.length ? allTextDates : pageDates,
+                headerTxtAll,
+                needCropPaddleRescue ? { skipNonExact: true } : {}
+              );
               newlyFound += res.newlyRecovered;
               newlyOst += res.newlyOst;
               newlyAmbiguous += res.newlyAmbiguous;
@@ -2328,52 +2536,88 @@
             for (const item of paddleRetryQueue) {
               pDone++;
               updateProgress(`🧠 后台线程 PaddleOCR 补刀 ${pDone}/${paddleRetryQueue.length} 页（已救回 +${paddleRescued} 页）...`);
-              const viewport = item.job.page.getViewport({ scale: 1.8 });
-              const canvas = document.createElement('canvas');
-              canvas.width = viewport.width;
-              canvas.height = viewport.height;
-              await item.job.page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+              const canvas = await renderPdfPageAdaptive(item.job.page, 2100, 1.35, 2.4);
+              let tAll = item.snippet || '';
+              let fullDocs = [], tail5s = [], ckDocs = [], pageCodes = [], offCodes = [];
 
-              // ROI 精准裁切①：顶部 38% 表头区（单号/日期）
-              const hdrRaw = cropRawCanvas(canvas, { x: 0.0, y: 0.02, w: 1.0, h: 0.38 }, 1.2);
-              const tHdr = await runPaddleOnCanvas(svc, hdrRaw);
-              hdrRaw.width = 0; hdrRaw.height = 0;
-              let tAll = tHdr + '\n' + (item.snippet || '');
-              let fullDocs = extractFullDocsFromText(tAll);
-              let tail5s = extractTail5FromHeaderText(tAll);
-              let ckDocs = extractCkBorrowDocs(tAll);
-              let pageCodes = extractCodesFromText(tAll);
-              let offCodes = extractOffLedgerBinCodes(tAll);
-
-              // ROI 精准裁切②：表头未直接命中完整单号时，只扫左侧 30% 编码列（面积仅1/4，速度快3倍）
-              if (fullDocs.length === 0) {
-                const codeRaw = cropRawCanvas(canvas, { x: 0.02, y: 0.22, w: 0.30, h: 0.68 }, 1.25);
-                const tCode = await runPaddleOnCanvas(svc, codeRaw);
-                codeRaw.width = 0; codeRaw.height = 0;
-                tAll += '\n' + tCode;
-                fullDocs = extractFullDocsFromText(tAll);
-                tail5s = extractTail5FromHeaderText(tAll);
-                ckDocs = extractCkBorrowDocs(tAll);
-                pageCodes = extractCodesFromText(tAll);
-                offCodes = extractOffLedgerBinCodes(tAll);
-              }
-
-              // 仍无有效单号和编码时，才全页兜底
-              if (fullDocs.length === 0 && pageCodes.length === 0 && tail5s.length === 0) {
+              if (state.cropFocusMode) {
                 const tFull = await runPaddleOnCanvas(svc, canvas);
-                tAll += '\n' + tFull;
+                tAll = tFull + '\n' + tAll;
                 fullDocs = extractFullDocsFromText(tAll);
                 tail5s = extractTail5FromHeaderText(tAll);
                 ckDocs = extractCkBorrowDocs(tAll);
                 pageCodes = extractCodesFromText(tAll);
                 offCodes = extractOffLedgerBinCodes(tAll);
+
+                if (fullDocs.length === 0 && pageCodes.length === 0 && tail5s.length === 0) {
+                  const enh0 = preprocessScanCanvas(canvas, 0);
+                  const tEnh = await runPaddleOnCanvas(svc, enh0);
+                  enh0.width = 0; enh0.height = 0;
+                  tAll += '\n' + tEnh;
+                  fullDocs = extractFullDocsFromText(tAll);
+                  tail5s = extractTail5FromHeaderText(tAll);
+                  ckDocs = extractCkBorrowDocs(tAll);
+                  pageCodes = extractCodesFromText(tAll);
+                  offCodes = extractOffLedgerBinCodes(tAll);
+                }
+                if (fullDocs.length === 0 && pageCodes.length === 0 && tail5s.length === 0) {
+                  const enh90 = preprocessScanCanvas(canvas, 90);
+                  const tRot = await runPaddleOnCanvas(svc, enh90);
+                  enh90.width = 0; enh90.height = 0;
+                  tAll += '\n' + tRot;
+                  fullDocs = extractFullDocsFromText(tAll);
+                  tail5s = extractTail5FromHeaderText(tAll);
+                  ckDocs = extractCkBorrowDocs(tAll);
+                  pageCodes = extractCodesFromText(tAll);
+                  offCodes = extractOffLedgerBinCodes(tAll);
+                }
+              } else {
+                // ROI 精准裁切①：顶部 38% 表头区（单号/日期）
+                const hdrRaw = cropRawCanvas(canvas, { x: 0.0, y: 0.02, w: 1.0, h: 0.38 }, 1.2);
+                const tHdr = await runPaddleOnCanvas(svc, hdrRaw);
+                hdrRaw.width = 0; hdrRaw.height = 0;
+                tAll = tHdr + '\n' + (item.snippet || '');
+                fullDocs = extractFullDocsFromText(tAll);
+                tail5s = extractTail5FromHeaderText(tAll);
+                ckDocs = extractCkBorrowDocs(tAll);
+                pageCodes = extractCodesFromText(tAll);
+                offCodes = extractOffLedgerBinCodes(tAll);
+
+                // ROI 精准裁切②：表头未直接命中完整单号时，只扫左侧 30% 编码列（面积仅1/4，速度快3倍）
+                if (fullDocs.length === 0) {
+                  const codeRaw = cropRawCanvas(canvas, { x: 0.02, y: 0.22, w: 0.30, h: 0.68 }, 1.25);
+                  const tCode = await runPaddleOnCanvas(svc, codeRaw);
+                  codeRaw.width = 0; codeRaw.height = 0;
+                  tAll += '\n' + tCode;
+                  fullDocs = extractFullDocsFromText(tAll);
+                  tail5s = extractTail5FromHeaderText(tAll);
+                  ckDocs = extractCkBorrowDocs(tAll);
+                  pageCodes = extractCodesFromText(tAll);
+                  offCodes = extractOffLedgerBinCodes(tAll);
+                }
+
+                // 仍无有效单号和编码时，才全页兜底
+                if (fullDocs.length === 0 && pageCodes.length === 0 && tail5s.length === 0) {
+                  const tFull = await runPaddleOnCanvas(svc, canvas);
+                  tAll += '\n' + tFull;
+                  fullDocs = extractFullDocsFromText(tAll);
+                  tail5s = extractTail5FromHeaderText(tAll);
+                  ckDocs = extractCkBorrowDocs(tAll);
+                  pageCodes = extractCodesFromText(tAll);
+                  offCodes = extractOffLedgerBinCodes(tAll);
+                }
               }
 
               const pageDates = extractDatesFromTextAndDocs(tAll, [...fullDocs, ...ckDocs]);
+              const allTextDates = Array.from(new Set([...pageDates, ...extractTextDates(tAll)]));
               pageDates.forEach(d => pdfDatesSet.add(d));
               updateDateInfo();
 
-              const res = resolveYellowPageMatch(item.pageLabel, fullDocs, tail5s, pageCodes, docIndex, pageDates[0] || item.dateHint);
+              const res = resolveYellowPageMatch(
+                item.pageLabel, fullDocs, tail5s, pageCodes, docIndex,
+                allTextDates.length ? allTextDates : (item.dateHint ? [item.dateHint] : []),
+                tAll
+              );
               newlyFound += res.newlyRecovered;
               newlyOst += res.newlyOst;
               newlyAmbiguous += res.newlyAmbiguous;
@@ -3070,7 +3314,7 @@
                 <div style="display:flex;flex-direction:column;gap:5px;">
                   ${item.candidates.map(c => `
                     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px;border-radius:6px;background:#f8fafc;border:1px solid #e2e8f0;">
-                      <div><b>${U.escHtml(c.doc)}</b> <span class="pill pill-blue">${U.escHtml(c.dept)}</span> <span class="pill pill-orange">命中 ${c.hitCount}/${c.totalItems}</span><div style="color:#475569;margin-top:2px;">${U.escHtml((c.samples || []).join('、'))}</div></div>
+                      <div><b>${U.escHtml(c.doc)}</b> <span class="pill pill-blue">${U.escHtml(c.dept)}</span>${c.date ? `<span style="color:#0369a1;margin-left:4px;">📅 ${U.escHtml(c.date)}</span>` : ''} <span class="pill pill-orange">命中 ${c.hitCount}/${c.totalItems}</span><div style="color:#475569;margin-top:2px;">${U.escHtml((c.samples || []).join('、'))}</div></div>
                       <button class="btn btn-success y-confirm-amb" data-id="${U.escHtml(item.id)}" data-doc="${U.escHtml(c.doc)}" style="padding:4px 10px;font-size:12px;">✔ 确认回收</button>
                     </div>
                   `).join('')}
@@ -3291,6 +3535,10 @@
             <option value="off" ${state.paddleMode === 'off' ? 'selected' : ''}>⚡ 极速纯本地</option>
             <option value="always" ${state.paddleMode === 'always' ? 'selected' : ''}>🔥 全程深度精扫</option>
           </select>
+          <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:600;color:#0f766e;cursor:pointer;" title="PDF 已放大并裁切为【单据号 + 物资编码 + 物资名称 + 日期】四要素时开启：优先整图识别、自适应分辨率，并与品名/日期联合防错">
+            <input type="checkbox" id="y-crop4-mode" ${state.cropFocusMode ? 'checked' : ''} />
+            <span>🎯 四要素放大裁切</span>
+          </label>
           <button class="btn" id="y-paste-docs">📋 手动粘贴单号补录</button>
           <button class="btn btn-danger" id="y-clr-all" ${!hasAnyData ? 'disabled' : ''} title="一键清空 HJF/OST/不在帐表格与 PDF 记录">🗑️ 清空全部数据</button>
         </div>
@@ -3439,6 +3687,15 @@
         state.paddleMode = e.target.value;
         savePaddleMode(state.paddleMode);
         U.toast(`识别引擎已切换：${paddleSel.options[paddleSel.selectedIndex].text}`, 'info');
+      };
+    }
+
+    const crop4Chk = root.querySelector('#y-crop4-mode');
+    if (crop4Chk) {
+      crop4Chk.onchange = e => {
+        state.cropFocusMode = !!e.target.checked;
+        saveCropFocusMode(state.cropFocusMode);
+        U.toast(state.cropFocusMode ? '🎯 已开启【四要素放大裁切】整图识别与联合防错' : '已切换为全单常规分区扫描', 'info');
       };
     }
 
