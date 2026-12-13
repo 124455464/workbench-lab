@@ -1135,13 +1135,30 @@
         <div class="pt-3 border-t border-slate-200 space-y-2.5">
           <div class="font-bold text-slate-700">📦 更新现存量底表（每日更新一次即可）</div>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label class="block font-semibold text-indigo-800 mb-1">📦 KPS 现存量.xlsx（表头第 4 行）</label>
-              <input type="file" id="hjfStockFileInput" accept=".xlsx,.xls,.csv" class="w-full h-9 px-2 py-1 border border-indigo-300 rounded-lg bg-white text-slate-700 file:mr-2 file:py-0.5 file:px-2 file:rounded file:border-0 file:text-xs file:font-semibold file:bg-indigo-50 file:text-indigo-700 hover:file:bg-indigo-100" />
+            <div class="p-3 rounded-xl border border-indigo-200 bg-indigo-50/40 space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-bold text-indigo-900">📦 KPS 现存量.xlsx（表头第 4 行）</span>
+              </div>
+              <div id="hjfStockCardStatus" class="text-[11.5px] text-slate-500 leading-relaxed min-h-[32px]">⚪ 尚未导入</div>
+              <div class="flex items-center gap-2 pt-0.5">
+                <label class="h-8 px-3 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg inline-flex items-center cursor-pointer">
+                  📥 导入 / 覆盖
+                  <input type="file" id="hjfStockFileInput" accept=".xlsx,.xls,.csv" class="hidden" />
+                </label>
+                <button type="button" onclick="toggleHjfToolsModal(false);openHjfStockModal();" class="h-8 px-3 bg-white hover:bg-indigo-50 text-indigo-800 border border-indigo-300 font-semibold rounded-lg">👁 查看明细</button>
+              </div>
             </div>
-            <div>
-              <label class="block font-semibold text-amber-800 mb-1">⚖️ P10钢材 单根重量表</label>
-              <input type="file" id="kpsP10SteelFileInput" accept=".xlsx,.xls,.csv" onchange="importSteelWeightExcel(event)" class="w-full h-9 px-2 py-1 border border-amber-300 rounded-lg bg-white text-slate-700 file:mr-2 file:py-0.5 file:px-2 file:rounded file:border-0 file:text-xs file:font-semibold file:bg-amber-50 file:text-amber-800 hover:file:bg-amber-100" />
+            <div class="p-3 rounded-xl border border-amber-200 bg-amber-50/40 space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-bold text-amber-900">⚖️ P10钢材 单根重量表</span>
+              </div>
+              <div id="kpsSteelCardStatus" class="text-[11.5px] text-slate-500 leading-relaxed min-h-[32px]">⚪ 尚未导入</div>
+              <div class="flex items-center gap-2 pt-0.5">
+                <label class="h-8 px-3 bg-amber-600 hover:bg-amber-700 text-white font-semibold rounded-lg inline-flex items-center cursor-pointer">
+                  📥 导入 / 覆盖
+                  <input type="file" id="kpsP10SteelFileInput" accept=".xlsx,.xls,.csv" onchange="importSteelWeightExcel(event)" class="hidden" />
+                </label>
+              </div>
             </div>
           </div>
         </div>
@@ -4795,19 +4812,36 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
   let carryDate = strictDateColActive ? "" : (meta.metaDate || "");
   let carryPerson = meta.metaPerson || "";
   let carryDept = "";
+  let carryDeptStd = "";
+  let lastSeqNum = null;
+  const resetDateBlock = () => {
+    carryDate = "";
+    carryPerson = meta.metaPerson || "";
+    carryDept = "";
+    carryDeptStd = "";
+    lastSeqNum = null;
+  };
 
-  // 第一阶段：按目标业务日期先行筛选所有有效行（不提前因旧 qtyCol 为空而丢行）
+  // 第一阶段：按目标业务日期先行筛选所有有效行（支持同日连续块省略日期自动继承，同时严格拦截空行/合计/换部门/乱码日期）
   const matchedEntries = [];
   for (let r = det.dataStartRow; r < matrix.length; r++) {
     const row = matrix[r] || [];
     const isCompletelyBlank = row.every(cell => !kText(cell));
     if (isCompletelyBlank) {
+      if (strictDateColActive) resetDateBlock();
       continue;
     }
 
     const firstCellText = kText(row[0]);
     if (/^(领料要求|注意事项|填写说明|备注说明)$/.test(firstCellText)) {
-      carryDate = "";
+      resetDateBlock();
+      continue;
+    }
+
+    const code = c.code >= 0 ? kText(row[c.code]) : "";
+    const name = c.name >= 0 ? kText(row[c.name]) : "";
+    if (/^(合计|总计|小计|制表|审核|批准|备注|领料人|序号|日期|申报日期|领料日期)$/.test(name) || /^(合计|总计|小计|物料编码|存货编码|物资编码)$/.test(code)) {
+      if (strictDateColActive) resetDateBlock();
       continue;
     }
 
@@ -4825,32 +4859,42 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
           state.ambiguousDates.add(String(rv));
         }
       } else if (rawDateText && !/^\d{1,3}$/.test(rawDateText)) {
-        // 遇到非日期文字分隔行时重置 carryDate；若含数字则记为未识别日期格式
-        carryDate = "";
+        resetDateBlock();
         if (/\d/.test(rawDateText)) rawUnparsedDate = rawDateText;
       }
+    }
+
+    const seqColIsCol0 = (c.date !== 0 && c.code !== 0 && c.name !== 0 && c.person !== 0 && c.dept !== 0);
+    if (seqColIsCol0 && /^\d{1,4}$/.test(firstCellText)) {
+      const seqNum = parseInt(firstCellText, 10);
+      if (!ownDate && seqNum === 1 && lastSeqNum !== null && lastSeqNum > 1) {
+        resetDateBlock();
+      }
+      lastSeqNum = seqNum;
+    }
+
+    const rawDeptCell = c.dept >= 0 ? kText(row[c.dept]) : "";
+    if (c.dept >= 0 && rawDeptCell && !isPureNumericSpecialCode(rawDeptCell)) {
+      const curDeptStd = (resolveDeptConfig(rawDeptCell, "").std || rawDeptCell).trim();
+      if (strictDateColActive && !ownDate && carryDeptStd && curDeptStd && curDeptStd !== carryDeptStd) {
+        carryDate = "";
+        carryPerson = "";
+      }
+      carryDept = rawDeptCell;
+      carryDeptStd = curDeptStd;
     }
     if (c.person >= 0) {
       const rp = kText(row[c.person]);
       if (rp) carryPerson = rp;
     }
-    if (c.dept >= 0) {
-      const rdp = kText(row[c.dept]);
-      if (rdp && !isPureNumericSpecialCode(rdp)) carryDept = rdp;
-    }
 
-    const code = c.code >= 0 ? kText(row[c.code]) : "";
-    const name = c.name >= 0 ? kText(row[c.name]) : "";
     if (!code && !name) continue;
-    if (/^(合计|总计|小计|制表|审核|批准|备注|领料人|序号)$/.test(name) || /^(合计|总计|小计)$/.test(code)) continue;
 
-    // 日期铁律：有日期列时只认「本行自己」的日期；本行空白或日期无法识别绝不静默放行
     if (rawUnparsedDate) {
       if (state.unparsedDates) state.unparsedDates.add(rawUnparsedDate);
       state.dateCounts[`未识别(${rawUnparsedDate})`] = (state.dateCounts[`未识别(${rawUnparsedDate})`] || 0) + 1;
       continue;
     }
-    // 补丁 1b：KPS 申报单支持日期与领料人向下继承（如煤气站空白继承行不漏行；显式异日行仍严格过滤）
     const rowDate = strictDateColActive
       ? (ownDate || carryDate)
       : (meta.metaDate || "");
@@ -4860,7 +4904,6 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
     if (strictDateColActive && !rowDate) { state.noDateSkipped++; continue; }
     if (rowDate && rowDate !== targetDate) continue;
 
-    const rawDeptCell = c.dept >= 0 ? kText(row[c.dept]) : "";
     const rowPerson = (c.person >= 0 ? kText(row[c.person]) : "") || carryPerson;
 
     const isExcludedPerson = EXCLUDED_PERSONS.some(ep => rowPerson.includes(ep));
@@ -6767,10 +6810,20 @@ function formatLiveStockShort(code) {
 
 function renderHjfStockBadge() {
   const el = document.getElementById("hjfStockBadge");
-  if (!el) return;
+  const card = document.getElementById("hjfStockCardStatus");
+  const steelCard = document.getElementById("kpsSteelCardStatus");
+  if (steelCard) {
+    const sCnt = (typeof hjfSteelWeightMap !== "undefined" && hjfSteelWeightMap) ? hjfSteelWeightMap.size : 0;
+    steelCard.innerHTML = sCnt > 0
+      ? `<div class="text-amber-900 font-bold">✅ 已载入 ${sCnt} 条 P10 钢材单重</div>`
+      : `<span class="text-slate-500">⚪ 尚未导入</span>`;
+  }
   if (!hjfStockMap.size) {
-    el.textContent = "📦 KPS实时现存量：未导入";
-    el.className = "px-2.5 py-1 rounded-full bg-slate-200 text-slate-700 font-semibold";
+    if (el) {
+      el.textContent = "📦 KPS实时现存量：未导入";
+      el.className = "px-2.5 py-1 rounded-full bg-slate-200 text-slate-700 font-semibold";
+    }
+    if (card) card.innerHTML = `<span class="text-slate-500">⚪ 尚未导入（导入后自动持久保存）</span>`;
     return;
   }
   let deductedItems = 0;
@@ -6782,8 +6835,14 @@ function renderHjfStockBadge() {
       usedCodes.add(c);
     }
   }
-  el.textContent = `📦 KPS实时现存量：在账 ${hjfStockMap.size} 项（已实时扣减 ${deductedItems} 笔出库 / ${usedCodes.size} 编码）`;
-  el.className = "px-2.5 py-1 rounded-full bg-indigo-100 text-indigo-800 font-bold";
+  if (el) {
+    el.textContent = `📦 KPS实时现存量：在账 ${hjfStockMap.size} 项（已实时扣减 ${deductedItems} 笔出库 / ${usedCodes.size} 编码）`;
+    el.className = "px-2.5 py-1 rounded-full bg-indigo-100 text-indigo-800 font-bold";
+  }
+  if (card) {
+    card.innerHTML = `<div class="text-indigo-800 font-bold">✅ 已载入 ${hjfStockMap.size} 个在账编码</div>` +
+      `<div class="text-slate-600">已关联底表扣减 ${deductedItems} 笔 / ${usedCodes.size} 编码</div>`;
+  }
 }
 
 async function handleHjfStockUpload(file) {

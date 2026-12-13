@@ -15,11 +15,11 @@
             <b style="font-size:13px;">🏗️ KPS 领料核算（PT. KARUNIA PERMAI SENTOSA）</b>
           </div>
           <div style="display:flex;gap:8px;">
-            <a href="./kps_lab_embed.html?v=20261212c" target="_blank" class="btn-sm" style="text-decoration:none;">↗ 单独新标签全屏打开</a>
+            <a href="./kps_lab_embed.html?v=20261213c" target="_blank" class="btn-sm" style="text-decoration:none;">↗ 单独新标签全屏打开</a>
           </div>
         </div>
         <div class="hjf-iframe-shell" style="background:transparent;border:1px solid rgba(203,213,225,0.55);border-radius:10px;overflow:hidden;height:calc(100vh - 175px);min-height:680px;">
-          <iframe id="wb-kps-iframe" src="./kps_lab_embed.html?v=20261212c" allow="clipboard-write; clipboard-read" allowtransparency="true" style="width:100%;height:100%;border:none;display:block;background:transparent;" title="KPS 领料 14 列核算"></iframe>
+          <iframe id="wb-kps-iframe" src="./kps_lab_embed.html?v=20261213c" allow="clipboard-write; clipboard-read" allowtransparency="true" style="width:100%;height:100%;border:none;display:block;background:transparent;" title="KPS 领料 14 列核算"></iframe>
         </div>
       `;
     },

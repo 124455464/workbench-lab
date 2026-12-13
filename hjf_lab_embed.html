@@ -1012,6 +1012,10 @@
         if (!m) return;
         const show = typeof forceOpen === 'boolean' ? forceOpen : m.classList.contains('hidden');
         m.classList.toggle('hidden', !show);
+        if (show) {
+          if (typeof renderHjfStockBadge === 'function') renderHjfStockBadge();
+          if (typeof rebuildPgMap === 'function') rebuildPgMap();
+        }
       };
       // 把无冲突快捷键从 HJF iframe 实时透传给父工作台，彻底解决焦点在 iframe 内时按键没反应
       document.addEventListener('keydown', e => {
@@ -1069,7 +1073,7 @@
   <div class="hjf-top-banner bg-gradient-to-r from-blue-800 to-blue-600 text-white px-4 py-2 sm:px-5 sm:rounded-t-xl flex flex-wrap items-center justify-between gap-2">
     <div class="flex items-center gap-2.5">
       <h1 class="text-base font-bold tracking-wide">HJF 物资出库核算</h1>
-      <span id="hjfStockBadge" class="text-[11.5px] bg-white/15 px-2.5 py-0.5 rounded-full font-semibold">📦 HJF实时现存量：未导入</span>
+      <button type="button" id="hjfStockBadge" onclick="openHjfStockModal('in')" class="text-[11.5px] bg-white/15 hover:bg-white/25 px-2.5 py-0.5 rounded-full font-semibold cursor-pointer transition" title="点击查看/搜索 HJF 在账实时现存量">📦 HJF实时现存量：未导入</button>
     </div>
     <div class="flex flex-wrap items-center gap-2 text-xs">
       <span id="engineHealthBadge" class="hidden"></span>
@@ -1135,16 +1139,33 @@
         <div class="pt-3 border-t border-slate-200 space-y-2.5">
           <div class="font-bold text-slate-700">📦 更新现存量底表（每日更新一次即可）</div>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <div class="flex items-center justify-between mb-1">
-                <label class="font-semibold text-emerald-800">📂 不在帐物资总现存量表（含 GD1 / P3 / P4 等）</label>
+            <div class="p-3 rounded-xl border border-emerald-200 bg-emerald-50/40 space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-bold text-emerald-900">📂 不在帐物资总现存量（GD1 / P3 / P4）</span>
                 <button type="button" onclick="clearOffStockItems()" class="text-[11px] text-rose-600 hover:underline font-semibold">清空</button>
               </div>
-              <input type="file" id="offStockFileInput" accept=".xlsx,.xls,.csv" class="w-full h-9 px-2 py-1 border border-emerald-300 rounded-lg bg-white text-slate-700 file:mr-2 file:py-0.5 file:px-2 file:rounded file:border-0 file:text-xs file:font-semibold file:bg-emerald-50 file:text-emerald-700 hover:file:bg-emerald-100" />
+              <div id="offStockCardStatus" class="text-[11.5px] text-slate-500 leading-relaxed min-h-[32px]">⚪ 尚未导入</div>
+              <div class="flex items-center gap-2 pt-0.5">
+                <label class="h-8 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg inline-flex items-center cursor-pointer">
+                  📥 导入 / 覆盖
+                  <input type="file" id="offStockFileInput" accept=".xlsx,.xls,.csv" class="hidden" />
+                </label>
+                <button type="button" id="offStockCardViewBtn" onclick="toggleHjfToolsModal(false);openHjfStockModal('off');" class="h-8 px-3 bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-300 font-semibold rounded-lg">👁 查看明细</button>
+              </div>
             </div>
-            <div>
-              <label class="block font-semibold text-indigo-800 mb-1">📦 HJF 原始现存量表（在账）</label>
-              <input type="file" id="hjfStockFileInput" accept=".xlsx,.xls,.csv" class="w-full h-9 px-2 py-1 border border-indigo-300 rounded-lg bg-white text-slate-700 file:mr-2 file:py-0.5 file:px-2 file:rounded file:border-0 file:text-xs file:font-semibold file:bg-indigo-50 file:text-indigo-700 hover:file:bg-indigo-100" />
+            <div class="p-3 rounded-xl border border-indigo-200 bg-indigo-50/40 space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-bold text-indigo-900">📦 HJF 原始现存量（在账实时扣减）</span>
+                <button type="button" onclick="clearHjfStockBase()" class="text-[11px] text-rose-600 hover:underline font-semibold">清空</button>
+              </div>
+              <div id="hjfStockCardStatus" class="text-[11.5px] text-slate-500 leading-relaxed min-h-[32px]">⚪ 尚未导入</div>
+              <div class="flex items-center gap-2 pt-0.5">
+                <label class="h-8 px-3 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg inline-flex items-center cursor-pointer">
+                  📥 导入 / 覆盖
+                  <input type="file" id="hjfStockFileInput" accept=".xlsx,.xls,.csv" class="hidden" />
+                </label>
+                <button type="button" id="hjfStockCardViewBtn" onclick="toggleHjfToolsModal(false);openHjfStockModal('in');" class="h-8 px-3 bg-white hover:bg-indigo-50 text-indigo-800 border border-indigo-300 font-semibold rounded-lg">👁 查看明细</button>
+              </div>
             </div>
           </div>
         </div>
@@ -3374,6 +3395,21 @@ function rebuildPgMap() {
       badge.textContent = `不在帐总现存量: ${pgList.length} 条${topWh ? ` (${topWh}${whCounts.size > 4 ? " 等" : ""})` : ""}`;
     }
   }
+  const offCard = document.getElementById("offStockCardStatus");
+  if (offCard) {
+    if (!pgList.length) {
+      offCard.innerHTML = `<span class="text-slate-500">⚪ 尚未导入（导入后自动持久保存）</span>`;
+    } else {
+      const fName = localStorage.getItem("hjf_off_stock_filename_v1") || "";
+      const allWh = Array.from(whCounts.entries())
+        .sort((a, b) => b[1] - a[1])
+        .map(([w, n]) => `${w}:${n}`)
+        .join(" / ");
+      offCard.innerHTML = `<div class="text-emerald-800 font-bold">✅ 已载入 ${pgList.length} 条有效库存（${whCounts.size} 仓）</div>` +
+        `<div class="text-slate-600 truncate" title="${escapeHtml(allWh)}">${escapeHtml(allWh)}</div>` +
+        (fName ? `<div class="text-[11px] text-slate-500 truncate" title="${escapeHtml(fName)}">📄 ${escapeHtml(fName)}</div>` : "");
+    }
+  }
 }
 
 function normMatchText(s) {
@@ -3514,6 +3550,7 @@ async function handleOffStockUpload(file) {
     offStockItems = parsed;
     p3Items = [];
     gd1Items = [];
+    try { localStorage.setItem("hjf_off_stock_filename_v1", file.name || ""); } catch (_) {}
     rebuildPgMap();
     persistAllState(true);
     if (typeof renderHjfStockModalTable === "function") renderHjfStockModalTable();
@@ -3535,6 +3572,7 @@ function clearOffStockItems() {
   offStockItems = [];
   p3Items = [];
   gd1Items = [];
+  try { localStorage.removeItem("hjf_off_stock_filename_v1"); } catch (_) {}
   rebuildPgMap();
   persistAllState(true);
   if (typeof renderHjfStockModalTable === "function") renderHjfStockModalTable();
@@ -4681,20 +4719,36 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
   let carryDate = strictDateColActive ? "" : (meta.metaDate || "");
   let carryPerson = meta.metaPerson || "";
   let carryDept = "";
+  let carryDeptStd = "";
+  let lastSeqNum = null;
+  const resetDateBlock = () => {
+    carryDate = "";
+    carryPerson = meta.metaPerson || "";
+    carryDept = "";
+    carryDeptStd = "";
+    lastSeqNum = null;
+  };
 
-  // 第一阶段：按目标业务日期先行筛选所有有效行（不提前因旧 qtyCol 为空而丢行）
+  // 第一阶段：按目标业务日期先行筛选所有有效行（支持同日连续块省略日期自动继承，同时严格拦截空行/合计/换部门/乱码日期等错乱行）
   const matchedEntries = [];
   for (let r = det.dataStartRow; r < matrix.length; r++) {
     const row = matrix[r] || [];
     const isCompletelyBlank = row.every(cell => !kText(cell));
     if (isCompletelyBlank) {
-      if (strictDateColActive) carryDate = "";
+      if (strictDateColActive) resetDateBlock();
       continue;
     }
 
     const firstCellText = kText(row[0]);
     if (/^(领料要求|注意事项|填写说明|备注说明)$/.test(firstCellText)) {
-      carryDate = "";
+      resetDateBlock();
+      continue;
+    }
+
+    const code = c.code >= 0 ? kText(row[c.code]) : "";
+    const name = c.name >= 0 ? kText(row[c.name]) : "";
+    if (/^(合计|总计|小计|制表|审核|批准|备注|领料人|序号|日期|申报日期|领料日期)$/.test(name) || /^(合计|总计|小计|物料编码|存货编码|物资编码)$/.test(code)) {
+      if (strictDateColActive) resetDateBlock();
       continue;
     }
 
@@ -4712,41 +4766,58 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
           state.ambiguousDates.add(String(rv));
         }
       } else if (rawDateText && !/^\d{1,3}$/.test(rawDateText)) {
-        // 遇到非日期文字分隔行时重置 carryDate；若含数字则记为未识别日期格式
-        carryDate = "";
+        // 遇到非日期文字分隔行或乱码日期时立即重置 carryDate；若含数字则记为未识别日期格式
+        resetDateBlock();
         if (/\d/.test(rawDateText)) rawUnparsedDate = rawDateText;
       }
+    }
+
+    // 序号列重置回 1 且本行无日期：视为新子表开始，绝不跨表盗用上一子表日期
+    const seqColIsCol0 = (c.date !== 0 && c.code !== 0 && c.name !== 0 && c.person !== 0 && c.dept !== 0);
+    if (seqColIsCol0 && /^\d{1,4}$/.test(firstCellText)) {
+      const seqNum = parseInt(firstCellText, 10);
+      if (!ownDate && seqNum === 1 && lastSeqNum !== null && lastSeqNum > 1) {
+        resetDateBlock();
+      }
+      lastSeqNum = seqNum;
+    }
+
+    const rawDeptCell = c.dept >= 0 ? kText(row[c.dept]) : "";
+    if (c.dept >= 0 && rawDeptCell && !isPureNumericSpecialCode(rawDeptCell)) {
+      const curDeptStd = (resolveDeptConfig(rawDeptCell, "").std || rawDeptCell).trim();
+      // 若本行省略了日期但明确换了不同车间/部门，断开日期继承，防止跨部门错乱
+      if (strictDateColActive && !ownDate && carryDeptStd && curDeptStd && curDeptStd !== carryDeptStd) {
+        carryDate = "";
+        carryPerson = "";
+      }
+      carryDept = rawDeptCell;
+      carryDeptStd = curDeptStd;
     }
     if (c.person >= 0) {
       const rp = kText(row[c.person]);
       if (rp) carryPerson = rp;
     }
-    if (c.dept >= 0) {
-      const rdp = kText(row[c.dept]);
-      if (rdp && !isPureNumericSpecialCode(rdp)) carryDept = rdp;
-    }
 
-    const code = c.code >= 0 ? kText(row[c.code]) : "";
-    const name = c.name >= 0 ? kText(row[c.name]) : "";
     if (!code && !name) continue;
-    if (/^(合计|总计|小计|制表|审核|批准|备注|领料人|序号)$/.test(name) || /^(合计|总计|小计)$/.test(code)) continue;
 
-    // 日期铁律：有日期列时只认「本行自己」的日期；本行空白或日期无法识别绝不静默放行
+    // 乱码/未识别日期严格拦截
     if (rawUnparsedDate) {
       if (state.unparsedDates) state.unparsedDates.add(rawUnparsedDate);
       state.dateCounts[`未识别(${rawUnparsedDate})`] = (state.dateCounts[`未识别(${rawUnparsedDate})`] || 0) + 1;
       continue;
     }
+    // 同日连续块安全继承：本行无日期且紧邻有效日期块（无空行/无合计/无乱码/未换车间/未序号重置）时自动继承同日日期
+    const inheritedFromBlock = Boolean(strictDateColActive && !ownDate && carryDate);
     const rowDate = strictDateColActive
-      ? (ownDate || (state.allowCarryDate ? carryDate : ""))
+      ? (ownDate || carryDate)
       : (meta.metaDate || "");
     if (rowDate) state.foundDates.add(rowDate);
     const dcKey = rowDate || "无日期";
     state.dateCounts[dcKey] = (state.dateCounts[dcKey] || 0) + 1;
     if (strictDateColActive && !rowDate) { state.noDateSkipped++; continue; }
     if (rowDate && rowDate !== targetDate) continue;
+    if (inheritedFromBlock) state.inheritedDateCount = (state.inheritedDateCount || 0) + 1;
 
-    const rawDeptCell = c.dept >= 0 ? kText(row[c.dept]) : "";
     const rowPerson = (c.person >= 0 ? kText(row[c.person]) : "") || carryPerson;
 
     const isExcludedPerson = EXCLUDED_PERSONS.some(ep => rowPerson.includes(ep));
@@ -5017,8 +5088,11 @@ function buildDateAuditHtml(state, targetDate) {
     : `<button type="button" onclick="quickSwitchDateAndRun('${d}')" title="点击立即切换到 ${d} 并输出核算" style="display:inline-block;margin:2px 4px 0 0;padding:1px 7px;border-radius:5px;border:1px solid ${d === targetDate ? "#10b981" : "#cbd5e1"};background:${d === targetDate ? "#d1fae5" : "#f8fafc"};font-weight:${d === targetDate ? 700 : 500};cursor:pointer;">${fmt(d)} × ${n}</button>`
   ).join("");
   let extra = "";
-  if (state.noDateSkipped > 0 && !state.allowCarryDate) {
-    extra += ` <button onclick="rerunAuditWithCarryDate()" class="ml-1.5 px-2 py-0.5 bg-amber-600 hover:bg-amber-700 text-white rounded font-semibold">无日期行 ${state.noDateSkipped} 条未纳入 · 点此按上一行日期纳入</button>`;
+  if (state.inheritedDateCount > 0) {
+    extra += ` <span style="display:inline-block;margin:2px 4px 0 0;padding:1px 7px;border-radius:5px;border:1px solid #86efac;background:#f0fdf4;color:#166534;font-weight:700;">✓ 同日省略日期自动继承 × ${state.inheritedDateCount}</span>`;
+  }
+  if (state.noDateSkipped > 0) {
+    extra += ` <span style="display:inline-block;margin:2px 4px 0 0;padding:1px 7px;border-radius:5px;border:1px solid #fcd34d;background:#fffbeb;color:#92400e;font-weight:600;">已隔离无归属日期行 ${state.noDateSkipped} 条</span>`;
   }
   if (state.ambiguousDates && state.ambiguousDates.size) {
     extra += ` <span style="color:#b45309;font-weight:700;">⚠️ 日期 ${Array.from(state.ambiguousDates).join(" / ")} 为数值格式，可能是 .10/.20/.30，请核对源单</span>`;
@@ -5070,6 +5144,7 @@ const existingKeys = new Set();
     existingFilledCodes,
     dateCounts: {},
     noDateSkipped: 0,
+    inheritedDateCount: 0,
     ambiguousDates: new Set(),
     unparsedDates: new Set(),
     allowCarryDate: !!window._hjfAllowCarryDate
@@ -6508,7 +6583,11 @@ async function bootApp() {
     e.target.value = "";
     if (f) handleOffStockUpload(f);
   });
-  document.getElementById("hjfStockFileInput")?.addEventListener("change", e => handleHjfStockUpload(e.target.files?.[0]));
+  document.getElementById("hjfStockFileInput")?.addEventListener("change", e => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (f) handleHjfStockUpload(f);
+  });
 
   setupGridInteractions("work");
   setupGridInteractions("today");
@@ -6637,10 +6716,15 @@ function formatLiveStockShort(code) {
 
 function renderHjfStockBadge() {
   const el = document.getElementById("hjfStockBadge");
-  if (!el) return;
+  const card = document.getElementById("hjfStockCardStatus");
   if (!hjfStockMap.size) {
-    el.textContent = "📦 HJF实时现存量：未导入";
-    el.className = "px-2.5 py-1 rounded-full bg-slate-200 text-slate-700 font-semibold";
+    if (el) {
+      el.textContent = "📦 HJF实时现存量：未导入";
+      el.className = "text-[11.5px] px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-700 font-semibold cursor-pointer transition";
+    }
+    if (card) {
+      card.innerHTML = `<span class="text-slate-500">⚪ 尚未导入（导入后自动持久保存）</span>`;
+    }
     return;
   }
   let deductedItems = 0;
@@ -6652,9 +6736,37 @@ function renderHjfStockBadge() {
       usedCodes.add(c);
     }
   }
-  el.textContent = `📦 HJF实时现存量：在账 ${hjfStockMap.size} 项（已实时扣减 ${deductedItems} 笔出库 / ${usedCodes.size} 编码）`;
-  el.className = "px-2.5 py-1 rounded-full bg-indigo-100 text-indigo-800 font-bold";
+  if (el) {
+    el.textContent = `📦 HJF实时现存量：在账 ${hjfStockMap.size} 项（已实时扣减 ${deductedItems} 笔出库 / ${usedCodes.size} 编码）`;
+    el.className = "text-[11.5px] px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-800 font-bold cursor-pointer transition";
+  }
+  if (card) {
+    const fName = localStorage.getItem("hjf_in_stock_filename_v1") || "";
+    card.innerHTML = `<div class="text-indigo-800 font-bold">✅ 已载入 ${hjfStockMap.size} 个在账编码</div>` +
+      `<div class="text-slate-600">已关联历史底表扣减 ${deductedItems} 笔 / ${usedCodes.size} 编码</div>` +
+      (fName ? `<div class="text-[11px] text-slate-500 truncate" title="${escapeHtml(fName)}">📄 ${escapeHtml(fName)}</div>` : "");
+  }
 }
+
+async function clearHjfStockBase() {
+  if (!hjfStockBase.length) {
+    showToast("HJF 在账现存量已为空");
+    return;
+  }
+  if (!confirm(`确定清空当前全部 ${hjfStockBase.length} 个 HJF 在账现存量编码吗？`)) return;
+  hjfStockBase = [];
+  rebuildHjfStockMap();
+  try { localStorage.removeItem("hjf_in_stock_filename_v1"); } catch (_) {}
+  await saveKv("hjf_stock_base_v1", hjfStockBase);
+  if (typeof window.__pushToCloudDb === "function") {
+    window.__pushToCloudDb(buildCloudPayload());
+  }
+  renderHjfStockBadge();
+  renderProcApprovalTable();
+  if (typeof renderHjfStockModalTable === "function") renderHjfStockModalTable();
+  showToast("🗑️ 已清空 HJF 在账现存量");
+}
+window.clearHjfStockBase = clearHjfStockBase;
 
 async function handleHjfStockUpload(file) {
   if (!file) return;
@@ -6719,6 +6831,7 @@ async function handleHjfStockUpload(file) {
       unit: x.unit,
       warehouses: Array.from(x.whSet).join(" / ")
     }));
+    try { localStorage.setItem("hjf_in_stock_filename_v1", file.name || ""); } catch (_) {}
     rebuildHjfStockMap();
     await saveKv("hjf_stock_base_v1", hjfStockBase);
     if (typeof window.__pushToCloudDb === "function") {
@@ -6726,8 +6839,9 @@ async function handleHjfStockUpload(file) {
     }
     renderHjfStockBadge();
     renderProcApprovalTable();
+    if (typeof renderHjfStockModalTable === "function") renderHjfStockModalTable();
     const _inqM = document.getElementById("procInquiryModal");
-  if (_inqM && !_inqM.classList.contains("hidden")) {
+    if (_inqM && !_inqM.classList.contains("hidden")) {
       renderProcurementPreview();
     }
     showToast(`✅ HJF 原始现存量载入成功：共 ${hjfStockBase.length} 个在账编码（已自动关联历史出库底表实时扣减）`);
