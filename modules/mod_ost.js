@@ -44,6 +44,7 @@
     p9LedgerItems: [],
     p9Alerts: [],
     p9LedgerStatus: null,
+    p9RestockSummary: null,
     p9Page: 1,
     p9RawXlsxB64: ''
   };
@@ -322,15 +323,29 @@
       await recheckCachedP9WithStock();
     }
 
-    // 同步触发永久总账体检，及时提醒哪些历史「手工单」已入账到货可补开系统单
+    // 同步触发永久总账体检与可补单汇总，及时提醒哪些历史「手工单 / 部分出库」已入账到货可补开系统单
     if (window.OstLedgerV41 && typeof window.OstLedgerV41.refreshHealthWithStock === 'function') {
       try {
-        const hAlerts = await window.OstLedgerV41.refreshHealthWithStock();
-        const restocked = (hAlerts || []).find(a => a.code === 'RESTOCKED_MANUAL');
-        if (restocked) {
-          U.toast(`💡 ${restocked.title}`, 'warn');
+        await window.OstLedgerV41.refreshHealthWithStock();
+        const summary = await refreshP9RestockSummary();
+        if (summary && summary.count > 0) {
+          U.toast(`💡 P9 现存量补单提示：检测到 ${summary.count} 项历史未出库物资已有库存（${summary.docCount} 份单据 · 全额可补 ${summary.fullCount} / 部分 ${summary.partialCount}），可一键复制补单！`, 'warn');
         }
       } catch (_) {}
+    }
+  }
+
+  async function refreshP9RestockSummary() {
+    if (!state.stockMap || state.stockMap.size === 0 || !window.OstLedgerV41 || typeof window.OstLedgerV41.getRestockSummary !== 'function') {
+      state.p9RestockSummary = null;
+      return null;
+    }
+    try {
+      const summary = await window.OstLedgerV41.getRestockSummary();
+      state.p9RestockSummary = summary && summary.count > 0 ? summary : null;
+      return state.p9RestockSummary;
+    } catch (_) {
+      return state.p9RestockSummary;
     }
   }
 
@@ -1527,8 +1542,149 @@
     setTimeout(() => qIn.focus(), 40);
   }
 
+  function openP9RestockModal(root) {
+    const old = document.getElementById('ost-restock-modal');
+    if (old) old.remove();
+    const summary = state.p9RestockSummary;
+    const allItems = (summary && Array.isArray(summary.items)) ? summary.items : [];
+    if (!allItems.length) {
+      U.toast('当前没有可补单的 P9 现存量物资（需先导入现存量且总账含未出库手工单/部分出库）', 'info');
+      return;
+    }
+
+    const overlay = document.createElement('div');
+    overlay.id = 'ost-restock-modal';
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:10060;background:rgba(15,23,42,.55);display:flex;align-items:center;justify-content:center;padding:16px;';
+    overlay.innerHTML = `
+      <div style="background:#fff;border-radius:14px;width:min(1200px,96vw);max-height:90vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 60px rgba(15,23,42,.35);">
+        <div style="padding:13px 18px;background:linear-gradient(135deg,#0f766e,#1d4ed8);color:#fff;display:flex;justify-content:space-between;align-items:center;gap:10px;">
+          <div>
+            <h3 style="margin:0;font-size:15px;color:#fff;">💡 P9 现存量补单提示清单（可补系统出库单）</h3>
+            <div style="font-size:11.5px;color:#dbeafe;margin-top:2px;">共 <b>${summary.count}</b> 项可补单（涉及 <b>${summary.docCount}</b> 份单据 · 全额可补 <b>${summary.fullCount}</b> / 部分可补 <b>${summary.partialCount}</b>），点击物料编码或货位可直接复制</div>
+          </div>
+          <button type="button" id="ost-rm-close" style="background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.28);color:#fff;border-radius:7px;padding:4px 12px;cursor:pointer;font-size:12px;">关闭 (Esc)</button>
+        </div>
+        <div style="padding:10px 16px;background:#f8fafc;border-bottom:1px solid #e2e8f0;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <input type="text" id="ost-rm-q" placeholder="🔍 搜编码 / 名称 / 规格 / 领料人 / 来源文件 / 货位（空格多词）..." style="flex:1;min-width:240px;height:33px;padding:0 11px;border:1.5px solid #0d9488;border-radius:7px;font-size:13px;background:#fff;" />
+          <select id="ost-rm-filter" style="height:33px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;font-size:12px;background:#fff;">
+            <option value="all">全部可补 (${summary.count})</option>
+            <option value="full">✅ 全额可补 (${summary.fullCount})</option>
+            <option value="partial">🟠 部分可补 (${summary.partialCount})</option>
+          </select>
+          <button type="button" class="btn-sm" id="ost-rm-copy" style="background:#0f766e;color:#fff;border-color:#0f766e;font-weight:700;">📋 复制可补清单(含2105)</button>
+          <button type="button" class="btn-sm" id="ost-rm-exp" style="background:#2563eb;color:#fff;border-color:#2563eb;font-weight:700;">💾 导出 Excel</button>
+          <button type="button" class="btn-sm" id="ost-rm-ledger" style="background:#fff;color:#1e40af;border-color:#93c5fd;font-weight:700;">📒 去总账筛选</button>
+        </div>
+        <div id="ost-rm-meta" style="padding:5px 16px;background:#fff;border-bottom:1px solid #f1f5f9;font-size:12px;color:#475569;"></div>
+        <div style="flex:1;overflow:auto;">
+          <table style="width:100%;border-collapse:collapse;font-size:12px;">
+            <thead style="position:sticky;top:0;background:#f1f5f9;z-index:1;">
+              <tr>
+                <th style="padding:7px 8px;text-align:left;border-bottom:1px solid #cbd5e1;white-space:nowrap;">原领用日期</th>
+                <th style="padding:7px 8px;text-align:left;border-bottom:1px solid #cbd5e1;white-space:nowrap;">类型</th>
+                <th style="padding:7px 8px;text-align:left;border-bottom:1px solid #cbd5e1;white-space:nowrap;">物料编码</th>
+                <th style="padding:7px 8px;text-align:left;border-bottom:1px solid #cbd5e1;">物资名称 / 规格</th>
+                <th style="padding:7px 8px;text-align:right;border-bottom:1px solid #cbd5e1;white-space:nowrap;">待补数</th>
+                <th style="padding:7px 8px;text-align:right;border-bottom:1px solid #cbd5e1;white-space:nowrap;">现存量(P9/总)</th>
+                <th style="padding:7px 8px;text-align:left;border-bottom:1px solid #cbd5e1;">货位</th>
+                <th style="padding:7px 8px;text-align:left;border-bottom:1px solid #cbd5e1;">补单建议</th>
+                <th style="padding:7px 8px;text-align:left;border-bottom:1px solid #cbd5e1;">来源文件 / 领料人</th>
+              </tr>
+            </thead>
+            <tbody id="ost-rm-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+
+    const qIn = overlay.querySelector('#ost-rm-q');
+    const fSel = overlay.querySelector('#ost-rm-filter');
+    const tbody = overlay.querySelector('#ost-rm-tbody');
+    const metaEl = overlay.querySelector('#ost-rm-meta');
+    let curList = [];
+
+    const renderList = () => {
+      const tokens = String(qIn.value || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const mode = fSel.value;
+      curList = allItems.filter(x => {
+        if (mode === 'full' && !x.canFullBackfill) return false;
+        if (mode === 'partial' && x.canFullBackfill) return false;
+        if (!tokens.length) return true;
+        const hay = `${x.reqDate} ${x.kind} ${x.code} ${x.name} ${x.spec} ${x.requester} ${x.department} ${x.sourceFile} ${x.p9Locs} ${x.allWhLocs} ${x.boxMark}`.toLowerCase();
+        return tokens.every(t => hay.includes(t));
+      });
+      metaEl.innerHTML = `当前显示 <b>${curList.length}</b> / ${allItems.length} 项`;
+      if (!curList.length) {
+        tbody.innerHTML = '<tr><td colspan="9" style="padding:32px;text-align:center;color:#94a3b8;">无匹配的可补单明细</td></tr>';
+        return;
+      }
+      tbody.innerHTML = curList.map(x => `
+        <tr style="border-bottom:1px solid #f1f5f9;">
+          <td style="padding:6px 8px;white-space:nowrap;font-family:monospace;">${U.escHtml(x.reqDate || '—')}</td>
+          <td style="padding:6px 8px;white-space:nowrap;"><span style="display:inline-block;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:700;${x.kind === '手工单' ? 'background:#fee2e2;color:#991b1b;' : 'background:#ffedd5;color:#9a3412;'}">${U.escHtml(x.kind)}</span></td>
+          <td style="padding:6px 8px;white-space:nowrap;"><span class="ost-rm-cp" data-cp="${U.escHtml(x.code)}" title="点击复制编码" style="font-family:monospace;font-weight:700;color:#1d4ed8;cursor:pointer;text-decoration:underline dotted;">${U.escHtml(x.code)}</span></td>
+          <td style="padding:6px 8px;"><div style="font-weight:600;color:#0f172a;">${U.escHtml(x.name || '')}</div>${x.spec ? `<div style="font-size:11px;color:#64748b;">${U.escHtml(x.spec)}</div>` : ''}</td>
+          <td style="padding:6px 8px;text-align:right;white-space:nowrap;font-weight:700;color:#b91c1c;">${U.fmtNum(x.unissued)} ${U.escHtml(x.unit || '')}</td>
+          <td style="padding:6px 8px;text-align:right;white-space:nowrap;font-weight:700;color:#047857;">${x.p9StockQty > 0 ? `${U.fmtNum(x.p9StockQty)} / ` : ''}${U.fmtNum(x.liveStockQty)}</td>
+          <td style="padding:6px 8px;font-size:11.5px;color:#334155;">${x.p9Locs ? `<span class="ost-rm-cp" data-cp="${U.escHtml(x.p9Locs)}" title="点击复制P9货位" style="color:#0f766e;font-weight:700;cursor:pointer;">P9:${U.escHtml(x.p9Locs)}</span>` : ''}${x.allWhLocs ? `<div style="font-size:11px;color:#64748b;">${U.escHtml(x.allWhLocs)}</div>` : ''}</td>
+          <td style="padding:6px 8px;white-space:nowrap;"><span style="display:inline-block;padding:2px 7px;border-radius:999px;font-size:11px;font-weight:700;${x.canFullBackfill ? 'background:#dcfce7;color:#166534;' : 'background:#fef3c7;color:#92400e;'}">${x.canFullBackfill ? '✅ 全额可补' : `🟠 可先补${U.fmtNum(x.liveStockQty)}`}</span></td>
+          <td style="padding:6px 8px;font-size:11.5px;color:#475569;"><div>${U.escHtml(x.sourceFile || '')}</div><div style="font-size:11px;color:#64748b;">${U.escHtml(x.requester || '')}${x.department ? ` · ${U.escHtml(x.department)}` : ''}</div></td>
+        </tr>
+      `).join('');
+    };
+
+    tbody.onclick = e => {
+      const cp = e.target.closest('.ost-rm-cp');
+      if (!cp) return;
+      const val = cp.dataset.cp || '';
+      if (val) U.copyText(val).then(() => U.toast(`✅ 已复制：${val}`, 'success')).catch(() => {});
+    };
+
+    overlay.querySelector('#ost-rm-copy').onclick = () => {
+      if (window.OstLedgerV41 && typeof window.OstLedgerV41.copyRestockedTsv === 'function') {
+        window.OstLedgerV41.copyRestockedTsv(curList);
+      }
+    };
+    overlay.querySelector('#ost-rm-exp').onclick = () => {
+      if (!curList.length) return U.toast('当前无匹配记录可导出', 'info');
+      const headers = ['原领用日期', '类型', '来源文件', '部门', '领料人', '物料编码', '物资名称', '规格型号', '单位', '待补数量', '现存量总计', 'P9现存量', 'P9货位', '全部仓库货位', '补单建议', '2105'];
+      const rows = curList.map(x => [
+        x.reqDate || '', x.kind || '', x.sourceFile || '', x.department || '', x.requester || '',
+        x.code || '', x.name || '', x.spec || '', x.unit || '',
+        x.unissued, x.liveStockQty, x.p9StockQty, x.p9Locs || '', x.allWhLocs || '',
+        x.canFullBackfill ? '全额可补' : `部分可补(可先补${U.fmtNum(x.liveStockQty)})`, '2105'
+      ]);
+      U.exportWorkbook([{ name: 'P9现存量可补单清单', headers, rows, textCols: [0, 5, 12, 15], numCols: [9, 10, 11] }], 'P9_现存量可补单清单.xlsx');
+      U.toast(`✅ 已导出 ${rows.length} 条 P9 现存量可补单清单`, 'success');
+    };
+    overlay.querySelector('#ost-rm-ledger').onclick = () => {
+      close();
+      state.subTab = 'ledger';
+      persistState();
+      if (root) renderModule(root);
+      if (window.OstLedgerV41 && typeof window.OstLedgerV41.focusRestocked === 'function') {
+        setTimeout(() => window.OstLedgerV41.focusRestocked(root && root.querySelector('#o-ledger-root')), 60);
+      }
+    };
+
+    const close = () => { document.removeEventListener('keydown', onEsc); overlay.remove(); };
+    const onEsc = e => { if (e.key === 'Escape') close(); };
+    document.addEventListener('keydown', onEsc);
+    overlay.querySelector('#ost-rm-close').onclick = close;
+    overlay.onclick = e => { if (e.target === overlay) close(); };
+    qIn.addEventListener('input', renderList);
+    fSel.onchange = renderList;
+
+    renderList();
+    setTimeout(() => qIn.focus(), 40);
+  }
+
   function renderModule(root) {
     const st = state.p9Stats || { total: 0, hasAcc: 0, manual: 0, skipped: 0 };
+    const restock = (state.stockMap && state.stockMap.size > 0 && state.p9RestockSummary && state.p9RestockSummary.count > 0)
+      ? state.p9RestockSummary
+      : null;
 
     root.innerHTML = `
       <div class="panel">
@@ -1547,6 +1703,11 @@
           <span id="o-stock-pill" class="pill ${state.stockMap.size ? 'pill-green' : 'pill-orange'}" style="display:inline-flex;align-items:center;gap:5px;${state.stockMap.size ? 'cursor:pointer;' : ''}" title="${state.stockMap.size ? '点击直接打开 OST 现存量查询窗口' : ''}">
             ${state.stockMap.size ? `现存量：${state.stockCount} 条 / ${state.stockMap.size} 编码 <button id="o-clr-stock" type="button" title="清空现存量" style="border:none;background:none;color:inherit;cursor:pointer;font-weight:700;padding:0 2px;font-size:13px;">×</button>` : '未导入现存量'}
           </span>
+          ${restock ? `
+            <button type="button" class="btn" id="o-restock-pill" style="background:linear-gradient(135deg,#fef3c7,#dbeafe);color:#1e3a8a;border:1.5px solid #2563eb;font-weight:800;" title="点击打开 P9 现存量补单提示清单（可一键复制/导出）">
+              💡 P9 现存量补单提示：<b>${restock.count}</b> 项可补（${restock.docCount} 单）
+            </button>
+          ` : ''}
         </div>
       </div>
 
@@ -1600,6 +1761,52 @@
             <div class="kpi-card ${st.manual ? 'red' : 'green'}"><div class="kpi-label">未入库开手工单</div><div class="kpi-val">${st.manual}</div></div>
             <div class="kpi-card orange"><div class="kpi-label">无编码</div><div class="kpi-val">${st.skipped}</div></div>
           </div>
+
+          ${restock ? `
+            <div id="o-p9-restock-banner" style="margin-bottom:10px;padding:10px 13px;border-radius:9px;border:1.5px solid #0d9488;background:linear-gradient(135deg,#f0fdfa,#eff6ff);font-size:12px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:7px;">
+                <div style="font-weight:800;color:#0f766e;font-size:12.5px;">
+                  💡 P9 现存量补单提示：历史未出库有 <b>${restock.count}</b> 项现已有库存可补开系统单（涉及 <b>${restock.docCount}</b> 份单据 · 全额可补 <b>${restock.fullCount}</b> / 部分可补 <b>${restock.partialCount}</b>）
+                </div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button type="button" class="btn-sm" id="o-p9-restock-open" style="background:#0f766e;color:#fff;border-color:#0f766e;font-weight:700;">🔍 查看全部可补明细 (${restock.count})</button>
+                  <button type="button" class="btn-sm" id="o-p9-restock-copy" style="background:#fff;color:#0f766e;border-color:#5eead4;font-weight:700;">📋 复制可补清单(含2105)</button>
+                  <button type="button" class="btn-sm" id="o-p9-restock-ledger" style="background:#fff;color:#1e40af;border-color:#93c5fd;font-weight:700;">📒 去总账筛选</button>
+                </div>
+              </div>
+              <div style="overflow:auto;border:1px solid #cbd5e1;border-radius:7px;background:#fff;">
+                <table style="width:100%;border-collapse:collapse;font-size:11.5px;">
+                  <thead style="background:#f8fafc;">
+                    <tr>
+                      <th style="padding:5px 8px;text-align:left;border-bottom:1px solid #e2e8f0;white-space:nowrap;">原日期</th>
+                      <th style="padding:5px 8px;text-align:left;border-bottom:1px solid #e2e8f0;white-space:nowrap;">类型</th>
+                      <th style="padding:5px 8px;text-align:left;border-bottom:1px solid #e2e8f0;white-space:nowrap;">物料编码</th>
+                      <th style="padding:5px 8px;text-align:left;border-bottom:1px solid #e2e8f0;">物资名称</th>
+                      <th style="padding:5px 8px;text-align:right;border-bottom:1px solid #e2e8f0;white-space:nowrap;">待补数</th>
+                      <th style="padding:5px 8px;text-align:right;border-bottom:1px solid #e2e8f0;white-space:nowrap;">现存量</th>
+                      <th style="padding:5px 8px;text-align:left;border-bottom:1px solid #e2e8f0;">货位</th>
+                      <th style="padding:5px 8px;text-align:left;border-bottom:1px solid #e2e8f0;">来源文件</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${restock.items.slice(0, 5).map(x => `
+                      <tr style="border-bottom:1px solid #f1f5f9;">
+                        <td style="padding:4px 8px;white-space:nowrap;font-family:monospace;">${U.escHtml(x.reqDate || '—')}</td>
+                        <td style="padding:4px 8px;white-space:nowrap;"><span style="padding:1px 5px;border-radius:4px;font-size:10.5px;font-weight:700;${x.kind === '手工单' ? 'background:#fee2e2;color:#991b1b;' : 'background:#ffedd5;color:#9a3412;'}">${U.escHtml(x.kind)}</span></td>
+                        <td style="padding:4px 8px;white-space:nowrap;font-family:monospace;font-weight:700;color:#1d4ed8;">${U.escHtml(x.code)}</td>
+                        <td style="padding:4px 8px;color:#0f172a;">${U.escHtml(x.name || '')}</td>
+                        <td style="padding:4px 8px;text-align:right;white-space:nowrap;font-weight:700;color:#b91c1c;">${U.fmtNum(x.unissued)}${U.escHtml(x.unit || '')}</td>
+                        <td style="padding:4px 8px;text-align:right;white-space:nowrap;font-weight:700;color:#047857;">${U.fmtNum(x.liveStockQty)}${x.canFullBackfill ? ' ✅' : ' 🟠'}</td>
+                        <td style="padding:4px 8px;color:#334155;">${U.escHtml(x.p9Locs || x.allWhLocs || '')}</td>
+                        <td style="padding:4px 8px;color:#64748b;">${U.escHtml(x.sourceFile || '')}</td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+              ${restock.count > 5 ? `<div style="margin-top:4px;font-size:11px;color:#475569;text-align:right;">仅预览前 5 项，点击上方「查看全部可补明细 (${restock.count})」查看完整列表</div>` : ''}
+            </div>
+          ` : ''}
 
           ${(() => {
             if (!state.p9BackfillRows.length) return '';
@@ -1687,6 +1894,7 @@
       if (ls.docCount > 0) {
         const parts = [`${ls.docCount}单`];
         if (ls.pendingCkRows) parts.push(`${ls.pendingCkRows}待填`);
+        if (ls.restockedRows) parts.push(`💡可补${ls.restockedRows}`);
         if (ls.errorCount) parts.push(`🔴${ls.errorCount}错`);
         b.textContent = `📒 永久领料总账 (${parts.join('·')})`;
       } else {
@@ -1712,6 +1920,25 @@
 
     const btnSearchStock = root.querySelector('#o-search-stock');
     if (btnSearchStock) btnSearchStock.onclick = () => openOstStockModal();
+    const btnRestockPill = root.querySelector('#o-restock-pill');
+    if (btnRestockPill) btnRestockPill.onclick = () => openP9RestockModal(root);
+    const btnP9RestockOpen = root.querySelector('#o-p9-restock-open');
+    if (btnP9RestockOpen) btnP9RestockOpen.onclick = () => openP9RestockModal(root);
+    const btnP9RestockCopy = root.querySelector('#o-p9-restock-copy');
+    if (btnP9RestockCopy) btnP9RestockCopy.onclick = () => {
+      if (window.OstLedgerV41 && typeof window.OstLedgerV41.copyRestockedTsv === 'function') {
+        window.OstLedgerV41.copyRestockedTsv(state.p9RestockSummary && state.p9RestockSummary.items);
+      }
+    };
+    const btnP9RestockLedger = root.querySelector('#o-p9-restock-ledger');
+    if (btnP9RestockLedger) btnP9RestockLedger.onclick = () => {
+      state.subTab = 'ledger';
+      persistState();
+      renderModule(root);
+      if (window.OstLedgerV41 && typeof window.OstLedgerV41.focusRestocked === 'function') {
+        setTimeout(() => window.OstLedgerV41.focusRestocked(root.querySelector('#o-ledger-root')), 60);
+      }
+    };
     const stockPill = root.querySelector('#o-stock-pill');
     if (stockPill && state.stockMap.size) {
       stockPill.onclick = e => {
@@ -1723,8 +1950,13 @@
     if (btnClrStock) btnClrStock.onclick = e => {
       e.stopPropagation();
       state.stockMap = new Map();
+      window.__wbOstStockMap = state.stockMap;
       state.stockCount = 0;
+      state.p9RestockSummary = null;
       persistState();
+      if (window.OstLedgerV41 && typeof window.OstLedgerV41.refreshHealthWithStock === 'function') {
+        window.OstLedgerV41.refreshHealthWithStock().catch(() => {});
+      }
       renderModule(root);
       U.toast('🗑️ 已清空 OST 现存量底表', 'info');
     };
@@ -2236,6 +2468,7 @@
       this._root = container;
       renderModule(container);
       await hydrateState();
+      await refreshP9RestockSummary();
       renderModule(container);
       if (!this._pasteBound) {
         this._pasteBound = true;
@@ -2322,14 +2555,25 @@
       const ls = e && e.detail;
       if (!ls || !lastMountedRoot || !lastMountedRoot.isConnected) return;
       const b = lastMountedRoot.querySelector('#ost-sub-ledger');
-      if (!b) return;
-      if (ls.docCount > 0) {
-        const parts = [`${ls.docCount}单`];
-        if (ls.pendingCkRows) parts.push(`${ls.pendingCkRows}待填`);
-        if (ls.errorCount) parts.push(`🔴${ls.errorCount}错`);
-        b.textContent = `📒 永久领料总账 (${parts.join('·')})`;
-      } else {
-        b.textContent = '📒 永久领料总账';
+      if (b) {
+        if (ls.docCount > 0) {
+          const parts = [`${ls.docCount}单`];
+          if (ls.pendingCkRows) parts.push(`${ls.pendingCkRows}待填`);
+          if (ls.restockedRows) parts.push(`💡可补${ls.restockedRows}`);
+          if (ls.errorCount) parts.push(`🔴${ls.errorCount}错`);
+          b.textContent = `📒 永久领料总账 (${parts.join('·')})`;
+        } else {
+          b.textContent = '📒 永久领料总账';
+        }
+      }
+      const prevCnt = (state.p9RestockSummary && state.p9RestockSummary.count) || 0;
+      const nextCnt = Number(ls.restockedRows) || 0;
+      if (prevCnt !== nextCnt) {
+        refreshP9RestockSummary().then(() => {
+          if (lastMountedRoot && lastMountedRoot.isConnected && state.subTab !== 'ledger') {
+            renderModule(lastMountedRoot);
+          }
+        }).catch(() => {});
       }
     });
   }

@@ -254,6 +254,8 @@
             detailCount: state.realDetailCount || 0,
             pendingCkRows: state.pendingCkRows || 0,
             manualRows: state.manualRows || 0,
+            restockedRows: state.restockedRows || 0,
+            restockedDocCount: state.restockedDocCount || 0,
             issueRows: state.issueRows || 0,
             errorCount,
             warnCount
@@ -436,6 +438,8 @@
 
     const detailRows = [];
     const fileSummaryRows = [];
+    const restockedItems = [];
+    const restockedDocIds = new Set();
     let detailSeq = 1;
     let sysNormalRows = 0, pendingCkRows = 0, suppRows = 0, partialRows = 0, manualRows = 0, restockedRows = 0, issueRows = 0;
     const liveStockMap = (typeof window !== 'undefined' && window.__wbOstStockMap instanceof Map) ? window.__wbOstStockMap : null;
@@ -470,11 +474,22 @@
         const earlierThanFile = doc.reqDate ? sysDates.filter(d => d < doc.reqDate) : [];
         const liveCode = String(it.materialCode || '').trim();
         let liveStockQty = 0;
-        if (isManual && liveStockMap && liveCode && !ckNos.length) {
+        let p9StockQty = 0;
+        let p9Locs = '';
+        let allWhLocs = '';
+        const needsBackfill = Boolean(liveCode && unissued > 1e-6 && ((isManual && !ckNos.length) || isPartial));
+        if (needsBackfill && liveStockMap) {
           const stkHits = liveStockMap.get(liveCode) || [];
-          liveStockQty = stkHits.reduce((s, h) => s + (Number(h.qty) || 0), 0);
+          liveStockQty = Math.round(stkHits.reduce((s, h) => s + (Number(h.qty) || 0), 0) * 1e6) / 1e6;
+          if (liveStockQty > 0) {
+            const p9Hits = stkHits.filter(h => (Number(h.qty) || 0) > 0 && /P9|2105/i.test(`${h.wh || ''} ${h.loc || ''} ${h.locName || ''}`));
+            p9StockQty = Math.round(p9Hits.reduce((s, h) => s + (Number(h.qty) || 0), 0) * 1e6) / 1e6;
+            p9Locs = [...new Set(p9Hits.map(h => h.loc || h.locName || h.wh).filter(Boolean))].join(' / ');
+            allWhLocs = [...new Set(stkHits.filter(h => (Number(h.qty) || 0) > 0).map(h => `${h.wh || ''}${h.loc ? `:${h.loc}` : ''}(${fmtNum(h.qty)})`).filter(Boolean))].join('；');
+          }
         }
-        const isRestocked = isManual && liveStockQty > 0;
+        const isRestocked = needsBackfill && liveStockQty > 0;
+        const canFullBackfill = isRestocked && (liveStockQty + 1e-9 >= unissued);
 
         const finalRequester =
           (it.requester && it.requester !== '未填')
@@ -492,11 +507,41 @@
         for (const d of earlierThanFile) { if (!docEarlierDates.includes(d)) docEarlierDates.push(d); }
         for (const d of laterDates) { if (!docLaterDates.includes(d)) docLaterDates.push(d); }
 
+        if (isRestocked) {
+          docRestocked++;
+          restockedRows++;
+          restockedDocIds.add(doc.id);
+          restockedItems.push({
+            docId: doc.id,
+            itemUid: it.uid,
+            sourceFile: sourceLabel,
+            reqDate: unifiedDate || doc.reqDate || '',
+            department: (it.departmentOverride && String(it.departmentOverride).trim()) ? String(it.departmentOverride).trim() : (doc.department || ''),
+            requester: finalRequester,
+            kind: isManual ? '手工单' : '部分出库',
+            code: liveCode,
+            name: it.materialName || '',
+            spec: it.spec || '',
+            unit: it.unit || '',
+            qty,
+            allocated,
+            unissued,
+            liveStockQty,
+            p9StockQty,
+            p9Locs,
+            allWhLocs,
+            canFullBackfill,
+            boxMark: it.boxMark || '',
+            purpose: it.purpose || ''
+          });
+        }
+
         let statusText, statusColor;
         if (isManual) {
-          statusText = isRestocked ? `手工单·可补系统单(现存${fmtNum(liveStockQty)})` : '手工单';
+          statusText = isRestocked
+            ? `手工单·${canFullBackfill ? '可全补' : '可部分补'}(现存${fmtNum(liveStockQty)})`
+            : '手工单';
           statusColor = 'red'; docManual++; manualRows++;
-          if (isRestocked) { docRestocked++; restockedRows++; }
         } else if (laterDates.length > 0) {
           statusText = isPartial
             ? `手工单已补单(部分)(${laterDates.join('/')})`
@@ -504,7 +549,7 @@
           statusColor = 'yellow'; docSupp++; suppRows++;
           if (isPartial) { docPartial++; partialRows++; }
         } else if (isPartial) {
-          statusText = isPendingCk ? '部分出库(待填单号)' : '部分出库';
+          statusText = isPendingCk ? '部分出库(待填单号)' : (isRestocked ? `部分出库·可补余量(现存${fmtNum(liveStockQty)})` : '部分出库');
           statusColor = 'orange'; docSysNormal++; docPartial++; partialRows++;
           if (isPendingCk) { docPendingCk++; pendingCkRows++; }
         } else if (isPendingCk) {
@@ -519,7 +564,9 @@
         let issueColor = '';
         const setIssueColor = c => { if (!issueColor) issueColor = c; };
         if (isRestocked) {
-          issues.push(`💡现存${fmtNum(liveStockQty)}可补系统单`);
+          issues.push(canFullBackfill
+            ? `💡现存${fmtNum(liveStockQty)}可全额补单(待补${fmtNum(unissued)})`
+            : `💡现存${fmtNum(liveStockQty)}可部分补单(待补${fmtNum(unissued)})`);
           setIssueColor('blue');
         }
         if (earlierThanFile.length > 0) {
@@ -646,6 +693,8 @@
     state.partialRows = partialRows;
     state.manualRows = manualRows;
     state.restockedRows = restockedRows;
+    state.restockedDocCount = restockedDocIds.size;
+    state.restockedItems = restockedItems;
     state.issueRows = issueRows;
     state.healthAlerts = runLedgerHealthAudit();
   }
@@ -663,8 +712,6 @@
     const noDateDocs = [];
     const dupMap = new Map();
     const dupHits = [];
-    const restockedManuals = [];
-    const liveStockMap = (typeof window !== 'undefined' && window.__wbOstStockMap instanceof Map) ? window.__wbOstStockMap : null;
 
     for (const doc of docs) {
       if (!doc.reqDate) noDateDocs.push(doc.sourceFile || doc.reqNo || '未命名');
@@ -694,16 +741,22 @@
             dupMap.set(sig, doc.sourceFile);
           }
         }
-
-        // 实时对比最新现存量底表：检查历史「手工单」是否现已入账到货可补开系统单
-        if (liveStockMap && code && alloc <= 1e-9 && !cks.length) {
-          const hits = liveStockMap.get(code) || [];
-          const stk = hits.reduce((s, h) => s + (Number(h.qty) || 0), 0);
-          if (stk > 0) restockedManuals.push(`${code}(现存${fmtNum(stk)})`);
-        }
       }
     }
 
+    const restockedList = Array.isArray(state.restockedItems) ? state.restockedItems : [];
+    if (restockedList.length) {
+      const fullCnt = restockedList.filter(x => x.canFullBackfill).length;
+      const partCnt = restockedList.length - fullCnt;
+      const docCnt = state.restockedDocCount || new Set(restockedList.map(x => x.docId)).size;
+      const preview = restockedList.slice(0, 5).map(x => `${x.code}(待补${fmtNum(x.unissued)}/现存${fmtNum(x.liveStockQty)})`).join('、');
+      alerts.push({
+        level: 'warn', code: 'RESTOCKED_MANUAL', count: restockedList.length,
+        title: `💡 P9 现存量补单提示：${restockedList.length} 项历史未出库物资已有库存可补单（${docCnt} 份单据 · 全额${fullCnt}/部分${partCnt}）`,
+        detail: `${preview}${restockedList.length > 5 ? ' 等' : ''}`,
+        filter: 'RESTOCKED', action: 'copy_restocked'
+      });
+    }
     if (badQtyList.length) {
       alerts.push({
         level: 'error', code: 'BAD_QTY', count: badQtyList.length,
@@ -766,14 +819,6 @@
         title: `有 ${noDateDocs.length} 份单据缺少领用日期`,
         detail: `涉及文件：${noDateDocs.slice(0, 3).join('、')}${noDateDocs.length > 3 ? ' 等' : ''}，建议补齐日期以便按日排序与补单追踪。`,
         filter: 'ALL'
-      });
-    }
-    if (restockedManuals.length) {
-      alerts.push({
-        level: 'info', code: 'RESTOCKED_MANUAL', count: restockedManuals.length,
-        title: `💡 现存量联动提醒：${restockedManuals.length} 项历史「手工单」现已入账有库存，可补开系统单！`,
-        detail: `可补单编码：${restockedManuals.slice(0, 6).join('、')}${restockedManuals.length > 6 ? ' 等' : ''}。`,
-        filter: 'RESTOCKED'
       });
     }
     return alerts;
@@ -1775,10 +1820,77 @@
     }
   }
 
+  function focusRestocked(container) {
+    activeTab = 'details';
+    natureFilter = 'RESTOCKED';
+    searchQuery = '';
+    curPage = 1;
+    const box = container || lastMountContainer;
+    if (box && box.isConnected) {
+      renderPanel(box);
+    }
+  }
+
+  function buildRestockSummary() {
+    const items = Array.isArray(state.restockedItems) ? state.restockedItems : [];
+    const fullCount = items.filter(x => x.canFullBackfill).length;
+    const partialCount = items.length - fullCount;
+    const docCount = state.restockedDocCount || new Set(items.map(x => x.docId)).size;
+    return {
+      count: items.length,
+      fullCount,
+      partialCount,
+      docCount,
+      items: items.map(x => ({ ...x }))
+    };
+  }
+
+  async function getRestockSummary() {
+    await ensureHydrated();
+    rebuildViews();
+    return buildRestockSummary();
+  }
+
+  async function copyRestockedTsv(customItems) {
+    const list = Array.isArray(customItems) ? customItems : (state.restockedItems || []);
+    if (!list.length) {
+      U.toast('当前没有可补单的 P9 现存量物资', 'info');
+      return false;
+    }
+    const headers = ['原领用日期', '类型', '来源文件', '部门', '领料人', '物料编码', '物资名称', '规格型号', '单位', '待补数量', '现存量总计', 'P9现存量', 'P9货位', '全部仓库货位', '补单建议', '2105'];
+    const rows = list.map(x => [
+      x.reqDate || '',
+      x.kind || '',
+      x.sourceFile || '',
+      x.department || '',
+      x.requester || '',
+      x.code || '',
+      x.name || '',
+      x.spec || '',
+      x.unit || '',
+      fmtNum(x.unissued),
+      fmtNum(x.liveStockQty),
+      fmtNum(x.p9StockQty),
+      x.p9Locs || '',
+      x.allWhLocs || '',
+      x.canFullBackfill ? '全额可补' : `部分可补(可先补${fmtNum(x.liveStockQty)})`,
+      '2105'
+    ]);
+    const ok = await U.copyAsTSV(headers, rows, true);
+    if (ok) U.toast(`✅ 已复制 ${rows.length} 条 P9 可补单明细（含2105列）`, 'success');
+    return ok;
+  }
+
   async function refreshHealthWithStock() {
     await ensureHydrated();
-    if (!state.docs.length) return [];
-    state.healthAlerts = runLedgerHealthAudit();
+    if (!state.docs.length) {
+      state.restockedRows = 0;
+      state.restockedDocCount = 0;
+      state.restockedItems = [];
+      notifyLedgerUpdated();
+      return [];
+    }
+    rebuildViews();
     notifyLedgerUpdated();
     if (lastMountContainer && lastMountContainer.isConnected) {
       renderPanel(lastMountContainer);
@@ -2895,6 +3007,7 @@
                   </div>
                   <div style="display:flex;gap:5px;flex-shrink:0;">
                     ${a.action === 'fill_ck' ? `<button type="button" class="btn-sm ol-alert-fill-ck" style="background:#2563eb;color:#fff;border-color:#2563eb;font-weight:700;">✏️ 立即填 CK 单号</button>` : ''}
+                    ${a.action === 'copy_restocked' ? `<button type="button" class="btn-sm ol-alert-copy-restocked" style="background:#0f766e;color:#fff;border-color:#0f766e;font-weight:700;">📋 复制可补清单</button>` : ''}
                     <button type="button" class="btn-sm ol-alert-locate" data-idx="${idx}" style="background:#fff;color:#1e293b;border-color:#cbd5e1;">🔍 定位查看</button>
                   </div>
                 </div>`;
@@ -3021,6 +3134,9 @@
 
     container.querySelectorAll('.ol-alert-fill-ck').forEach(btn => {
       btn.onclick = () => openFillDocCkModal('', container);
+    });
+    container.querySelectorAll('.ol-alert-copy-restocked').forEach(btn => {
+      btn.onclick = () => copyRestockedTsv();
     });
     container.querySelectorAll('.ol-alert-locate').forEach(btn => {
       btn.onclick = () => {
@@ -3181,7 +3297,7 @@
   window.OstLedgerV41 = {
     async mount(container) {
       await ensureHydrated();
-      state.healthAlerts = runLedgerHealthAudit();
+      rebuildViews();
       renderPanel(container);
     },
     async addDroppedFiles(files, container) {
@@ -3195,16 +3311,22 @@
     updateDocCkRealtime,
     getDocStatus,
     focusDoc,
+    focusRestocked,
+    getRestockSummary,
+    copyRestockedTsv,
     refreshHealthWithStock,
     hasDocInLedger,
     async getStats() {
       await ensureHydrated();
+      rebuildViews();
       const alerts = state.healthAlerts || [];
       return {
         docCount: state.docs.length,
         detailCount: state.realDetailCount,
         pendingCkRows: state.pendingCkRows,
         manualRows: state.manualRows,
+        restockedRows: state.restockedRows || 0,
+        restockedDocCount: state.restockedDocCount || 0,
         issueRows: state.issueRows,
         errorCount: alerts.filter(a => a.level === 'error').length + (state.errors || []).length,
         warnCount: alerts.filter(a => a.level === 'warn').length
