@@ -813,6 +813,7 @@
       <div id="gsearch-scopes" style="padding:6px 16px;display:flex;gap:6px;flex-wrap:wrap;background:#f8fafc;border-bottom:1px solid #e2e8f0;flex:0 0 auto;">
         <button type="button" class="btn-sm gsearch-scope active" data-scope="all" style="background:#2563eb;color:#fff;border-color:#2563eb;">🌐 全部数据</button>
         <button type="button" class="btn-sm gsearch-scope" data-scope="hjf_stock">🏭 HJF现存量</button>
+        <button type="button" class="btn-sm gsearch-scope" data-scope="kps_all">🏗️ KPS台账</button>
         <button type="button" class="btn-sm gsearch-scope" data-scope="ost_stock">⚡ OST现存量</button>
         <button type="button" class="btn-sm gsearch-scope" data-scope="outbound">📋 出库与16列</button>
         <button type="button" class="btn-sm gsearch-scope" data-scope="verify">📄 黄单与照片</button>
@@ -1024,12 +1025,13 @@
   <!-- Excel 样式保留导出引擎 (ExcelJS 本地托管) -->
   <script defer src="./vendor/exceljs.min.js"></script>
   <!-- 核心公共库 -->
-  <script src="./core_utils.js?v=20261212d"></script>
-  <!-- 7 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
+  <script src="./core_utils.js?v=20261212g"></script>
+  <!-- 8 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
   <script src="./modules/mod_hjf_embed.js?v=20261212b"></script>
-  <script src="./modules/mod_16col_yellow.js?v=20261205g"></script>
-  <script src="./modules/mod_yellow_slip.js?v=20261212f"></script>
-  <script src="./modules/mod_photo_check.js?v=20261205g"></script>
+  <script src="./modules/mod_kps_embed.js?v=20261212g"></script>
+  <script src="./modules/mod_16col_yellow.js?v=20261212g"></script>
+  <script src="./modules/mod_yellow_slip.js?v=20261212g"></script>
+  <script src="./modules/mod_photo_check.js?v=20261212g"></script>
   <script src="./modules/mod_stagnant.js?v=20261205g"></script>
   <script src="./modules/ost_ledger_v41.js?v=20261208m"></script>
   <script src="./modules/mod_ost.js?v=20261208k"></script>
@@ -1055,7 +1057,7 @@
         pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
       }
 
-      const DEFAULT_ORDER = ['mod_hjf_embed', 'mod_16col_yellow', 'mod_yellow_slip', 'mod_photo_check', 'mod_stagnant', 'mod_ost', 'mod_laobao'];
+      const DEFAULT_ORDER = ['mod_hjf_embed', 'mod_kps_embed', 'mod_16col_yellow', 'mod_yellow_slip', 'mod_photo_check', 'mod_stagnant', 'mod_ost', 'mod_laobao'];
       const TAB_ORDER_KEY = 'wb_lab_tab_order_v1';
       let tabOrder = [...DEFAULT_ORDER];
       try {
@@ -1233,7 +1235,7 @@
         });
 
         const BILLING_GROUPS = [
-          { id: 'g_daily_billing', icon: '📝', title: '1. 日常开单', ids: ['mod_hjf_embed', 'mod_ost'] },
+          { id: 'g_daily_billing', icon: '📝', title: '1. 日常开单', ids: ['mod_hjf_embed', 'mod_kps_embed', 'mod_ost'] },
           { id: 'g_sheet_prep',    icon: '📊', title: '2. 制表整理', ids: ['mod_16col_yellow'] },
           { id: 'g_doc_verify',    icon: '✅', title: '3. 单据核销', ids: ['mod_yellow_slip', 'mod_photo_check'] },
           { id: 'g_special_ledg',  icon: '📁', title: '4. 专项台账', ids: ['mod_stagnant', 'mod_laobao'] }
@@ -1354,9 +1356,12 @@
         };
 
         const keys = [
-          { key: 'mod_16col_yellow', title: '📊 16列精简与自取' },
-          { key: 'mod_yellow_slip',  title: '📄 黄单回收核对' },
-          { key: 'mod_photo_check',  title: '📸 出库照片核对' },
+          { key: 'mod_16col_yellow', title: '📊 16列精简与自取 (HJF)' },
+          { key: 'kps_14col_dedup_v1', title: '📊 14列精简输出 (KPS)' },
+          { key: 'mod_yellow_slip',  title: '📄 黄单回收核对 (HJF)' },
+          { key: 'kps_yellow_slip_db', title: '📄 黄单回收核对 (KPS)' },
+          { key: 'mod_photo_check',  title: '📸 出库照片核对 (HJF)' },
+          { key: 'kps_photo_check_db', title: '📸 出库照片核对 (KPS)' },
           { key: 'mod_stagnant',     title: '🧱 呆滞品核扣' },
           { key: 'mod_ost',          title: '📦 OST 每日筛选与P9' },
           { key: 'mod_laobao',       title: '🦺 劳保发放统计' }
@@ -1442,14 +1447,13 @@
       if (memBtnTop) memBtnTop.onclick = () => { closeSettingsModal(); openMemoryManagerModal(); };
 
       // ⚡ 独立按钮式「快捷指令中心」(点悬浮球 或按 F2 / Ctrl+/，彻底规避浏览器快捷键冲突)
-      function sendHjfCmd(cmd) {
-        const ifr = document.getElementById('wb-hjf-iframe');
+      function sendIframeCmd(iframeId, msgType, label, cmd) {
+        const ifr = document.getElementById(iframeId);
         const cw = ifr && ifr.contentWindow;
         if (!cw) {
-          WB.Utils.toast('HJF 页面正在加载中，请稍候再试', 'info');
+          WB.Utils.toast(`${label} 页面正在加载中，请稍候再试`, 'info');
           return;
         }
-        // 优先同源同步直调（保留浏览器 User Activation，防止选文件弹窗/剪贴板被安全策略静默拦截）
         try {
           if (cmd === 'runAudit' && typeof cw.runAudit === 'function') { cw.runAudit(); return; }
           if (cmd === 'quickPick' && typeof cw.triggerQuickPickAndAudit === 'function') { cw.triggerQuickPickAndAudit(); return; }
@@ -1466,8 +1470,10 @@
           if (cmd === 'undo' && typeof cw.undoHjfAction === 'function') { cw.undoHjfAction(); return; }
           if (cmd === 'redo' && typeof cw.redoHjfAction === 'function') { cw.redoHjfAction(); return; }
         } catch {}
-        try { cw.postMessage({ type: 'wb-hjf-cmd', cmd }, '*'); } catch {}
+        try { cw.postMessage({ type: msgType, cmd }, '*'); } catch {}
       }
+      function sendHjfCmd(cmd) { sendIframeCmd('wb-hjf-iframe', 'wb-hjf-cmd', 'HJF', cmd); }
+      function sendKpsCmd(cmd) { sendIframeCmd('wb-kps-iframe', 'wb-kps-cmd', 'KPS', cmd); }
       function clickInActivePane(selector) {
         const pane = mountedPanes[activeId];
         if (!pane) return false;
@@ -1492,6 +1498,18 @@
               { title: '⚙️ 打开 HJF 工具箱', desc: '同步/人员维护/更新三现存量', run: () => sendHjfCmd('openTools') },
               { title: '📋 切 2.历史出库底表', desc: '查看已开单出库历史', run: () => sendHjfCmd('switchMaster') },
               { title: '📌 切 3.请购/未开单', desc: '管理待审批与未开单', run: () => sendHjfCmd('switchProc') }
+            ];
+          case 'mod_kps_embed':
+            return [
+              { title: '📂 选单自动核算', desc: '选择 KPS 申报单立即核算', cls: 'primary', run: () => sendKpsCmd('quickPick') },
+              { title: '📷 截图识单录出库', desc: '贴物资截图生成 KPS 14列', cls: 'primary', run: () => sendKpsCmd('openShot') },
+              { title: '▶ 一键核算', desc: '执行当前 KPS 工作台核算', run: () => sendKpsCmd('runAudit') },
+              { title: '🔍 查看 KPS 现存量', desc: '检索 KPS 实时现存量与仓位', run: () => sendKpsCmd('openStock') },
+              { title: '💾 导出 KPS 总账 .xlsx', desc: '导出 KPS 14 列与历史底表', cls: 'success', run: () => sendKpsCmd('exportLedger') },
+              { title: '📨 选中行询问请购', desc: '将选中行送入 KPS 请购审批', run: () => sendKpsCmd('sendProc') },
+              { title: '⚙️ 打开 KPS 工具箱', desc: '同步/人员维护/现存量/P10钢材', run: () => sendKpsCmd('openTools') },
+              { title: '📋 切历史出库底表', desc: '查看 KPS 已开单出库历史', run: () => sendKpsCmd('switchMaster') },
+              { title: '📌 切请购/未开单', desc: '管理 KPS 待审批与未开单', run: () => sendKpsCmd('switchProc') }
             ];
           case 'mod_ost':
             return [
@@ -1560,8 +1578,8 @@
 
         const sysCmds = [
           { title: '🔍 搜索 (Ctrl+K)', run: () => { const b = document.getElementById('wb-search-pill'); if (b) b.click(); } },
-          { title: '↩ 撤回', run: () => { if (activeId === 'mod_hjf_embed') sendHjfCmd('undo'); else if (WB.Undo) WB.Undo.undo(activeId); } },
-          { title: '↪ 重做', run: () => { if (activeId === 'mod_hjf_embed') sendHjfCmd('redo'); else if (WB.Undo) WB.Undo.redo(activeId); } },
+          { title: '↩ 撤回', run: () => { if (activeId === 'mod_hjf_embed') sendHjfCmd('undo'); else if (activeId === 'mod_kps_embed') sendKpsCmd('undo'); else if (WB.Undo) WB.Undo.undo(activeId); } },
+          { title: '↪ 重做', run: () => { if (activeId === 'mod_hjf_embed') sendHjfCmd('redo'); else if (activeId === 'mod_kps_embed') sendKpsCmd('redo'); else if (WB.Undo) WB.Undo.redo(activeId); } },
           { title: '☁️ 云同步', run: () => { const s = document.getElementById('wb-sync-pill'); if (s) s.click(); } },
           { title: '🧹 清内存', run: () => openMemoryManagerModal() },
           { title: '⚙️ 平台设置', run: () => openSettingsModal() }
@@ -1569,7 +1587,8 @@
 
         const roleGroups = [
           { title: '📝 1. 日常开单', items: [
-            { id: 'mod_hjf_embed', desc: '14列出库核算 / 现存量 / 请购' },
+            { id: 'mod_hjf_embed', desc: 'HJF 14列出库核算 / 现存量 / 请购' },
+            { id: 'mod_kps_embed', desc: 'KPS 14列领料核算 / 现存量 / P10钢材' },
             { id: 'mod_ost', desc: 'OST 每日筛选与 P9 核对' }
           ]},
           { title: '📊 2. 制表整理', items: [
@@ -1781,8 +1800,11 @@
         { id: 'mod_stagnant',     label: '🧱 呆滞品核扣' },
         { id: 'mod_ost',          label: '📦 OST 每日筛选与P9' },
         { id: 'mod_laobao',       label: '🦺 劳保发放统计' },
-        { id: 'mod_hjf_embed',    label: '🏭 HJF 出库核算（切页手动上传）' }
+        { id: 'mod_hjf_embed',    label: '🏭 HJF 出库核算（切页手动上传）' },
+        { id: 'mod_kps_embed',    label: '🏗️ KPS 领料核算（自动导入核算）' }
       ];
+
+      const KPS_ROUTE_DEPT_RE = /KPS|KARUNIA PERMAI|CCKP|P10钢材|电炉[三四五345]车间|回转窑[三四五345]车间|煤气站[三四五345]车间|原料[三四五345]车间|运输部KPS|汽车机械维修科|施工管理部公共|公辅车间|FURNACE\s*[345]|ROTARY\s*KILN\s*[345]|GAS\s*STATION\s*[345]|RAW\s*MATERIAL\s*[345]/i;
 
       async function classifySingleFile(file) {
         const name = file.name || '';
@@ -1792,10 +1814,10 @@
 
         if (isImg) {
           if (/黄单/i.test(name)) {
-            return { file, target: 'mod_yellow_slip', confidence: 'high', reason: '文件名含「黄单」图片', preview: '图片文件', candidates: ['mod_yellow_slip', 'mod_photo_check', 'mod_hjf_embed', 'mod_ost'] };
+            return { file, target: 'mod_yellow_slip', confidence: 'high', reason: '文件名含「黄单」图片', preview: '图片文件', candidates: ['mod_yellow_slip', 'mod_photo_check', 'mod_hjf_embed', 'mod_kps_embed', 'mod_ost'] };
           }
-          if (activeId === 'mod_hjf_embed' || activeId === 'mod_ost') {
-            return { file, target: activeId, confidence: 'high', reason: `当前位于【${WB.modules[activeId].title}】→ 直接打开物资截图识单任务窗`, preview: '物资截图', candidates: [activeId, activeId === 'mod_hjf_embed' ? 'mod_ost' : 'mod_hjf_embed', 'mod_photo_check', 'mod_yellow_slip'] };
+          if (activeId === 'mod_hjf_embed' || activeId === 'mod_kps_embed' || activeId === 'mod_ost') {
+            return { file, target: activeId, confidence: 'high', reason: `当前位于【${WB.modules[activeId].title}】→ 直接打开物资截图识单任务窗`, preview: '物资截图', candidates: [activeId, 'mod_hjf_embed', 'mod_kps_embed', 'mod_ost', 'mod_photo_check', 'mod_yellow_slip'] };
           }
           if (activeId === 'mod_photo_check' || activeId === 'mod_yellow_slip') {
             return { file, target: activeId, confidence: 'high', reason: `当前位于【${WB.modules[activeId].title}】直接接收图片`, preview: '图片文件', candidates: ['mod_photo_check', 'mod_yellow_slip', 'mod_hjf_embed', 'mod_ost'] };
@@ -1847,14 +1869,18 @@
         const preview = `Sheet: ${sheetNames.slice(0, 3).join(' / ') || '无'} (${maxCols}列) · ${previewCells.join(' | ') || '空表'}`;
 
         const titleAndHdrStr = topRows.slice(0, 5).flat().map(v => WB.Utils.cleanStr(v)).filter(Boolean).join(' ');
-        const isExplicitHjf = /HJF/i.test(name) && !/OST/i.test(name);
-        const isExplicitOst = /OST|P9/i.test(name) && !/HJF/i.test(name);
+        const isExplicitKps = KPS_ROUTE_DEPT_RE.test(`${name} ${titleAndHdrStr} ${allSheetsStr}`) && !/HJF/i.test(name);
+        const isExplicitHjf = /HJF/i.test(name) && !/OST|KPS/i.test(name);
+        const isExplicitOst = /OST|P9/i.test(name) && !/HJF|KPS/i.test(name);
 
-        // 0. 明确为 HJF 物资申报单 / 领料单（绝不能误跳 OST！）
-        const looksLikeReqSheet = (headStr.includes('领用数量') || headStr.includes('申领数量') || headStr.includes('申请数量') || headStr.includes('计划数量'))
-          && (headStr.includes('领料人') || headStr.includes('领料') || headStr.includes('仓库类型') || headStr.includes('存货名称') || headStr.includes('物资编码'));
+        // 0. 明确为 KPS / HJF 物资申报单 / 领料单（绝不能误跳 OST！）
+        const looksLikeReqSheet = (headStr.includes('领用数量') || headStr.includes('申领数量') || headStr.includes('申请数量') || headStr.includes('申请领用数量') || headStr.includes('计划数量'))
+          && (headStr.includes('领料人') || headStr.includes('领料') || headStr.includes('仓库类型') || headStr.includes('存货名称') || headStr.includes('物料名称') || headStr.includes('物资编码'));
+        if (isExplicitKps && (looksLikeReqSheet || /P10钢材/i.test(name))) {
+          return { file, target: 'mod_kps_embed', confidence: 'high', reason: '文件名或部门命中 KPS 特征 → 自动路由至 KPS 领料核算', preview, candidates: ['mod_kps_embed', 'mod_hjf_embed', 'mod_16col_yellow', 'mod_ost'] };
+        }
         if (isExplicitHjf && looksLikeReqSheet) {
-          return { file, target: 'mod_hjf_embed', confidence: 'medium', reason: '文件名含 HJF 且为物资申报/领料单（请在 HJF 出库核算页内上传）', preview, candidates: ['mod_hjf_embed', 'mod_16col_yellow', 'mod_ost'] };
+          return { file, target: 'mod_hjf_embed', confidence: 'medium', reason: '文件名含 HJF 且为物资申报/领料单（请在 HJF 出库核算页内上传）', preview, candidates: ['mod_hjf_embed', 'mod_kps_embed', 'mod_16col_yellow', 'mod_ost'] };
         }
 
         // 1. 呆滞品底表（极高区分度：结存主数量 / 呆滞消耗量统计）
@@ -2302,13 +2328,15 @@
               document.getElementById('sync-gist-id').value,
               document.getElementById('sync-token').value
             );
-            const hjfFrame = document.getElementById('wb-hjf-iframe');
-            if (hjfFrame && hjfFrame.contentWindow) {
-              try { hjfFrame.contentWindow.postMessage({ type: 'wb-trigger-gist-sync' }, '*'); } catch (_) {}
-            }
+            ['wb-hjf-iframe', 'wb-kps-iframe'].forEach(fid => {
+              const f = document.getElementById(fid);
+              if (f && f.contentWindow) {
+                try { f.contentWindow.postMessage({ type: 'wb-trigger-gist-sync' }, '*'); } catch (_) {}
+              }
+            });
             syncModal.style.display = 'none';
             WB.Utils.toast(`✅ 已将 ${migrated.length} 项旧 Gist 数据迁移至 Cloudflare D1 后端！以后无需再填 Token`, 'success');
-            if (activeId !== 'mod_hjf_embed') switchTab(activeId);
+            if (activeId !== 'mod_hjf_embed' && activeId !== 'mod_kps_embed') switchTab(activeId);
           } catch (err) {
             WB.Utils.toast('迁移失败：' + err.message, 'error');
           } finally {
@@ -2335,13 +2363,15 @@
         if (pullBtn) { pullBtn.disabled = true; pullBtn.textContent = '⏳ 同步中...'; }
         try {
           const updated = await WB.Store.pullAllFromCloud();
-          const hjfFrame = document.getElementById('wb-hjf-iframe');
-          if (hjfFrame && hjfFrame.contentWindow) {
-            try { hjfFrame.contentWindow.postMessage({ type: 'wb-trigger-gist-sync' }, '*'); } catch (_) {}
-          }
+          ['wb-hjf-iframe', 'wb-kps-iframe'].forEach(fid => {
+            const f = document.getElementById(fid);
+            if (f && f.contentWindow) {
+              try { f.contentWindow.postMessage({ type: 'wb-trigger-gist-sync' }, '*'); } catch (_) {}
+            }
+          });
           syncModal.style.display = 'none';
-          WB.Utils.toast(`云端同步完成（更新 ${updated.length} 个模块 + HJF 已同步）`, 'success');
-          if (activeId !== 'mod_hjf_embed') switchTab(activeId);
+          WB.Utils.toast(`云端同步完成（更新 ${updated.length} 个模块 + HJF/KPS 已同步）`, 'success');
+          if (activeId !== 'mod_hjf_embed' && activeId !== 'mod_kps_embed') switchTab(activeId);
         } catch (err) {
           WB.Utils.toast('拉取失败：' + err.message, 'error');
         } finally {
@@ -2349,7 +2379,7 @@
         }
       };
 
-      // 全站全量全局搜索引擎 (Ctrl+K)：100% 索引全部 7 大板块 / 16 份业务数据（只读检索，绝不串改任何台账）
+      // 全站全量全局搜索引擎 (Ctrl+K)：100% 索引全部 8 大板块（含 HJF / KPS / OST / 16&14列 / 黄单 / 照片 / 呆滞 / 劳保）
       (function initGlobalSearch() {
         const modal = document.getElementById('gsearch-modal');
         const input = document.getElementById('gsearch-input');
@@ -2362,10 +2392,10 @@
         let activeScope = 'all';
         let lastGroups = [];
 
-        function readHjfLocalIdb() {
+        function readEmbedLocalIdb(dbName, keys) {
           return new Promise(resolve => {
             try {
-              const req = indexedDB.open('HJF_Ledger_DB_v292', 1);
+              const req = indexedDB.open(dbName, 1);
               req.onupgradeneeded = () => {
                 const db = req.result;
                 if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
@@ -2374,15 +2404,6 @@
               req.onsuccess = () => {
                 const db = req.result;
                 if (!db.objectStoreNames.contains('kv')) { resolve(null); return; }
-                const keys = [
-                  ['workRows', 'hjf_work_rows_v292'],
-                  ['masterRecords', 'hjf_master_records_v292'],
-                  ['hjfStockBase', 'hjf_stock_base_v1'],
-                  ['p3Items', 'hjf_p3_items_v292'],
-                  ['gd1Items', 'hjf_gd1_items_v292'],
-                  ['procApprovals', 'hjf_proc_approvals_v1'],
-                  ['hjfSteelWeights', 'hjf_steel_weights_v1']
-                ];
                 const out = {};
                 let done = 0;
                 const tx = db.transaction('kv', 'readonly');
@@ -2398,7 +2419,15 @@
         }
 
         async function loadHjfDataForSearch() {
-          const localHjf = await readHjfLocalIdb();
+          const localHjf = await readEmbedLocalIdb('HJF_Ledger_DB_v292', [
+            ['workRows', 'hjf_work_rows_v292'],
+            ['masterRecords', 'hjf_master_records_v292'],
+            ['hjfStockBase', 'hjf_stock_base_v1'],
+            ['p3Items', 'hjf_p3_items_v292'],
+            ['gd1Items', 'hjf_gd1_items_v292'],
+            ['procApprovals', 'hjf_proc_approvals_v1'],
+            ['hjfSteelWeights', 'hjf_steel_weights_v1']
+          ]);
           const localHasData = localHjf && (
             (localHjf.hjfStockBase || []).length ||
             (localHjf.workRows || []).length ||
@@ -2420,14 +2449,46 @@
           return localHjf || null;
         }
 
+        async function loadKpsDataForSearch() {
+          const localKps = await readEmbedLocalIdb('KPS_Ledger_DB_v1', [
+            ['workRows', 'kps_work_rows_v1'],
+            ['masterRecords', 'kps_master_records_v1'],
+            ['hjfStockBase', 'kps_stock_base_v1'],
+            ['procApprovals', 'kps_proc_approvals_v1'],
+            ['hjfSteelWeights', 'kps_steel_weights_v1']
+          ]);
+          const localHasData = localKps && (
+            (localKps.hjfStockBase || []).length ||
+            (localKps.workRows || []).length ||
+            (localKps.masterRecords || []).length ||
+            (localKps.procApprovals || []).length ||
+            (localKps.hjfSteelWeights || []).length
+          );
+          if (localHasData) return localKps;
+          try {
+            if (await WB.Store.checkD1Available()) {
+              const r = await fetch('/api/data/kps_ledger_db', { credentials: 'same-origin' });
+              if (r.ok) {
+                const j = await r.json();
+                if (j && j.ok && j.exists && j.data) return j.data;
+              }
+            }
+          } catch (_) {}
+          return localKps || null;
+        }
+
         async function buildSearchIndex(force = false) {
           if (indexCache && !force) return indexCache;
           statusEl.textContent = '⏳ 加载中…';
-          const [hjf, m16, mYel, mPhoto, mStag, mOst, mOstLedger, mLao] = await Promise.all([
+          const [hjf, kps, m16, kps14, mYel, kpsYel, mPhoto, kpsPhoto, mStag, mOst, mOstLedger, mLao] = await Promise.all([
             loadHjfDataForSearch(),
+            loadKpsDataForSearch(),
             WB.Store.load('mod_16col_yellow').catch(() => null),
+            WB.Store.load('kps_14col_dedup_v1').catch(() => null),
             WB.Store.load('mod_yellow_slip').catch(() => null),
+            WB.Store.load('kps_yellow_slip_db').catch(() => null),
             WB.Store.load('mod_photo_check').catch(() => null),
+            WB.Store.load('kps_photo_check_db').catch(() => null),
             WB.Store.load('mod_stagnant').catch(() => null),
             WB.Store.load('mod_ost').catch(() => null),
             WB.Store.load('mod_ost_ledger').then(d => d || WB.Store.load('ost_ledger_v41')).catch(() => null),
@@ -2527,7 +2588,17 @@
             });
           }
 
-          indexCache = { hjf, hjfUsedMap, m16, mYel, mPhoto, mStag, stagFlat, mOst, mOstLedger, ostStockFlat, ostDailyFlat, mLao, laoFlat };
+          const kpsUsedMap = new Map();
+          if (kps && Array.isArray(kps.masterRecords)) {
+            kps.masterRecords.forEach(r => {
+              if (!r || r._isBlank || !r.code) return;
+              const c = String(r.code).trim().toUpperCase();
+              const q = parseFloat(r.qty) || 0;
+              if (q) kpsUsedMap.set(c, (kpsUsedMap.get(c) || 0) + q);
+            });
+          }
+
+          indexCache = { hjf, hjfUsedMap, kps, kpsUsedMap, m16, kps14, mYel, kpsYel, mPhoto, kpsPhoto, mStag, stagFlat, mOst, mOstLedger, ostStockFlat, ostDailyFlat, mLao, laoFlat };
 
           const stats = [];
           if (hjf) {
@@ -2536,6 +2607,14 @@
             const wCnt = (hjf.workRows || []).filter(r => r && !r._isBlank).length;
             const mCnt = (hjf.masterRecords || []).filter(r => r && !r._isBlank).length;
             stats.push(`HJF(现存${sCnt}${pgCnt ? `/P3GD1:${pgCnt}` : ''}/工作台${wCnt}/底表${mCnt}/请购${(hjf.procApprovals || []).length})`);
+          }
+          if (kps) {
+            const ksCnt = (kps.hjfStockBase || []).length;
+            const kwCnt = (kps.workRows || []).filter(r => r && !r._isBlank).length;
+            const kmCnt = (kps.masterRecords || []).filter(r => r && !r._isBlank).length;
+            if (ksCnt || kwCnt || kmCnt || (kps.procApprovals || []).length || (kps.hjfSteelWeights || []).length) {
+              stats.push(`KPS(现存${ksCnt}/工作台${kwCnt}/底表${kmCnt}/请购${(kps.procApprovals || []).length})`);
+            }
           }
           const ostLgCnt = mOstLedger ? (Number(mOstLedger.realDetailCount) || 0) : 0;
           if (ostStockFlat.length || ostDailyFlat.length || ostLgCnt || (mOst && ((mOst.auditRows || []).length || (mOst.p9BackfillRows || []).length))) {
@@ -2561,7 +2640,7 @@
           return terms.every(t => hay.includes(t));
         }
 
-        const GS_MOD_COLOR = { HJF: '#0f766e', OST: '#b45309', '16列': '#7c3aed', '黄单': '#a16207', '照片': '#be185d', '呆滞品': '#475569', '劳保': '#15803d' };
+        const GS_MOD_COLOR = { HJF: '#0f766e', KPS: '#0284c7', OST: '#b45309', '16列': '#7c3aed', '黄单': '#a16207', '照片': '#be185d', '呆滞品': '#475569', '劳保': '#15803d' };
         const GS_INIT_ROWS = 200;
         const gsT = v => (v == null ? '' : (typeof v === 'object' ? '' : String(v))).replace(/\s+/g, ' ').trim();
         const gsEsc = s => WB.Utils.escHtml(String(s == null ? '' : s));
@@ -2701,7 +2780,7 @@
           const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
           lastTerms = terms;
           const groups = [];
-          const { hjf, hjfUsedMap, m16, mYel, mPhoto, mStag, mOst, mOstLedger, ostStockFlat, mLao } = indexCache;
+          const { hjf, hjfUsedMap, kps, kpsUsedMap, m16, kps14, mYel, kpsYel, mPhoto, kpsPhoto, mStag, mOst, mOstLedger, ostStockFlat, mLao } = indexCache;
 
           // 统一收集：rows 为整行全字段（纯文本），整行任一列命中即入选；表头 cols 为该表真实列名
           const pushGroup = (mod, title, modId, scope, cols, allRows) => {
@@ -2722,6 +2801,7 @@
           const HJF14 = ['车间', '领料人', '仓库', '物料编码', '物资名称', '数量', '单位', '实际项目号', '生产线', '使用位置', '收支项目', '备注', '自取/补单', '特殊情况'];
           const K14 = ['dept', 'person', 'warehouse', 'code', 'name', 'qty', 'unit', 'project', 'line', 'usage', 'subject', 'remark', 'pickup', 'special'];
           const H16 = ['库存组织', '单据号', '出库日期', '仓库', '出入库类型', '领料部门', '物料编码', '物料名称', '单位', '实发数量', '备注', '行备注', '是否配送', '黄单是否回收', '欠请购单', '货位编码'];
+          const KPS_OUT14 = ['出库单号', '出库日期', '仓库', '出入库类型', '领料部门', '物料编码', '物料名称', '单位', '实发数量', '行备注', '是否配送', '黄单是否回收', '备注', '货位编码'];
           const H13 = ['出库单号', '出库日期', '仓库', '出库类别', '部门', '材料编码', '材料名称', '单位', '实发数量', '备注', '行备注', '是否配送', '黄单是否回收'];
 
           // 1. HJF
@@ -2749,6 +2829,46 @@
             pushGroup('HJF', '请购审批 / 未开单', 'mod_hjf_embed', 'outbound', ['状态', '部门', '仓库', '日期', '物料编码', '物资名称', '数量', '单位', '备注'], procRows);
             pushGroup('HJF', '钢材单重库', 'mod_hjf_embed', 'hjf_stock', ['物料编码', '物资名称', '单重(kg)', '主单位', '定长'],
               (hjf.hjfSteelWeights || []).map(s => [gsT(s.code), gsT(s.name), gsT(s.unitWeight), gsT(s.mainUnit), gsT(s.barLen)]));
+          }
+
+          // 1b. KPS 领料台账
+          if (kps) {
+            pushGroup('KPS', '实时现存量', 'mod_kps_embed', 'kps_all',
+              ['物料编码', '物资名称', '规格型号', '原基数', '已出库扣减', '实时现存', '单位', '仓库/货位'],
+              (kps.hjfStockBase || []).map(s => {
+                const used = kpsUsedMap.get(String(s.code || '').trim().toUpperCase()) || 0;
+                const live = Math.round(((Number(s.baseQty) || 0) - used) * 1e6) / 1e6;
+                return [gsT(s.code), gsT(s.name), gsT(s.spec), gsT(s.baseQty), gsT(used), gsT(live), gsT(s.unit), gsT(s.warehouses)];
+              }));
+            pushGroup('KPS', '当前核算工作台', 'mod_kps_embed', 'kps_all', ['日期', ...HJF14],
+              (kps.workRows || []).filter(r => r && !r._isBlank).map(r => [gsT(r.date), ...K14.map(k => gsT(r[k]))]));
+            pushGroup('KPS', '历史出库底表', 'mod_kps_embed', 'kps_all', ['日期', ...HJF14],
+              (kps.masterRecords || []).filter(r => r && !r._isBlank).map(r => [gsT(r.date), ...K14.map(k => gsT(r[k]))]));
+            const kProcRows = [];
+            (kps.procApprovals || []).forEach(p => {
+              const base = [gsT(p.status || '待审'), gsT(p.dept), gsT(p.warehouse), gsT(p.date || p.time || p.createdAt)];
+              const its = (p.items && p.items.length) ? p.items : [{}];
+              its.forEach(x => kProcRows.push([...base, gsT(x.code), gsT(x.name), gsT(x.qty), gsT(x.unit), gsT(x.remark || p.remark)]));
+            });
+            pushGroup('KPS', '请购审批 / 未开单', 'mod_kps_embed', 'kps_all', ['状态', '部门', '仓库', '日期', '物料编码', '物资名称', '数量', '单位', '备注'], kProcRows);
+            pushGroup('KPS', 'P10钢材单重库', 'mod_kps_embed', 'kps_all', ['物料编码', '物资名称', '单重(kg)', '主单位', '定长'],
+              (kps.hjfSteelWeights || []).map(s => [gsT(s.code), gsT(s.name), gsT(s.unitWeight), gsT(s.mainUnit), gsT(s.barLen)]));
+          }
+          if (kps14 && Array.isArray(kps14.mainRows) && kps14.mainRows.length) {
+            pushGroup('KPS', '材料出库单 (14列)', 'mod_16col_yellow', 'kps_all', KPS_OUT14, kps14.mainRows.map(arr2));
+          }
+          if (kpsYel && Array.isArray(kpsYel.rows) && kpsYel.rows.length) {
+            pushGroup('KPS', '黄单回收台账', 'mod_yellow_slip', 'kps_all', KPS_OUT14, kpsYel.rows.map(r => [r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[11], r[12], r[13], r[10], r[15]].map(gsT)));
+          }
+          if (kpsPhoto && Array.isArray(kpsPhoto.tickets) && kpsPhoto.tickets.length) {
+            const kPhotoRows = [];
+            kpsPhoto.tickets.forEach(t => {
+              const st = (t.matched || t.checked) ? '已核对' : '待核对';
+              const base = [st, gsT(t.date), gsT(t.dept), gsT(t.rec), gsT(t.wh), gsT(t.tag), gsT(t.matchType), gsT(t.matchedPage || '')];
+              const its = (t.items && t.items.length) ? t.items : [{}];
+              its.forEach(x => kPhotoRows.push([...base, gsT(x.code), gsT(x.name), gsT(x.qty), gsT(x.unit)]));
+            });
+            pushGroup('KPS', '出库照片核对', 'mod_photo_check', 'kps_all', ['核对状态', '日期', '车间/部门', '领料人', '仓库', '标签', '匹配方式', '匹配页', '物料编码', '物资名称', '数量', '单位'], kPhotoRows);
           }
 
           // 2. OST
@@ -3126,10 +3246,12 @@
         };
 
         const postEditToHjfIframe = (msg) => {
-          try {
-            const ifr = document.getElementById('wb-hjf-iframe');
-            if (ifr && ifr.contentWindow) ifr.contentWindow.postMessage(msg, '*');
-          } catch {}
+          ['wb-hjf-iframe', 'wb-kps-iframe'].forEach(fid => {
+            try {
+              const ifr = document.getElementById(fid);
+              if (ifr && ifr.contentWindow) ifr.contentWindow.postMessage(msg, '*');
+            } catch {}
+          });
         };
 
         let draggingPanelEl = null;
@@ -3313,9 +3435,9 @@
           mo.observe(mainEl, { childList: true, subtree: true });
         }
 
-        // HJF iframe 加载完后自动同步当前调整模式状态
+        // HJF / KPS iframe 加载完后自动同步当前调整模式状态
         window.addEventListener('message', (e) => {
-          if (e.data && e.data.type === 'hjf-ready') {
+          if (e.data && (e.data.type === 'hjf-ready' || e.data.type === 'kps-ready')) {
             postEditToHjfIframe({ type: 'wb-edit-mode', on: editMode });
           }
         });
@@ -3340,7 +3462,7 @@
           }
           const activePane = document.querySelector('.mod-pane.active');
           if (activePane) decoratePanePanels(activePane);
-          if (activeId === 'mod_hjf_embed') postEditToHjfIframe({ type: 'wb-edit-action', action: 'unhide' });
+          if (activeId === 'mod_hjf_embed' || activeId === 'mod_kps_embed') postEditToHjfIframe({ type: 'wb-edit-action', action: 'unhide' });
           WB.Utils.toast('已恢复显示本页所有隐藏功能块', 'info');
         };
         document.getElementById('wb-edit-reset-cols').onclick = () => {
@@ -3354,7 +3476,7 @@
           savePanelStyles();
           const activePane = document.querySelector('.mod-pane.active');
           if (activePane) decoratePanePanels(activePane);
-          if (activeId === 'mod_hjf_embed') postEditToHjfIframe({ type: 'wb-edit-action', action: 'reset' });
+          if (activeId === 'mod_hjf_embed' || activeId === 'mod_kps_embed') postEditToHjfIframe({ type: 'wb-edit-action', action: 'reset' });
           WB.Utils.toast('已恢复本页默认功能顺序、大小与显隐', 'info');
         };
 

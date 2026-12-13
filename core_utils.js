@@ -2318,7 +2318,7 @@
       const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || (document.activeElement && document.activeElement.isContentEditable)) return;
       const modId = global.WB && global.WB.activeModId;
-      if (!modId || modId === 'mod_hjf_embed') return;
+      if (!modId || modId === 'mod_hjf_embed' || modId === 'mod_kps_embed') return;
       if (!Undo.restorers.has(modId)) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
         e.preventDefault();
@@ -3316,7 +3316,7 @@
     modules: {},
     register(mod) {
       this.modules[mod.id] = mod;
-      if (mod && mod.id && mod.id !== 'mod_hjf_embed' && typeof mod.mount === 'function') {
+      if (mod && mod.id && mod.id !== 'mod_hjf_embed' && mod.id !== 'mod_kps_embed' && typeof mod.mount === 'function') {
         Undo.register(mod.id, async () => {
           if (mod._root) await mod.mount(mod._root);
         });

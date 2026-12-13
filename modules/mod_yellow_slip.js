@@ -6,14 +6,24 @@
   'use strict';
 
   const U = WB.Utils;
+  const COMPANY_MODE_KEY = 'wb_ys_company_mode_v1';
+  let companyMode = (localStorage.getItem(COMPANY_MODE_KEY) === 'kps') ? 'kps' : 'hjf';
+  const getYellowStoreKey = () => (companyMode === 'kps' ? 'kps_yellow_slip_db' : 'mod_yellow_slip');
   const HEADERS_16 = [
     '库存组织', '单据号', '出库日期', '仓库', '出入库类型', '领料部门',
     '物料编码', '物料名称', '单位', '实发数量', '备注', '行备注',
     '是否配送', '黄单是否回收', '欠请购单', '货位编码'
   ];
+  const KPS_HEADERS_14 = [
+    '出库单号', '出库日期', '仓库', '出入库类型', '领料部门',
+    '物料编码', '物料名称', '单位', '实发数量', '行备注',
+    '是否配送', '黄单是否回收', '备注', '货位编码'
+  ];
+  const KPS_COL_WIDTHS_14 = [22, 12, 10, 26, 18, 14, 24, 8, 12, 30, 10, 14, 26, 18];
+  const row16ToKps14 = r => [r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[11], r[12], r[13], r[10], r[15]];
   const COL_WIDTHS = [24, 22, 12, 10, 26, 18, 14, 22, 8, 12, 26, 32, 10, 14, 12, 18];
   const QUICK_REASONS = ['物资已领取', '自取延迟', '配送延迟', '开单延迟'];
-  const DOC_REGEX = /(?:CCHF|CK)\d{10,22}(?![\-A-Z0-9])/gi;
+  const DOC_REGEX = /(?:CCHF|CCKP|CK)\d{10,22}(?![\-A-Z0-9])/gi;
   const PADDLE_MODE_KEY = 'wb_ys_paddle_mode_v1';
   const CROP_FOCUS_KEY = 'wb_ys_crop4_mode_v1';
 
@@ -367,9 +377,40 @@
     return out;
   }
 
+  function resetStateForCompanySwitch() {
+    state.rows = [];
+    state.origRecHjf = [];
+    state.hasHeaderInSource = false;
+    state.sourceName = '';
+    state.ostRows = [];
+    state.origRecOst = [];
+    state.ostHasHeader = false;
+    state.ostSourceName = '';
+    state.offTableHeaders = [];
+    state.offTableRows = [];
+    state.origRecOff = [];
+    state.offTableMeta = { docCol: -1, codeCol: -1, dateCol: -1, deptCol: -1, nameCol: -1, delivCol: -1, recCol: -1, hasHeader: true };
+    state.offTableSourceName = '';
+    state.offManualRecRows = {};
+    state.offReasons = {};
+    state.activeTab = 'hjf';
+    state.scannedPdfNames = [];
+    state.recoveredSet = new Set();
+    state.ostRecoveredList = [];
+    state.manualConfirmList = [];
+    state.offLedgerList = [];
+    state.unrecognizedPages = [];
+    state.pdfDateInfo = { start: '', end: '', dates: [] };
+    state.unmatchedThumbs = {};
+    state.unrecReasons = {};
+    state.pdfLog = '';
+    state.page = 1;
+    state._hydrated = false;
+  }
+
   function persistState() {
     state.unmatchedThumbs = buildCloudPreviewBackup();
-    WB.Store.save('mod_yellow_slip', {
+    WB.Store.save(getYellowStoreKey(), {
       rows: state.rows,
       origRecHjf: state.origRecHjf,
       hasHeaderInSource: state.hasHeaderInSource,
@@ -401,7 +442,7 @@
 
   async function hydrateState() {
     if (state.scanning || (state._hydrated && !(WB.Undo && WB.Undo.applying))) return;
-    const saved = await WB.Store.load('mod_yellow_slip');
+    const saved = await WB.Store.load(getYellowStoreKey());
     if (saved && !state.scanning) {
       state.rows = saved.rows || [];
       state.origRecHjf = saved.origRecHjf || state.rows.map(r => U.cleanStr(r[13]));
@@ -537,19 +578,30 @@
         ]);
       }
     } else {
-      // 无表头直贴时自动判断：如果第1列直接是单据号（如 OST 13列：CK2026... 在第0列），自动右移对齐内部16列
-      let docAtCol0 = 0, docAtCol1 = 0;
+      // 无表头直贴时自动判断：支持 KPS 14列（CCKP在0列，行备注在9列、备注在12列、货位在13列）与 OST 13列（CK在0列）
+      let docAtCol0 = 0, docAtCol1 = 0, cckpAtCol0 = 0;
       for (const r of dataRows.slice(0, 30)) {
-        if (/^(?:CK|CCHF)\d{8,}/i.test(U.cleanStr(r[0]))) docAtCol0++;
-        if (/^(?:CK|CCHF)\d{8,}/i.test(U.cleanStr(r[1]))) docAtCol1++;
+        const c0 = U.cleanStr(r[0]);
+        if (/^(?:CK|CCHF|CCKP)\d{8,}/i.test(c0)) docAtCol0++;
+        if (/^CCKP\d{8,}/i.test(c0)) cckpAtCol0++;
+        if (/^(?:CK|CCHF|CCKP)\d{8,}/i.test(U.cleanStr(r[1]))) docAtCol1++;
       }
-      const is13ColNoOrg = docAtCol0 > docAtCol1;
-      if (is13ColNoOrg) origRecCol = 13;
+      const isKps14NoHdr = cckpAtCol0 > 0 || (companyMode === 'kps' && docAtCol0 > docAtCol1);
+      const is13ColNoOrg = !isKps14NoHdr && docAtCol0 > docAtCol1;
+      if (isKps14NoHdr) origRecCol = 12;
+      else if (is13ColNoOrg) origRecCol = 13;
       for (let ri = 0; ri < dataRows.length; ri++) {
         const r = dataRows[ri];
         if (r.every(v => !U.cleanStr(v))) continue;
         origRowIndices.push(baseExcelRow + ri);
-        if (is13ColNoOrg) {
+        if (isKps14NoHdr) {
+          rows16.push([
+            'PT. KARUNIA PERMAI SENTOSA', U.cleanStr(r[0]), U.formatDate(r[1]), U.cleanStr(r[2]),
+            U.cleanStr(r[3]), U.cleanStr(r[4]), U.formatCode(String(r[5] ?? '').replace(/^'+/, '')), U.cleanStr(r[6]),
+            U.cleanStr(r[7]), U.parseNum(r[8]), U.cleanStr(r[12]), U.cleanStr(r[9]),
+            U.cleanStr(r[10]), U.cleanStr(r[11]), '', U.cleanStr(r[13])
+          ]);
+        } else if (is13ColNoOrg) {
           rows16.push([
             '', U.cleanStr(r[0]), U.formatDate(r[1]), U.cleanStr(r[2]),
             U.cleanStr(r[3]), U.cleanStr(r[4]), U.formatCode(String(r[5] ?? '').replace(/^'+/, '')), U.cleanStr(r[6]),
@@ -575,7 +627,7 @@
     for (let i = 0; i < Math.min(aoa.length, 80); i++) {
       for (const cell of (aoa[i] || [])) {
         const s = U.cleanStr(cell).toUpperCase();
-        if (/^CCHF\d{8,}/.test(s)) cchfCnt++;
+        if (/^(?:CCHF|CCKP)\d{8,}/.test(s)) cchfCnt++;
         else if (/^CK20\d{6}-[A-Z0-9]{3,}/.test(s)) ckHyphenCnt++;
         else if (/^CK\d{10,}/.test(s)) ckPureCnt++;
       }
@@ -605,7 +657,7 @@
         let hits = 0;
         for (let r = 0; r < sampleN; r++) {
           const v = U.cleanStr(dataRows[r][c]).toUpperCase();
-          if (/^CK20\d{6}-/.test(v) || /^(CCHF|CK)\d{8,}/.test(v)) hits++;
+          if (/^CK20\d{6}-/.test(v) || /^(CCHF|CCKP|CK)\d{8,}/.test(v)) hits++;
         }
         if (hits >= 1) { docCol = c; break; }
       }
@@ -1338,8 +1390,8 @@
     const out = new Set();
     const curYear = new Date().getFullYear();
     const fixYear = d => (curYear <= 2026
-      ? d.replace(/^(CCHF|CK)(2006|2016|2028)/, '$12026')
-      : d.replace(/^(CCHF|CK)(2006|2016)/, '$12026'));
+      ? d.replace(/^(CCHF|CCKP|CK)(2006|2016|2028)/, '$12026')
+      : d.replace(/^(CCHF|CCKP|CK)(2006|2016)/, '$12026'));
     const nonDateText = String(rawText || '')
       .replace(/(?:20\d{2}[-/.年]\s*\d{1,2}[-/.月]\s*\d{1,2}日?|\d{1,2}[/-]\d{1,2}[/-]20\d{2})/g, '\n')
       .replace(/\s+(?=(?:0[1-9]\d{8,9}|[356789]00\d{7})\b)/g, '\n');
@@ -1347,7 +1399,7 @@
       const compact = ln.replace(/[\t _-]+/g, '');
       (compact.match(DOC_REGEX) || []).forEach(m => out.add(fixYear(m.toUpperCase())));
 
-      const fuzzy = ln.match(/(?:[CGOQ0]{2}[HNM][FEP]|C[KHX])[\s\-_]*[0-9OQDIlLSBGZ|]{4,12}[\s\-_]*[0-9OQDIlLSBGZ|]{4,14}/gi) || [];
+      const fuzzy = ln.match(/(?:[CGOQ0]{2}(?:[HNM][FEP]|[KX][PF])|C[KHX])[\s\-_]*[0-9OQDIlLSBGZ|]{4,12}[\s\-_]*[0-9OQDIlLSBGZ|]{4,14}/gi) || [];
       fuzzy.forEach(m => {
         const s = m.replace(/[\s\-_]+/g, '').toUpperCase();
         const extractBody = body => {
@@ -1355,7 +1407,10 @@
           if (realDigits < Math.ceil(body.length * 0.6)) return '';
           return normOcrDigits(body);
         };
-        if (s.length >= 14 && /^[CGOQ0]{2}[HNM][FEP]/.test(s)) {
+        if (s.length >= 14 && /^[CGOQ0]{2}[KX][PF]/.test(s)) {
+          const digits = extractBody(s.slice(4));
+          if (/^\d{10,22}$/.test(digits)) out.add(fixYear('CCKP' + digits));
+        } else if (s.length >= 14 && /^[CGOQ0]{2}[HNM][FEP]/.test(s)) {
           const digits = extractBody(s.slice(4));
           if (/^\d{10,22}$/.test(digits)) out.add(fixYear('CCHF' + digits));
         } else if (s.length >= 12 && /^C[KHX]/.test(s)) {
@@ -1372,7 +1427,7 @@
     const ostDocs = [];
     for (const d of (docs || [])) {
       const up = String(d || '').trim().toUpperCase();
-      if (/^CCHF\d{10,22}$/.test(up)) hjfDocs.push(up);
+      if (/^(?:CCHF|CCKP)\d{10,22}$/.test(up)) hjfDocs.push(up);
       else if (/^CK\d{10,22}$/.test(up)) ostDocs.push(up);
     }
     return { hjfDocs, ostDocs };
@@ -1423,7 +1478,7 @@
   function extractDatesFromTextAndDocs(rawText, docs) {
     const docDates = new Set();
     (docs || []).forEach(doc => {
-      const m = String(doc || '').match(/(?:CCHF|CK)(20\d{2})(\d{2})(\d{2})/);
+      const m = String(doc || '').match(/(?:CCHF|CCKP|CK)(20\d{2})(\d{2})(\d{2})/);
       if (m) {
         const valid = normalizeValidYearDate(m[1], m[2], m[3]);
         if (valid) docDates.add(valid);
@@ -1471,7 +1526,7 @@
       if (!list.some(x => x.doc === doc && x.source === source)) list.push({ doc, source });
     };
     const dateFromDoc = d => {
-      const m = String(d || '').match(/(?:CCHF|CK)(20\d{2})(\d{2})(\d{2})/);
+      const m = String(d || '').match(/(?:CCHF|CCKP|CK)(20\d{2})(\d{2})(\d{2})/);
       return m ? normalizeValidYearDate(m[1], m[2], m[3]) : '';
     };
     const rowDateMap = new Map();
@@ -3078,12 +3133,19 @@
 
   function syncActiveFormatScope() {
     if (WB.activeModId !== 'mod_yellow_slip' || typeof WB.setFormatScope !== 'function') return;
-    const sub = SUB_FMT_LABELS[state.activeTab] ? state.activeTab : '';
-    WB.setFormatScope(sub, sub ? SUB_FMT_LABELS[sub] : '');
+    const rawSub = SUB_FMT_LABELS[state.activeTab] ? state.activeTab : '';
+    if (companyMode === 'kps') {
+      const kSub = rawSub ? `kps_${rawSub}` : 'kps';
+      const kLabel = rawSub === 'hjf' ? 'KPS 台账' : (rawSub ? `KPS·${SUB_FMT_LABELS[rawSub]}` : 'KPS 黄单');
+      WB.setFormatScope(kSub, kLabel);
+    } else {
+      WB.setFormatScope(rawSub, rawSub ? SUB_FMT_LABELS[rawSub] : '');
+    }
   }
 
   function getSubFmtKey(subKey) {
-    return SUB_FMT_LABELS[subKey] ? `mod_yellow_slip::${subKey}` : 'mod_yellow_slip';
+    const prefix = companyMode === 'kps' ? 'kps_' : '';
+    return SUB_FMT_LABELS[subKey] ? `mod_yellow_slip::${prefix}${subKey}` : (companyMode === 'kps' ? 'mod_yellow_slip::kps' : 'mod_yellow_slip');
   }
 
   function getSubFmtInfo(subKey) {
@@ -3654,12 +3716,21 @@
       ? `background:${activeBg};color:#fff;border-color:${activeBg};font-weight:700;`
       : `background:#fff;color:#334155;border-color:#cbd5e1;`;
 
+    const isKpsMode = companyMode === 'kps';
+    const primaryBrand = isKpsMode ? 'KPS' : 'HJF';
+
     root.innerHTML = `
       <div class="panel" style="margin-bottom:10px;">
         <div class="panel-title" style="margin-bottom:8px;">
-          <span>📄 黄单回收核对</span>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <span>📄 黄单回收核对</span>
+            <div class="wb-seg-toggle" style="display:inline-flex;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;background:#f8fafc;">
+              <button type="button" id="y-mode-hjf" class="btn-sm" style="border:none;border-radius:0;padding:4px 12px;${!isKpsMode ? 'background:#1d4ed8;color:#fff;' : 'background:transparent;color:#475569;'}">HJF (CCHF)</button>
+              <button type="button" id="y-mode-kps" class="btn-sm" style="border:none;border-radius:0;padding:4px 12px;${isKpsMode ? 'background:#0f766e;color:#fff;' : 'background:transparent;color:#475569;'}">KPS (CCKP)</button>
+            </div>
+          </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-            ${state.rows.length ? `<span class="pill pill-blue" style="display:inline-flex;align-items:center;gap:4px;">HJF：${U.escHtml(state.sourceName)} (${state.rows.length}行) <button id="y-clr-hjf" style="border:none;background:none;color:#1d4ed8;cursor:pointer;font-weight:700;padding:0 2px;" title="清空 HJF 表">×</button></span>` : ''}
+            ${state.rows.length ? `<span class="pill pill-blue" style="display:inline-flex;align-items:center;gap:4px;">${primaryBrand}：${U.escHtml(state.sourceName)} (${state.rows.length}行) <button id="y-clr-hjf" style="border:none;background:none;color:#1d4ed8;cursor:pointer;font-weight:700;padding:0 2px;" title="清空 ${primaryBrand} 表">×</button></span>` : ''}
             ${state.ostRows.length ? `<span class="pill" style="background:#e0f2fe;color:#0369a1;display:inline-flex;align-items:center;gap:4px;">OST：${U.escHtml(state.ostSourceName)} (${state.ostRows.length}行) <button id="y-clr-ost" style="border:none;background:none;color:#0369a1;cursor:pointer;font-weight:700;padding:0 2px;" title="清空 OST 表">×</button></span>` : ''}
             ${state.offTableRows.length ? `<span class="pill" style="background:#f3e8ff;color:#6b21a8;display:inline-flex;align-items:center;gap:4px;">不在帐：${U.escHtml(state.offTableSourceName)} (${state.offTableRows.length}行) <button id="y-clr-offtbl" style="border:none;background:none;color:#6b21a8;cursor:pointer;font-weight:700;padding:0 2px;" title="清空不在帐表">×</button></span>` : ''}
             ${hasPdfData ? `<span class="pill pill-orange" style="display:inline-flex;align-items:center;gap:4px;">PDF：${state.scannedPdfNames.length || 1}份 (已扫${state.recoveredSet.size + state.offLedgerList.length}单) <button id="y-clr-pdf" style="border:none;background:none;color:#9a3412;cursor:pointer;font-weight:700;padding:0 2px;" title="清空全部 PDF 扫描记录">×</button></span>` : ''}
@@ -3667,7 +3738,7 @@
         </div>
 
         <div class="toolbar" style="margin-bottom:8px;">
-          <button class="btn btn-primary" id="y-up-xlsx">📂 导 HJF 表</button>
+          <button class="btn btn-primary" id="y-up-xlsx">📂 导 ${primaryBrand} ${isKpsMode ? '14列表' : '表'}</button>
           <input type="file" id="y-in-xlsx" accept=".xlsx,.xls,.csv" class="hidden-input" />
           <button class="btn" id="y-up-ost-xlsx">📂 导 OST 表</button>
           <input type="file" id="y-in-ost-xlsx" accept=".xlsx,.xls,.csv" class="hidden-input" />
@@ -4213,20 +4284,38 @@
       };
     }
 
+    // [HJF | KPS] 独立切换与数据隔离加载
+    const switchYellowCompany = async nextMode => {
+      if (state.scanning) return U.toast('正在扫描 PDF，请稍后再切换', 'warn');
+      if (companyMode === nextMode) return;
+      companyMode = nextMode;
+      try { localStorage.setItem(COMPANY_MODE_KEY, companyMode); } catch {}
+      resetStateForCompanySwitch();
+      renderModule(root);
+      await hydrateState();
+      renderModule(root);
+      U.toast(`已切换至 ${companyMode === 'kps' ? 'KPS (CCKP · 14列)' : 'HJF (CCHF · 16列)'} 黄单回收台账`, 'info');
+    };
+    const btnModeHjf = root.querySelector('#y-mode-hjf');
+    const btnModeKps = root.querySelector('#y-mode-kps');
+    if (btnModeHjf) btnModeHjf.onclick = () => switchYellowCompany('hjf');
+    if (btnModeKps) btnModeKps.onclick = () => switchYellowCompany('kps');
+
     // 复制与导出
     const OST_HEADERS_13 = ['出库单号', '出库日期', '仓库', '出库类别', '部门', '材料编码', '材料名称', '单位', '实发数量', '备注', '行备注', '是否配送', '黄单是否回收'];
     const isOst13Layout = rows => rows.length > 0 && rows.every(r => !U.cleanStr(r[0]) && !U.cleanStr(r[14]) && !U.cleanStr(r[15]));
+    const useKps14Main = companyMode === 'kps' && state.activeTab === 'hjf';
 
     const btnCopyCol = root.querySelector('#y-copy-col');
     if (btnCopyCol) {
       btnCopyCol.onclick = async () => {
         const isOstTab = state.activeTab === 'ost';
         const activeRows = isOstTab ? state.ostRows : state.rows;
-        const colIdx = (isOstTab && isOst13Layout(activeRows)) ? 12 : 13;
+        const colIdx = useKps14Main ? 11 : ((isOstTab && isOst13Layout(activeRows)) ? 12 : 13);
         const singleColRows = activeRows.map(r => [String(r[13] ?? '').replace(/[\t\r\n]+/g, ' ')]);
         const ok = await U.copyAsTSV(null, singleColRows, false, colIdx, getSubFmtKey(state.activeTab));
         const fInfo = getSubFmtInfo(state.activeTab);
-        U.toast(ok ? `✅ 已复制 N 列（共 ${singleColRows.length} 行${fInfo.fmt ? ` · ${fInfo.label}` : ''}，1:1 对齐原行序）` : '复制失败', ok ? 'success' : 'error');
+        U.toast(ok ? `✅ 已复制回收列（共 ${singleColRows.length} 行${fInfo.fmt ? ` · ${fInfo.label}` : ''}，1:1 对齐原行序）` : '复制失败', ok ? 'success' : 'error');
       };
     }
 
@@ -4236,7 +4325,11 @@
         const isOstTab = state.activeTab === 'ost';
         const activeRows = isOstTab ? state.ostRows : state.rows;
         const fKey = getSubFmtKey(state.activeTab);
-        if (isOstTab && isOst13Layout(activeRows)) {
+        if (useKps14Main) {
+          const rows14 = activeRows.map(row16ToKps14);
+          const ok = await U.copyAsTSV(KPS_HEADERS_14, rows14, false, 0, fKey);
+          U.toast(ok ? `✅ 已按 KPS 14 列顺序复制 ${rows14.length} 行` : '复制失败', ok ? 'success' : 'error');
+        } else if (isOstTab && isOst13Layout(activeRows)) {
           const rows13 = activeRows.map(r => r.slice(1, 14));
           const ok = await U.copyAsTSV(OST_HEADERS_13, rows13, false, 0, fKey);
           U.toast(ok ? `✅ 已按 OST 原表 13 列（A~M）复制 ${rows13.length} 行，粘贴回原表零错位` : '复制失败', ok ? 'success' : 'error');
@@ -4338,7 +4431,13 @@
         }
 
         const sheets = [];
-        if (state.rows.length) sheets.push({ name: 'HJF黄单核对结果', fmtKey: getSubFmtKey('hjf'), headers: HEADERS_16, rows: state.rows, textCols: [1, 2, 6, 15], numCols: [9], colWidths: COL_WIDTHS });
+        if (state.rows.length) {
+          if (companyMode === 'kps') {
+            sheets.push({ name: 'KPS黄单核对结果', fmtKey: getSubFmtKey('hjf'), headers: KPS_HEADERS_14, rows: state.rows.map(row16ToKps14), textCols: [0, 1, 5, 13], numCols: [8], colWidths: KPS_COL_WIDTHS_14 });
+          } else {
+            sheets.push({ name: 'HJF黄单核对结果', fmtKey: getSubFmtKey('hjf'), headers: HEADERS_16, rows: state.rows, textCols: [1, 2, 6, 15], numCols: [9], colWidths: COL_WIDTHS });
+          }
+        }
         if (state.ostRows.length) {
           if (isOst13Layout(state.ostRows)) {
             sheets.push({ name: 'OST黄单核对结果', fmtKey: getSubFmtKey('ost'), headers: OST_HEADERS_13, rows: state.ostRows.map(r => r.slice(1, 14)), textCols: [0, 1, 5], numCols: [8], colWidths: COL_WIDTHS.slice(1, 14) });
@@ -4350,8 +4449,9 @@
         if (state.ostRecoveredList.length) sheets.push({ name: 'OST_CK分离单号', fmtKey: getSubFmtKey('ost'), headers: ['OST单据号(CK)', '识别日期', '来源页', '状态'], rows: state.ostRecoveredList.map(o => [o.doc, o.date || '', o.pageLabel || '', '是']), textCols: [0, 1], colWidths: [24, 14, 28, 10] });
         if (state.offLedgerList.length) sheets.push({ name: '不在帐扫出清单', fmtKey: getSubFmtKey('off'), headers: ['单号/标记', '日期', '领料部门', '编码/物资', '来源页/备注', '状态'], rows: state.offLedgerList.map(o => [o.doc || '无单号', o.date || '', o.dept || '', (o.codes || []).join(', '), [o.note, o.pageLabel].filter(Boolean).join(' · '), '是']), textCols: [0, 1, 3], colWidths: [24, 14, 16, 28, 32, 10] });
         if (!sheets.length) return;
-        U.exportWorkbook(sheets, '黄单回收核对结果.xlsx');
-        U.toast('已导出：黄单回收核对结果.xlsx（三张表各自按独立字体导出）', 'success');
+        const outName = companyMode === 'kps' ? 'KPS黄单回收核对结果.xlsx' : '黄单回收核对结果.xlsx';
+        U.exportWorkbook(sheets, outName);
+        U.toast(`已导出：${outName}`, 'success');
       };
     }
 
@@ -4370,11 +4470,13 @@
         else if (state.filterMode === 'rec') displayRows = activeRows.filter(r => r[13] === '是');
         else if (state.filterMode === 'unrec') displayRows = activeRows.filter(r => r[12] === '是' && r[13] !== '是');
 
-        const recColIdx = useOst13 ? 12 : 13;
-        const delivColIdx = useOst13 ? 11 : 12;
+        const recColIdx = useKps14Main ? 11 : (useOst13 ? 12 : 13);
+        const delivColIdx = useKps14Main ? 10 : (useOst13 ? 11 : 12);
+        const renderHeaders = useKps14Main ? KPS_HEADERS_14 : (useOst13 ? OST_HEADERS_13 : HEADERS_16);
+        const renderRows = useKps14Main ? displayRows.map(row16ToKps14) : (useOst13 ? displayRows.map(r => r.slice(1, 14)) : displayRows);
         U.renderPagedTable(tblBox, {
-          headers: useOst13 ? OST_HEADERS_13 : HEADERS_16,
-          rows: useOst13 ? displayRows.map(r => r.slice(1, 14)) : displayRows,
+          headers: renderHeaders,
+          rows: renderRows,
           page: state.page,
           pageSize: 100,
           rowClassFn: row => (row[recColIdx] === '是' ? 'row-ok' : (row[delivColIdx] === '是' && !row[recColIdx] ? 'row-warn' : '')),

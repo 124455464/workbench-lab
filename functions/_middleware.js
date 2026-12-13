@@ -103,6 +103,9 @@ export async function onRequest(context) {
     if (path === '/hjf_lab_embed.html' && !session.allowedMods.includes('mod_hjf_embed')) {
       return new Response('无权访问该模块', { status: 403 });
     }
+    if (path === '/kps_lab_embed.html' && !session.allowedMods.includes('mod_kps_embed')) {
+      return new Response('无权访问该模块', { status: 403 });
+    }
     const mMod = path.match(/^\/modules\/(mod_[a-z0-9_]+)\.js$/i);
     if (mMod && !session.allowedMods.includes(mMod[1])) {
       return new Response('/* unauthorized module */', {

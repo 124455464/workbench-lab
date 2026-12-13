@@ -41,6 +41,23 @@ export function canAccessModKey(session, modKey) {
   if (modKey === 'hjf_ledger_db' || modKey.startsWith('hjf_')) {
     return allowed.includes('mod_hjf_embed');
   }
+  if (modKey === 'kps_14col_dedup_v1') {
+    return allowed.includes('mod_16col_yellow') || allowed.includes('mod_kps_embed');
+  }
+  if (modKey === 'kps_yellow_slip_db') {
+    return allowed.includes('mod_yellow_slip') || allowed.includes('mod_kps_embed');
+  }
+  if (modKey === 'kps_photo_check_db') {
+    return allowed.includes('mod_photo_check') || allowed.includes('mod_kps_embed');
+  }
+  if (
+    modKey === 'kps_ledger_db' ||
+    modKey === 'kps_today_summary' ||
+    modKey === 'kps_pr_pending' ||
+    modKey.startsWith('kps_')
+  ) {
+    return allowed.includes('mod_kps_embed');
+  }
   return allowed.includes(modKey);
 }
 
