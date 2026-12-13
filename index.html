@@ -1027,7 +1027,7 @@
   <!-- 核心公共库 -->
   <script src="./core_utils.js?v=20261212g"></script>
   <!-- 8 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
-  <script src="./modules/mod_hjf_embed.js?v=20261212b"></script>
+  <script src="./modules/mod_hjf_embed.js?v=20261213b"></script>
   <script src="./modules/mod_kps_embed.js?v=20261212g"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261212g"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261212g"></script>
@@ -1905,8 +1905,11 @@
           return { file, target: 'mod_ost', confidence: 'high', reason: '内容命中「OST / P9 / 横版 / 子项号」特征', preview, candidates: ['mod_ost', 'mod_hjf_embed'] };
         }
         if ((titleAndHdrStr.includes('现存量') || titleAndHdrStr.includes('可用量')) && (titleAndHdrStr.includes('物料编码') || titleAndHdrStr.includes('存货编码') || titleAndHdrStr.includes('材料编码'))) {
-          if (isExplicitHjf || /GD1|P3/.test(headStr)) {
-            return { file, target: 'mod_hjf_embed', confidence: 'medium', reason: '检测到现存量表（含 HJF/GD1/P3 特征），可投入 HJF 或 OST', preview, candidates: ['mod_hjf_embed', 'mod_ost'] };
+          if (titleAndHdrStr.includes('照片数') || /不在[帐账]/.test(name)) {
+            return { file, target: 'mod_hjf_embed', confidence: 'high', reason: '检测到「不在帐物资总现存量表」（10列格式）→ 直接导入 HJF 不在帐总现存量', preview, candidates: ['mod_hjf_embed', 'mod_ost'] };
+          }
+          if (isExplicitHjf || /GD1|P3|P4/.test(headStr)) {
+            return { file, target: 'mod_hjf_embed', confidence: 'medium', reason: '检测到现存量表（含 HJF/GD1/P3/P4 特征），可投入 HJF 或 OST', preview, candidates: ['mod_hjf_embed', 'mod_ost'] };
           }
           return { file, target: 'mod_ost', confidence: 'medium', reason: '检测到现存量表，请确认投入「OST 现存量」还是「HJF 出库核算」', preview, candidates: ['mod_ost', 'mod_hjf_embed'] };
         }
@@ -2423,6 +2426,7 @@
             ['workRows', 'hjf_work_rows_v292'],
             ['masterRecords', 'hjf_master_records_v292'],
             ['hjfStockBase', 'hjf_stock_base_v1'],
+            ['offStockItems', 'hjf_off_stock_total_v1'],
             ['p3Items', 'hjf_p3_items_v292'],
             ['gd1Items', 'hjf_gd1_items_v292'],
             ['procApprovals', 'hjf_proc_approvals_v1'],
@@ -2432,6 +2436,7 @@
             (localHjf.hjfStockBase || []).length ||
             (localHjf.workRows || []).length ||
             (localHjf.masterRecords || []).length ||
+            (localHjf.offStockItems || []).length ||
             (localHjf.p3Items || []).length ||
             (localHjf.gd1Items || []).length ||
             (localHjf.procApprovals || []).length
@@ -2603,10 +2608,10 @@
           const stats = [];
           if (hjf) {
             const sCnt = (hjf.hjfStockBase || []).length;
-            const pgCnt = (hjf.p3Items || []).length + (hjf.gd1Items || []).length;
+            const pgCnt = (hjf.offStockItems && hjf.offStockItems.length) ? hjf.offStockItems.length : ((hjf.p3Items || []).length + (hjf.gd1Items || []).length);
             const wCnt = (hjf.workRows || []).filter(r => r && !r._isBlank).length;
             const mCnt = (hjf.masterRecords || []).filter(r => r && !r._isBlank).length;
-            stats.push(`HJF(现存${sCnt}${pgCnt ? `/P3GD1:${pgCnt}` : ''}/工作台${wCnt}/底表${mCnt}/请购${(hjf.procApprovals || []).length})`);
+            stats.push(`HJF(现存${sCnt}${pgCnt ? `/不在帐:${pgCnt}` : ''}/工作台${wCnt}/底表${mCnt}/请购${(hjf.procApprovals || []).length})`);
           }
           if (kps) {
             const ksCnt = (kps.hjfStockBase || []).length;
@@ -2813,9 +2818,15 @@
                 const live = Math.round(((Number(s.baseQty) || 0) - used) * 1e6) / 1e6;
                 return [gsT(s.code), gsT(s.name), gsT(s.spec), gsT(s.baseQty), gsT(used), gsT(live), gsT(s.unit), gsT(s.warehouses)];
               }));
-            pushGroup('HJF', 'P3 / GD1 现存量', 'mod_hjf_embed', 'hjf_stock',
-              ['来源库', '物料编码', '物资名称', '规格型号', '库存', '单位', '仓库', '货位'],
-              [...(hjf.p3Items || []).map(x => ['P3', x]), ...(hjf.gd1Items || []).map(x => ['GD1', x])].map(([src, s]) => [src, gsT(s.code), gsT(s.name), gsT(s.spec), gsT(s.qty), gsT(s.unit), gsT(s.warehouse), gsT(s.loc)]));
+            const offList = (hjf.offStockItems && hjf.offStockItems.length)
+              ? hjf.offStockItems
+              : [
+                  ...(hjf.gd1Items || []).map(x => ({ ...x, wh: x.wh || x.warehouse || 'GD1' })),
+                  ...(hjf.p3Items || []).map(x => ({ ...x, wh: x.wh || x.warehouse || 'P3' }))
+                ];
+            pushGroup('HJF', '不在帐总现存量', 'mod_hjf_embed', 'hjf_stock',
+              ['序号', '物资名称', '物料编码', '仓库', '分类', '规格型号', '货位', '现存量', '单位', '照片数'],
+              offList.map((s, i) => [gsT(s.seq || String(i + 1)), gsT(s.name), gsT(s.code), gsT(s.wh || s.warehouse || s.tag), gsT(s.category), gsT(s.spec), gsT(s.loc), gsT(s.qty), gsT(s.unit), gsT(s.photoCount || '0')]));
             pushGroup('HJF', '当前核算工作台', 'mod_hjf_embed', 'outbound', ['日期', ...HJF14],
               (hjf.workRows || []).filter(r => r && !r._isBlank).map(r => [gsT(r.date), ...K14.map(k => gsT(r[k]))]));
             pushGroup('HJF', '历史出库底表', 'mod_hjf_embed', 'outbound', ['日期', ...HJF14],
