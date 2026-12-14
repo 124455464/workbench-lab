@@ -219,9 +219,31 @@ function normalizeVisionPayload(rawObj, modeHint) {
   return { isControlCard, meta, rows };
 }
 
+async function callGeminiEndpoint({ endpoint, apiKey, body }) {
+  const resp = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': apiKey
+    },
+    body: JSON.stringify(body)
+  });
+  const text = await resp.text();
+  if (!resp.ok) {
+    const err = new Error(`HTTP ${resp.status}: ${text.slice(0, 240)}`);
+    err.status = resp.status;
+    throw err;
+  }
+  const parsed = JSON.parse(text);
+  const parts = parsed?.candidates?.[0]?.content?.parts || [];
+  const rawText = parts.map(p => p?.text || '').join('\n').trim();
+  if (!rawText) throw new Error('模型返回空内容');
+  return rawText;
+}
+
 async function callGeminiDirect({ apiBase, apiKey, model, mimeType, imageBase64, prompt }) {
   const base = String(apiBase || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/+$/, '');
-  const endpoint = `${base}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const endpoint = `${base}/models/${encodeURIComponent(model)}:generateContent`;
   const body = {
     contents: [
       {
@@ -243,22 +265,16 @@ async function callGeminiDirect({ apiBase, apiKey, model, mimeType, imageBase64,
     }
   };
 
-  const resp = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
-  });
-  const text = await resp.text();
-  if (!resp.ok) {
-    const err = new Error(`HTTP ${resp.status}: ${text.slice(0, 240)}`);
-    err.status = resp.status;
+  try {
+    return await callGeminiEndpoint({ endpoint, apiKey, body });
+  } catch (err) {
+    // 兼容 Google 新版 AQ. 前缀密钥（部分属于 AI Studio，部分属于 Vertex AI Express Mode）
+    if (!apiBase && String(apiKey || '').startsWith('AQ.') && (err.status === 401 || err.status === 403)) {
+      const vertexEndpoint = `https://aiplatform.googleapis.com/v1beta1/publishers/google/models/${encodeURIComponent(model)}:generateContent`;
+      return await callGeminiEndpoint({ endpoint: vertexEndpoint, apiKey, body });
+    }
     throw err;
   }
-  const parsed = JSON.parse(text);
-  const parts = parsed?.candidates?.[0]?.content?.parts || [];
-  const rawText = parts.map(p => p?.text || '').join('\n').trim();
-  if (!rawText) throw new Error('模型返回空内容');
-  return rawText;
 }
 
 async function callVisionProxy({ proxyUrl, proxyToken, moduleName, modeHint, mimeType, imageBase64, prompt }) {
