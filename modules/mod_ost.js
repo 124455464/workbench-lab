@@ -1258,19 +1258,53 @@
       U.toast('截图识别引擎未就绪，请 Ctrl+Shift+R 刷新页面', 'error');
       return;
     }
-    const existingPersons = [...new Set(
-      (state.dailyFilteredRows || []).map(r => U.cleanStr(r[1])).filter(Boolean)
-    )].slice(0, 30);
+    // 从已导入的 OST 申报单/筛选结果中自动提取「车间/部门 → 默认领料人」映射
+    const deptPersonMap = new Map();
+    const allPersonSet = new Set();
+    const rawH0 = state.dailyRawHeaders || [];
+    const idxP0 = rawH0.findIndex(h => /领料人|领用人|申请人|姓名/.test(h));
+    const idxD0 = rawH0.findIndex(h => /领料部门|部门|车间|班组|单位名称/.test(h));
+    (state.dailyRawRows || []).forEach(r => {
+      const p = idxP0 >= 0 ? U.cleanStr(r[idxP0]) : '';
+      const d = idxD0 >= 0 ? U.cleanStr(r[idxD0]) : '';
+      if (p) allPersonSet.add(p);
+      if (d && p) {
+        if (!deptPersonMap.has(d)) deptPersonMap.set(d, []);
+        const arr = deptPersonMap.get(d);
+        if (!arr.includes(p)) arr.push(p);
+      }
+    });
+    (state.dailyFilteredRows || []).forEach(r => {
+      const p = U.cleanStr(r[1]);
+      if (p) allPersonSet.add(p);
+    });
+    const existingDepts = Array.from(deptPersonMap.keys()).slice(0, 40);
+    const existingPersons = Array.from(allPersonSet).slice(0, 40);
 
     WB.ScreenshotOcr.openTaskModal({
+      module: 'ost',
       title: 'OST 截图 / 物料管制卡识单 · 可填空任务窗',
-      personLabel: '领料人 / 部门（管制卡无此项时自己填）',
+      deptLabel: '领料部门 / 车间（可选）',
+      personLabel: '领料人（填车间自动带默认）',
       submitLabel: '自动生成 OST 筛选出库单',
       defaultDate: state.dailyTargetDate || (state.dailyAvailDates && state.dailyAvailDates[0]) || '',
+      defaultDept: '',
       defaultPerson: '',
       defaultWh: '',
       requireDate: false,
-      deptSuggestions: existingPersons,
+      deptSuggestions: existingDepts,
+      personSuggestions: existingPersons,
+      resolveDeptPersons(rawDept) {
+        const q = U.cleanStr(rawDept).toUpperCase();
+        if (!q) return [];
+        for (const [k, ps] of deptPersonMap.entries()) {
+          if (k.toUpperCase() === q) return ps;
+        }
+        for (const [k, ps] of deptPersonMap.entries()) {
+          if (k.toUpperCase().includes(q) || q.includes(k.toUpperCase())) return ps;
+        }
+        return [];
+      },
       initialFiles: initialFiles || [],
       lookupByCode: lookupOstStockByCode,
       searchStockByName: searchOstStockByName,
@@ -1291,6 +1325,7 @@
         const rawH = state.dailyRawHeaders;
         const iDate = rawH.findIndex(h => h.includes('日期'));
         const iPerson = rawH.findIndex(h => /领料人|领用人|申请人|姓名/.test(h));
+        const iDept = rawH.findIndex(h => /领料部门|部门|车间/.test(h));
         const iCode = rawH.findIndex(h => h.includes('编码') && !h.includes('货位') && !h.includes('用途'));
         const iName = rawH.findIndex(h => /存货名|物料名|物资名|名称/.test(h) && !/仓库|货位/.test(h));
         const iSpec = rawH.findIndex(h => /规格|型号/.test(h));
@@ -1302,7 +1337,8 @@
         payload.rows.forEach(item => {
           const row = new Array(rawH.length).fill('');
           if (iDate >= 0) row[iDate] = payload.date || '';
-          if (iPerson >= 0) row[iPerson] = item.dept || payload.person || '';
+          if (iDept >= 0 && iDept !== iPerson) row[iDept] = item.dept || payload.dept || '';
+          if (iPerson >= 0) row[iPerson] = item.person || payload.person || item.dept || payload.dept || '';
           if (iWh >= 0) row[iWh] = item.warehouse || payload.warehouse || '';
           if (iCode >= 0) row[iCode] = U.formatCode(item.code || '');
           if (iName >= 0) row[iName] = item.name || '';
@@ -2475,17 +2511,9 @@
         document.addEventListener('paste', e => {
           if (WB.activeModId !== 'mod_ost' || state.subTab !== 'daily') return;
           if (document.getElementById('wb-shot-task-modal')) return;
-          const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
-          if (tag === 'input' || tag === 'textarea') return;
-          const items = e.clipboardData && e.clipboardData.items;
-          if (!items) return;
-          const imgs = [];
-          for (const it of items) {
-            if (it.type && it.type.startsWith('image/')) {
-              const f = it.getAsFile();
-              if (f) imgs.push(f);
-            }
-          }
+          const imgs = WB.ScreenshotOcr && typeof WB.ScreenshotOcr.extractPureClipboardImages === 'function'
+            ? WB.ScreenshotOcr.extractPureClipboardImages(e)
+            : [];
           if (imgs.length) {
             e.preventDefault();
             openOstShotModal(imgs, this._root);

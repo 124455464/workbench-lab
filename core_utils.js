@@ -2658,20 +2658,215 @@
       return false;
     }
 
+    function isEditablePasteTarget(el) {
+      if (!el) return false;
+      const tag = (el.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
+      if (el.isContentEditable) return true;
+      if (typeof el.closest === 'function' && el.closest('input,textarea,select,[contenteditable="true"],[contenteditable=""]')) return true;
+      return false;
+    }
+
+    function extractPureClipboardImages(e) {
+      if (!e || e.defaultPrevented) return [];
+      if (isEditablePasteTarget(e.target) || isEditablePasteTarget(document.activeElement)) return [];
+      const cd = e.clipboardData;
+      if (!cd) return [];
+      const plain = String(cd.getData('text/plain') || '').trim();
+      if (plain) return [];
+      const rtf = String(cd.getData('text/rtf') || '').trim();
+      if (rtf) return [];
+      const html = String(cd.getData('text/html') || '').trim();
+      if (html) {
+        // 复制 Excel/WPS/网页文字时会附带 <table> 或可见文本；只有纯浏览器「复制图片」才是裸 <img>
+        const hasTable = /<\s*(?:table|tr|td|th)\b/i.test(html);
+        const textOnly = html
+          .replace(/<!--[\s\S]*?-->/g, ' ')
+          .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+          .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/&nbsp;/gi, ' ')
+          .trim();
+        if (hasTable || textOnly) return [];
+      }
+      const items = cd.items || [];
+      const imgs = [];
+      for (const it of items) {
+        if (it.kind === 'file' && it.type && it.type.startsWith('image/')) {
+          const f = it.getAsFile();
+          if (f && f.size > 0) imgs.push(f);
+        }
+      }
+      return imgs;
+    }
+
+    async function fileToVisionPayload(file) {
+      const img = await loadImage(file);
+      const maxEdge = 2000;
+      const scale = Math.min(1, maxEdge / Math.max(img.width || 1, img.height || 1));
+      const w = Math.max(1, Math.round(img.width * scale));
+      const h = Math.max(1, Math.round(img.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      // 表格截图优先 PNG 保持细小汉字/数字锐利；若体积偏大则回退高质量 JPEG
+      let mimeType = 'image/png';
+      let dataUrl = canvas.toDataURL('image/png');
+      if (dataUrl.length > 2.4 * 1024 * 1024) {
+        mimeType = 'image/jpeg';
+        dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+      }
+      const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+      return { imageBase64: base64, mimeType, img };
+    }
+
+    function calibrateParsedWithStock(parsed, opts = {}) {
+      const lookupByCode = typeof opts.lookupByCode === 'function' ? opts.lookupByCode : null;
+      const searchStockByName = typeof opts.searchStockByName === 'function' ? opts.searchStockByName : null;
+      const matchDeptFn = typeof opts.matchDept === 'function' ? opts.matchDept : null;
+      const res = {
+        isControlCard: !!parsed.isControlCard,
+        engine: parsed.engine || 'local',
+        model: parsed.model || '',
+        fallbackNote: parsed.fallbackNote || '',
+        meta: {
+          date: String(parsed?.meta?.date || '').trim(),
+          dept: String(parsed?.meta?.dept || '').trim(),
+          person: String(parsed?.meta?.person || '').trim(),
+          warehouse: String(parsed?.meta?.warehouse || '').trim(),
+          pickupFlag: String(parsed?.meta?.pickupFlag || '').trim()
+        },
+        rows: [],
+        rawText: String(parsed?.rawText || '')
+      };
+      if (res.meta.dept && matchDeptFn) {
+        const mapped = matchDeptFn(res.meta.dept);
+        if (mapped) res.meta.dept = mapped;
+      } else if (!res.meta.dept && res.meta.person && matchDeptFn) {
+        const mapped = matchDeptFn(res.meta.person);
+        if (mapped) res.meta.dept = mapped;
+      }
+
+      const rawRows = Array.isArray(parsed.rows) ? parsed.rows : [];
+      res.rows = rawRows.map(r => {
+        let code = String(r.code || '').trim().toUpperCase();
+        let name = String(r.name || '').trim();
+        let spec = String(r.spec || '').trim();
+        let unit = String(r.unit || '').trim();
+        let qty = res.isControlCard ? '' : String(r.qty || '').trim();
+        let remark = res.isControlCard ? '' : String(r.remark || '').trim();
+        let dept = res.isControlCard ? '' : String(r.dept || '').trim();
+        let person = res.isControlCard ? '' : String(r.person || '').trim();
+        let warehouse = String(r.warehouse || '').trim();
+        let pickupFlag = res.isControlCard ? '' : String(r.pickupFlag || '').trim();
+        let stockHint = String(r.stockHint || '').trim();
+        let candidates = Array.isArray(r.candidates) ? r.candidates : [];
+
+        if (dept && matchDeptFn) {
+          const md = matchDeptFn(dept);
+          if (md) dept = md;
+        }
+        let stockHit = null;
+        if (code && lookupByCode) {
+          stockHit = lookupByCode(code);
+          if (!stockHit && /^[1-9]\d{8,10}$/.test(code)) {
+            stockHit = lookupByCode('0' + code);
+          }
+          if (stockHit) {
+            if (stockHit.code) code = stockHit.code;
+            if (stockHit.name) name = stockHit.name;
+            if (stockHit.spec) spec = stockHit.spec;
+            if (stockHit.unit) unit = stockHit.unit;
+            if (stockHit.warehouse && !warehouse) warehouse = stockHit.warehouse;
+            stockHint = stockHit.hint || '✅ 现存量已校准';
+            candidates = [];
+          }
+        } else if (!code && name && searchStockByName) {
+          const hits = searchStockByName(name) || [];
+          if (hits.length === 1) {
+            const only = hits[0];
+            code = only.code || code;
+            name = only.name || name;
+            spec = only.spec || spec;
+            unit = only.unit || unit;
+            warehouse = warehouse || only.warehouse || '';
+            stockHint = only.hint || '✅ 按品名命中现存量';
+          } else if (hits.length > 1) {
+            candidates = hits;
+          }
+        }
+        return { code, name, spec, unit, qty, remark, dept, person, warehouse, pickupFlag, stockHint, candidates };
+      });
+      return res;
+    }
+
+    async function tryCloudVisionOcr(file, opts = {}) {
+      const onStatus = typeof opts.onStatus === 'function' ? opts.onStatus : () => {};
+      try {
+        onStatus('☁️ 正在调用 AI 视觉引擎精准提取编码/名称/数量/备注...');
+        const { imageBase64, mimeType } = await fileToVisionPayload(file);
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = ctrl ? setTimeout(() => ctrl.abort(), 24000) : null;
+        let resp;
+        try {
+          resp = await fetch('/api/ocr-shot', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              imageBase64,
+              mimeType,
+              module: opts.module || 'ost',
+              mode: opts.mode || 'auto'
+            }),
+            signal: ctrl ? ctrl.signal : undefined
+          });
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+        if (!resp || !resp.ok) {
+          return { ok: false, fallbackNote: `云端视觉接口 HTTP ${resp ? resp.status : 'ERR'}` };
+        }
+        const json = await resp.json();
+        if (json && json.ok && json.data) {
+          const rawPreview = `[☁️ AI 视觉识别 · ${json.model || json.engine || 'vision'}]\n` + JSON.stringify(json.data, null, 2);
+          return {
+            ok: true,
+            parsed: calibrateParsedWithStock({
+              ...json.data,
+              engine: json.engine || 'gemini-vision',
+              model: json.model || '',
+              rawText: rawPreview
+            }, opts)
+          };
+        }
+        const note = (json && json.configured === false)
+          ? '未配置 GEMINI_API_KEY，已自动切换本地引擎'
+          : (json && json.error ? json.error : 'AI 视觉暂不可用，已切换本地引擎');
+        return { ok: false, fallbackNote: note };
+      } catch (err) {
+        return { ok: false, fallbackNote: err && err.name === 'AbortError' ? 'AI 视觉超时，已切换本地引擎' : '网络不可用，已切换本地引擎' };
+      }
+    }
+
     function parseOcrText(rawText, opts = {}) {
       const lookupByCode = typeof opts.lookupByCode === 'function' ? opts.lookupByCode : null;
       const matchDeptFn = typeof opts.matchDept === 'function' ? opts.matchDept : null;
+      const knownPersons = Array.isArray(opts.knownPersons) ? opts.knownPersons.filter(p => p && p.length >= 2) : [];
       const text = String(rawText || '').replace(/[｜│┃丨]/g, ' | ').replace(/\t/g, '  ');
       const allLines = text.split(/\r?\n/).map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
       const joined = allLines.join(' ');
 
-      // 1. 提取整图公共元数据（日期 / 部门 / 领料人 / 仓库）
+      // 1. 提取整图公共元数据（日期 / 部门 / 领料人 / 仓库 / 补单自取）
       let globalDate = '';
-      const dm = joined.match(/(202\d)[-/\.年](\d{1,2})[-/\.月](\d{1,2})/);
+      const dm = joined.match(/(202\d)[-/\.年,，\s]+(\d{1,2})[-/\.月,，\s]+(\d{1,2})/);
       if (dm) globalDate = `${dm[1]}-${String(dm[2]).padStart(2, '0')}-${String(dm[3]).padStart(2, '0')}`;
 
       let globalWh = '';
-      const whm = joined.replace(/\s+/g, '').match(/(综合仓|配件仓|通用仓|辅料仓|五金仓|备件仓|劳保仓)/);
+      const whm = joined.replace(/\s+/g, '').match(/(综合仓|配件仓|通用仓|辅料仓|自制材料仓|五金仓|备件仓|劳保仓)/);
       if (whm) globalWh = whm[1];
 
       let globalDept = '';
@@ -2683,20 +2878,24 @@
         globalDept = matchDeptFn(joined) || '';
       }
       if (!globalDept) {
-        const dHit = joined.match(/([\u4e00-\u9fa5A-Za-z0-9#]{2,10}(?:车间公共|车间|维修科|管理部|工程部|物流部|发电部|机电部|设备部|生产部|安全部|行政部|后勤部|诊所|食堂|码头|电厂|项目部|班组))/);
+        const dHit = joined.match(/([\u4e00-\u9fa5A-Za-z0-9#]{2,10}(?:车间公共|车间|维修科|管理部|工程部|物流部|发电部|机电部|设备部|生产部|安全部|行政部|后勤部|诊所|食堂|码头|电厂|项目部|班组|水系统))/);
         if (dHit && !/(领料部门|领用部门|申请部门|归属部门|业务归属)/.test(dHit[1])) globalDept = dHit[1];
       }
 
       let globalPerson = '';
       const pm = joined.match(/(?:领料人|领用人|申请人|联系人|领料员)\s*[:：]\s*([\u4e00-\u9fa5A-Za-z]{2,12})/);
       if (pm) globalPerson = pm[1].trim();
+      if (!globalPerson && knownPersons.length) {
+        const hitP = knownPersons.find(p => joined.includes(p));
+        if (hitP) globalPerson = hitP;
+      }
 
-      // 2. 逐行解析物资明细
+      // 2. 逐行解析物资明细（严格剥离日期、领料人、部门、仓库与备注，绝不污染物资名称）
       const isHeaderJunk = l => {
         const cp = l.replace(/\s+/g, '');
         if (!cp || cp.length < 2) return true;
         if (/(?:物料编码|存货编码|材料编码).*(?:名称|规格|数量|单位)/.test(cp)) return true;
-        if (/^(?:序号|行号|编码|名称|规格|型号|单位|数量|备注|仓库|部门)+$/.test(cp)) return true;
+        if (/^(?:序号|行号|日期|编码|名称|规格|型号|单位|数量|备注|仓库|部门|领料人|用途)+$/.test(cp)) return true;
         return false;
       };
 
@@ -2715,10 +2914,26 @@
         let spec = '';
         let name = '';
         let dept = '';
+        let person = '';
         let warehouse = '';
+        let pickupFlag = '';
+
+        // 剥离行内日期（含 OCR 误加空格/逗号的日期如 2026, 12 14 / 2026.12.14）
+        work = work.replace(/(?:^|[\s|])202\d\s*[-/\.年,，]\s*\d{1,2}\s*[-/\.月,，\s]\s*\d{1,2}日?(?=$|[\s|])/g, ' ');
+
+        // 剥离行内已知领料人姓名，防止混入物资名称
+        const personsToStrip = [];
+        if (globalPerson && globalPerson.length >= 2) personsToStrip.push(globalPerson);
+        knownPersons.forEach(p => { if (!personsToStrip.includes(p)) personsToStrip.push(p); });
+        for (const pName of personsToStrip) {
+          if (work.includes(pName)) {
+            if (!person) person = pName;
+            work = work.split(pName).join(' ');
+          }
+        }
 
         const remTags = [];
-        const ordMatches = work.match(/\b(?:OST[A-Z0-9\-_]{5,}|HJF[A-Z0-9\-_]{4,}|TRHF[A-Z0-9\-_.]{4,}|CCHF[A-Z0-9\-_]{4,}|PR[A-Z0-9\-_]{5,}|PO[A-Z0-9\-_]{5,}|[A-Z]{2,5}202\d[A-Z0-9\-_]{4,})\b/gi);
+        const ordMatches = work.match(/\b(?:OST[A-Z0-9\-_]{5,}|HJF[A-Z0-9\-_]{4,}|TRHF[A-Z0-9\-_.]{4,}|CCHF[A-Z0-9\-_]{4,}|CCKP[A-Z0-9\-_]{4,}|PR[A-Z0-9\-_]{5,}|PO[A-Z0-9\-_]{5,}|[A-Z]{2,5}202\d[A-Z0-9\-_]{4,})\b/gi);
         if (ordMatches) {
           ordMatches.forEach(tok => {
             if (!remTags.includes(tok)) remTags.push(tok);
@@ -2730,14 +2945,21 @@
           remTags.push(expRem[1].trim());
           work = work.slice(0, expRem.index).trim();
         }
-        remark = remTags.join(' ').trim();
+        // 提取行尾「补单 / 补领 / 自取 / 已领取」状态词，避免污染物资名称
+        if (/(?:^|[\s|])(补单|补领|补开)(?=$|[\s|])/.test(work)) {
+          pickupFlag = '补单';
+          work = work.replace(/(?:^|[\s|])(补单|补领|补开)(?=$|[\s|])/g, ' ');
+        } else if (/(?:^|[\s|])(自取|自提)(?=$|[\s|])/.test(work)) {
+          pickupFlag = '自取';
+          work = work.replace(/(?:^|[\s|])(自取|自提)(?=$|[\s|])/g, ' ');
+        }
 
-        const rowWh = work.match(/(综合仓|配件仓|通用仓|辅料仓|五金仓|备件仓|劳保仓)/);
+        const rowWh = work.match(/(综合仓|配件仓|通用仓|辅料仓|自制材料仓|五金仓|备件仓|劳保仓)/);
         if (rowWh) {
           warehouse = rowWh[1];
           work = work.replace(rowWh[0], ' ');
         }
-        const rowDept = work.match(/([\u4e00-\u9fa5A-Za-z0-9#]{2,10}(?:车间公共|车间|维修科|管理部|工程部|物流部|发电部|机电部|设备部|生产部|安全部|行政部|后勤部|诊所|食堂|码头|电厂|项目部|班组))/);
+        const rowDept = work.match(/([\u4e00-\u9fa5A-Za-z0-9#]{2,10}(?:车间公共|车间|维修科|管理部|工程部|物流部|发电部|机电部|设备部|生产部|安全部|行政部|后勤部|诊所|食堂|码头|电厂|项目部|班组)|水系统)/);
         if (rowDept && !/(领料部门|领用部门)/.test(rowDept[1])) {
           dept = rowDept[1];
           work = work.replace(rowDept[0], ' ');
@@ -2749,6 +2971,12 @@
           work = work.replace(codeM[0], ' ');
         }
 
+        work = work
+          .replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+          .replace(/(\d)\s*[．。·]\s*(\d)/g, '$1.$2')
+          .replace(/(\d)\s*\.\s+(\d)/g, '$1.$2')
+          .replace(/(\d)[,，](\d{1,2}|\d{4,})(?!\d)/g, '$1.$2');
+
         const expQty = work.match(/(?:申领数量|实发数量|领用数量|总数量|数量)\s*[:：]?\s*(\d+(?:\.\d+)?)/);
         if (expQty) {
           qty = String(parseFloat(expQty[1]));
@@ -2758,14 +2986,29 @@
         const uAfterQ = work.match(/(?:^|[\s|])(\d+(?:\.\d+)?)\s*(根|支|个|件|套|张|块|条|卷|箱|框|包|桶|把|副|双|只|台|米|千克|公斤|吨|瓶|盒|袋|组|付|片|颗|粒|升|kg|pcs|set|roll|box|pair|batang|buah|lembar)(?:\s*[a-zA-Z]{2,10})?(?=$|[\s|])/i);
         const qAfterU = work.match(/(?:^|[\s|])((?:根|支|个|件|套|张|块|条|卷|箱|框|包|桶|把|副|双|只|台|米|千克|公斤|吨|瓶|盒|袋|组|付|片|颗|粒|升|kg|pcs|set|roll|box|pair|batang|buah|lembar)(?:\s*[a-zA-Z]{2,12})?)\s*\|?\s*(\d+(?:\.\d+)?)(?=$|[\s|])/i);
 
+        let qtyEndIdx = -1;
         if (qAfterU) {
           unit = qAfterU[1].replace(/\s+/g, '').trim();
           if (!qty) qty = String(parseFloat(qAfterU[2]));
-          work = work.replace(qAfterU[0], ' ');
+          qtyEndIdx = qAfterU.index + qAfterU[0].length;
+          const tail = work.slice(qtyEndIdx).replace(/\|/g, ' ').trim();
+          if (tail && tail.length >= 2 && /[\u4e00-\u9fa5]{2,}/.test(tail)) {
+            remTags.push(tail);
+            work = work.slice(0, qAfterU.index).trim();
+          } else {
+            work = work.replace(qAfterU[0], ' ');
+          }
         } else if (uAfterQ && !/(?:高度|长度|宽度|厚度|直径)\s*[:：]/.test(work.slice(Math.max(0, uAfterQ.index - 8), uAfterQ.index + 2))) {
           if (!qty) qty = String(parseFloat(uAfterQ[1]));
           unit = uAfterQ[2].trim();
-          work = work.replace(uAfterQ[0], ' ');
+          qtyEndIdx = uAfterQ.index + uAfterQ[0].length;
+          const tail = work.slice(qtyEndIdx).replace(/\|/g, ' ').trim();
+          if (tail && tail.length >= 2 && /[\u4e00-\u9fa5]{2,}/.test(tail)) {
+            remTags.push(tail);
+            work = work.slice(0, uAfterQ.index).trim();
+          } else {
+            work = work.replace(uAfterQ[0], ' ');
+          }
         } else {
           const uMatches = [...work.matchAll(new RegExp(UNIT_RE.source, 'gi'))];
           if (uMatches.length) {
@@ -2785,12 +3028,21 @@
               if (Number.isFinite(val) && val > 0 && val < 1000000) {
                 qty = String(val);
                 const rIdx = work.lastIndexOf(lastNum);
-                if (rIdx >= 0) work = work.slice(0, rIdx) + work.slice(rIdx + lastNum.length);
+                if (rIdx >= 0) {
+                  const tail = work.slice(rIdx + lastNum.length).replace(/\|/g, ' ').trim();
+                  if (tail && tail.length >= 2 && /[\u4e00-\u9fa5]{2,}/.test(tail)) {
+                    remTags.push(tail);
+                    work = work.slice(0, rIdx).trim();
+                  } else {
+                    work = work.slice(0, rIdx) + work.slice(rIdx + lastNum.length);
+                  }
+                }
               }
             }
           }
         }
 
+        remark = remTags.filter(Boolean).join(' ').trim();
         work = work.replace(/\|/g, '  ').replace(/\s+/g, ' ').trim();
         const specM = work.match(/((?:高度|规格|型号|尺寸|长度|直径)\s*[:：]\s*[^,，;；]+|(?:DN|PN|M|Φ|φ|Ø)\d[^\s]*|\d+(?:\.\d+)?\s*[×xX*]\s*\d+(?:\.\d+)?(?:\s*[×xX*]\s*\d+(?:\.\d+)?)?(?:\s*(?:mm|cm|m|米))?)/i);
         if (specM) {
@@ -2801,18 +3053,6 @@
 
         if (!code && !qty && !remark && (!name || isOcrNoiseLine(name))) continue;
 
-        let stockHit = null;
-        if (code && lookupByCode) {
-          stockHit = lookupByCode(code);
-          if (stockHit) {
-            if (stockHit.code) code = stockHit.code;
-            if (stockHit.name) name = stockHit.name;
-            if (stockHit.spec) spec = stockHit.spec;
-            if (stockHit.unit && !unit) unit = stockHit.unit;
-            if (stockHit.warehouse && !warehouse) warehouse = stockHit.warehouse;
-          }
-        }
-
         rows.push({
           code,
           name,
@@ -2821,35 +3061,51 @@
           qty,
           remark,
           dept: dept || '',
+          person: person || '',
           warehouse: warehouse || '',
-          stockHint: stockHit ? (stockHit.hint || '✅ 已命中现存量') : ''
+          pickupFlag: pickupFlag || '',
+          stockHint: '',
+          candidates: []
         });
       }
 
       if (!rows.length && joined.trim()) {
         rows.push({
           code: '', name: '', spec: '', unit: '', qty: '',
-          remark: '', dept: '', warehouse: '', stockHint: ''
+          remark: '', dept: '', person: '', warehouse: '', pickupFlag: '', stockHint: '', candidates: []
         });
       }
 
-      return {
+      return calibrateParsedWithStock({
         isControlCard: false,
+        engine: 'local-ocr',
         meta: {
           date: globalDate,
           dept: globalDept,
           person: globalPerson,
-          warehouse: globalWh
+          warehouse: globalWh,
+          pickupFlag: rows.length && rows.every(r => r.pickupFlag && r.pickupFlag === rows[0].pickupFlag) ? rows[0].pickupFlag : ''
         },
         rows,
         rawText: rawText || ''
-      };
+      }, opts);
     }
 
     async function recognizeFile(file, opts = {}) {
       const onStatus = typeof opts.onStatus === 'function' ? opts.onStatus : () => {};
       const mode = opts.mode || 'auto'; // 'auto' | 'card' | 'table'
-      onStatus('⏳ 正在加载中文 OCR 引擎并分析图像类型...');
+
+      // 优先走云端 AI 视觉结构化识别（/api/ocr-shot），断网或未配 Key 时自动无缝回退本地引擎
+      let fallbackNote = '';
+      if (!opts.forceLocal) {
+        const cloudRes = await tryCloudVisionOcr(file, opts);
+        if (cloudRes && cloudRes.ok && cloudRes.parsed) {
+          return cloudRes.parsed;
+        }
+        fallbackNote = (cloudRes && cloudRes.fallbackNote) || '';
+      }
+
+      onStatus(fallbackNote ? `💻 ${fallbackNote}，正在启动本地识别...` : '⏳ 正在加载本地 OCR 引擎并分析图像类型...');
       const [Tesseract, img] = await Promise.all([ensureTesseract(), loadImage(file)]);
 
       const isPortraitPhoto = (img.height >= img.width * 0.92 && img.width >= 360);
@@ -2863,7 +3119,6 @@
 
         if (mode === 'card' || isControlCardText(topText)) {
           onStatus('📇 识别为【物料管制卡】→ 正在精扫手写物料编码区（2/2）...');
-          // 动态定位「物资编码 / Kode Bahan」纵坐标带，找不到则用标准管制卡表头区
           let codeCrop = { x: 0.14, y: 0.24, w: 0.62, h: 0.20 };
           const ocrLines = (topRes && topRes.data && Array.isArray(topRes.data.lines)) ? topRes.data.lines : [];
           const hitLine = ocrLines.find(ln => /(?:Kode\s*Bahan|物资编码|物料编码)/i.test(ln.text || ''));
@@ -2878,21 +3133,28 @@
           const codeCanvas = bradleyPreprocessCanvas(img, codeCrop, 1500);
           const codeRes = await Tesseract.recognize(codeCanvas, 'eng');
           const codeText = (codeRes && codeRes.data && codeRes.data.text) ? codeRes.data.text : '';
-          return parseControlCardFields(topText, codeText, opts);
+          const cardRes = parseControlCardFields(topText, codeText, opts);
+          cardRes.engine = 'local-ocr';
+          cardRes.fallbackNote = fallbackNote;
+          return cardRes;
         }
-        // 非管制卡（如竖版长表格截图 / 微信聊天截图 / ERP 单据截图）→ 继续走全图 100% 表格识别，自动提取全部行、数量、备注与部门！
         onStatus('⏳ 非管制卡，正在切换全图表格模式识别全部行、数量、备注与部门...');
       }
 
-      // 情况 B：所有非管制卡表格截图（Excel / 微信 / ERP 截图，含竖版长表）→ 全图识别并自动提取数量/备注/部门
+      // 情况 B：所有非管制卡表格截图（Excel / 微信 / ERP 截图，含竖版长表）
       const canvas = preprocessCanvas(img);
-      onStatus('⏳ 正在全图识别表格中的编码、名称、数量、备注与部门...');
+      onStatus('⏳ 正在本地识别表格中的编码、名称、数量、备注与部门...');
       const res = await Tesseract.recognize(canvas, 'chi_sim+eng');
       const rawText = (res && res.data && res.data.text) ? res.data.text : '';
       if (mode === 'auto' && isControlCardText(rawText)) {
-        return parseControlCardFields(rawText, rawText, opts);
+        const cardRes = parseControlCardFields(rawText, rawText, opts);
+        cardRes.engine = 'local-ocr';
+        cardRes.fallbackNote = fallbackNote;
+        return cardRes;
       }
-      return parseOcrText(rawText, opts);
+      const tblRes = parseOcrText(rawText, opts);
+      tblRes.fallbackNote = fallbackNote;
+      return tblRes;
     }
 
     /**
@@ -2918,14 +3180,17 @@
       let ocrMode = 'auto'; // 'auto' | 'card' | 'table'
 
       const dlDeptId = 'wb-shot-dept-list';
+      const dlPersonId = 'wb-shot-person-list';
       const deptOptions = (cfg.deptSuggestions || []).map(d => `<option value="${Utils.escHtml(d)}"></option>`).join('');
+      const personOptions = (cfg.personSuggestions || []).map(p => `<option value="${Utils.escHtml(p)}"></option>`).join('');
+      const hasDeptSplit = typeof cfg.resolveDeptPersons === 'function';
 
       overlay.innerHTML = `
         <div class="modal-box" style="max-width:1160px;width:96vw;max-height:90vh;display:flex;flex-direction:column;gap:10px;padding:16px 18px;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
             <div>
               <h3 style="margin:0;font-size:15.5px;color:#0f172a;">📷 ${Utils.escHtml(cfg.title || '截图 / 物料管制卡识别 · 可填空任务窗')}</h3>
-              <div style="font-size:11.5px;color:#64748b;margin-top:2px;">自动区分「📊 表格截图」与「📇 物料管制卡」（管制卡仅提编码+物资，数量与部门留空自填）</div>
+              <div style="font-size:11.5px;color:#64748b;margin-top:2px;">优先云端 AI 视觉结构化提取 + 现存量编码校准，离线自动回退本地引擎（输入框粘贴文本绝不误触发截图）</div>
             </div>
             <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
               <div id="wbs-mode-bar" style="display:inline-flex;background:#f1f5f9;padding:2px;border-radius:8px;gap:2px;border:1px solid #cbd5e1;">
@@ -2943,16 +3208,16 @@
             <div style="display:flex;align-items:center;gap:10px;flex:1;min-width:240px;">
               <div id="wbs-thumbs" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
               <div id="wbs-status" style="font-size:12.5px;font-weight:600;color:#1e40af;">
-                📋 直接按 <b>Ctrl+V</b> 粘贴表格截图或管制卡照片，或拖进这里（支持连续放多张）
+                📋 焦点不在输入框时按 <b>Ctrl+V</b> 粘贴纯图片截图，或拖进这里（支持连续放多张）
               </div>
             </div>
             <details style="font-size:11.5px;color:#64748b;">
-              <summary style="cursor:pointer;font-weight:600;">查看 OCR 原文</summary>
+              <summary style="cursor:pointer;font-weight:600;">查看识别原文</summary>
               <pre id="wbs-raw" style="margin:6px 0 0;max-width:440px;max-height:110px;overflow:auto;background:#fff;border:1px solid #e2e8f0;border-radius:6px;padding:6px;font-size:11px;white-space:pre-wrap;color:#334155;">（尚未识别图片）</pre>
             </details>
           </div>
 
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;">
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;">
             <div>
               <label style="display:flex;justify-content:space-between;font-size:11.5px;font-weight:700;color:#334155;margin-bottom:3px;">
                 <span>业务日期 <span style="color:#dc2626;">*</span></span>
@@ -2960,10 +3225,18 @@
               </label>
               <input id="wbs-date" type="date" value="${Utils.escHtml(cfg.defaultDate || '')}" style="width:100%;height:32px;padding:0 8px;border:1px solid ${cfg.defaultDate ? '#cbd5e1' : '#f59e0b'};background:${cfg.defaultDate ? '#fff' : '#fffbeb'};border-radius:7px;font-size:12.5px;" />
             </div>
+            ${hasDeptSplit ? `
+            <div>
+              <label style="display:block;font-size:11.5px;font-weight:700;color:#334155;margin-bottom:3px;">${Utils.escHtml(cfg.deptLabel || '领料部门 / 车间')}</label>
+              <input id="wbs-dept" type="text" list="${dlDeptId}" value="${Utils.escHtml(cfg.defaultDept || '')}" placeholder="填车间自动带默认领料人" style="width:100%;height:32px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;font-size:12.5px;" />
+              <datalist id="${dlDeptId}">${deptOptions}</datalist>
+            </div>
+            ` : ''}
             <div>
               <label style="display:block;font-size:11.5px;font-weight:700;color:#334155;margin-bottom:3px;">${Utils.escHtml(cfg.personLabel || '领料人 / 部门')}</label>
-              <input id="wbs-person" type="text" list="${dlDeptId}" value="${Utils.escHtml(cfg.defaultPerson || '')}" placeholder="截图/管制卡无此项时自己填" style="width:100%;height:32px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;font-size:12.5px;" />
-              <datalist id="${dlDeptId}">${deptOptions}</datalist>
+              <input id="wbs-person" type="text" list="${hasDeptSplit ? dlPersonId : dlDeptId}" value="${Utils.escHtml(cfg.defaultPerson || '')}" placeholder="截图/管制卡无此项时自己填" style="width:100%;height:32px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;font-size:12.5px;" />
+              ${hasDeptSplit ? `<datalist id="${dlPersonId}">${personOptions}</datalist>` : `<datalist id="${dlDeptId}">${deptOptions}</datalist>`}
+              <div id="wbs-person-chips" style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;"></div>
             </div>
             <div>
               <label style="display:block;font-size:11.5px;font-weight:700;color:#334155;margin-bottom:3px;">默认仓库（现存量查到时自动带出）</label>
@@ -3017,11 +3290,67 @@
       const rawEl = overlay.querySelector('#wbs-raw');
       const tbody = overlay.querySelector('#wbs-tbody');
       const dateIn = overlay.querySelector('#wbs-date');
+      const deptIn = overlay.querySelector('#wbs-dept');
       const personIn = overlay.querySelector('#wbs-person');
+      const personChipsEl = overlay.querySelector('#wbs-person-chips');
       const whIn = overlay.querySelector('#wbs-wh');
       const remIn = overlay.querySelector('#wbs-rem');
       const fileIn = overlay.querySelector('#wbs-file-in');
       const dropEl = overlay.querySelector('#wbs-drop');
+
+      // 领料人来源状态：'empty' | 'auto' | 'manual' | 'ocr'
+      let personSource = String(personIn.value || '').trim() ? 'manual' : 'empty';
+
+      function renderPersonChips(candidates) {
+        if (!personChipsEl) return;
+        const list = Array.isArray(candidates) ? candidates.filter(Boolean) : [];
+        if (!list.length) {
+          personChipsEl.innerHTML = '';
+          return;
+        }
+        const cur = String(personIn.value || '').trim();
+        personChipsEl.innerHTML = list.slice(0, 6).map(p => {
+          const active = cur === p;
+          return `<button type="button" class="wbs-pchip" data-p="${Utils.escHtml(p)}" style="border:1px solid ${active ? '#2563eb' : '#bfdbfe'};background:${active ? '#2563eb' : '#eff6ff'};color:${active ? '#fff' : '#1d4ed8'};border-radius:999px;padding:1px 7px;font-size:10.5px;font-weight:600;cursor:pointer;">${Utils.escHtml(p)}</button>`;
+        }).join('');
+        personChipsEl.querySelectorAll('.wbs-pchip').forEach(btn => {
+          btn.onclick = () => {
+            personIn.value = btn.dataset.p || '';
+            personSource = 'manual';
+            renderPersonChips(list);
+          };
+        });
+      }
+
+      function syncDeptToDefaultPerson(rawDept) {
+        if (typeof cfg.resolveDeptPersons !== 'function') return;
+        const resolved = cfg.resolveDeptPersons(String(rawDept || '').trim());
+        const persons = Array.isArray(resolved) ? resolved : (resolved && Array.isArray(resolved.persons) ? resolved.persons : []);
+        if (persons.length) {
+          const cur = String(personIn.value || '').trim();
+          if (!cur || personSource === 'auto') {
+            personIn.value = persons[0];
+            personSource = 'auto';
+          }
+          renderPersonChips(persons);
+        } else {
+          renderPersonChips([]);
+        }
+      }
+
+      personIn.addEventListener('input', () => {
+        personSource = String(personIn.value || '').trim() ? 'manual' : 'empty';
+        if (deptIn) {
+          const resolved = typeof cfg.resolveDeptPersons === 'function' ? cfg.resolveDeptPersons(deptIn.value.trim()) : null;
+          const persons = Array.isArray(resolved) ? resolved : (resolved && Array.isArray(resolved.persons) ? resolved.persons : []);
+          if (persons.length) renderPersonChips(persons);
+        }
+      });
+      if (deptIn) {
+        deptIn.addEventListener('input', () => syncDeptToDefaultPerson(deptIn.value));
+        deptIn.addEventListener('change', () => syncDeptToDefaultPerson(deptIn.value));
+        if (deptIn.value.trim()) syncDeptToDefaultPerson(deptIn.value);
+      }
 
       overlay.querySelectorAll('.wbs-mode').forEach(btn => {
         btn.onclick = () => {
@@ -3044,7 +3373,7 @@
 
       function renderRows() {
         if (!taskRows.length) {
-          tbody.innerHTML = `<tr><td colspan="9" style="padding:26px;text-align:center;color:#94a3b8;">暂无识别记录 — 请按 <b>Ctrl+V</b> 粘贴表格截图/物料管制卡、拖入图片或点「➕ 手动加一行」</td></tr>`;
+          tbody.innerHTML = `<tr><td colspan="9" style="padding:26px;text-align:center;color:#94a3b8;">暂无识别记录 — 焦点不在输入框时按 <b>Ctrl+V</b> 粘贴纯截图、拖入图片或点「➕ 手动加一行」</td></tr>`;
           return;
         }
         tbody.innerHTML = taskRows.map((r, i) => `
@@ -3170,10 +3499,12 @@
 
           try {
             const parsed = await recognizeFile(f, {
+              module: cfg.module || 'ost',
               mode: ocrMode,
               lookupByCode: cfg.lookupByCode,
               searchStockByName: cfg.searchStockByName,
               matchDept: cfg.matchDept,
+              knownPersons: cfg.personSuggestions || [],
               onStatus: msg => { statusEl.textContent = `[${k + 1}/${imgFiles.length}] ${msg}`; }
             });
             rawOcrLogs.push(parsed.rawText.trim());
@@ -3182,17 +3513,28 @@
             // 物料管制卡模式：不自动乱填日期/部门/数量，只填入编码与物资！
             if (!parsed.isControlCard) {
               if (parsed.meta.date && !dateIn.value) { dateIn.value = parsed.meta.date; updateHighlight(dateIn, true); }
-              if ((parsed.meta.person || parsed.meta.dept) && !personIn.value) {
-                personIn.value = parsed.meta.person || parsed.meta.dept;
+              if (parsed.meta.person && (!personIn.value || personSource === 'auto')) {
+                personIn.value = parsed.meta.person;
+                personSource = 'ocr';
+              }
+              if (deptIn && parsed.meta.dept && !deptIn.value) {
+                deptIn.value = parsed.meta.dept;
+                syncDeptToDefaultPerson(deptIn.value);
+              } else if (!deptIn && parsed.meta.dept && !personIn.value) {
+                personIn.value = parsed.meta.dept;
+                personSource = 'ocr';
               }
               if (parsed.meta.warehouse && !whIn.value) whIn.value = parsed.meta.warehouse;
             }
 
             parsed.rows.forEach(r => taskRows.push(r));
             renderRows();
+            const engBadge = parsed.engine && parsed.engine !== 'local-ocr'
+              ? `<span style="display:inline-block;padding:1px 6px;border-radius:999px;background:#dbeafe;color:#1d4ed8;font-size:11px;margin-right:5px;">☁️ AI 视觉</span>`
+              : `<span style="display:inline-block;padding:1px 6px;border-radius:999px;background:#fef3c7;color:#92400e;font-size:11px;margin-right:5px;" title="${Utils.escHtml(parsed.fallbackNote || '本地识别')}">💻 本地引擎</span>`;
             statusEl.innerHTML = parsed.isControlCard
-              ? `<span style="color:#047857;">📇 已按【物料管制卡】提取编码与物资（共 ${taskRows.length} 条）— 请补填橙框中的「数量」和「部门/领料人」后生成</span>`
-              : `<span style="color:#047857;">✅ 已识别完成（当前共 ${taskRows.length} 条任务）— 橙框空缺项可补填，确认后点右下角生成</span>`;
+              ? `${engBadge}<span style="color:#047857;">📇 已按【物料管制卡】提取编码与物资（共 ${taskRows.length} 条）— 请补填橙框中的「数量」和「部门/领料人」后生成</span>`
+              : `${engBadge}<span style="color:#047857;">✅ 已识别完成（当前共 ${taskRows.length} 条任务）— 橙框空缺项可补填，确认后点右下角生成</span>`;
           } catch (err) {
             statusEl.innerHTML = `<span style="color:#dc2626;">❌ 识别失败：${Utils.escHtml(err.message)}（也可直接点「➕ 手动加一行」录入）</span>`;
           }
@@ -3207,15 +3549,8 @@
       };
       const onKey = e => { if (e.key === 'Escape') cleanup(); };
       const onPaste = e => {
-        const items = e.clipboardData && e.clipboardData.items;
-        if (!items) return;
-        const imgs = [];
-        for (const it of items) {
-          if (it.type && it.type.startsWith('image/')) {
-            const f = it.getAsFile();
-            if (f) imgs.push(f);
-          }
-        }
+        // 严格分流：焦点在任意输入框或剪贴板带文本/表格时，绝不拦截粘贴，也不追加截图！
+        const imgs = extractPureClipboardImages(e);
         if (imgs.length) {
           e.preventDefault();
           ingestImageFiles(imgs);
@@ -3251,7 +3586,7 @@
         updateHighlight(dateIn, true);
       };
       overlay.querySelector('#wbs-add-row').onclick = () => {
-        taskRows.push({ code: '', name: '', spec: '', unit: '', qty: '', remark: '', dept: '', warehouse: '', stockHint: '', candidates: [] });
+        taskRows.push({ code: '', name: '', spec: '', unit: '', qty: '', remark: '', dept: '', person: '', warehouse: '', pickupFlag: '', stockHint: '', candidates: [] });
         renderRows();
       };
       overlay.querySelector('#wbs-submit').onclick = () => {
@@ -3269,6 +3604,7 @@
         }
         const payload = {
           date: dateVal,
+          dept: deptIn ? deptIn.value.trim() : '',
           person: personIn.value.trim(),
           warehouse: whIn.value.trim(),
           defaultRemark: remIn.value.trim(),
@@ -3280,8 +3616,10 @@
             unit: String(r.unit || '').trim(),
             qty: String(r.qty || '').trim(),
             remark: String(r.remark || '').trim() || remIn.value.trim(),
-            dept: String(r.dept || '').trim(),
-            warehouse: String(r.warehouse || '').trim() || whIn.value.trim()
+            dept: String(r.dept || '').trim() || (deptIn ? deptIn.value.trim() : ''),
+            person: String(r.person || '').trim() || personIn.value.trim(),
+            warehouse: String(r.warehouse || '').trim() || whIn.value.trim(),
+            pickupFlag: String(r.pickupFlag || '').trim()
           }))
         };
         if (typeof cfg.onConfirm === 'function') cfg.onConfirm(payload);
@@ -3294,7 +3632,19 @@
       }
     }
 
-    return { ensureTesseract, preprocessCanvas, bradleyPreprocessCanvas, parseOcrText, parseControlCardFields, recognizeFile, openTaskModal };
+    return {
+      ensureTesseract,
+      preprocessCanvas,
+      bradleyPreprocessCanvas,
+      isEditablePasteTarget,
+      extractPureClipboardImages,
+      tryCloudVisionOcr,
+      calibrateParsedWithStock,
+      parseOcrText,
+      parseControlCardFields,
+      recognizeFile,
+      openTaskModal
+    };
   })();
 
   global.WB = {

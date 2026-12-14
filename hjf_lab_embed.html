@@ -3047,6 +3047,13 @@ const OIL_EXCLUDE = ["油漆", "油管", "油封", "油桶", "油壶", "加油�
 const LARGE_STEEL_KW = ["工字钢", "槽钢", "角钢", "H型钢", "钢板", "花纹板", "无缝钢管", "焊管", "圆钢", "螺纹钢", "方管", "矩形管", "轨道钢", "扁钢"];
 
 const GAS_KW = ["氧气", "乙炔", "二氧化碳", "氮气", "氩气", "液氧", "液氮", "混合气"];
+const HJF_GAS_LITERS_PER_BOTTLE = 40;
+const HJF_GAS_AUTO_MATCH = {
+  "氧气": { code: "05000120340", warehouse: "自制材料仓", name: "氧气", unit: "个", isLiter: false },
+  "氮气": { code: "05000121046", warehouse: "自制材料仓", name: "氮气", unit: "个", isLiter: false },
+  "乙炔": { code: "05000084050", warehouse: "综合仓", name: "[停用]乙炔", unit: "升", isLiter: true },
+  "二氧化碳": { code: "05000119579", warehouse: "综合仓", name: "二氧化碳", unit: "升", isLiter: true }
+};
 
 // 辅料仓全套归类（严格按 v2.9.2 档案包）
 const AUX_PROD_KW = ["绿泥", "电极糊", "脱模剂", "铸铁模", "镁质炮泥", "炮泥", "铁沟料", "保温碳化稻壳", "稻壳", "铁沟料添加剂", "镁碳砖", "高铝砖"];
@@ -3057,7 +3064,7 @@ const AUX_PROJECT_KW = ["地包锚固钩", "硅酸铝纤维毡", "锚固钉", "�
 const STRICT_SPEC_KW = ["扳手", "螺栓", "螺母", "垫片", "螺丝", "螺钉", "阀门", "球阀", "闸阀", "截止阀", "蝶阀", "法兰", "弯头", "三通", "接头", "轴承", "油封", "密封圈", "钻头", "钢管", "角钢", "槽钢", "工字钢", "钢板", "圆钢", "电缆", "电线", "开关", "断路器", "接触器", "继电器", "电机", "马达", "皮带", "链条", "滤芯", "仪表", "压力表", "热电偶", "焊条", "焊丝", "切割片", "磨光片"];
 const FUZZY_GENERAL_KW = ["笔", "本", "纸", "胶带", "胶水", "固体胶", "双面胶", "文件夹", "档案", "夹", "订书", "手套", "口罩", "安全帽", "雨衣", "雨鞋", "扫把", "拖把", "垃圾袋", "抹布", "擦机布", "毛巾", "洗洁精", "洗衣", "香皂", "铁丝网", "编织袋", "扎带", "记号笔", "白板"];
 
-// 仓库排序（严格按 v2.9.2 ranking.json：通用→综合→配件→辅料→GD1→P3→空白/不在账）
+// 仓库排序（严格按 v2.9.2 ranking.json：通用→综合→配件→辅料→自制材料仓→GD1→P3→空白/不在账）
 const WH_RANK = [
   { kw: "通用仓", rank: 10 },
   { kw: "综合仓", rank: 20 },
@@ -3066,6 +3073,7 @@ const WH_RANK = [
   { kw: "辅料仓生产领用", rank: 42 },
   { kw: "辅料仓一般工程领用", rank: 44 },
   { kw: "辅料仓", rank: 46 },
+  { kw: "自制材料仓", rank: 48 },
   { kw: "GD1", rank: 50 },
   { kw: "P3二层", rank: 65 },
   { kw: "P3", rank: 60 },
@@ -4190,19 +4198,51 @@ function cleanRemark(rawRemark, deptStd) {
 // =========================================================================
 function classifyRow(raw, deptCfg, targetDate, origIdx) {
   let code = normalizeMaterialCode(raw.code);
-  const fullName = mergeNameAndSpec(raw.name, raw.spec);
-  // 「二氧化碳 / CO2」气体自动对应固定编码 05000119579（排除灭火器/阀/表/管件/焊机焊把等非气体）
-  const isNonGasEquip = /(灭火器|压力表|减压阀|减压器|气管|软管|接头|瓶阀|传感器|检测仪|报警器|钢瓶|气瓶架|焊把|焊机|焊枪|保护焊|导电嘴|送丝|焊丝|割炬|割枪|焊炬)/.test(fullName);
-  const isCo2Gas = /(二氧化碳|\bco2\b|karbon\s*dioksida)/i.test(fullName) && !isNonGasEquip;
-  if (isCo2Gas && (!code || (code !== "05000119579" && !pgMap.has(code)))) {
-    code = "05000119579";
-  }
+  let fullName = mergeNameAndSpec(raw.name, raw.spec);
   const qtyParsed = parseQtyValue(raw.qty);
-  const qtyNum = qtyParsed === null ? NaN : qtyParsed;
-  const qtyStr = qtyParsed !== null ? formatQtyNum(qtyParsed) : kText(raw.qty);
-  const unit = kText(raw.unit);
+  let qtyNum = qtyParsed === null ? NaN : qtyParsed;
+  let qtyStr = qtyParsed !== null ? formatQtyNum(qtyParsed) : kText(raw.qty);
+  let unit = kText(raw.unit);
   let wh = kText(raw.warehouse);
-  const remark = cleanRemark(raw.remark, deptCfg.std);
+  let remark = cleanRemark(raw.remark, deptCfg.std);
+
+  // 气体自动补码 + 默认仓库 + 40 升/瓶换算 + 「空瓶换满瓶X瓶」备注（与 KPS 完全对齐，排除灭火器/阀/表/管件/焊机面罩等非气体）
+  const isNonGasEquip = /(灭火器|压力表|减压阀|减压器|气管|软管|接头|瓶阀|传感器|检测仪|报警器|钢瓶|气瓶架|焊把|焊机|焊枪|保护焊|导电嘴|送丝|焊丝|割炬|割枪|焊炬|吹氧管|面罩)/.test(fullName);
+  let matchedGasKey = "";
+  let matchedGasCfg = null;
+  if (!isNonGasEquip) {
+    for (const [gKey, gCfg] of Object.entries(HJF_GAS_AUTO_MATCH)) {
+      const hitName = fullName.includes(gKey) || (gKey === "二氧化碳" && /\bco2\b|karbon\s*dioksida/i.test(fullName));
+      const hitCode = code && code === gCfg.code;
+      if (hitName || hitCode) {
+        matchedGasKey = gKey;
+        matchedGasCfg = gCfg;
+        break;
+      }
+    }
+  }
+  if (matchedGasCfg && (!code || code === matchedGasCfg.code || !wh || wh === "不在账" || wh === "不在帐")) {
+    code = matchedGasCfg.code;
+    wh = matchedGasCfg.warehouse;
+    if (!fullName || fullName.replace(/[\[【]停用[\]】]/g, "").trim() === matchedGasKey || fullName.length <= 6) {
+      fullName = matchedGasCfg.name;
+    }
+    if (Number.isFinite(qtyNum) && qtyNum > 0) {
+      const isInputLiter = /^(?:升|l|liter|litre)s?$/i.test(unit) || /升/.test(unit);
+      const bottles = isInputLiter
+        ? Math.max(1, Math.round(qtyNum / HJF_GAS_LITERS_PER_BOTTLE))
+        : Math.round(qtyNum);
+      if (bottles > 0) {
+        qtyNum = matchedGasCfg.isLiter ? bottles * HJF_GAS_LITERS_PER_BOTTLE : bottles;
+        qtyStr = formatQtyNum(qtyNum);
+        unit = matchedGasCfg.unit;
+        remark = `空瓶换满瓶${bottles}瓶`;
+      }
+    } else if (!unit) {
+      unit = matchedGasCfg.unit;
+    }
+  }
+
   const allText = `${fullName} ${remark} ${raw.special || ""}`;
 
   let project = kText(raw.project) || deptCfg.project || "HF999999999NT9999";
@@ -4357,7 +4397,7 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
     if (!specials.includes("一捆2.44吨2520米")) specials.push("一捆2.44吨2520米");
   }
 
-  const pgHit = findPgMatch(code, fullName, raw.name, raw.spec);
+  const pgHit = matchedGasCfg ? null : findPgMatch(code, fullName, raw.name, raw.spec);
   if (pgHit) {
     const whTag = pgHit.wh || pgHit.tag || "不在帐";
     const idLabel = (pgHit.code && !isPlaceholderOffCode(pgHit.code))
@@ -6317,8 +6357,9 @@ document.addEventListener("keydown", e => {
 
 // 支持 Ctrl+V 直接从剪贴板粘贴（兼容 Excel 多行多列 TSV 粘贴）
 document.addEventListener("paste", e => {
+  if (document.getElementById("hjfShotTaskModal")) return;
   const tag = (document.activeElement?.tagName || "").toLowerCase();
-  if (tag === "input" || tag === "textarea" || tag === "select") return;
+  if (tag === "input" || tag === "textarea" || tag === "select" || document.activeElement?.isContentEditable) return;
   const grid = activeGrid;
   const b = getSelBounds(grid);
   if (!b) return;
@@ -9549,20 +9590,53 @@ function handleProcScreenshotDrop(evt) {
 }
 window.handleProcScreenshotDrop = handleProcScreenshotDrop;
 
-// 在第 3 页按 Ctrl+V 直接粘贴截图自动识别
+function isEditablePasteTarget(el) {
+  if (!el) return false;
+  const tag = (el.tagName || "").toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select") return true;
+  if (el.isContentEditable) return true;
+  if (typeof el.closest === "function" && el.closest('input,textarea,select,[contenteditable="true"],[contenteditable=""]')) return true;
+  return false;
+}
+
+function extractPureClipboardImages(e) {
+  if (!e || e.defaultPrevented) return [];
+  if (isEditablePasteTarget(e.target) || isEditablePasteTarget(document.activeElement)) return [];
+  const cd = e.clipboardData;
+  if (!cd) return [];
+  if (String(cd.getData("text/plain") || "").trim()) return [];
+  if (String(cd.getData("text/rtf") || "").trim()) return [];
+  const html = String(cd.getData("text/html") || "").trim();
+  if (html) {
+    const hasTable = /<\s*(?:table|tr|td|th)\b/i.test(html);
+    const textOnly = html
+      .replace(/<!--[\s\S]*?-->/g, " ")
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/&nbsp;/gi, " ")
+      .trim();
+    if (hasTable || textOnly) return [];
+  }
+  const items = cd.items || [];
+  const imgs = [];
+  for (const it of items) {
+    if (it.kind === "file" && it.type && it.type.startsWith("image/")) {
+      const f = it.getAsFile();
+      if (f && f.size > 0) imgs.push(f);
+    }
+  }
+  return imgs;
+}
+
+// 在第 3 页按 Ctrl+V 直接粘贴纯图片截图自动识别（焦点在输入框或带文本/表格时绝不误拦截）
 document.addEventListener("paste", e => {
   const pageProc = document.getElementById("pageProc");
   if (!pageProc || pageProc.classList.contains("hidden")) return;
-  const items = e.clipboardData?.items || [];
-  for (const it of items) {
-    if (it.type && it.type.startsWith("image/")) {
-      const f = it.getAsFile();
-      if (f) {
-        e.preventDefault();
-        handleProcScreenshotFile(f);
-        break;
-      }
-    }
+  const imgs = extractPureClipboardImages(e);
+  if (imgs.length) {
+    e.preventDefault();
+    handleProcScreenshotFile(imgs[0]);
   }
 });
 
@@ -9769,22 +9843,12 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  // 在第 1/2 页直接按 Ctrl+V 粘贴物资截图时，自动弹出可填空任务窗口并开始识别
+  // 在第 1/2 页直接按 Ctrl+V 粘贴纯图片截图时，自动弹出可填空任务窗口并开始识别（Excel单元格/文本复制绝不误触）
   document.addEventListener("paste", e => {
     if (document.getElementById("hjfShotTaskModal")) return;
     const pageProc = document.getElementById("pageProc");
     if (pageProc && !pageProc.classList.contains("hidden")) return;
-    const tag = (document.activeElement?.tagName || "").toLowerCase();
-    if (tag === "input" || tag === "textarea") return;
-    const items = e.clipboardData?.items;
-    if (!items) return;
-    const imgs = [];
-    for (const it of items) {
-      if (it.type && it.type.startsWith("image/")) {
-        const f = it.getAsFile();
-        if (f) imgs.push(f);
-      }
-    }
+    const imgs = extractPureClipboardImages(e);
     if (imgs.length) {
       e.preventDefault();
       openHjfScreenshotTaskModal(imgs);
@@ -10087,17 +10151,205 @@ function isHjfOcrNoiseLine(line) {
   return false;
 }
 
+function collectHjfKnownPersons() {
+  const set = new Set();
+  (typeof DEPT_MAPS !== "undefined" ? DEPT_MAPS : []).forEach(d => (d.persons || []).forEach(p => { if (p && p.length >= 2) set.add(p); }));
+  (typeof customPersonMaps !== "undefined" ? customPersonMaps : []).forEach(c => { if (c && c.person && c.person.length >= 2) set.add(c.person); });
+  return Array.from(set);
+}
+
+function resolveHjfDefaultPersonsForDept(rawDept) {
+  const q = String(rawDept || "").trim();
+  if (!q) return { std: "", persons: [] };
+  const qUp = q.toUpperCase();
+  const out = [];
+  const push = p => {
+    const s = String(p || "").trim();
+    if (s && !out.includes(s)) out.push(s);
+  };
+  let matchedStd = "";
+  const maps = typeof DEPT_MAPS !== "undefined" ? DEPT_MAPS : [];
+
+  // 1. 优先精确命中标准部门名或关键词
+  let cfg = maps.find(d => d.std && d.std.toUpperCase() === qUp)
+    || maps.find(d => (d.keys || []).some(k => k.toUpperCase() === qUp))
+    || maps.find(d => d.std && (qUp.includes(d.std.toUpperCase()) || d.std.toUpperCase().includes(qUp)))
+    || maps.find(d => (d.keys || []).some(k => k.length >= 2 && k !== "仓库" && (qUp.includes(k.toUpperCase()) || k.toUpperCase().includes(qUp))))
+    || maps.find(d => d.prefix && d.prefix.length >= 3 && qUp.includes(d.prefix.toUpperCase()));
+
+  if (cfg) {
+    matchedStd = cfg.std || "";
+    (cfg.persons || []).forEach(push);
+  }
+  // 2. 合并用户自定义领料人映射（命中同部门的放前面或追加）
+  const customs = typeof customPersonMaps !== "undefined" ? customPersonMaps : [];
+  const customHits = [];
+  for (const c of customs) {
+    const cd = String(c?.dept || "").trim();
+    const cp = String(c?.person || "").trim();
+    if (!cd || !cp) continue;
+    const cdUp = cd.toUpperCase();
+    if (cdUp === qUp || (matchedStd && cdUp === matchedStd.toUpperCase()) || cdUp.includes(qUp) || qUp.includes(cdUp)) {
+      if (!customHits.includes(cp)) customHits.push(cp);
+    }
+  }
+  // 自定义领料人优先作为第 1 默认（若用户专门配置过），其次保留内置默认列表
+  const merged = [];
+  customHits.forEach(p => { if (!merged.includes(p)) merged.push(p); });
+  out.forEach(p => { if (!merged.includes(p)) merged.push(p); });
+  return { std: matchedStd || q, persons: merged };
+}
+
+function calibrateHjfShotParsed(parsed) {
+  const res = {
+    isControlCard: !!parsed?.isControlCard,
+    engine: parsed?.engine || "local-ocr",
+    model: parsed?.model || "",
+    fallbackNote: parsed?.fallbackNote || "",
+    meta: {
+      date: String(parsed?.meta?.date || "").trim(),
+      dept: String(parsed?.meta?.dept || "").trim(),
+      person: String(parsed?.meta?.person || "").trim(),
+      warehouse: String(parsed?.meta?.warehouse || "").trim(),
+      pickupFlag: String(parsed?.meta?.pickupFlag || "").trim()
+    },
+    rows: [],
+    rawText: String(parsed?.rawText || "")
+  };
+  if (res.meta.dept) {
+    const md = matchHjfDeptFromText(res.meta.dept);
+    if (md) res.meta.dept = md;
+  } else if (res.meta.person) {
+    const md = matchHjfDeptFromText(res.meta.person);
+    if (md) res.meta.dept = md;
+  }
+
+  const rawRows = Array.isArray(parsed?.rows) ? parsed.rows : [];
+  res.rows = rawRows.map(r => {
+    let code = String(r.code || "").trim().toUpperCase();
+    let name = String(r.name || "").trim();
+    let spec = String(r.spec || "").trim();
+    let unit = String(r.unit || "").trim();
+    let qty = res.isControlCard ? "" : String(r.qty || "").trim();
+    let remark = res.isControlCard ? "" : String(r.remark || "").trim();
+    let dept = res.isControlCard ? "" : String(r.dept || "").trim();
+    let person = res.isControlCard ? "" : String(r.person || "").trim();
+    let warehouse = String(r.warehouse || "").trim();
+    let pickupFlag = res.isControlCard ? "" : String(r.pickupFlag || "").trim();
+    let stockHint = String(r.stockHint || "").trim();
+    let candidates = Array.isArray(r.candidates) ? r.candidates : [];
+
+    if (dept) {
+      const md = matchHjfDeptFromText(dept);
+      if (md) dept = md;
+    }
+    let hit = null;
+    if (code) {
+      hit = lookupHjfStockRichByCode(code);
+      if (!hit && /^[1-9]\d{8,10}$/.test(code)) hit = lookupHjfStockRichByCode("0" + code);
+    }
+    if (hit) {
+      if (hit.code) code = hit.code;
+      if (hit.name) name = hit.name;
+      if (hit.spec) spec = hit.spec;
+      if (hit.unit) unit = hit.unit;
+      if (hit.warehouse && !warehouse) warehouse = hit.warehouse;
+      stockHint = hit.hint || "✅ 现存量已校准";
+      candidates = [];
+    } else if (!code && name) {
+      const cands = searchHjfStockByName(name);
+      if (cands.length === 1) {
+        const only = cands[0];
+        code = only.code || code;
+        name = only.name || name;
+        spec = only.spec || spec;
+        unit = only.unit || unit;
+        warehouse = warehouse || only.warehouse || "";
+        stockHint = only.hint || "✅ 按品名命中现存量";
+      } else if (cands.length > 1) {
+        candidates = cands;
+      }
+    }
+    return { code, name, spec, unit, qty, remark, dept, person, warehouse, pickupFlag, stockHint, candidates };
+  });
+  return res;
+}
+
+async function fileToHjfVisionPayload(file) {
+  const img = await loadImageFromFile(file);
+  const maxEdge = 2000;
+  const scale = Math.min(1, maxEdge / Math.max(img.width || 1, img.height || 1));
+  const w = Math.max(1, Math.round(img.width * scale));
+  const h = Math.max(1, Math.round(img.height * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(img, 0, 0, w, h);
+  let mimeType = "image/png";
+  let dataUrl = canvas.toDataURL("image/png");
+  if (dataUrl.length > 2.4 * 1024 * 1024) {
+    mimeType = "image/jpeg";
+    dataUrl = canvas.toDataURL("image/jpeg", 0.92);
+  }
+  const base64 = dataUrl.includes(",") ? dataUrl.split(",")[1] : dataUrl;
+  return { imageBase64: base64, mimeType, img };
+}
+
+async function tryHjfCloudVisionOcr(file, mode, onStatus) {
+  try {
+    if (typeof onStatus === "function") onStatus("☁️ 正在调用 AI 视觉引擎精准提取编码/名称/数量/备注...");
+    const { imageBase64, mimeType } = await fileToHjfVisionPayload(file);
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 24000) : null;
+    let resp;
+    try {
+      resp = await fetch("/api/ocr-shot", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ imageBase64, mimeType, module: "hjf", mode: mode || "auto" }),
+        signal: ctrl ? ctrl.signal : undefined
+      });
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    if (!resp || !resp.ok) return { ok: false, fallbackNote: `云端视觉接口 HTTP ${resp ? resp.status : "ERR"}` };
+    const json = await resp.json();
+    if (json && json.ok && json.data) {
+      const rawPreview = `[☁️ AI 视觉识别 · ${json.model || json.engine || "vision"}]\n` + JSON.stringify(json.data, null, 2);
+      return {
+        ok: true,
+        parsed: calibrateHjfShotParsed({
+          ...json.data,
+          engine: json.engine || "gemini-vision",
+          model: json.model || "",
+          rawText: rawPreview
+        })
+      };
+    }
+    const note = (json && json.configured === false)
+      ? "未配置 GEMINI_API_KEY，已自动切换本地引擎"
+      : (json && json.error ? json.error : "AI 视觉暂不可用，已切换本地引擎");
+    return { ok: false, fallbackNote: note };
+  } catch (err) {
+    return { ok: false, fallbackNote: err?.name === "AbortError" ? "AI 视觉超时，已切换本地引擎" : "网络不可用，已切换本地引擎" };
+  }
+}
+
 function parseHjfMaterialShotText(rawText) {
+  const knownPersons = collectHjfKnownPersons();
   const text = String(rawText || "").replace(/[｜│┃丨]/g, " | ").replace(/\t/g, "  ");
   const allLines = text.split(/\r?\n/).map(l => l.replace(/\s+/g, " ").trim()).filter(Boolean);
   const joined = allLines.join(" ");
 
   let globalDate = "";
-  const dm = joined.match(/(202\d)[-/\.年](\d{1,2})[-/\.月](\d{1,2})/);
+  const dm = joined.match(/(202\d)[-/\.年,，\s]+(\d{1,2})[-/\.月,，\s]+(\d{1,2})/);
   if (dm) globalDate = `${dm[1]}-${String(dm[2]).padStart(2, "0")}-${String(dm[3]).padStart(2, "0")}`;
 
   let globalWh = "";
-  const whm = joined.replace(/\s+/g, "").match(/(综合仓|配件仓|通用仓|辅料仓|五金仓|备件仓|劳保仓)/);
+  const whm = joined.replace(/\s+/g, "").match(/(综合仓|配件仓|通用仓|辅料仓|自制材料仓|五金仓|备件仓|劳保仓)/);
   if (whm) globalWh = whm[1];
 
   let globalDept = "";
@@ -10105,17 +10357,18 @@ function parseHjfMaterialShotText(rawText) {
   if (deptLabel && !/(数量|备注|日期|编码|名称|仓库)/.test(deptLabel[1])) globalDept = deptLabel[1].trim();
   if (!globalDept) globalDept = matchHjfDeptFromText(joined);
   if (!globalDept) {
-    const dHit = joined.match(/([\u4e00-\u9fa5A-Za-z0-9#]{2,10}(?:车间公共|车间|维修科|管理部|工程部|物流部|发电部|机电部|设备部|生产部|安全部|行政部|后勤部|诊所|食堂|码头|电厂|项目部|班组))/);
+    const dHit = joined.match(/([\u4e00-\u9fa5A-Za-z0-9#]{2,10}(?:车间公共|车间|维修科|管理部|工程部|物流部|发电部|机电部|设备部|生产部|安全部|行政部|后勤部|诊所|食堂|码头|电厂|项目部|班组)|水系统)/);
     if (dHit && !/(领料部门|领用部门|申请部门|归属部门|业务归属)/.test(dHit[1])) globalDept = dHit[1];
   }
 
   let globalPerson = "";
   const pm = joined.match(/(?:领料人|领用人|申请人|联系人|领料员)\s*[:：]\s*([\u4e00-\u9fa5A-Za-z]{2,12})/);
   if (pm) globalPerson = pm[1].trim();
-  if (!globalPerson && typeof DEPT_MAPS !== "undefined") {
-    for (const cfg of DEPT_MAPS) {
-      const hitP = (cfg.persons || []).find(p => p.length >= 2 && joined.includes(p));
-      if (hitP) { globalPerson = hitP; if (!globalDept) globalDept = cfg.std; break; }
+  if (!globalPerson) {
+    const hitP = knownPersons.find(p => joined.includes(p));
+    if (hitP) {
+      globalPerson = hitP;
+      if (!globalDept) globalDept = matchHjfDeptFromText(hitP);
     }
   }
 
@@ -10124,7 +10377,7 @@ function parseHjfMaterialShotText(rawText) {
     const cp = l.replace(/\s+/g, "");
     if (!cp || cp.length < 2) return true;
     if (/(?:物料编码|存货编码|材料编码).*(?:名称|规格|数量|单位)/.test(cp)) return true;
-    if (/^(?:序号|行号|编码|名称|规格|型号|单位|数量|备注|仓库|部门)+$/.test(cp)) return true;
+    if (/^(?:序号|行号|日期|编码|名称|规格|型号|单位|数量|备注|仓库|部门|领料人|用途)+$/.test(cp)) return true;
     return false;
   };
 
@@ -10134,10 +10387,22 @@ function parseHjfMaterialShotText(rawText) {
     if (/^(?:日期|单据日期|领料部门|领用部门|部门|车间|领料人|领用人|仓库)\s*[:：]/.test(line) && !/\b\d{6,12}\b/.test(line)) continue;
 
     let work = line.replace(/^\s*\|?\s*\d{1,3}\s*\|?\s+/, "");
-    let code = "", remark = "", unit = "", qty = "", spec = "", name = "", dept = "", warehouse = "";
+    let code = "", remark = "", unit = "", qty = "", spec = "", name = "", dept = "", person = "", warehouse = "", pickupFlag = "";
+
+    // 剥离行内日期（含 OCR 拆裂日期如 2026, 12 14 / 2026.12.14），绝不污染物资名称
+    work = work.replace(/(?:^|[\s|])202\d\s*[-/\.年,，]\s*\d{1,2}\s*[-/\.月,，\s]\s*\d{1,2}日?(?=$|[\s|])/g, " ");
+
+    // 剥离已知领料人姓名，防止领料人混进物资名称
+    const stripPersons = globalPerson && globalPerson.length >= 2 ? [globalPerson, ...knownPersons] : knownPersons;
+    for (const pName of stripPersons) {
+      if (work.includes(pName)) {
+        if (!person) person = pName;
+        work = work.split(pName).join(" ");
+      }
+    }
 
     const remTags = [];
-    const ordMatches = work.match(/\b(?:OST[A-Z0-9\-_]{5,}|HJF[A-Z0-9\-_]{4,}|TRHF[A-Z0-9\-_.]{4,}|CCHF[A-Z0-9\-_]{4,}|PR[A-Z0-9\-_]{5,}|PO[A-Z0-9\-_]{5,}|[A-Z]{2,5}202\d[A-Z0-9\-_]{4,})\b/gi);
+    const ordMatches = work.match(/\b(?:OST[A-Z0-9\-_]{5,}|HJF[A-Z0-9\-_]{4,}|TRHF[A-Z0-9\-_.]{4,}|CCHF[A-Z0-9\-_]{4,}|CCKP[A-Z0-9\-_]{4,}|PR[A-Z0-9\-_]{5,}|PO[A-Z0-9\-_]{5,}|[A-Z]{2,5}202\d[A-Z0-9\-_]{4,})\b/gi);
     if (ordMatches) {
       ordMatches.forEach(tok => { if (!remTags.includes(tok)) remTags.push(tok); work = work.replace(tok, " "); });
     }
@@ -10146,17 +10411,22 @@ function parseHjfMaterialShotText(rawText) {
       remTags.push(expRem[1].trim());
       work = work.slice(0, expRem.index).trim();
     }
-    remark = remTags.join(" ").trim();
+    if (/(?:^|[\s|])(补单|补领|补开)(?=$|[\s|])/.test(work)) {
+      pickupFlag = "补单";
+      work = work.replace(/(?:^|[\s|])(补单|补领|补开)(?=$|[\s|])/g, " ");
+    } else if (/(?:^|[\s|])(自取|自提)(?=$|[\s|])/.test(work)) {
+      pickupFlag = "自取";
+      work = work.replace(/(?:^|[\s|])(自取|自提)(?=$|[\s|])/g, " ");
+    }
 
-    const rowWh = work.match(/(综合仓|配件仓|通用仓|辅料仓|五金仓|备件仓|劳保仓)/);
+    const rowWh = work.match(/(综合仓|配件仓|通用仓|辅料仓|自制材料仓|五金仓|备件仓|劳保仓)/);
     if (rowWh) { warehouse = rowWh[1]; work = work.replace(rowWh[0], " "); }
-    const rowDept = work.match(/([\u4e00-\u9fa5A-Za-z0-9#]{2,10}(?:车间公共|车间|维修科|管理部|工程部|物流部|发电部|机电部|设备部|生产部|安全部|行政部|后勤部|诊所|食堂|码头|电厂|项目部|班组))/);
+    const rowDept = work.match(/([\u4e00-\u9fa5A-Za-z0-9#]{2,10}(?:车间公共|车间|维修科|管理部|工程部|物流部|发电部|机电部|设备部|生产部|安全部|行政部|后勤部|诊所|食堂|码头|电厂|项目部|班组)|水系统)/);
     if (rowDept && !/(领料部门|领用部门)/.test(rowDept[1])) { dept = rowDept[1]; work = work.replace(rowDept[0], " "); }
 
     const codeM = work.match(/(?:^|[\s|])(1001P\d{2,}|100P\d{2,}|0\d{6,11}|[1-9]\d{6,11})(?=$|[\s|])/i);
     if (codeM) { code = codeM[1].toUpperCase(); work = work.replace(codeM[0], " "); }
 
-    // 规整 OCR 行内的全角数字、全角句点(4．00/4。00)、小数点旁空格(4. 00)与印尼小数逗号(4,00/4，00)，防止 4.00/4,00 被误识成 400
     work = work
       .replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
       .replace(/(\d)\s*[．。·]\s*(\d)/g, "$1.$2")
@@ -10172,11 +10442,23 @@ function parseHjfMaterialShotText(rawText) {
     if (qAfterU) {
       unit = qAfterU[1].replace(/\s+/g, "").trim();
       if (!qty) qty = String(parseFloat(qAfterU[2]));
-      work = work.replace(qAfterU[0], " ");
+      const tail = work.slice(qAfterU.index + qAfterU[0].length).replace(/\|/g, " ").trim();
+      if (tail && tail.length >= 2 && /[\u4e00-\u9fa5]{2,}/.test(tail)) {
+        remTags.push(tail);
+        work = work.slice(0, qAfterU.index).trim();
+      } else {
+        work = work.replace(qAfterU[0], " ");
+      }
     } else if (uAfterQ && !/(?:高度|长度|宽度|厚度|直径)\s*[:：]/.test(work.slice(Math.max(0, uAfterQ.index - 8), uAfterQ.index + 2))) {
       if (!qty) qty = String(parseFloat(uAfterQ[1]));
       unit = uAfterQ[2].trim();
-      work = work.replace(uAfterQ[0], " ");
+      const tail = work.slice(uAfterQ.index + uAfterQ[0].length).replace(/\|/g, " ").trim();
+      if (tail && tail.length >= 2 && /[\u4e00-\u9fa5]{2,}/.test(tail)) {
+        remTags.push(tail);
+        work = work.slice(0, uAfterQ.index).trim();
+      } else {
+        work = work.replace(uAfterQ[0], " ");
+      }
     } else {
       const uMatches = [...work.matchAll(new RegExp(UNIT_RE.source, "gi"))];
       if (uMatches.length) {
@@ -10196,12 +10478,21 @@ function parseHjfMaterialShotText(rawText) {
           if (Number.isFinite(val) && val > 0 && val < 1000000) {
             qty = String(val);
             const rIdx = work.lastIndexOf(lastNum);
-            if (rIdx >= 0) work = work.slice(0, rIdx) + work.slice(rIdx + lastNum.length);
+            if (rIdx >= 0) {
+              const tail = work.slice(rIdx + lastNum.length).replace(/\|/g, " ").trim();
+              if (tail && tail.length >= 2 && /[\u4e00-\u9fa5]{2,}/.test(tail)) {
+                remTags.push(tail);
+                work = work.slice(0, rIdx).trim();
+              } else {
+                work = work.slice(0, rIdx) + work.slice(rIdx + lastNum.length);
+              }
+            }
           }
         }
       }
     }
 
+    remark = remTags.filter(Boolean).join(" ").trim();
     work = work.replace(/\|/g, "  ").replace(/\s+/g, " ").trim();
     const specM = work.match(/((?:高度|规格|型号|尺寸|长度|直径)\s*[:：]\s*[^,，;；]+|(?:DN|PN|M|Φ|φ|Ø)\d[^\s]*|\d+(?:\.\d+)?\s*[×xX*]\s*\d+(?:\.\d+)?(?:\s*[×xX*]\s*\d+(?:\.\d+)?)?(?:\s*(?:mm|cm|m|米))?)/i);
     if (specM) {
@@ -10211,28 +10502,33 @@ function parseHjfMaterialShotText(rawText) {
     name = work.replace(/^[\s\-_.,，、|:：]+|[\s\-_.,，、|:：]+$/g, "").trim();
     if (!code && !qty && !remark && (!name || isHjfOcrNoiseLine(name))) continue;
 
-    const hit = code ? lookupHjfStockRichByCode(code) : null;
-    if (hit) {
-      if (hit.code) code = hit.code;
-      if (hit.name) name = hit.name;
-      if (hit.spec) spec = hit.spec;
-      if (hit.unit && !unit) unit = hit.unit;
-      if (hit.warehouse && !warehouse) warehouse = hit.warehouse;
-    }
-
     rows.push({
       code, name, spec, unit, qty, remark,
       dept: dept || "",
+      person: person || "",
       warehouse: warehouse || "",
-      stockHint: hit ? hit.hint : "",
+      pickupFlag: pickupFlag || "",
+      stockHint: "",
       candidates: []
     });
   }
 
   if (!rows.length && joined.trim()) {
-    rows.push({ code: "", name: "", spec: "", unit: "", qty: "", remark: "", dept: "", warehouse: "", stockHint: "", candidates: [] });
+    rows.push({ code: "", name: "", spec: "", unit: "", qty: "", remark: "", dept: "", person: "", warehouse: "", pickupFlag: "", stockHint: "", candidates: [] });
   }
-  return { isControlCard: false, meta: { date: globalDate, dept: globalDept, person: globalPerson, warehouse: globalWh }, rows, rawText: rawText || "" };
+  return calibrateHjfShotParsed({
+    isControlCard: false,
+    engine: "local-ocr",
+    meta: {
+      date: globalDate,
+      dept: globalDept,
+      person: globalPerson,
+      warehouse: globalWh,
+      pickupFlag: rows.length && rows.every(r => r.pickupFlag && r.pickupFlag === rows[0].pickupFlag) ? rows[0].pickupFlag : ""
+    },
+    rows,
+    rawText: rawText || ""
+  });
 }
 
 function openHjfScreenshotTaskModal(initialFiles = []) {
@@ -10251,10 +10547,7 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
   })();
 
   const deptListHtml = (typeof DEPT_MAPS !== "undefined" ? DEPT_MAPS : []).map(d => `<option value="${escapeHtml(d.std)}"></option>`).join("");
-  const personSet = new Set();
-  (typeof DEPT_MAPS !== "undefined" ? DEPT_MAPS : []).forEach(d => (d.persons || []).forEach(p => personSet.add(p)));
-  (typeof customPersonMaps !== "undefined" ? customPersonMaps : []).forEach(c => { if (c.person) personSet.add(c.person); });
-  const personListHtml = Array.from(personSet).map(p => `<option value="${escapeHtml(p)}"></option>`).join("");
+  const personListHtml = collectHjfKnownPersons().map(p => `<option value="${escapeHtml(p)}"></option>`).join("");
 
   let taskRows = [];
   let rawLogs = [];
@@ -10266,7 +10559,7 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
       <div class="px-5 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 flex-wrap">
         <div>
           <h3 class="text-sm sm:text-base font-bold text-slate-900">📷 HJF 截图 / 物料管制卡识单 · 可填空任务窗</h3>
-          <p class="text-[11.5px] text-slate-500 mt-0.5">自动区分「📊 表格截图」与「📇 物料管制卡」（管制卡仅识别编码+物资，数量与部门留空自填）</p>
+          <p class="text-[11.5px] text-slate-500 mt-0.5">优先云端 AI 视觉结构化提取编码/名称/数量/备注并自动按现存量校准，填写车间自动带出默认领料人（输入框粘贴文本绝不误加截图）</p>
         </div>
         <div class="flex items-center gap-2 flex-wrap">
           <div id="hjfShotModeBar" class="inline-flex bg-slate-200/80 p-0.5 rounded-lg border border-slate-300 text-[11.5px]">
@@ -10285,11 +10578,11 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
           <div class="flex items-center gap-3 flex-1 min-w-[240px]">
             <div id="hjfShotThumbs" class="flex gap-1.5 flex-wrap"></div>
             <div id="hjfShotStatus" class="text-xs font-semibold text-blue-800">
-              📋 直接按 <b>Ctrl+V</b> 粘贴表格截图或物料管制卡照片，或拖进这里（支持连续追加多张）
+              📋 焦点不在输入框时按 <b>Ctrl+V</b> 粘贴纯图片截图，或拖进这里（支持连续追加多张）
             </div>
           </div>
           <details class="text-[11.5px] text-slate-600">
-            <summary class="cursor-pointer font-semibold">查看 OCR 原文</summary>
+            <summary class="cursor-pointer font-semibold">查看识别原文</summary>
             <pre id="hjfShotRaw" class="mt-1.5 max-w-[440px] max-h-28 overflow-auto bg-white border border-slate-200 rounded p-2 text-[11px] whitespace-pre-wrap text-slate-700">（尚未识别图片）</pre>
           </details>
         </div>
@@ -10305,13 +10598,14 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
           </div>
           <div>
             <label class="block font-bold text-slate-700 mb-1">领料部门/车间 <span class="text-rose-600">*</span></label>
-            <input id="hjfShotDept" type="text" list="hjfShotDeptList" value="${escapeHtml(curDeptVal)}" placeholder="管制卡/截图无此项时自己填" class="w-full h-8 px-2 rounded-lg border text-xs ${curDeptVal ? "border-slate-300 bg-white" : "border-amber-400 bg-amber-50"}" />
+            <input id="hjfShotDept" type="text" list="hjfShotDeptList" value="${escapeHtml(curDeptVal)}" placeholder="填车间自动带默认领料人" class="w-full h-8 px-2 rounded-lg border text-xs ${curDeptVal ? "border-slate-300 bg-white" : "border-amber-400 bg-amber-50"}" />
             <datalist id="hjfShotDeptList">${deptListHtml}</datalist>
           </div>
           <div>
-            <label class="block font-bold text-slate-700 mb-1">领料人（可选）</label>
-            <input id="hjfShotPerson" type="text" list="hjfShotPersonList" placeholder="如：席国梁 / 自己填" class="w-full h-8 px-2 rounded-lg border border-slate-300 bg-white text-xs" />
+            <label class="block font-bold text-slate-700 mb-1">领料人（自动联动）</label>
+            <input id="hjfShotPerson" type="text" list="hjfShotPersonList" placeholder="填车间自动带默认 / 可手改" class="w-full h-8 px-2 rounded-lg border border-slate-300 bg-white text-xs" />
             <datalist id="hjfShotPersonList">${personListHtml}</datalist>
+            <div id="hjfShotPersonChips" class="flex flex-wrap gap-1 mt-1"></div>
           </div>
           <div>
             <label class="block font-bold text-slate-700 mb-1">整批补充备注</label>
@@ -10374,10 +10668,47 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
   const dateIn = overlay.querySelector("#hjfShotDate");
   const deptIn = overlay.querySelector("#hjfShotDept");
   const personIn = overlay.querySelector("#hjfShotPerson");
+  const personChipsEl = overlay.querySelector("#hjfShotPersonChips");
   const remIn = overlay.querySelector("#hjfShotRem");
   const pickupIn = overlay.querySelector("#hjfShotPickup");
   const fileIn = overlay.querySelector("#hjfShotFileIn");
   const dropEl = overlay.querySelector("#hjfShotDrop");
+
+  // 领料人来源状态：'empty' | 'auto' | 'manual' | 'ocr'（智能联动：仅当空或此前自动填入时自动带出，绝不误覆盖截图识别或手工输入）
+  let personSource = "empty";
+
+  function renderPersonChips(persons) {
+    if (!personChipsEl) return;
+    const list = Array.isArray(persons) ? persons.filter(Boolean) : [];
+    if (!list.length) { personChipsEl.innerHTML = ""; return; }
+    const cur = String(personIn.value || "").trim();
+    personChipsEl.innerHTML = list.slice(0, 6).map(p => {
+      const act = cur === p;
+      return `<button type="button" class="hs-pchip px-2 py-0.5 rounded-full text-[10.5px] font-semibold border transition ${act ? "bg-blue-600 text-white border-blue-600" : "bg-blue-50 hover:bg-blue-100 text-blue-700 border-blue-200"}" data-p="${escapeHtml(p)}">${escapeHtml(p)}</button>`;
+    }).join("");
+    personChipsEl.querySelectorAll(".hs-pchip").forEach(btn => {
+      btn.onclick = () => {
+        personIn.value = btn.dataset.p || "";
+        personSource = "manual";
+        renderPersonChips(list);
+      };
+    });
+  }
+
+  function syncDeptToDefaultPerson(rawDept) {
+    const resolved = resolveHjfDefaultPersonsForDept(rawDept);
+    const persons = resolved.persons || [];
+    if (persons.length) {
+      const cur = String(personIn.value || "").trim();
+      if (!cur || personSource === "auto") {
+        personIn.value = persons[0];
+        personSource = "auto";
+      }
+      renderPersonChips(persons);
+    } else {
+      renderPersonChips([]);
+    }
+  }
 
   overlay.querySelectorAll(".hs-mode").forEach(btn => {
     btn.onclick = () => {
@@ -10398,11 +10729,18 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
     el.style.backgroundColor = (req && emp) ? "#fffbeb" : "#ffffff";
   };
   dateIn.addEventListener("input", () => markReq(dateIn, true));
-  deptIn.addEventListener("input", () => markReq(deptIn, true));
+  deptIn.addEventListener("input", () => { markReq(deptIn, true); syncDeptToDefaultPerson(deptIn.value); });
+  deptIn.addEventListener("change", () => { markReq(deptIn, true); syncDeptToDefaultPerson(deptIn.value); });
+  personIn.addEventListener("input", () => {
+    personSource = String(personIn.value || "").trim() ? "manual" : "empty";
+    const resolved = resolveHjfDefaultPersonsForDept(deptIn.value);
+    if (resolved.persons.length) renderPersonChips(resolved.persons);
+  });
+  if (curDeptVal.trim()) syncDeptToDefaultPerson(curDeptVal);
 
   function renderRows() {
     if (!taskRows.length) {
-      tbody.innerHTML = `<tr><td colspan="10" class="py-7 text-center text-slate-400">暂无识别记录 — 直接按 <b>Ctrl+V</b> 粘贴表格截图/物料管制卡、拖入图片或点「➕ 手动加一行」</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="10" class="py-7 text-center text-slate-400">暂无识别记录 — 焦点不在输入框时按 <b>Ctrl+V</b> 粘贴纯图片截图、拖入图片或点「➕ 手动加一行」</td></tr>`;
       return;
     }
     tbody.innerHTML = taskRows.map((r, i) => `
@@ -10512,43 +10850,56 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
       thumbsEl.appendChild(im);
 
       try {
-        statusEl.textContent = `[${k + 1}/${imgs.length}] ⏳ 正在加载 OCR 引擎并分析图像类型...`;
-        const [Tesseract, img] = await Promise.all([ensureTesseractLoaded(), loadImageFromFile(f)]);
-        const isPortraitPhoto = (img.height >= img.width * 0.92 && img.width >= 360);
         let parsed = null;
+        let fallbackNote = "";
 
-        if (ocrMode === "card" || (ocrMode === "auto" && isPortraitPhoto)) {
-          statusEl.textContent = `[${k + 1}/${imgs.length}] ⏳ 正在检测是否为物料管制卡（1/2）...`;
-          const topCanvas = bradleyPreprocessHjfCanvas(img, { x: 0, y: 0, w: 1, h: 0.52 }, 1500);
-          const topRes = await Tesseract.recognize(topCanvas, "chi_sim+eng");
-          const topText = topRes?.data?.text || "";
-          if (ocrMode === "card" || isHjfControlCardText(topText)) {
-            statusEl.textContent = `[${k + 1}/${imgs.length}] 📇 识别为【物料管制卡】→ 正在精扫手写物料编码区（2/2）...`;
-            let codeCrop = { x: 0.14, y: 0.24, w: 0.62, h: 0.20 };
-            const ocrLines = Array.isArray(topRes?.data?.lines) ? topRes.data.lines : [];
-            const hitLine = ocrLines.find(ln => /(?:Kode\s*Bahan|物资编码|物料编码)/i.test(ln.text || ""));
-            if (hitLine && hitLine.bbox && topCanvas.height > 0) {
-              const padPx = 24;
-              const y0Norm = Math.max(0, ((hitLine.bbox.y0 - padPx) / (topCanvas.height - padPx * 2)) * 0.52 - 0.03);
-              const y1Norm = Math.min(0.55, ((hitLine.bbox.y1 - padPx) / (topCanvas.height - padPx * 2)) * 0.52 + 0.05);
-              if (y1Norm > y0Norm + 0.03) {
-                codeCrop = { x: 0.12, y: y0Norm, w: 0.70, h: Math.min(0.22, y1Norm - y0Norm) };
+        // 优先走云端 AI 视觉结构化识别（/api/ocr-shot），离线或未配 Key 自动回退本地增强解析
+        const cloudRes = await tryHjfCloudVisionOcr(f, ocrMode, msg => {
+          statusEl.textContent = `[${k + 1}/${imgs.length}] ${msg}`;
+        });
+        if (cloudRes && cloudRes.ok && cloudRes.parsed) {
+          parsed = cloudRes.parsed;
+        } else {
+          fallbackNote = cloudRes?.fallbackNote || "";
+          statusEl.textContent = `[${k + 1}/${imgs.length}] 💻 ${fallbackNote || "正在启动本地 OCR 引擎"}...`;
+          const [Tesseract, img] = await Promise.all([ensureTesseractLoaded(), loadImageFromFile(f)]);
+          const isPortraitPhoto = (img.height >= img.width * 0.92 && img.width >= 360);
+
+          if (ocrMode === "card" || (ocrMode === "auto" && isPortraitPhoto)) {
+            statusEl.textContent = `[${k + 1}/${imgs.length}] ⏳ 正在检测是否为物料管制卡（1/2）...`;
+            const topCanvas = bradleyPreprocessHjfCanvas(img, { x: 0, y: 0, w: 1, h: 0.52 }, 1500);
+            const topRes = await Tesseract.recognize(topCanvas, "chi_sim+eng");
+            const topText = topRes?.data?.text || "";
+            if (ocrMode === "card" || isHjfControlCardText(topText)) {
+              statusEl.textContent = `[${k + 1}/${imgs.length}] 📇 识别为【物料管制卡】→ 正在精扫手写物料编码区（2/2）...`;
+              let codeCrop = { x: 0.14, y: 0.24, w: 0.62, h: 0.20 };
+              const ocrLines = Array.isArray(topRes?.data?.lines) ? topRes.data.lines : [];
+              const hitLine = ocrLines.find(ln => /(?:Kode\s*Bahan|物资编码|物料编码)/i.test(ln.text || ""));
+              if (hitLine && hitLine.bbox && topCanvas.height > 0) {
+                const padPx = 24;
+                const y0Norm = Math.max(0, ((hitLine.bbox.y0 - padPx) / (topCanvas.height - padPx * 2)) * 0.52 - 0.03);
+                const y1Norm = Math.min(0.55, ((hitLine.bbox.y1 - padPx) / (topCanvas.height - padPx * 2)) * 0.52 + 0.05);
+                if (y1Norm > y0Norm + 0.03) {
+                  codeCrop = { x: 0.12, y: y0Norm, w: 0.70, h: Math.min(0.22, y1Norm - y0Norm) };
+                }
               }
+              const codeCanvas = bradleyPreprocessHjfCanvas(img, codeCrop, 1500);
+              const codeRes = await Tesseract.recognize(codeCanvas, "eng");
+              parsed = parseHjfControlCardFields(topText, codeRes?.data?.text || "");
+              parsed.engine = "local-ocr";
+              parsed.fallbackNote = fallbackNote;
             }
-            const codeCanvas = bradleyPreprocessHjfCanvas(img, codeCrop, 1500);
-            const codeRes = await Tesseract.recognize(codeCanvas, "eng");
-            parsed = parseHjfControlCardFields(topText, codeRes?.data?.text || "");
           }
-        }
-        // 凡是非管制卡的所有表格截图（横版/竖版 Excel、微信、ERP）一律走全图 100% 自动识别（自动提取数量、备注、部门）
-        if (!parsed) {
-          const canvas = preprocessHjfMaterialShotCanvas(img);
-          statusEl.textContent = `[${k + 1}/${imgs.length}] ⏳ 正在全图识别表格中的编码、名称、数量、备注与部门...`;
-          const res = await Tesseract.recognize(canvas, "chi_sim+eng");
-          const txt = res?.data?.text || "";
-          parsed = (ocrMode === "auto" && isHjfControlCardText(txt))
-            ? parseHjfControlCardFields(txt, txt)
-            : parseHjfMaterialShotText(txt);
+          if (!parsed) {
+            const canvas = preprocessHjfMaterialShotCanvas(img);
+            statusEl.textContent = `[${k + 1}/${imgs.length}] ⏳ 正在本地识别表格中的编码、名称、数量、备注与部门...`;
+            const res = await Tesseract.recognize(canvas, "chi_sim+eng");
+            const txt = res?.data?.text || "";
+            parsed = (ocrMode === "auto" && isHjfControlCardText(txt))
+              ? Object.assign(parseHjfControlCardFields(txt, txt), { engine: "local-ocr" })
+              : parseHjfMaterialShotText(txt);
+            parsed.fallbackNote = fallbackNote;
+          }
         }
 
         rawLogs.push((parsed.rawText || "").trim());
@@ -10557,15 +10908,30 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
         // 物料管制卡：只填编码与物资，绝不自动乱填日期/部门/数量！
         if (!parsed.isControlCard) {
           if (parsed.meta.date && !dateIn.value) { dateIn.value = parsed.meta.date; markReq(dateIn, true); }
-          if (parsed.meta.dept && !deptIn.value) { deptIn.value = parsed.meta.dept; markReq(deptIn, true); }
-          if (parsed.meta.person && !personIn.value) personIn.value = parsed.meta.person;
+          if (parsed.meta.person && (!personIn.value || personSource === "auto")) {
+            personIn.value = parsed.meta.person;
+            personSource = "ocr";
+          }
+          if (parsed.meta.dept && !deptIn.value) {
+            deptIn.value = parsed.meta.dept;
+            markReq(deptIn, true);
+            syncDeptToDefaultPerson(deptIn.value);
+          } else if (deptIn.value) {
+            syncDeptToDefaultPerson(deptIn.value);
+          }
+          if (parsed.meta.pickupFlag && !pickupIn.value) {
+            pickupIn.value = parsed.meta.pickupFlag;
+          }
         }
 
         parsed.rows.forEach(r => taskRows.push(r));
         renderRows();
+        const engBadge = parsed.engine && parsed.engine !== "local-ocr"
+          ? `<span class="inline-block px-1.5 py-0.5 rounded-full bg-blue-100 text-blue-700 text-[11px] font-bold mr-1.5">☁️ AI 视觉</span>`
+          : `<span class="inline-block px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-bold mr-1.5" title="${escapeHtml(parsed.fallbackNote || "本地引擎")}">💻 本地引擎</span>`;
         statusEl.innerHTML = parsed.isControlCard
-          ? `<span class="text-emerald-700">📇 已按【物料管制卡】提取编码与物资（共 ${taskRows.length} 条）— 请自行补填橙框中的「数量」与「部门」后生成</span>`
-          : `<span class="text-emerald-700">✅ 识别完成（共 ${taskRows.length} 条任务）— 橙框空缺项自己补填，点右下角自动生成 14 列</span>`;
+          ? `${engBadge}<span class="text-emerald-700">📇 已按【物料管制卡】提取编码与物资（共 ${taskRows.length} 条）— 请自行补填橙框中的「数量」与「部门」后生成</span>`
+          : `${engBadge}<span class="text-emerald-700">✅ 识别完成（共 ${taskRows.length} 条任务）— 橙框空缺项自己补填，点右下角自动生成 14 列</span>`;
       } catch (err) {
         statusEl.innerHTML = `<span class="text-rose-600">❌ 识别失败：${escapeHtml(err.message)}（也可直接点「➕ 手动加一行」录入）</span>`;
       }
@@ -10580,13 +10946,12 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
   };
   const onKey = e => { if (e.key === "Escape") cleanup(); };
   const onModalPaste = e => {
-    const items = e.clipboardData?.items;
-    if (!items) return;
-    const imgs = [];
-    for (const it of items) {
-      if (it.type && it.type.startsWith("image/")) { const f = it.getAsFile(); if (f) imgs.push(f); }
+    // 严格防误触：焦点在任意输入框或剪贴板带文本/Excel表格时，放行正常粘贴绝不加截图！
+    const imgs = extractPureClipboardImages(e);
+    if (imgs.length) {
+      e.preventDefault();
+      ingestImages(imgs);
     }
-    if (imgs.length) { e.preventDefault(); ingestImages(imgs); }
   };
 
   document.addEventListener("keydown", onKey);
@@ -10607,7 +10972,7 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
   fileIn.onchange = e => { if (e.target.files?.length) ingestImages(e.target.files); e.target.value = ""; };
   overlay.querySelector("#hjfShotTodayBtn").onclick = () => { dateIn.value = todayStr; markReq(dateIn, true); };
   overlay.querySelector("#hjfShotAddRowBtn").onclick = () => {
-    taskRows.push({ code: "", name: "", spec: "", unit: "", qty: "", remark: "", dept: "", warehouse: "", stockHint: "", candidates: [] });
+    taskRows.push({ code: "", name: "", spec: "", unit: "", qty: "", remark: "", dept: "", person: "", warehouse: "", pickupFlag: "", stockHint: "", candidates: [] });
     renderRows();
   };
 
@@ -10631,7 +10996,8 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
     const baseOffset = existingWorkReal.length + 100;
     const generated = valid.map((r, idx) => {
       const rowDeptRaw = String(r.dept || "").trim() || batchDept;
-      const deptCfg = resolveDeptConfig(rowDeptRaw, batchPerson);
+      const rowPerson = String(r.person || "").trim() || batchPerson || (resolveHjfDefaultPersonsForDept(rowDeptRaw).persons[0] || "");
+      const deptCfg = resolveDeptConfig(rowDeptRaw, rowPerson);
       return classifyRow({
         code: String(r.code || "").trim(),
         name: String(r.name || "").trim(),
@@ -10639,12 +11005,12 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
         qty: String(r.qty || "").trim(),
         unit: String(r.unit || "").trim(),
         warehouse: String(r.warehouse || "").trim(),
-        person: batchPerson,
+        person: rowPerson,
         remark: String(r.remark || "").trim() || batchRem,
         usageCode: "",
         rawDept: rowDeptRaw,
         project: "",
-        pickup: batchPickup,
+        pickup: String(r.pickupFlag || "").trim() || batchPickup,
         special: ""
       }, deptCfg, targetDate, baseOffset + idx);
     });
