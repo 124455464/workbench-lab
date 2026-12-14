@@ -199,12 +199,21 @@
     }
     for (const item of pendingTop) {
       const st = boxStats.get(item.boxKey);
-      if (!st) continue;
+      if (!st || (st.hasAcc === 0 && st.manual === 0)) continue;
       if (st.hasAcc > 0 && st.manual === 0 && st.noCode === 0) {
         rows[item.idx][iInAcc] = '有';
       } else if (st.manual > 0 && st.hasAcc === 0 && st.noCode === 0) {
         rows[item.idx][iInAcc] = '未入库开手工单';
+      } else {
+        rows[item.idx][iInAcc] = '部分出库';
       }
+    }
+    if (Array.isArray(state.auditRows)) {
+      state.auditRows.forEach(r => {
+        if (Array.isArray(r) && typeof r[9] === 'string' && r[9].includes('混合箱') && !r[9].includes('部分出库')) {
+          r[9] = r[9].replace(/^⚠️\s*混合箱（/, '🟠 部分出库（混合箱：').replace(/，未自动回填）$/, '）');
+        }
+      });
     }
     if (!state.p9InStockRows || !state.p9InStockRows.length) {
       state.p9InStockRows = inStockRows;
@@ -241,7 +250,9 @@
       state.p9CellPatches = saved.p9CellPatches || [];
       state.p9DocMeta = saved.p9DocMeta || null;
       state.p9LedgerItems = saved.p9LedgerItems || [];
-      state.p9Alerts = Array.isArray(saved.p9Alerts) ? saved.p9Alerts : [];
+      state.p9Alerts = Array.isArray(saved.p9Alerts)
+        ? saved.p9Alerts.filter(a => a && a.code !== 'CROSS_DUP' && a.code !== 'DUPLICATE')
+        : [];
       p9CellPatches = state.p9CellPatches;
       state.p9RawXlsxB64 = saved.p9RawXlsxB64 || '';
       if (state.dailyRawRows.length) rebuildDailyOutput();
@@ -945,11 +956,19 @@
         auditOut[item.auditIdx][8] = `箱件号: ${item.remRaw}`;
         auditOut[item.auditIdx][9] = `❌ 未入库开手工单（箱内 ${st.manual}/${st.manual} 项全未入库）`;
       } else {
-        skippedCnt++;
+        const val = '部分出库';
+        backfillRows[item.backfillIdx][iInAcc] = val;
+        if (!insertedInAcc) {
+          p9CellPatches.push({
+            r: origStartRow + hdrIdx + 2 + item.idx,
+            c: origStartCol + iInAcc + 1,
+            val
+          });
+        }
         boxMixedCnt++;
-        mixedBoxLabels.push(`${item.remRaw}(${st.hasAcc}在账/${st.manual}未入库${st.noCode ? `/${st.noCode}无码` : ''})`);
+        mixedBoxLabels.push(`${item.remRaw}(${st.hasAcc}在账/${st.manual}未入库${st.noCode ? `/${st.noCode}无码` : ''} → 部分出库)`);
         auditOut[item.auditIdx][8] = `箱件号: ${item.remRaw}`;
-        auditOut[item.auditIdx][9] = `⚠️ 混合箱（箱内 ${st.hasAcc} 在账 / ${st.manual} 未入库${st.noCode ? ` / ${st.noCode} 无编码` : ''}，未自动回填）`;
+        auditOut[item.auditIdx][9] = `🟠 部分出库（混合箱：箱内 ${st.hasAcc} 在账 / ${st.manual} 未入库${st.noCode ? ` / ${st.noCode} 无编码` : ''}）`;
       }
     }
 
@@ -1021,7 +1040,7 @@
     if (mixedBoxLabels.length) {
       p9Alerts.push({
         level: 'warn', code: 'MIXED_BOX',
-        title: `存在 ${mixedBoxLabels.length} 个混合箱（同箱内既有在账又有未入库，需拆分系统单+手工单）`,
+        title: `存在 ${mixedBoxLabels.length} 个混合箱·部分出库（同箱内既有在账又有未入库，已在原表/导出表/总账标注「部分出库」）`,
         detail: mixedBoxLabels.slice(0, 4).join('；') + (mixedBoxLabels.length > 4 ? ' 等' : ''),
         view: 'audit'
       });
@@ -1061,7 +1080,7 @@
     state.p9LedgerItems = p9LedgerItems;
     state.p9Alerts = p9Alerts;
     state.p9InAccCol = iInAcc;
-    state.p9Stats = { total: auditOut.length, hasAcc: hasAccCnt, manual: manualCnt, skipped: skippedCnt };
+    state.p9Stats = { total: auditOut.length, hasAcc: hasAccCnt, manual: manualCnt, partialBox: boxMixedCnt, skipped: skippedCnt };
     state.auditRows = auditOut;
     state.p9Page = 1;
 
@@ -1073,13 +1092,6 @@
         if (syncRes && syncRes.status) {
           state.p9LedgerStatus = syncRes.status;
           syncNote = `；⚡ 已实时同步永久总账（待填单号 ${syncRes.status.pendingCkCnt} 项）`;
-          if (syncRes.crossDupHits && syncRes.crossDupHits.length) {
-            state.p9Alerts.unshift({
-              level: 'warn', code: 'CROSS_DUP',
-              title: `疑似重复领料/重复入账（共 ${syncRes.crossDupHits.length} 项与总账已有单据一致）`,
-              detail: syncRes.crossDupHits.slice(0, 4).join('；') + (syncRes.crossDupHits.length > 4 ? ' 等' : '')
-            });
-          }
         }
       } catch (e) { console.warn('[P9 auto sync ledger]', e); }
     }
@@ -1088,7 +1100,7 @@
     const errCnt = state.p9Alerts.filter(a => a.level === 'error').length;
     const warnCnt = state.p9Alerts.filter(a => a.level === 'warn').length;
     const boxTip = (boxRolledAcc || boxRolledManual || boxMixedCnt)
-      ? `；整箱联动：全在账 ${boxRolledAcc} / 全未入库 ${boxRolledManual}${boxMixedCnt ? ` / 混合箱 ${boxMixedCnt}` : ''}`
+      ? `；整箱联动：全在账 ${boxRolledAcc} / 全未入库 ${boxRolledManual}${boxMixedCnt ? ` / 部分出库 ${boxMixedCnt}` : ''}`
       : '';
     if (errCnt > 0) {
       U.toast(`⚠️ P9 核对发现 ${errCnt} 项错误${warnCnt ? ` + ${warnCnt} 项预警` : ''}，请先核查上方红色提醒！${syncNote}`, 'error');
@@ -1795,6 +1807,7 @@
             <div class="kpi-card blue"><div class="kpi-label">现存量</div><div class="kpi-val">${state.stockCount}</div></div>
             <div class="kpi-card green"><div class="kpi-label">在账</div><div class="kpi-val">${st.hasAcc}</div></div>
             <div class="kpi-card ${st.manual ? 'red' : 'green'}"><div class="kpi-label">未入库开手工单</div><div class="kpi-val">${st.manual}</div></div>
+            ${st.partialBox ? `<div class="kpi-card orange"><div class="kpi-label">部分出库(混合箱)</div><div class="kpi-val">${st.partialBox}</div></div>` : ''}
             <div class="kpi-card orange"><div class="kpi-label">无编码</div><div class="kpi-val">${st.skipped}</div></div>
           </div>
 
@@ -2351,6 +2364,10 @@
                     ws.getCell(item.r, inAccCol).value = '有';
                   } else if (st.manual > 0 && st.hasAcc === 0 && st.noCode === 0) {
                     ws.getCell(item.r, inAccCol).value = '未入库开手工单';
+                  } else {
+                    const mc = ws.getCell(item.r, inAccCol);
+                    mc.value = '部分出库';
+                    mc.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFEDD5' } };
                   }
                 }
                 if (!inStockList.length && wsInStockRows.length) {
@@ -2359,7 +2376,11 @@
                 }
               } else if (patches.length) {
                 for (const pt of patches) {
-                  ws.getCell(pt.r, pt.c).value = pt.val;
+                  const pc = ws.getCell(pt.r, pt.c);
+                  pc.value = pt.val;
+                  if (pt.val === '部分出库') {
+                    pc.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFEDD5' } };
+                  }
                 }
               }
             }
@@ -2373,7 +2394,7 @@
               const oldAudit = ejWb.getWorksheet('现存量核对');
               if (oldAudit) ejWb.removeWorksheet(oldAudit.id);
               const aws = ejWb.addWorksheet('现存量核对');
-              aws.columns = [8, 16, 22, 24, 8, 10, 12, 18, 32, 24].map(w => ({ width: w }));
+              aws.columns = [8, 16, 22, 24, 8, 10, 12, 18, 32, 28].map(w => ({ width: w }));
               const hr = aws.addRow(AUDIT_HEADERS);
               hr.height = 22;
               hr.eachCell(c => {
@@ -2385,11 +2406,15 @@
               state.auditRows.forEach(r => {
                 const er = aws.addRow(r);
                 er.height = 20;
+                const isPartialRow = String(r[9] || '').includes('部分出库');
                 er.eachCell((c, colNo) => {
-                  c.font = { name: '宋体', size: 11 };
+                  c.font = { name: '宋体', size: 11, bold: isPartialRow && colNo === 10 };
                   c.alignment = { horizontal: colNo === 1 || colNo === 5 ? 'center' : 'left', vertical: 'middle', wrapText: false };
                   c.border = thinB;
                   if (colNo === 2) c.numFmt = '@';
+                  if (isPartialRow && colNo === 10) {
+                    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFEDD5' } };
+                  }
                 });
               });
             }
@@ -2468,6 +2493,7 @@
           rowClassFn: r => {
             const v = colIdx >= 0 ? (r[colIdx] || '') : '';
             if (v === '有') return 'row-ok';
+            if (v === '部分出库') return 'row-warn';
             if (v === '未入库开手工单') return 'row-err';
             return '';
           },
@@ -2489,7 +2515,7 @@
           rows: state.auditRows,
           page: state.p9Page,
           pageSize: 100,
-          rowClassFn: r => r[9].startsWith('❌') ? 'row-err' : (r[9].startsWith('⚠️') ? 'row-warn' : (r[9].startsWith('✅') ? 'row-ok' : '')),
+          rowClassFn: r => r[9].startsWith('❌') ? 'row-err' : ((r[9].startsWith('🟠') || r[9].startsWith('⚠️') || String(r[9] || '').includes('部分出库')) ? 'row-warn' : (r[9].startsWith('✅') ? 'row-ok' : '')),
           onPageChange: pg => { state.p9Page = pg; renderModule(root); }
         });
       }

@@ -413,7 +413,7 @@
       return a.docOrderIdx - b.docOrderIdx;
     });
 
-    // 统计「同一唛头部分出库」：同一有效唛头号下既有系统出库（含待填单号系统单），又有手工/未出
+    // 统计「部分出库（同一唛头混合箱）」：同一有效唛头号下既有系统出库/在账（含待填单号系统单），又有手工/未出
     const isRealBoxMark = nb => Boolean(nb && (/OST-/.test(nb) || /[A-Z0-9]+-[A-Z0-9]/.test(nb) || /\d+\/\d+/.test(nb)));
     const boxStatusMap = new Map();
     for (const { doc } of bundles) {
@@ -423,17 +423,21 @@
         const alloc = Number(it.allocated) || 0;
         const qty = Number(it.qty) || 0;
         const unissued = Math.max(0, qty - alloc);
-        const hasSys = Boolean(it.materialCode) && (alloc > 1e-9 || (it.hasStockOnScreen && (it.ckNos || []).length > 0));
+        const hasSys = Boolean(it.materialCode) && (alloc > 1e-9 || Boolean(it.hasStockOnScreen));
         const hasManual = !it.materialCode || unissued > 1e-6;
-        if (!boxStatusMap.has(nb)) boxStatusMap.set(nb, { hasSys: false, hasManual: false });
+        if (!boxStatusMap.has(nb)) boxStatusMap.set(nb, { hasSys: false, hasManual: false, rawLabel: it.boxMark || nb });
         const bs = boxStatusMap.get(nb);
         if (hasSys) bs.hasSys = true;
         if (hasManual) bs.hasManual = true;
       }
     }
     const partialBoxSet = new Set();
+    const partialBoxLabelMap = new Map();
     for (const [nb, bs] of boxStatusMap.entries()) {
-      if (bs.hasSys && bs.hasManual) partialBoxSet.add(nb);
+      if (bs.hasSys && bs.hasManual) {
+        partialBoxSet.add(nb);
+        partialBoxLabelMap.set(nb, bs.rawLabel || nb);
+      }
     }
 
     const detailRows = [];
@@ -441,7 +445,7 @@
     const restockedItems = [];
     const restockedDocIds = new Set();
     let detailSeq = 1;
-    let sysNormalRows = 0, pendingCkRows = 0, suppRows = 0, partialRows = 0, manualRows = 0, restockedRows = 0, issueRows = 0;
+    let sysNormalRows = 0, pendingCkRows = 0, suppRows = 0, partialRows = 0, partialBoxRows = 0, manualRows = 0, restockedRows = 0, issueRows = 0;
     const liveStockMap = (typeof window !== 'undefined' && window.__wbOstStockMap instanceof Map) ? window.__wbOstStockMap : null;
 
     bundles.forEach((bundle, bIdx) => {
@@ -458,6 +462,7 @@
 
       let docSysNormal = 0, docPendingCk = 0, docSupp = 0, docPartial = 0, docManual = 0, docRestocked = 0, docNoCode = 0;
       let docHasPartialBox = false;
+      const docPartialBoxes = new Set();
       const docEarlierDates = [], docLaterDates = [], docCks = [], docFinalRequesters = [];
 
       for (const it of items) {
@@ -610,14 +615,22 @@
           issues.push(String(it.customIssue).trim());
           setIssueColor('purple');
         }
-        if (issues.length > 0) issueRows++;
         const outNoDisplay = isManual ? '手工单' : (ckNos.length ? ckNos.join('、') : '待填单号');
         const nb = it.normBox || normalizeBoxMark(it.boxMark);
         const isPartialBox = Boolean(nb && partialBoxSet.has(nb));
-        if (isPartialBox) docHasPartialBox = true;
+        if (isPartialBox) {
+          docHasPartialBox = true;
+          partialBoxRows++;
+          docPartialBoxes.add(partialBoxLabelMap.get(nb) || it.boxMark || nb);
+          if (!isPartial) {
+            issues.push('部分出库(混合箱)');
+            setIssueColor('orange');
+          }
+        }
+        if (issues.length > 0) issueRows++;
         const remarkText = (it.customRemark !== undefined && it.customRemark !== null && it.customRemark !== '')
           ? String(it.customRemark)
-          : (isPartialBox ? '同一唛头部分出库' : '');
+          : (isPartialBox ? '部分出库（同一唛头混合箱）' : '');
         const rowDept = (it.departmentOverride && String(it.departmentOverride).trim()) ? String(it.departmentOverride).trim() : (doc.department || '');
 
         detailRows.push({
@@ -629,7 +642,7 @@
           ],
           meta: {
             isSep: false, docId: doc.id, itemUid: it.uid,
-            statusColor, remarkColor: remarkText === '同一唛头部分出库' ? 'orange' : '', issueColor,
+            statusColor, remarkColor: (isPartialBox || remarkText.includes('部分出库')) ? 'orange' : '', issueColor,
             dateColor: earlierThanFile.length > 0 ? 'blue' : '',
             isLegacyDoc, hasIssue: issues.length > 0, isPartialBox, isPendingCk, isRestocked, liveStockQty
           }
@@ -644,9 +657,10 @@
         docStatusText = docRestocked > 0 ? `手工单(可补${docRestocked}项)` : '手工单';
         docStatusColor = 'red';
       } else if (docSupp > 0) {
-        docStatusText = '含跨日补单'; docStatusColor = 'yellow';
+        docStatusText = docHasPartialBox ? '部分出库·含跨日补单' : '含跨日补单'; docStatusColor = 'yellow';
       } else if (docPendingCk > 0) {
-        docStatusText = `混合(待填单号${docPendingCk}行)`; docStatusColor = 'teal';
+        docStatusText = docHasPartialBox ? `部分出库(待填单号${docPendingCk}行)` : `部分出库/混合(待填单号${docPendingCk}行)`;
+        docStatusColor = docHasPartialBox ? 'orange' : 'teal';
       } else {
         docStatusText = '部分出库/混合'; docStatusColor = 'orange';
       }
@@ -654,6 +668,11 @@
       const docIssues = [];
       let docIssueColor = '';
       const setDocIssueColor = c => { if (!docIssueColor) docIssueColor = c; };
+      if (docHasPartialBox) {
+        const boxList = Array.from(docPartialBoxes);
+        docIssues.push(`部分出库(混合箱:${boxList.slice(0, 3).join('、')}${boxList.length > 3 ? '等' : ''})`);
+        setDocIssueColor('orange');
+      }
       if (docRestocked > 0) { docIssues.push(`💡可补系统单(${docRestocked}项)`); setDocIssueColor('blue'); }
       if (docEarlierDates.length > 0) { docIssues.push(`出库早于文件日期(文件:${doc.reqDate},出库:${docEarlierDates.join('/')})`); setDocIssueColor('blue'); }
       if (docLaterDates.length > 0) { docIssues.push(`手工单已补单(${docLaterDates.join('/')})`); setDocIssueColor('yellow'); }
@@ -691,6 +710,9 @@
     state.pendingCkRows = pendingCkRows;
     state.suppRows = suppRows;
     state.partialRows = partialRows;
+    state.partialBoxRows = partialBoxRows;
+    state.partialBoxCount = partialBoxSet.size;
+    state.partialBoxLabels = Array.from(partialBoxLabelMap.values());
     state.manualRows = manualRows;
     state.restockedRows = restockedRows;
     state.restockedDocCount = restockedDocIds.size;
@@ -797,12 +819,13 @@
         filter: 'PENDING_CK', action: 'fill_ck'
       });
     }
-    if (dupHits.length) {
+    if (state.partialBoxCount > 0) {
+      const boxPreview = (state.partialBoxLabels || []).slice(0, 4).join('、') + ((state.partialBoxLabels || []).length > 4 ? ' 等' : '');
       alerts.push({
-        level: 'warn', code: 'DUPLICATE', count: dupHits.length,
-        title: `检测到 ${dupHits.length} 处疑似重复领料/重复入账`,
-        detail: `同日期+同编码+同数量+同箱号重复出现：${dupHits.slice(0, 4).join('、')}${dupHits.length > 4 ? ' 等' : ''}，请核对是否误重录。`,
-        searchTerm: dupHits[0].split('[')[0].split('(')[0]
+        level: 'warn', code: 'PARTIAL_BOX', count: state.partialBoxRows || state.partialBoxCount,
+        title: `部分出库混合箱共 ${state.partialBoxCount} 个（涉及 ${state.partialBoxRows || 0} 行，已标注「部分出库」）`,
+        detail: `同箱内既有在账系统单又有未入库手工单：${boxPreview || '详见筛选结果'}，点击可一键筛选核查。`,
+        filter: 'PARTIAL_BOX'
       });
     }
     if (noCodeList.length) {
@@ -3069,7 +3092,7 @@
               ${pillBtn('ORANGE', '部分出库')}
               ${pillBtn('RED', '手工单')}
               ${pillBtn('RESTOCKED', `💡 可补系统单(${state.restockedRows || 0})`)}
-              ${pillBtn('PARTIAL_BOX', '同一唛头部分出库')}
+              ${pillBtn('PARTIAL_BOX', `🟠 部分出库·混合箱(${state.partialBoxRows || 0})`)}
               ${pillBtn('ISSUE', '仅看异常')}
             </div>
           ` : ''}
