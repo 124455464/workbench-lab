@@ -1,0 +1,261 @@
+import fs from 'fs';
+import vm from 'vm';
+import assert from 'assert';
+import { onRequestGet, onRequestPost } from '../functions/api/ocr-shot.js';
+
+function extractInlineScripts(htmlPath) {
+  const html = fs.readFileSync(htmlPath, 'utf8');
+  return [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)]
+    .filter(m => !/src\s*=/.test(m[0].split('>')[0]))
+    .map(m => m[1]);
+}
+
+function makeDomMock() {
+  const noopEl = () => ({
+    style: {},
+    children: [],
+    classList: { add() {}, remove() {}, contains: () => true, toggle() {} },
+    addEventListener() {},
+    removeEventListener() {},
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    closest: () => null,
+    appendChild() {},
+    remove() {},
+    value: '',
+    checked: false,
+    textContent: '',
+    innerHTML: '',
+    dataset: {}
+  });
+  const doc = {
+    getElementById: () => noopEl(),
+    querySelector: () => noopEl(),
+    querySelectorAll: () => [],
+    createElement: () => noopEl(),
+    addEventListener() {},
+    removeEventListener() {},
+    body: noopEl(),
+    activeElement: { tagName: 'BODY', isContentEditable: false }
+  };
+  const ctx = {
+    window: {},
+    document: doc,
+    navigator: {},
+    location: { hostname: 'workbench-lab.pages.dev', protocol: 'https:', search: '', href: 'https://workbench-lab.pages.dev/', pathname: '/' },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    sessionStorage: { getItem: () => null, setItem() {} },
+    URL: { createObjectURL: () => 'blob:mock', revokeObjectURL() {} },
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() {},
+    requestAnimationFrame: () => 0,
+    fetch: async () => new Response('{}'),
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval() {},
+    CustomEvent: class {},
+    console
+  };
+  ctx.window = ctx;
+  ctx.self = ctx;
+  ctx.parent = ctx;
+  return { ctx, doc, noopEl };
+}
+
+// 1. Syntax check all JS + HTML inline scripts
+const jsFiles = [
+  'core_utils.js',
+  'shared_ledger_engine.js',
+  'modules/mod_hjf_embed.js',
+  'modules/mod_kps_embed.js',
+  'modules/mod_16col_yellow.js',
+  'modules/mod_yellow_slip.js',
+  'modules/mod_photo_check.js',
+  'modules/mod_ost.js',
+  'modules/ost_ledger_v41.js'
+];
+for (const f of jsFiles) {
+  new vm.Script(fs.readFileSync(f, 'utf8'), { filename: f });
+}
+for (const htmlFile of ['index.html', 'hjf_lab_embed.html', 'kps_lab_embed.html']) {
+  const scripts = extractInlineScripts(htmlFile);
+  scripts.forEach((s, i) => new vm.Script(s, { filename: `${htmlFile}#script${i}` }));
+}
+console.log('[1/5] Syntax check PASSED (all JS + HTML inline scripts + ESM ocr-shot.js)');
+
+// 2. /api/ocr-shot Pages Function (unconfigured + Gemini direct + AQ. Vertex fallback)
+{
+  const gJson = await (await onRequestGet({ env: {} })).json();
+  assert.strictEqual(gJson.ok, true);
+  assert.strictEqual(gJson.configured, false);
+
+  const pUnconf = await (await onRequestPost({
+    request: new Request('https://x/api/ocr-shot', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ imageBase64: 'AAAA', mimeType: 'image/png', module: 'hjf' })
+    }),
+    env: {}
+  })).json();
+  assert.strictEqual(pUnconf.configured, false);
+
+  const origFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, key: init.headers['x-goog-api-key'] });
+    if (url.includes('generativelanguage.googleapis.com')) {
+      return new Response('Forbidden', { status: 403 });
+    }
+    return new Response(JSON.stringify({
+      candidates: [{
+        content: {
+          parts: [{
+            text: JSON.stringify({
+              isControlCard: false,
+              meta: { date: '2026.12.14', dept: '水系统', person: '卢亚辉', warehouse: '', pickupFlag: '补单' },
+              rows: [
+                { code: '03000003169', name: '2026.12.14 非氧化性杀菌剂', spec: 'SCT991', unit: '吨', qty: '15', remark: '水池调节水质用', pickupFlag: '补单' },
+                { code: '03000003180', name: '缓蚀阻垢剂', spec: 'ISCT3210', unit: '吨', qty: '20,00', remark: '水池调节水质用', pickupFlag: '补单' }
+              ]
+            })
+          }]
+        }
+      }]
+    }), { status: 200 });
+  };
+  try {
+    const jOk = await (await onRequestPost({
+      request: new Request('https://x/api/ocr-shot', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageBase64: 'AAAA', mimeType: 'image/png', module: 'hjf', mode: 'auto' })
+      }),
+      env: { GEMINI_API_KEY: 'AQ.Ab8SmokeTestKey' }
+    })).json();
+    assert.strictEqual(jOk.ok, true);
+    assert.strictEqual(calls.length, 2);
+    assert.strictEqual(jOk.data.meta.date, '2026-12-14');
+    assert.strictEqual(jOk.data.rows[0].name, '非氧化性杀菌剂');
+    assert.strictEqual(jOk.data.rows[1].qty, '20');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+  console.log('[2/5] /api/ocr-shot (AI Studio + AQ. Vertex fallback + normalization) PASSED');
+}
+
+// 3. core_utils.js pure-clipboard image guard + local OCR anti-pollution + stock calibration
+{
+  const { ctx, doc } = makeDomMock();
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync('core_utils.js', 'utf8'), ctx);
+  const ocr = ctx.WB.ScreenshotOcr;
+
+  const mkEvt = ({ plain = '', html = '', hasImg = true, targetTag = 'DIV', activeTag = 'BODY', defaultPrevented = false }) => {
+    doc.activeElement = { tagName: activeTag, isContentEditable: false };
+    return {
+      defaultPrevented,
+      target: { tagName: targetTag, isContentEditable: false },
+      clipboardData: {
+        getData: t => (t === 'text/plain' ? plain : t === 'text/html' ? html : ''),
+        items: hasImg ? [{ kind: 'file', type: 'image/png', getAsFile: () => ({ name: 'a.png', type: 'image/png', size: 512 }) }] : []
+      }
+    };
+  };
+  assert.strictEqual(ocr.extractPureClipboardImages(mkEvt({ plain: '03000003169', html: '<table><tr><td>03000003169</td></tr></table>' })).length, 0);
+  assert.strictEqual(ocr.extractPureClipboardImages(mkEvt({ targetTag: 'INPUT', activeTag: 'INPUT' })).length, 0);
+  assert.strictEqual(ocr.extractPureClipboardImages(mkEvt({})).length, 1);
+
+  const stockDb = new Map([
+    ['03000003169', { code: '03000003169', name: '非氧化性杀菌剂', spec: 'SCT991', unit: '吨', warehouse: '辅料仓', hint: '✅' }],
+    ['03000003180', { code: '03000003180', name: '缓蚀阻垢剂', spec: 'ISCT3210', unit: '吨', warehouse: '辅料仓', hint: '✅' }]
+  ]);
+  const parsed = ocr.parseOcrText(
+    '2026.12.14 | 卢亚辉 | 03000003169 | 非氧化性杀菌剂 | 吨 | 15 | 水系统 | 水池调节水质用 | 补单\n' +
+    '3000003180 | 乱码 | 吨 | 20 | 水池调节水质用 | 补单',
+    { knownPersons: ['卢亚辉'], lookupByCode: c => stockDb.get(c) || null }
+  );
+  assert.strictEqual(parsed.rows[0].code, '03000003169');
+  assert.strictEqual(parsed.rows[0].name, '非氧化性杀菌剂');
+  assert.strictEqual(parsed.rows[1].code, '03000003180');
+  assert.strictEqual(parsed.rows[1].name, '缓蚀阻垢剂');
+  console.log('[3/5] core_utils.js paste guard + local OCR + stock calibration PASSED');
+}
+
+// 4. HJF + KPS with shared_ledger_engine.js (gas 40L parity + dept->person + paste guard)
+function bootEmbedWithShared(htmlPath) {
+  const { ctx } = makeDomMock();
+  vm.createContext(ctx);
+  for (const s of extractInlineScripts(htmlPath)) {
+    vm.runInContext(s, ctx);
+  }
+  vm.runInContext(fs.readFileSync('shared_ledger_engine.js', 'utf8'), ctx);
+  return ctx;
+}
+{
+  const hjf = bootEmbedWithShared('hjf_lab_embed.html');
+  assert.strictEqual(hjf.__LEDGER_CFG__.module, 'hjf');
+  const deptCfg = hjf.resolveDeptConfig('汽修厂', '王龙');
+  const rO2 = hjf.classifyRow({ code: '', name: '氧气', spec: '', qty: '20', unit: '', warehouse: '不在账', person: '王龙', remark: '', rawDept: '汽修厂' }, deptCfg, '2026-12-14', 1);
+  const rC2H2 = hjf.classifyRow({ code: '', name: '乙炔', spec: '', qty: '20', unit: '', warehouse: '不在账', person: '王龙', remark: '', rawDept: '汽修厂' }, deptCfg, '2026-12-14', 2);
+  const rCo2 = hjf.classifyRow({ code: '05000119579', name: '二氧化碳', spec: '', qty: '15', unit: '', warehouse: '不在账', person: '王龙', remark: '', rawDept: '汽修厂' }, deptCfg, '2026-12-14', 3);
+  assert.strictEqual(rO2.code, '05000120340');
+  assert.strictEqual(rO2.warehouse, '自制材料仓');
+  assert.strictEqual(rO2.remark, '空瓶换满瓶20瓶');
+  assert.strictEqual(rC2H2.qty, '800');
+  assert.strictEqual(rC2H2.unit, '升');
+  assert.strictEqual(rCo2.qty, '600');
+  assert.strictEqual(rCo2.remark, '空瓶换满瓶15瓶');
+  assert.deepStrictEqual(Array.from(hjf.resolveHjfDefaultPersonsForDept('汽修厂').persons), ['王龙']);
+
+  const kps = bootEmbedWithShared('kps_lab_embed.html');
+  assert.strictEqual(kps.__LEDGER_CFG__.module, 'kps');
+  assert.deepStrictEqual(Array.from(kps.resolveHjfDefaultPersonsForDept('电炉三车间').persons), ['徐开通']);
+  assert.deepStrictEqual(Array.from(kps.resolveHjfDefaultPersonsForDept('煤气站三车间').persons), ['李娟', '郑春梅', '啊乐飞']);
+  console.log('[4/5] HJF & KPS + shared_ledger_engine.js (gas 40L + dept->person + paste guard) PASSED');
+}
+
+// 5. OST P9 + Permanent Ledger (no DUPLICATE alert, SHORTAGE kept, mixed boxes marked 部分出库)
+{
+  const storeMap = new Map();
+  const { ctx, noopEl } = makeDomMock();
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync('core_utils.js', 'utf8'), ctx);
+  ctx.WB.Store.load = async k => storeMap.get(k) || null;
+  ctx.WB.Store.save = async (k, v) => { storeMap.set(k, v); };
+  ctx.WB.Utils.toast = () => {};
+  let capturedTable = null;
+  ctx.WB.Utils.renderPagedTable = (_el, opts) => { capturedTable = opts; };
+  vm.runInContext(fs.readFileSync('modules/ost_ledger_v41.js', 'utf8'), ctx);
+
+  const L = ctx.OstLedgerV41;
+  const payload = {
+    sourceFile: 'OST380_P9_SMOKE.xlsx',
+    sheetName: '横版',
+    docType: 'OST380领用单',
+    reqNo: 'NO_SMOKE',
+    reqDate: '2026-12-14',
+    department: 'OST4×380电厂',
+    requester: '张三',
+    items: [
+      { seq: '1', materialCode: '1001P20304262', materialName: '钢管', spec: '', unit: '根', qty: 817, boxMark: 'OST-SDDQ-331-2/4', hasStockOnScreen: true, totalStock: 30, stockShortage: 787 },
+      { seq: '2', materialCode: '1001P99999999', materialName: '未入库件', spec: '', unit: '套', qty: 3, boxMark: 'OST-SDDQ-331-2/4', hasStockOnScreen: false, totalStock: 0, stockShortage: 0 }
+    ]
+  };
+  await L.syncP9PayloadAuto(payload);
+  await L.syncP9PayloadAuto({ ...payload, sourceFile: 'OST380_P9_SMOKE_DUP.xlsx', reqNo: 'NO_SMOKE_2' });
+  const alerts = await L.refreshHealthWithStock();
+  assert.ok(!alerts.some(a => a.code === 'DUPLICATE'));
+  assert.ok(alerts.some(a => a.code === 'SHORTAGE'));
+  assert.ok(alerts.some(a => a.code === 'PARTIAL_BOX' && a.title.includes('部分出库')));
+
+  let html = '';
+  await L.mount({ isConnected: true, set innerHTML(v) { html = v; }, get innerHTML() { return html; }, querySelector: () => noopEl(), querySelectorAll: () => [] });
+  assert.ok(html.includes('🟠 部分出库·混合箱(4)'));
+  const realRows = capturedTable.rows.filter(r => r[0]);
+  assert.ok(realRows.every(r => r[15] === '部分出库（同一唛头混合箱）'));
+  console.log('[5/5] OST P9 + Permanent Ledger (部分出库 + no DUPLICATE + SHORTAGE kept) PASSED');
+}
+
+console.log('ALL 5 SMOKE SUITES PASSED!');
