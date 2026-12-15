@@ -83,9 +83,11 @@ function buildVisionPrompt(moduleName, modeHint) {
   const modLabel = String(moduleName || 'hjf').toUpperCase();
   const modeRule = modeHint === 'card'
     ? '用户已指定本图为【物料管制卡 (Material Control Card)】，请将 isControlCard 设为 true，仅返回 1 行，只填 code、name、spec，严禁填 qty/dept/person/date/remark。'
-    : modeHint === 'table'
-      ? '用户已指定本图为【领料表格/单据截图】，请将 isControlCard 设为 false，完整逐行提取所有物资记录。'
-      : '请先判断图像类型：若是纸质/拍照的【物料管制卡 / Material Control Card】，设 isControlCard=true 且仅返回 1 行（只填 code/name/spec，qty/dept/person/date/remark 全留空）；否则（Excel表格截图、WPS截图、微信聊天表格、ERP列表截图）设 isControlCard=false，完整逐行提取全部物资行。';
+    : modeHint === 'slip'
+      ? '用户已指定本图为【ERP 打印/针式复写出库单扫描件】，请将 isControlCard 设为 false。即使针式打印字迹偏淡、左侧有走纸孔或略微倾斜，也请尽量精准识别：表头单据号（CCHF/CCKP/CK 开头放入 meta.docNo）、出库日期（meta.date）、领料部门/车间（meta.dept）、领料人/经办人（meta.person）、仓库（meta.warehouse），以及明细表每一行的 11 位物料编码（code，保留前导0）、物资名称（name）、规格型号（spec）、单位（unit）、实发数量（qty）和行备注/表头备注（remark）。若整图严重模糊、纯噪点或不是出库单，rows 返回空数组。'
+      : modeHint === 'table'
+        ? '用户已指定本图为【领料表格/单据截图】，请将 isControlCard 设为 false，完整逐行提取所有物资记录。'
+        : '请先判断图像类型：若是纸质/拍照的【物料管制卡 / Material Control Card】，设 isControlCard=true 且仅返回 1 行（只填 code/name/spec，qty/dept/person/date/remark 全留空）；否则（Excel表格截图、WPS截图、微信聊天表格、ERP列表截图）设 isControlCard=false，完整逐行提取全部物资行。';
 
   return [
     `你是印尼工业园区仓库（${modLabel}）领料单视觉结构化提取引擎。请严格看图识别并只输出合法 JSON，不要输出任何解释或 Markdown。`,
@@ -104,6 +106,7 @@ function buildVisionPrompt(moduleName, modeHint) {
     '{',
     '  "isControlCard": false,',
     '  "meta": {',
+    '    "docNo": "出库单号（如 CCHF.../CCKP.../CK...，无则空串）",',
     '    "date": "YYYY-MM-DD 或空串",',
     '    "dept": "领料部门/车间/区域，无则空串",',
     '    "person": "领料人姓名，无则空串",',
@@ -132,10 +135,11 @@ function normalizeVisionPayload(rawObj, modeHint) {
   const obj = (rawObj && typeof rawObj === 'object') ? rawObj : {};
   const isControlCard = modeHint === 'card'
     ? true
-    : (modeHint === 'table' ? false : !!obj.isControlCard);
+    : ((modeHint === 'table' || modeHint === 'slip') ? false : !!obj.isControlCard);
 
   const metaIn = (obj.meta && typeof obj.meta === 'object') ? obj.meta : {};
   const meta = {
+    docNo: isControlCard ? '' : cleanStr(metaIn.docNo).replace(/\s+/g, '').toUpperCase(),
     date: isControlCard ? '' : normalizeDateStr(metaIn.date),
     dept: isControlCard ? '' : cleanStr(metaIn.dept),
     person: isControlCard ? '' : cleanStr(metaIn.person),

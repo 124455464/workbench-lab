@@ -250,6 +250,8 @@
         docs: p.docs || [],
         codes: p.codes || [],
         dates: p.dates || [],
+        aiMeta: p.aiMeta || null,
+        matchReason: p.matchReason || '',
         matchedTicketIds: p.matchedTicketIds || []
       }));
       await new Promise((resolve, reject) => {
@@ -384,6 +386,7 @@
       const code = U.formatCode(r.code || '');
       const qty = U.cleanStr(r.qty);
       const unit = U.cleanStr(r.unit);
+      const remark = U.cleanStr(r.remark || r.usage || '');
 
       const gKey = `${dateStr}||${dept}||${rec}||${wh}||${pickup}||${special}`;
       if (!groups.has(gKey)) {
@@ -403,7 +406,7 @@
           matchedDoc: prev ? prev.matchedDoc : ''
         });
       }
-      groups.get(gKey).items.push({ code, name, qty, unit });
+      groups.get(gKey).items.push({ code, name, qty, unit, remark });
     }
 
     const tickets = [];
@@ -559,9 +562,10 @@
         const name = r[off + 4] || '';
         const qty = r[off + 5] || '';
         const unit = r[off + 6] || '';
+        const remark = r[off + 11] || '';
         if (!name) continue;
         if (GAS_KEYWORDS.some(g => name.includes(g))) continue;
-        items.push({ code, name, qty, unit });
+        items.push({ code, name, qty, unit, remark });
       }
       if (items.length > 0) {
         tickets.push({
@@ -605,17 +609,125 @@
     return state.tickets.filter(t => !t.date || (t.date >= s && t.date <= e));
   }
 
-  /** 严格只对「当前日期区间内」的 HJF 单据执行自动核对（支持抗噪编码精确/1位容错匹配 + 跨页汇总，绝不因 OCR 日期误读丢弃已命中编码的单据） */
+  function normMatchText(s) {
+    return String(s || '')
+      .toUpperCase()
+      .replace(/（[^）]*）|\([^)]*\)/g, ' ')
+      .replace(/[^\u4e00-\u9fa5A-Z0-9]+/g, '')
+      .trim();
+  }
+
+  function deptStem(s) {
+    return normMatchText(s).replace(/公共|车间公共|部公共|科公共|中心公共|车间|部门|部|组/g, '');
+  }
+
+  function parseQtyNum(v) {
+    const s = String(v || '').replace(/,/g, '.').match(/\d+(?:\.\d+)?/);
+    return s ? parseFloat(s[0]) : NaN;
+  }
+
+  /** 二次多维度交叉评分（部门 + 物资名称 + 领料人 + 备注 + 数量），专治编码淡/缺/未识别单据 */
+  function secondaryMatchScore(ticket, page, sDate, eDate) {
+    const meta = page && page.aiMeta;
+    if (!meta) return { score: 0, reasons: [] };
+
+    const pDept = normMatchText(meta.dept);
+    const pDeptStem = deptStem(meta.dept);
+    const pPerson = normMatchText(meta.person);
+    const pNames = (meta.names || []).map(normMatchText).filter(s => s.length >= 2);
+    const pRemarks = (meta.remarks || []).map(normMatchText).filter(s => s.length >= 2);
+    const pQtys = (meta.qtys || []).map(parseQtyNum).filter(n => Number.isFinite(n) && n > 0);
+    const pAllText = [pDept, pPerson, ...pNames, ...pRemarks].join(' ');
+    if (!pAllText.trim()) return { score: 0, reasons: [] };
+
+    let score = 0;
+    const reasons = [];
+
+    // 1. 部门/车间匹配 (+8)
+    const tDept = normMatchText(ticket.dept);
+    const tDeptStem = deptStem(ticket.dept);
+    let deptHit = false;
+    if (tDept && pDept && (tDept === pDept || tDept.includes(pDept) || pDept.includes(tDept))) {
+      deptHit = true;
+    } else if (tDeptStem && tDeptStem.length >= 2 && pDeptStem && pDeptStem.length >= 2 &&
+      (tDeptStem.includes(pDeptStem) || pDeptStem.includes(tDeptStem))) {
+      deptHit = true;
+    }
+    if (deptHit) { score += 8; reasons.push('部门'); }
+
+    // 2. 领料人匹配 (+6)
+    const tPerson = normMatchText(ticket.rec);
+    let personHit = false;
+    if (tPerson && tPerson.length >= 2 && (
+      (pPerson && (pPerson.includes(tPerson) || tPerson.includes(pPerson))) ||
+      pRemarks.some(rm => rm.includes(tPerson))
+    )) {
+      personHit = true;
+      score += 6;
+      reasons.push('领料人');
+    }
+
+    // 3. 物资名称匹配 (每命中1个品名 +10，上限 +25)
+    let nameHits = 0;
+    let qtyHit = false;
+    let remarkHit = false;
+    for (const it of (ticket.items || [])) {
+      const tn = normMatchText(it.name);
+      if (tn.length >= 2) {
+        const hit = pNames.some(pn => {
+          if (pn === tn || pn.includes(tn) || tn.includes(pn)) return true;
+          // 核心前3~4字或最长公共子串 >= 3 字
+          if (tn.length >= 3 && pn.length >= 3) {
+            for (let i = 0; i <= tn.length - 3; i++) {
+              if (pn.includes(tn.slice(i, i + 3))) return true;
+            }
+          }
+          return false;
+        });
+        if (hit) nameHits++;
+      }
+      const tq = parseQtyNum(it.qty);
+      if (!qtyHit && Number.isFinite(tq) && tq > 0 && pQtys.some(pq => Math.abs(pq - tq) < 1e-6)) {
+        qtyHit = true;
+      }
+      const tr = normMatchText(it.remark);
+      if (!remarkHit && tr.length >= 3 && pRemarks.some(pr => pr.includes(tr) || tr.includes(pr) || (tr.length >= 4 && pr.includes(tr.slice(0, 4))))) {
+        remarkHit = true;
+      }
+    }
+    if (nameHits > 0) {
+      score += Math.min(25, nameHits * 10);
+      reasons.push(`物资名×${nameHits}`);
+    }
+    if (remarkHit) { score += 6; reasons.push('备注'); }
+    if (qtyHit) { score += 4; reasons.push('数量'); }
+
+    // 4. 日期佐证 (+6 / +3)
+    const sameDay = !!(ticket.date && page.dates && page.dates.includes(ticket.date));
+    const inRange = !!(sDate && eDate && page.dates && page.dates.some(d => d >= sDate && d <= eDate));
+    if (sameDay) score += 6;
+    else if (inRange) score += 3;
+
+    // 安全门槛：防误核（必须 >=18 分，且至少命中品名 或 部门+领料人/备注/数量）
+    const qualified = score >= 18 && (nameHits > 0 || (deptHit && (personHit || remarkHit || qtyHit)));
+    return qualified ? { score, reasons } : { score: 0, reasons: [] };
+  }
+
+  /** 严格只对「当前日期区间内」的 HJF/KPS 单据执行自动核对：
+   *  Pass 1: 11位物料编码精确/1位容错匹配
+   *  Pass 2: 未命中编码时，启用「部门 + 物资名称 + 领料人 + 备注 + 数量」二次多维度交叉匹配 */
   function runAutoMatchScoped() {
     const scoped = getScopedTickets();
     if (!scoped.length || !state.pdfPages.length) return 0;
 
-    state.pdfPages.forEach(p => { p.matchedTicketIds = []; });
+    state.pdfPages.forEach(p => { p.matchedTicketIds = []; p.matchReason = ''; });
     let sDate = state.startDate;
     let eDate = state.endDate || sDate;
     if (sDate && eDate && sDate > eDate) [sDate, eDate] = [eDate, sDate];
 
     let newlyAuto = 0;
+
+    // Pass 1: 主匹配（11位物料编码）
     scoped.forEach(t => {
       if (t.matchType === 'manual' || t.matchType === 'not_issued') return;
 
@@ -659,16 +771,53 @@
         if (!t.checked) newlyAuto++;
         t.checked = true;
         t.matchType = 'auto';
+        t.matchReason = '编码匹配';
         t.matchedPage = bestPage;
         t.matchedDoc = bestDoc;
         matchedPages.forEach(pNum => {
           const pageObj = state.pdfPages[pNum - 1];
           if (pageObj && !pageObj.matchedTicketIds.includes(t.id)) {
             pageObj.matchedTicketIds.push(t.id);
+            if (!pageObj.matchReason) pageObj.matchReason = '编码匹配';
           }
         });
       }
     });
+
+    // Pass 2: 二次多维度匹配（部门 + 物资名称 + 领料人 + 备注 + 数量）
+    scoped.forEach(t => {
+      if (t.checked || t.matchType === 'manual' || t.matchType === 'not_issued') return;
+      let bestPage = 0;
+      let bestScore = 0;
+      let bestDoc = '';
+      let bestReasons = [];
+
+      state.pdfPages.forEach((p, idx) => {
+        if (!p.aiMeta) return;
+        const res = secondaryMatchScore(t, p, sDate, eDate);
+        if (res.score > bestScore) {
+          bestScore = res.score;
+          bestPage = idx + 1;
+          bestDoc = (p.docs && p.docs[0]) || '';
+          bestReasons = res.reasons;
+        }
+      });
+
+      if (bestPage > 0) {
+        newlyAuto++;
+        t.checked = true;
+        t.matchType = 'auto';
+        t.matchReason = '二次:' + bestReasons.join('+');
+        t.matchedPage = bestPage;
+        t.matchedDoc = bestDoc;
+        const pageObj = state.pdfPages[bestPage - 1];
+        if (pageObj && !pageObj.matchedTicketIds.includes(t.id)) {
+          pageObj.matchedTicketIds.push(t.id);
+          pageObj.matchReason = t.matchReason;
+        }
+      }
+    });
+
     return newlyAuto;
   }
 
@@ -883,8 +1032,8 @@
               const codeSet = new Set();
               let combinedTxt = '';
 
-              // 1) 专扫左侧「物料 Code」列（x=3.5%~22%, y=28%~92%，2.4x 高清放大，彻底解决表格细框内小字号编码漏识）
-              const codeColCanvas = cropAndEnhanceCanvas(src, { x: 0.035, y: 0.28, w: 0.19, h: 0.64 }, 2.4);
+              // 1) 专扫左侧「物料 Code」列（加宽至 x=2%~32%, y=18%~94%，兼容带左侧走纸孔的针式复写联）
+              const codeColCanvas = cropAndEnhanceCanvas(src, { x: 0.02, y: 0.18, w: 0.30, h: 0.76 }, 2.4);
               const rCodeCol = worker ? await worker.recognize(codeColCanvas) : await Tesseract.recognize(codeColCanvas, 'eng');
               const codeColTxt = rCodeCol.data.text || '';
               combinedTxt += codeColTxt + '\n';
@@ -948,6 +1097,15 @@
         }
 
         runAutoMatchScoped();
+
+        // 二次智能补扫：对本地 OCR 未检出编码的「有问题」页自动调云端视觉提取 编码+部门+品名+领料人+备注+数量
+        const remainProblemPages = state.pdfPages.filter(p =>
+          (!p.matchedTicketIds || !p.matchedTicketIds.length) && (!p.codes || !p.codes.length)
+        );
+        if (remainProblemPages.length > 0) {
+          await runAiRescanProblemPages(remainProblemPages, true);
+        }
+
         const scoped = getScopedTickets();
         const foundCodes = new Set(state.pdfPages.flatMap(p => p.codes || [])).size;
         const autoCnt = scoped.filter(t => t.matchType === 'auto').length;
@@ -958,14 +1116,14 @@
           : `${state.startDate} ~ ${state.endDate}`;
 
         if (!scoped.length) {
-          state.scanLog = `⚠️ 已扫完 ${totalPages} 页 PDF（检出 ${foundCodes} 个物料编码），但当前选定日期 [${rangeTxt}] 在 HJF 历史底表中无单据，请切换上方日期区间或先同步 HJF 历史底表！`;
-          setGlobalBgPill(`⚠️ 日期[${rangeTxt}]无HJF单据`, true, true);
+          state.scanLog = `⚠️ 已扫完 ${totalPages} 页 PDF（检出 ${foundCodes} 个物料编码），但当前选定日期 [${rangeTxt}] 在底表中无单据，请切换上方日期区间或先同步底表！`;
+          setGlobalBgPill(`⚠️ 日期[${rangeTxt}]无底表单据`, true, true);
         } else {
-          state.scanLog = `✅ 核对完成 [${rangeTxt}]：共 ${totalPages} 页 PDF（检出 ${foundCodes} 个编码）｜ 平台已核销 ${autoCnt}/${scoped.length} 张 HJF 单据，仅剩 ${remainCnt} 张待你人工核对！`;
+          state.scanLog = `✅ 核对完成 [${rangeTxt}]：共 ${totalPages} 页 PDF（检出 ${foundCodes} 个编码）｜ 平台已核销 ${autoCnt}/${scoped.length} 张单据，仅剩 ${remainCnt} 张待人工核对！`;
           persistState();
-          setGlobalBgPill(`✅ HJF核完[${rangeTxt}] · 剩${remainCnt}单`, true, true);
+          setGlobalBgPill(`✅ 核完[${rangeTxt}] · 剩${remainCnt}单`, true, true);
           setTimeout(() => { if (!state.scanning) setGlobalBgPill('', false); }, 12000);
-          U.toast(`HJF [${rangeTxt}] 自动核销 ${autoCnt} 张，仅剩 ${remainCnt} 张未检索到需人工复核！`, 'success');
+          U.toast(`[${rangeTxt}] 自动核销 ${autoCnt} 张，仅剩 ${remainCnt} 张未检索到需人工复核！`, 'success');
         }
       } catch (err) {
         state.scanLog = `❌ 出库 PDF 核对异常：${err.message}`;
@@ -978,6 +1136,146 @@
         refreshIfVisible();
       }
     })();
+  }
+
+  /** 云端 AI 视觉二次精扫（专治针式复写联/淡字/未检出编码页：同时补提编码+单据号+部门+领料人+物资名称+备注+数量并触发二次匹配） */
+  async function runAiRescanProblemPages(targetPages, isAutoFollowup = false) {
+    const pages = Array.isArray(targetPages) && targetPages.length
+      ? targetPages
+      : state.pdfPages.filter(p => (!p.matchedTicketIds || !p.matchedTicketIds.length) && (!p.codes || !p.codes.length));
+    if (!pages.length) {
+      if (!isAutoFollowup) U.toast('当前没有未识别编码的问题页', 'info');
+      return;
+    }
+    if (!isAutoFollowup && state.scanning) {
+      U.toast('正在后台扫描中，请稍候完成', 'warn');
+      return;
+    }
+
+    const ownLock = !isAutoFollowup;
+    if (ownLock) state.scanning = true;
+    let done = 0;
+    let recovered = 0;
+    let abortedReason = '';
+    const total = pages.length;
+
+    const updateAiStatus = () => {
+      const scoped = getScopedTickets();
+      const autoCnt = scoped.filter(t => t.matchType === 'auto').length;
+      state.scanLog = `✨ AI 二次精扫问题页 ${done}/${total}（已补提 ${recovered} 页 · 编码+部门+品名+备注）｜ 已核销 ${autoCnt}/${scoped.length} 张`;
+      setGlobalBgPill(`✨ AI二次精扫 ${done}/${total}页`, true, false);
+      const stEl = activeRoot && activeRoot.isConnected ? activeRoot.querySelector('#p-scan-log') : null;
+      if (stEl) stEl.textContent = state.scanLog;
+    };
+    updateAiStatus();
+
+    let idx = 0;
+    const worker = async () => {
+      while (idx < total && !abortedReason) {
+        const pg = pages[idx++];
+        try {
+          const resp = await fetch('/api/ocr-shot', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              imageBase64: pg.url,
+              mimeType: 'image/jpeg',
+              module: companyMode,
+              mode: 'slip'
+            })
+          });
+          const j = await resp.json().catch(() => null);
+          if (!resp.ok || !j || !j.ok) {
+            if (j && j.configured === false) {
+              abortedReason = '未配置云端 AI Key';
+              break;
+            }
+            done++;
+            updateAiStatus();
+            continue;
+          }
+          const d = j.data || {};
+          const meta = d.meta || {};
+          const rows = Array.isArray(d.rows) ? d.rows : [];
+
+          const newCodes = new Set(pg.codes || []);
+          const newDocs = new Set(pg.docs || []);
+          const newDates = new Set(pg.dates || []);
+          if (meta.docNo) {
+            extractDocsFromText(meta.docNo).forEach(x => newDocs.add(x));
+          }
+          if (meta.date) newDates.add(meta.date);
+
+          const names = [];
+          const remarks = [];
+          const qtys = [];
+          for (const r of rows) {
+            if (r.code) {
+              const normC = U.formatCode(r.code);
+              if (/^0[1-9]\d{8,10}$/.test(normC)) newCodes.add(normC);
+              else extractCodesFromText(r.code).forEach(x => newCodes.add(x));
+            }
+            if (r.name) names.push(r.name);
+            if (r.remark) {
+              remarks.push(r.remark);
+              extractDocsFromText(r.remark).forEach(x => newDocs.add(x));
+            }
+            if (r.qty) qtys.push(r.qty);
+          }
+
+          pg.codes = Array.from(newCodes);
+          pg.docs = Array.from(newDocs);
+          pg.dates = Array.from(newDates).sort();
+          pg.aiMeta = {
+            docNo: meta.docNo || '',
+            dept: meta.dept || (rows.find(r => r.dept) || {}).dept || '',
+            person: meta.person || (rows.find(r => r.person) || {}).person || '',
+            warehouse: meta.warehouse || '',
+            names: Array.from(new Set(names)).slice(0, 15),
+            remarks: Array.from(new Set(remarks)).slice(0, 15),
+            qtys: Array.from(new Set(qtys)).slice(0, 15)
+          };
+          if (pg.codes.length > 0 || pg.aiMeta.dept || pg.aiMeta.names.length > 0) recovered++;
+
+          const added = runAutoMatchScoped();
+          done++;
+          if (added > 0 || done % 3 === 0 || done === total) {
+            savePdfPagesLocal();
+            persistState();
+            if (added > 0) refreshIfVisible();
+          }
+          updateAiStatus();
+        } catch (_) {
+          done++;
+          updateAiStatus();
+        }
+      }
+    };
+
+    try {
+      const concurrency = Math.min(3, total);
+      await Promise.all(Array.from({ length: concurrency }, () => worker()));
+      runAutoMatchScoped();
+      savePdfPagesLocal();
+      persistState();
+      if (ownLock) {
+        const scoped = getScopedTickets();
+        const autoCnt = scoped.filter(t => t.matchType === 'auto').length;
+        const remainCnt = scoped.filter(t => !t.checked).length;
+        const leftProb = state.pdfPages.filter(p => (!p.matchedTicketIds || !p.matchedTicketIds.length) && (!p.codes || !p.codes.length)).length;
+        state.scanLog = abortedReason
+          ? `⚠️ AI 二次精扫已跳过（${abortedReason}）`
+          : `✅ AI 二次精扫完成：补扫 ${done} 页（有效识别 ${recovered} 页，剩余问题页 ${leftProb}）｜ 当前已核销 ${autoCnt}/${scoped.length} 张，剩 ${remainCnt} 张待核`;
+        setGlobalBgPill(`✅ AI精扫完成 · 剩${remainCnt}单`, true, true);
+        setTimeout(() => { if (!state.scanning) setGlobalBgPill('', false); }, 10000);
+        U.toast(abortedReason ? `AI 二次精扫未启用：${abortedReason}` : `✨ AI 二次精扫完成：有效补提 ${recovered}/${done} 页，当前剩余 ${remainCnt} 张待核对`, abortedReason ? 'warn' : 'success');
+      }
+    } finally {
+      if (ownLock) {
+        state.scanning = false;
+        refreshIfVisible();
+      }
+    }
   }
 
   function renderModule(root) {
@@ -997,7 +1295,8 @@
 
     const classifyPage = p => {
       if (p.matchedTicketIds && p.matchedTicketIds.length > 0) return 'matched';
-      if (!p.codes || p.codes.length === 0) return 'problem';
+      const hasAiInfo = !!(p.aiMeta && (p.aiMeta.dept || (p.aiMeta.names && p.aiMeta.names.length > 0)));
+      if ((!p.codes || p.codes.length === 0) && !hasAiInfo) return 'problem';
       return 'unmatched';
     };
     const pageMatchedCnt = state.pdfPages.filter(p => classifyPage(p) === 'matched').length;
@@ -1086,6 +1385,7 @@
               <button class="btn-sm p-page-filter ${state.pageFilter === 'matched' ? 'btn-primary' : ''}" data-pf="matched" style="${state.pageFilter === 'matched' ? 'background:#16a34a;border-color:#16a34a;color:#fff;' : ''}">✅ 核对成功 (${pageMatchedCnt})</button>
               <button class="btn-sm p-page-filter ${state.pageFilter === 'unmatched' ? 'btn-primary' : ''}" data-pf="unmatched" style="${state.pageFilter === 'unmatched' ? 'background:#dc2626;border-color:#dc2626;color:#fff;' : ''}">❌ 未核上 (${pageUnmatchedCnt})</button>
               <button class="btn-sm p-page-filter ${state.pageFilter === 'problem' ? 'btn-primary' : ''}" data-pf="problem" style="${state.pageFilter === 'problem' ? 'background:#d97706;border-color:#d97706;color:#fff;' : ''}">⚠️ 有问题 (${pageProblemCnt})</button>
+              ${pageProblemCnt > 0 ? `<button class="btn-sm" id="p-ai-rescan" ${state.scanning ? 'disabled' : ''} style="background:#7c3aed;border-color:#7c3aed;color:#fff;font-weight:700;" title="调用云端AI从部门/物资名称/编码/备注二次精扫并自动核销">✨ AI二次精扫 (${pageProblemCnt})</button>` : ''}
               <button class="btn-sm" id="m-prev" ${state.activePageIdx <= 0 ? 'disabled' : ''}>⬅</button>
               <button class="btn-sm" id="m-next" ${state.activePageIdx >= visiblePages.length - 1 ? 'disabled' : ''}>➡</button>
             </div>
@@ -1105,14 +1405,18 @@
           ` : ''}
           ${curPage ? (() => {
             const curSt = classifyPage(curPage);
+            const reasonTxt = curPage.matchReason ? ` · ${curPage.matchReason}` : '';
+            const aiSummary = curPage.aiMeta
+              ? [curPage.aiMeta.dept, curPage.aiMeta.person, (curPage.aiMeta.names || []).slice(0, 2).join('/')].filter(Boolean).join(' · ')
+              : '';
             const curBadge = curSt === 'matched'
-              ? `<span class="pill pill-green">✅ 已核对成功 (${curPage.matchedTicketIds.length}单)</span>`
+              ? `<span class="pill pill-green">✅ 已核对成功 (${curPage.matchedTicketIds.length}单${U.escHtml(reasonTxt)})</span>`
               : (curSt === 'problem'
-                  ? `<span class="pill pill-orange">⚠️ 有问题：未检出有效编码</span>`
-                  : `<span class="pill pill-red">❌ 未核对成功（检出 ${curPage.codes.length} 码，表内未匹配）</span>`);
+                  ? `<span class="pill pill-orange">⚠️ 有问题：未检出有效编码（可点上方 ✨ AI二次精扫）</span>`
+                  : `<span class="pill pill-red">❌ 未核对成功（检出 ${curPage.codes.length} 码${aiSummary ? ' · ' + U.escHtml(aiSummary) : ''}，表内未匹配）</span>`);
             return `
             <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#475569;margin-bottom:6px;flex-wrap:wrap;gap:6px;">
-              <span><b>第 ${curPage.pageNum} 页</b> · ${U.escHtml(curPage.fileName)}</span>
+              <span><b>第 ${curPage.pageNum} 页</b> · ${U.escHtml(curPage.fileName)}${aiSummary && curSt === 'matched' ? ` <span style="color:#6d28d9;">[${U.escHtml(aiSummary)}]</span>` : ''}</span>
               <span style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
                 ${curPage.dates && curPage.dates.length ? `<span class="pill pill-blue">${curPage.dates.join(', ')}</span>` : ''}
                 ${curBadge}
@@ -1267,6 +1571,10 @@
         renderModule(root);
       };
     });
+    const btnAiRescan = root.querySelector('#p-ai-rescan');
+    if (btnAiRescan) {
+      btnAiRescan.onclick = () => runAiRescanProblemPages(null, false);
+    }
     root.querySelectorAll('.p-thumb-item').forEach(el => {
       el.onclick = () => {
         state.activePageIdx = Number(el.dataset.pidx) || 0;

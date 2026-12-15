@@ -326,8 +326,10 @@ function bootEmbedWithShared(htmlPath) {
   new vm.Script(photoSrc, { filename: 'modules/mod_photo_check.js' });
   assert.ok(photoSrc.includes('WB_PhotoCheck_Pages_v1'), 'mod_photo_check must persist pdfPages to local IDB');
   assert.ok(photoSrc.includes("addEventListener('beforeunload'"), 'mod_photo_check must guard beforeunload while scanning');
+  assert.ok(photoSrc.includes('secondaryMatchScore'), 'mod_photo_check must support secondary dept/name/remark matching');
+  assert.ok(photoSrc.includes('runAiRescanProblemPages'), 'mod_photo_check must support AI secondary rescan');
 
-  console.log('[6/6] D1 mod_ost_ledger perm + P9 concurrent hydration/CK sync + Photo Check IDB PASSED');
+  console.log('[6/6] D1 mod_ost_ledger perm + P9 concurrent hydration/CK sync + Photo Check IDB & AI secondary match PASSED');
 }
 
 console.log('ALL 6 SMOKE SUITES PASSED!');
