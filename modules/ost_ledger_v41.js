@@ -433,12 +433,33 @@
   // =========================================================================
   // 3. 规范化 docs[] → 实时派生 17 列《总账明细》+ 15 列《按文件汇总》+ 6 色元数据
   // =========================================================================
+  function extractDateFromCkList(ckList) {
+    const dates = [];
+    for (const ck of (ckList || [])) {
+      const m = String(ck || '').toUpperCase().match(/(?:CCHF|CCKP|CK)(20\d{2})(\d{2})(\d{2})/);
+      if (m) {
+        const mo = Number(m[2]), d = Number(m[3]);
+        if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+          dates.push(`${m[1]}-${m[2]}-${m[3]}`);
+        }
+      }
+    }
+    return dates.sort()[0] || '';
+  }
+
   function rebuildViews() {
     const docs = state.docs || [];
     const bundles = docs.map((doc, docOrderIdx) => {
       const allSysDatesSet = new Set();
       const docSysRequesters = [];
       for (const it of (doc.items || [])) {
+        // 自动校准：P9 实时联动写入的 CK 单号若内含真实出库日期（如 CK20261215... -> 2026-12-15），优先按 CK 日期定位，不被旧申请表日期埋到前几个月
+        if (doc.sourceKind === 'p9_audit' && it.ckNos && it.ckNos.length) {
+          const ckDt = extractDateFromCkList(it.ckNos);
+          if (ckDt && (!it.sysDates || !it.sysDates.length || (it.sysDates.length === 1 && it.sysDates[0] === doc.reqDate && ckDt !== doc.reqDate))) {
+            it.sysDates = [ckDt];
+          }
+        }
         for (const dt of (it.sysDates || [])) {
           if (dt) allSysDatesSet.add(dt);
         }
@@ -1985,7 +2006,9 @@
       return { ok: false, error: '出库单号不能包含中文，请填写正确的 CK 单号（如 CK261207001）' };
     }
     const ckList = parseCkList(cleanRaw);
-    const dt = parseDateStr(optDate) || parseDateStr(p9Payload.reqDate) || U.localTodayStr();
+    const ckDate = extractDateFromCkList(ckList);
+    const reqDt = parseDateStr(optDate) || parseDateStr(p9Payload.reqDate) || U.localTodayStr();
+    const sysDt = ckDate || reqDt;
     const reqPerson = collapseWs(optRequester);
 
     // 若总账里尚未有此单，先自动实时写入再补填单号
@@ -2003,8 +2026,7 @@
       if (ckList.length > 0) {
         it.ckNos = [...ckList];
         if ((Number(it.allocated) || 0) <= 1e-9) it.allocated = Number(it.qty) || 0;
-        if (!it.sysDates || !it.sysDates.length) it.sysDates = [dt];
-        else if (optDate && parseDateStr(optDate)) it.sysDates = [dt];
+        it.sysDates = [sysDt];
         if (reqPerson) it.requester = reqPerson;
         updatedRows++;
       } else if (!cleanRaw || cleanRaw === '待填单号') {
@@ -2012,20 +2034,20 @@
         updatedRows++;
       }
     }
-    if (optDate && parseDateStr(optDate)) doc.reqDate = dt;
+    if (optDate && parseDateStr(optDate)) doc.reqDate = parseDateStr(optDate);
     if (reqPerson) doc.requesters = reqPerson;
     doc.addedAt = Date.now();
 
     rebuildViews();
     const status = await getDocStatus(doc.sourceFile, doc.sheetName, doc.reqNo);
     state.lastSyncSummary = ckList.length
-      ? `✅ P9 填单实时更新《${doc.sourceFile}》：已回填 ${ckList.join('、')} 至 ${updatedRows} 行系统出库单`
+      ? `✅ P9 填单实时更新《${doc.sourceFile}》：已回填 ${ckList.join('、')}（统一领用日 ${sysDt}）至 ${updatedRows} 行系统出库单`
       : `ℹ️ 已清空《${doc.sourceFile}》系统单号，当前 ${status.pendingCkCnt} 行恢复为「待填单号」`;
     persistLedger();
     if (lastMountContainer && lastMountContainer.isConnected) {
       renderPanel(lastMountContainer);
     }
-    return { ok: true, updatedRows, ckList, status };
+    return { ok: true, updatedRows, ckList, effectiveDate: sysDt, status };
   }
 
   async function openP9SaveModal(p9Payload, onDone) {

@@ -2200,7 +2200,8 @@
         persistState();
         renderModule(root);
         if (res.ckList && res.ckList.length) {
-          U.toast(`✅ 已填入单号 ${res.ckList.join('、')}，关联永久总账已实时更新（${res.updatedRows} 行系统出库单）`, 'success');
+          const dtHint = res.effectiveDate ? `（按出库单日期归入【${res.effectiveDate}】）` : '';
+          U.toast(`✅ 已填入单号 ${res.ckList.join('、')}${dtHint}，永久总账已实时更新（${res.updatedRows} 行系统出库单）`, 'success');
         } else {
           U.toast(`ℹ️ 已清空本单 CK 单号，永久总账已同步恢复为「待填单号」`, 'info');
         }
@@ -2209,6 +2210,9 @@
       if (ckInLive) {
         ckInLive.addEventListener('keydown', e => {
           if (e.key === 'Enter') { e.preventDefault(); commitLiveCk(); }
+        });
+        ckInLive.addEventListener('change', () => {
+          if (ckInLive.value.trim()) commitLiveCk();
         });
       }
 

@@ -302,21 +302,25 @@ function bootEmbedWithShared(htmlPath) {
     sheetName: '横版',
     docType: 'OST380领用单',
     reqNo: 'RACE_01',
-    reqDate: '2026-12-15',
+    reqDate: '2026-10-30',
     department: 'OST4×380电厂',
-    requester: '王五',
-    items: [{ seq: '1', materialCode: '1001P20304262', materialName: '新件', spec: '', unit: '根', qty: 5, boxMark: 'OST-BOX-1/1', hasStockOnScreen: true }]
+    requester: '张素根',
+    items: [{ seq: '1', materialCode: '1001P20304262', materialName: '钢管', spec: '', unit: '根', qty: 5, boxMark: 'OST-BOX-1/1', hasStockOnScreen: true }]
   };
   const [, , ckRes] = await Promise.all([
     L.getStats(),
     L.syncP9PayloadAuto(newPayload),
-    L.updateDocCkRealtime(newPayload, 'CK261215009', '2026-12-15', '王五')
+    L.updateDocCkRealtime(newPayload, 'CK202612150200113', '2026-10-30', '张素根')
   ]);
   assert.strictEqual(ckRes.ok, true);
   assert.strictEqual(ckRes.updatedRows, 1);
+  assert.strictEqual(ckRes.effectiveDate, '2026-12-15');
   const stFinal = await L.getStats();
   assert.strictEqual(stFinal.docCount, 2);
   assert.strictEqual(stFinal.detailCount, 2);
+  const rowsFinal = L.getSearchableRows();
+  assert.strictEqual(rowsFinal[rowsFinal.length - 1][1], '2026-12-15', 'CK20261215... doc must sort at the very end under 2026-12-15');
+  assert.strictEqual(rowsFinal[rowsFinal.length - 1][5], 'CK202612150200113');
   const savedPayload = storeMap.get('mod_ost_ledger');
   assert.strictEqual(savedPayload.docs.length, 2);
   assert.strictEqual(savedPayload.details, undefined, 'persistLedger must omit redundant details array');
