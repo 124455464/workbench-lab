@@ -225,6 +225,68 @@
     state._hydrated = false;
   }
 
+  const PHOTO_PAGES_IDB = 'WB_PhotoCheck_Pages_v1';
+  const getPagesLocalKey = () => `${companyMode}_pages`;
+
+  function openPhotoPagesDb() {
+    return new Promise((resolve, reject) => {
+      if (typeof indexedDB === 'undefined') return reject(new Error('no indexedDB'));
+      const req = indexedDB.open(PHOTO_PAGES_IDB, 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains('pages')) req.result.createObjectStore('pages');
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function savePdfPagesLocal() {
+    try {
+      const db = await openPhotoPagesDb();
+      const snapshot = (state.pdfPages || []).map(p => ({
+        pageNum: p.pageNum,
+        fileName: p.fileName,
+        url: p.url,
+        docs: p.docs || [],
+        codes: p.codes || [],
+        dates: p.dates || [],
+        matchedTicketIds: p.matchedTicketIds || []
+      }));
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction('pages', 'readwrite');
+        tx.objectStore('pages').put(snapshot, getPagesLocalKey());
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch (_) {}
+  }
+
+  async function loadPdfPagesLocal() {
+    try {
+      const db = await openPhotoPagesDb();
+      const arr = await new Promise((resolve, reject) => {
+        const tx = db.transaction('pages', 'readonly');
+        const req = tx.objectStore('pages').get(getPagesLocalKey());
+        req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+        req.onerror = () => reject(req.error);
+      });
+      return arr;
+    } catch (_) {
+      return [];
+    }
+  }
+
+  // 扫描中拦截误刷新，防止 OCR 进程被意外打断（已扫完的页会自动落盘到本地缓存）
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('beforeunload', e => {
+      if (state.scanning) {
+        e.preventDefault();
+        e.returnValue = '出库 PDF 正在后台 OCR 扫描中，刷新会中断当前扫描（已扫页面已自动保存）';
+        return e.returnValue;
+      }
+    });
+  }
+
   function persistState() {
     WB.Store.save(getPhotoStoreKey(), {
       schemaVer: SCHEMA_VER,
@@ -240,7 +302,10 @@
 
   async function hydrateState() {
     if (state.scanning || (state._hydrated && !(WB.Undo && WB.Undo.applying))) return;
-    const saved = await WB.Store.load(getPhotoStoreKey());
+    const [saved, cachedPages] = await Promise.all([
+      WB.Store.load(getPhotoStoreKey()),
+      loadPdfPagesLocal()
+    ]);
     if (saved && saved.schemaVer === SCHEMA_VER && !state.scanning) {
       state.tickets = saved.tickets || [];
       state.availDates = saved.availDates || [];
@@ -249,6 +314,11 @@
       state.sourceLabel = saved.sourceLabel || '';
       state.auditFilter = saved.auditFilter || 'unmatched';
       state.scanLog = saved.scanLog || '';
+    }
+    if (!state.scanning && Array.isArray(cachedPages) && cachedPages.length > 0) {
+      state.pdfPages = cachedPages;
+      state.activePageIdx = Math.min(state.activePageIdx || 0, cachedPages.length - 1);
+      if (state.tickets.length > 0) runAutoMatchScoped();
     }
     state._hydrated = true;
   }
@@ -796,6 +866,8 @@
           }
         }
 
+        savePdfPagesLocal();
+        persistState();
         refreshIfVisible();
 
         if (ocrQueue.length > 0 && window.Tesseract) {
@@ -851,9 +923,10 @@
               donePages++;
 
               const added = runAutoMatchScoped();
-              if (added > 0) {
+              if (added > 0 || donePages % 3 === 0 || donePages === totalPages) {
+                savePdfPagesLocal();
                 persistState();
-                refreshIfVisible();
+                if (added > 0) refreshIfVisible();
               }
               updateStatus(`后台 OCR 核对 ${donePages}/${totalPages} 页`);
             }
@@ -900,6 +973,8 @@
         U.toast('PDF 核对异常：' + err.message, 'error');
       } finally {
         state.scanning = false;
+        savePdfPagesLocal();
+        persistState();
         refreshIfVisible();
       }
     })();
@@ -1255,6 +1330,7 @@
       state.activePageIdx = 0;
       state.scanLog = '';
       state.tickets.forEach(t => { if (t.matchType === 'auto') { t.checked = false; t.matchType = ''; t.matchedPages = []; } });
+      savePdfPagesLocal();
       persistState();
       renderModule(root);
       U.toast('🗑️ 已清空全部已导入的出库 PDF', 'info');
@@ -1270,6 +1346,7 @@
         state.activePageIdx = 0;
         state.tickets.forEach(t => { if (t.matchType === 'auto') { t.checked = false; t.matchType = ''; t.matchedPages = []; } });
         if (state.pdfPages.length > 0) runAutoMatchScoped();
+        savePdfPagesLocal();
         persistState();
         renderModule(root);
         U.toast(`已移除单个 PDF：${fn}`, 'info');

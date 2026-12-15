@@ -255,7 +255,79 @@ function bootEmbedWithShared(htmlPath) {
   assert.ok(html.includes('🟠 部分出库·混合箱(4)'));
   const realRows = capturedTable.rows.filter(r => r[0]);
   assert.ok(realRows.every(r => r[15] === '部分出库（同一唛头混合箱）'));
-  console.log('[5/5] OST P9 + Permanent Ledger (部分出库 + no DUPLICATE + SHORTAGE kept) PASSED');
+  console.log('[5/6] OST P9 + Permanent Ledger (部分出库 + no DUPLICATE + SHORTAGE kept) PASSED');
 }
 
-console.log('ALL 5 SMOKE SUITES PASSED!');
+// 6. Latency / P9 concurrent hydration & CK sync / D1 mod_ost_ledger permission / Photo Check local IDB
+{
+  const { canAccessModKey } = await import('../functions/api/data/_d1_lib.js');
+  const ostUser = { role: 'user', allowedMods: ['mod_ost'] };
+  const hjfUser = { role: 'user', allowedMods: ['mod_hjf_embed'] };
+  assert.strictEqual(canAccessModKey(ostUser, 'mod_ost_ledger'), true);
+  assert.strictEqual(canAccessModKey(ostUser, 'ost_ledger_v41'), true);
+  assert.strictEqual(canAccessModKey(hjfUser, 'mod_ost_ledger'), false);
+
+  const storeMap = new Map([
+    ['mod_ost_ledger', {
+      docs: [{
+        id: 'existing_doc_1',
+        sourceFile: 'OLD_P9.xlsx',
+        sheetName: '横版',
+        docType: 'OST380领用单',
+        reqNo: 'OLD_1',
+        reqDate: '2026-12-10',
+        department: 'OST4×380电厂',
+        requesters: '李四',
+        addedAt: 1000,
+        items: [{ uid: 'u1', seq: '1', materialCode: '1001P00000001', materialName: '旧件', spec: '', unit: '个', qty: 2, boxMark: '', normBox: '', hasStockOnScreen: true, allocated: 2, ckNos: ['CK261210001'], sysDates: ['2026-12-10'], requester: '李四' }]
+      }],
+      errors: [],
+      lastUpdatedAt: 1000
+    }]
+  ]);
+  const { ctx } = makeDomMock();
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync('core_utils.js', 'utf8'), ctx);
+  ctx.WB.Store.load = async k => {
+    await new Promise(r => setTimeout(r, 30));
+    return storeMap.get(k) || null;
+  };
+  ctx.WB.Store.save = async (k, v) => { storeMap.set(k, v); };
+  ctx.WB.Utils.toast = () => {};
+  vm.runInContext(fs.readFileSync('modules/ost_ledger_v41.js', 'utf8'), ctx);
+
+  const L = ctx.OstLedgerV41;
+  const newPayload = {
+    sourceFile: 'NEW_P9_RACE.xlsx',
+    sheetName: '横版',
+    docType: 'OST380领用单',
+    reqNo: 'RACE_01',
+    reqDate: '2026-12-15',
+    department: 'OST4×380电厂',
+    requester: '王五',
+    items: [{ seq: '1', materialCode: '1001P20304262', materialName: '新件', spec: '', unit: '根', qty: 5, boxMark: 'OST-BOX-1/1', hasStockOnScreen: true }]
+  };
+  const [, , ckRes] = await Promise.all([
+    L.getStats(),
+    L.syncP9PayloadAuto(newPayload),
+    L.updateDocCkRealtime(newPayload, 'CK261215009', '2026-12-15', '王五')
+  ]);
+  assert.strictEqual(ckRes.ok, true);
+  assert.strictEqual(ckRes.updatedRows, 1);
+  const stFinal = await L.getStats();
+  assert.strictEqual(stFinal.docCount, 2);
+  assert.strictEqual(stFinal.detailCount, 2);
+  const savedPayload = storeMap.get('mod_ost_ledger');
+  assert.strictEqual(savedPayload.docs.length, 2);
+  assert.strictEqual(savedPayload.details, undefined, 'persistLedger must omit redundant details array');
+  assert.strictEqual(savedPayload.fileSummary, undefined, 'persistLedger must omit redundant fileSummary array');
+
+  const photoSrc = fs.readFileSync('modules/mod_photo_check.js', 'utf8');
+  new vm.Script(photoSrc, { filename: 'modules/mod_photo_check.js' });
+  assert.ok(photoSrc.includes('WB_PhotoCheck_Pages_v1'), 'mod_photo_check must persist pdfPages to local IDB');
+  assert.ok(photoSrc.includes("addEventListener('beforeunload'"), 'mod_photo_check must guard beforeunload while scanning');
+
+  console.log('[6/6] D1 mod_ost_ledger perm + P9 concurrent hydration/CK sync + Photo Check IDB PASSED');
+}
+
+console.log('ALL 6 SMOKE SUITES PASSED!');

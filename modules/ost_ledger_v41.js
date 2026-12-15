@@ -61,6 +61,7 @@
   let strictMode = true;
   let curPage = 1;
   let hydrated = false;
+  let hydratePromise = null;
   let lastMountContainer = null;
 
   const state = {
@@ -267,11 +268,10 @@
 
   function persistLedger() {
     state.lastUpdatedAt = Date.now();
+    // 仅持久化单一真相源 docs[] 与轻量摘要，details/fileSummary 由 rebuildViews() 实时毫秒级派生，体积减少 ~70%
     WB.Store.save(STORE_KEY, {
       docs: state.docs,
       errors: state.errors,
-      details: state.details,
-      fileSummary: state.fileSummary,
       realDetailCount: state.realDetailCount,
       sysNormalRows: state.sysNormalRows,
       pendingCkRows: state.pendingCkRows,
@@ -349,29 +349,85 @@
     return docs;
   }
 
-  async function ensureHydrated() {
-    if (hydrated) return;
-    hydrated = true;
-    let saved = await WB.Store.load(STORE_KEY);
-    if (!saved) {
-      const legacy = await WB.Store.load(LEGACY_STORE_KEY);
-      if (legacy) saved = legacy;
+  function mergeDocsById(incomingDocs) {
+    if (!Array.isArray(incomingDocs) || !incomingDocs.length) return false;
+    const byId = new Map();
+    for (const d of (state.docs || [])) {
+      if (d && d.id) byId.set(d.id, d);
     }
-    if (saved) {
-      if (typeof saved.strictMode === 'boolean') strictMode = saved.strictMode;
-      state.errors = Array.isArray(saved.errors) ? saved.errors : [];
-      state.lastSyncSummary = saved.lastSyncSummary || '';
-      state.lastUpdatedAt = Number(saved.lastUpdatedAt) || 0;
-      if (Array.isArray(saved.docs) && saved.docs.length) {
-        state.docs = saved.docs;
-        rebuildViews();
-      } else if (Array.isArray(saved.details) && saved.details.length) {
-        // 自动将旧版平铺缓存升级为可自由编辑的结构化 docs[]
-        state.docs = migrateLegacyFlatToDocs(saved.details, saved.fileSummary || []);
-        rebuildViews();
-        persistLedger();
+    let changed = false;
+    for (const inc of incomingDocs) {
+      if (!inc || !inc.id) continue;
+      const prev = byId.get(inc.id);
+      if (!prev) {
+        byId.set(inc.id, inc);
+        changed = true;
+      } else if ((Number(inc.addedAt) || 0) > (Number(prev.addedAt) || 0)) {
+        byId.set(inc.id, inc);
+        changed = true;
       }
     }
+    if (changed) state.docs = Array.from(byId.values());
+    return changed;
+  }
+
+  async function ensureHydrated() {
+    if (hydrated) return;
+    if (hydratePromise) return hydratePromise;
+    hydratePromise = (async () => {
+      try {
+        let saved = await WB.Store.load(STORE_KEY);
+        if (!saved) {
+          const legacy = await WB.Store.load(LEGACY_STORE_KEY);
+          if (legacy) saved = legacy;
+        }
+        if (saved) {
+          if (typeof saved.strictMode === 'boolean') strictMode = saved.strictMode;
+          if (!state.errors.length && Array.isArray(saved.errors)) state.errors = saved.errors;
+          if (!state.lastSyncSummary && saved.lastSyncSummary) state.lastSyncSummary = saved.lastSyncSummary;
+          const savedTs = Number(saved.lastUpdatedAt) || 0;
+          if (savedTs > state.lastUpdatedAt) state.lastUpdatedAt = savedTs;
+          if (Array.isArray(saved.docs) && saved.docs.length) {
+            if (!state.docs.length) {
+              state.docs = saved.docs;
+            } else {
+              mergeDocsById(saved.docs);
+            }
+            rebuildViews();
+          } else if (Array.isArray(saved.details) && saved.details.length) {
+            // 自动将旧版平铺缓存升级为可自由编辑的结构化 docs[]
+            const migrated = migrateLegacyFlatToDocs(saved.details, saved.fileSummary || []);
+            if (!state.docs.length) state.docs = migrated;
+            else mergeDocsById(migrated);
+            rebuildViews();
+            persistLedger();
+          }
+        }
+        hydrated = true;
+      } finally {
+        hydratePromise = null;
+      }
+    })();
+    return hydratePromise;
+  }
+
+  // 后台 D1 增量同步到达更新数据时自动无感合并并刷新视图
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('wb-store-updated', ev => {
+      const detail = ev && ev.detail;
+      if (!detail || detail.modId !== STORE_KEY || !detail.data) return;
+      const remote = detail.data;
+      if (Array.isArray(remote.docs) && remote.docs.length) {
+        const changed = mergeDocsById(remote.docs);
+        if (changed) {
+          rebuildViews();
+          notifyLedgerUpdated();
+          if (lastMountContainer && lastMountContainer.isConnected) {
+            renderPanel(lastMountContainer);
+          }
+        }
+      }
+    });
   }
 
   // =========================================================================

@@ -145,18 +145,31 @@
   }
 
   const pushTimers = {};
+  const remoteSyncLastCheck = {};
+  const remoteSyncInFlight = {};
+  const REMOTE_SYNC_TTL_MS = 30000;
   const isLocalHost = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
   const LOCAL_ONLY_MODS_KEY = 'wb_lab_local_only_mods_v1';
 
   let d1CheckPromise = null;
   let d1Available = false;
 
+  async function fetchWithTimeout(url, opts = {}, timeoutMs = 7000) {
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    try {
+      return await fetch(url, { ...opts, signal: ctrl ? ctrl.signal : undefined });
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   async function checkD1Available() {
     if (isLocalHost || location.protocol === 'file:') return false;
     if (d1CheckPromise) return d1CheckPromise;
     d1CheckPromise = (async () => {
       try {
-        const r = await fetch('/api/data', { credentials: 'same-origin' });
+        const r = await fetchWithTimeout('/api/data', { credentials: 'same-origin' }, 6000);
         if (r.ok) {
           const j = await r.json();
           if (j && j.ok && j.backend === 'd1' && j.bound) {
@@ -201,6 +214,7 @@
     async save(modId, payload) {
       if (Undo && !Undo.applying) Undo.record(modId, payload);
       const wrapped = { ...payload, _updatedAt: Date.now() };
+      remoteSyncLastCheck[modId] = Date.now();
       await idbSet(modId, wrapped);
 
       if (isLocalOnlyMod(modId)) {
@@ -215,12 +229,12 @@
         clearTimeout(pushTimers[modId]);
         pushTimers[modId] = setTimeout(async () => {
           try {
-            const res = await fetch(`/api/data/${encodeURIComponent(modId)}`, {
+            const res = await fetchWithTimeout(`/api/data/${encodeURIComponent(modId)}`, {
               method: 'PUT',
               credentials: 'same-origin',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(wrapped)
-            });
+            }, 15000);
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
             const t = new Date().toTimeString().slice(0, 8);
             setSyncPill(`🟢 已实时存入 D1 后端 ${t}`, 'ok');
@@ -287,8 +301,8 @@
       }
     },
 
-    /** 加载单个模块状态：D1 后端优先，自动与本地 IndexedDB 对比取最新 */
-    async load(modId) {
+    /** 加载单个模块状态：本地 IndexedDB 秒开，后台静默按 30s 节流向 D1 校验更新，彻底消除切换板块网络延迟 */
+    async load(modId, opts = {}) {
       if (Undo && Undo._pendingRestore && Undo._pendingRestore.modId === modId) {
         const restored = Undo._pendingRestore.data;
         Undo._pendingRestore = null;
@@ -296,23 +310,49 @@
       }
       let best = await idbGet(modId);
 
-      // 0. D1 后端直连读取
-      if (!isLocalOnlyMod(modId) && await checkD1Available()) {
-        try {
-          const r = await fetch(`/api/data/${encodeURIComponent(modId)}`, { credentials: 'same-origin' });
-          if (r.ok) {
-            const j = await r.json();
-            if (j && j.ok && j.exists && j.data) {
-              const remoteTs = j.data._updatedAt || j.updatedAt || 0;
-              if (!best || remoteTs >= (best._updatedAt || 0)) {
-                best = j.data;
-                await idbSet(modId, best);
+      // 0. D1 后端直连读取（本地已有缓存时立即返回不阻塞 UI，后台静默核对最新时间戳）
+      if (!isLocalOnlyMod(modId)) {
+        const syncRemote = async () => {
+          if (remoteSyncInFlight[modId]) return remoteSyncInFlight[modId];
+          remoteSyncInFlight[modId] = (async () => {
+            try {
+              if (!(await checkD1Available())) return null;
+              remoteSyncLastCheck[modId] = Date.now();
+              const r = await fetchWithTimeout(`/api/data/${encodeURIComponent(modId)}`, { credentials: 'same-origin' }, 8000);
+              if (!r.ok) return null;
+              const j = await r.json();
+              if (j && j.ok && j.exists && j.data) {
+                const remoteTs = j.data._updatedAt || j.updatedAt || 0;
+                const latestLocal = await idbGet(modId);
+                const localTs = (latestLocal && latestLocal._updatedAt) || 0;
+                if (!latestLocal || remoteTs > localTs) {
+                  await idbSet(modId, j.data);
+                  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+                    try { window.dispatchEvent(new CustomEvent('wb-store-updated', { detail: { modId, data: j.data } })); } catch (_) {}
+                  }
+                  return j.data;
+                }
               }
-            }
+            } catch { /* ignore */ }
+            return null;
+          })();
+          try { return await remoteSyncInFlight[modId]; } finally { delete remoteSyncInFlight[modId]; }
+        };
+
+        if (best && !opts.forceRemote) {
+          if (Undo) Undo.seed(modId, best);
+          const lastChk = remoteSyncLastCheck[modId] || 0;
+          if (Date.now() - lastChk >= REMOTE_SYNC_TTL_MS) {
+            syncRemote().catch(() => {});
           }
-        } catch { /* ignore */ }
-        if (best && Undo) Undo.seed(modId, best);
-        return best;
+          return best;
+        }
+        if (await checkD1Available()) {
+          const remoteData = await syncRemote();
+          if (remoteData) best = remoteData;
+          if (best && Undo) Undo.seed(modId, best);
+          return best;
+        }
       }
 
       // 1. 尝试从本机个人电脑硬盘拉取
