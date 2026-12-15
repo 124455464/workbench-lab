@@ -438,8 +438,9 @@
     }
     .chip-btn:hover { background: #fde68a; transform: translateY(-1px); }
 
-    .split-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-    @media (max-width: 960px) { .split-grid { grid-template-columns: 1fr; } }
+    .split-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+    .split-grid > * { min-width: 0; max-width: 100%; }
+    @media (max-width: 960px) { .split-grid { grid-template-columns: minmax(0, 1fr); } }
     .photo-card {
       border: 1px solid var(--border); border-radius: var(--radius-md); padding: 10px 12px; margin-bottom: 8px;
       background: #fff; transition: background-color 160ms cubic-bezier(.22,1,.36,1), border-color 160ms ease, color 160ms ease, transform 160ms cubic-bezier(.22,1,.36,1), box-shadow 160ms ease; cursor: pointer; box-shadow: var(--shadow-xs);
@@ -1031,7 +1032,7 @@
   <script src="./modules/mod_kps_embed.js?v=20261214c"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261212g"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261212g"></script>
-  <script src="./modules/mod_photo_check.js?v=20261212g"></script>
+  <script src="./modules/mod_photo_check.js?v=20261215a"></script>
   <script src="./modules/mod_stagnant.js?v=20261205g"></script>
   <script src="./modules/ost_ledger_v41.js?v=20261214b"></script>
   <script src="./modules/mod_ost.js?v=20261214b"></script>

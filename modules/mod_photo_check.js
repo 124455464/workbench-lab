@@ -1003,7 +1003,7 @@
       </div>
 
       <div class="split-grid">
-        <div class="panel">
+        <div class="panel" style="min-width:0;max-width:100%;overflow:hidden;">
           <div class="panel-title" style="flex-wrap:wrap;gap:6px;">
             <span>📄 上传照片 / PDF (${visiblePages.length ? `${state.activePageIdx + 1}/${visiblePages.length}` : '0'}页)</span>
             <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
@@ -1016,7 +1016,7 @@
             </div>
           </div>
           ${visiblePages.length > 0 ? `
-            <div style="display:flex;gap:6px;overflow-x:auto;padding:4px 2px 8px;margin-bottom:6px;border-bottom:1px solid #e2e8f0;">
+            <div style="display:flex;gap:6px;width:100%;max-width:100%;overflow-x:auto;padding:4px 2px 8px;margin-bottom:6px;border-bottom:1px solid #e2e8f0;box-sizing:border-box;">
               ${visiblePages.map((pg, i) => {
                 const st = classifyPage(pg);
                 const bd = i === state.activePageIdx ? '#2563eb' : (st === 'matched' ? '#86efac' : (st === 'problem' ? '#fcd34d' : '#fca5a5'));
@@ -1043,8 +1043,8 @@
                 ${curBadge}
               </span>
             </div>
-            <div style="max-height:520px;overflow:auto;text-align:center;background:#0f172a;border-radius:8px;padding:6px;">
-              <img id="p-cur-img" src="${curPage.url}" style="max-width:100%;border-radius:4px;cursor:zoom-in;" title="点击全屏放大查看" />
+            <div style="max-height:520px;width:100%;overflow:auto;text-align:center;background:#0f172a;border-radius:8px;padding:6px;box-sizing:border-box;">
+              <img id="p-cur-img" src="${curPage.url}" style="max-width:100%;height:auto;border-radius:4px;cursor:zoom-in;display:inline-block;" title="点击全屏放大查看" />
             </div>
           `; })() : (state.pdfPages.length > 0
             ? `<div class="empty-cell">当前分类下暂无照片，可点击上方切换「📷 全部」查看</div>`
