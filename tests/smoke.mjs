@@ -207,13 +207,26 @@ function bootEmbedWithShared(htmlPath) {
   assert.strictEqual(rC2H2.unit, '升');
   assert.strictEqual(rCo2.qty, '600');
   assert.strictEqual(rCo2.remark, '空瓶换满瓶15瓶');
+  const rAr5 = hjf.classifyRow({ code: '05000099999', name: '氩气', spec: '', qty: '5', unit: '瓶', warehouse: '综合仓', person: '王龙', remark: '汽机检修空瓶换满瓶 自提', rawDept: '汽修厂' }, deptCfg, '2026-12-15', 4);
+  const rAr7 = hjf.classifyRow({ code: '05000099999', name: '氩气', spec: '', qty: '7', unit: '瓶', warehouse: '综合仓', person: '王龙', remark: '锅炉检修空瓶换满瓶 自提', rawDept: '汽修厂' }, deptCfg, '2026-12-15', 5);
+  const rPropane = hjf.classifyRow({ code: '05000088888', name: '丙烷', spec: '', qty: '3', unit: '瓶', warehouse: '综合仓', person: '王龙', remark: '食堂专用', rawDept: '汽修厂' }, deptCfg, '2026-12-15', 6);
+  assert.strictEqual(rAr5.remark, '空瓶换满瓶5瓶');
+  assert.strictEqual(rAr5.pickup, '自取');
+  assert.strictEqual(rAr5.code, '05000099999');
+  assert.strictEqual(rAr7.remark, '空瓶换满瓶7瓶');
+  assert.strictEqual(rAr7.pickup, '自取');
+  assert.strictEqual(rPropane.remark, '食堂专用');
   assert.deepStrictEqual(Array.from(hjf.resolveHjfDefaultPersonsForDept('汽修厂').persons), ['王龙']);
 
   const kps = bootEmbedWithShared('kps_lab_embed.html');
   assert.strictEqual(kps.__LEDGER_CFG__.module, 'kps');
+  const kpsDept = kps.resolveDeptConfig('电炉三车间', '徐开通');
+  const kAr5 = kps.classifyRow({ code: '05000099999', name: '氩气', spec: '', qty: '5', unit: '瓶', warehouse: '综合仓', person: '徐开通', remark: '炉前检修 自提', rawDept: '电炉三车间' }, kpsDept, '2026-12-15', 1);
+  assert.strictEqual(kAr5.remark, '空瓶换满瓶5瓶');
+  assert.strictEqual(kAr5.pickup, '自取');
   assert.deepStrictEqual(Array.from(kps.resolveHjfDefaultPersonsForDept('电炉三车间').persons), ['徐开通']);
   assert.deepStrictEqual(Array.from(kps.resolveHjfDefaultPersonsForDept('煤气站三车间').persons), ['李娟', '郑春梅', '啊乐飞']);
-  console.log('[4/5] HJF & KPS + shared_ledger_engine.js (gas 40L + dept->person + paste guard) PASSED');
+  console.log('[4/5] HJF & KPS + shared_ledger_engine.js (5-gas remark + 40L + dept->person + paste guard) PASSED');
 }
 
 // 5. OST P9 + Permanent Ledger (no DUPLICATE alert, SHORTAGE kept, mixed boxes marked 部分出库)

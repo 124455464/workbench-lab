@@ -4231,10 +4231,12 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
   let qtyStr = qtyParsed !== null ? formatQtyNum(qtyParsed) : kText(raw.qty);
   let unit = kText(raw.unit);
   let wh = kText(raw.warehouse);
-  let remark = cleanRemark(raw.remark, deptCfg.std);
+  const rawRemarkOrig = kText(raw.remark);
+  let remark = cleanRemark(rawRemarkOrig, deptCfg.std);
 
-  // 补丁 3：无编码气体自动补码 + 40 升/瓶换算
+  // 补丁 3：无编码气体自动补码 + 40 升/瓶换算 + 5大气体统一「空瓶换满瓶X瓶」纯净备注
   const isNonGasEquip = /(灭火器|压力表|减压阀|减压器|气管|软管|接头|瓶阀|传感器|检测仪|报警器|钢瓶|气瓶架|焊把|焊机|焊枪|保护焊|导电嘴|送丝|焊丝|割炬|割枪|焊炬|吹氧管|面罩)/.test(fullName);
+  const FIVE_GAS_RE = /(氧气|乙炔|二氧化碳|氮气|氩气)|\bco2\b|karbon\s*dioksida/i;
   let matchedGasKey = "";
   let matchedGasCfg = null;
   if (!isNonGasEquip) {
@@ -4248,6 +4250,7 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
       }
     }
   }
+  const isFiveGas = !isNonGasEquip && (Boolean(matchedGasCfg) || FIVE_GAS_RE.test(fullName));
   if (matchedGasCfg && (!code || code === matchedGasCfg.code || !wh)) {
     code = matchedGasCfg.code;
     wh = matchedGasCfg.warehouse;
@@ -4268,9 +4271,17 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
     } else if (!unit) {
       unit = matchedGasCfg.unit;
     }
+  } else if (isFiveGas && Number.isFinite(qtyNum) && qtyNum > 0) {
+    const isInputLiter = /^(?:升|l|liter|litre)s?$/i.test(unit) || /升/.test(unit);
+    const bottles = isInputLiter
+      ? Math.max(1, Math.round(qtyNum / KPS_WAREHOUSE_RULES.gasLitersPerBottle))
+      : Math.round(qtyNum);
+    if (bottles > 0) {
+      remark = `空瓶换满瓶${bottles}瓶`;
+    }
   }
 
-  const allText = `${fullName} ${remark} ${raw.special || ""}`;
+  const allText = `${fullName} ${rawRemarkOrig} ${remark} ${raw.special || ""}`;
   let project = kText(raw.project) || deptCfg.project || "KP999999999NT9999";
   let line = deptCfg.line !== undefined ? deptCfg.line : "公用";
   if (Array.isArray(deptCfg.furnaceLines) && deptCfg.furnaceLines.length) {
