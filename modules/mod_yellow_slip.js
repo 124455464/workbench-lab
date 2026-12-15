@@ -22,6 +22,11 @@
   const KPS_COL_WIDTHS_14 = [22, 12, 10, 26, 18, 14, 24, 8, 12, 30, 10, 14, 26, 18];
   const row16ToKps14 = r => [r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[11], r[12], r[13], r[10], r[15]];
   const COL_WIDTHS = [24, 22, 12, 10, 26, 18, 14, 22, 8, 12, 26, 32, 10, 14, 12, 18];
+  const OFF_HEADERS_10 = [
+    '领用日期', '物资编码', '名称', '印尼语', '规格型号',
+    '单位', '数量', '领用部门', '是否配送', '黄单是否回收'
+  ];
+  const OFF_COL_WIDTHS_10 = [15, 14, 22, 16, 26, 9, 10, 24, 10, 14];
   const QUICK_REASONS = ['物资已领取', '自取延迟', '配送延迟', '开单延迟'];
   const DOC_REGEX = /(?:CCHF|CCKP|CK)\d{10,22}(?![\-A-Z0-9])/gi;
   const PADDLE_MODE_KEY = 'wb_ys_paddle_mode_v1';
@@ -792,10 +797,18 @@
     );
     let headers = hdrIdx >= 0
       ? Array.from({ length: maxCols }, (_, i) => U.cleanStr(aoa[hdrIdx][i]) || `列${i + 1}`)
-      : (maxCols === 16 ? [...HEADERS_16] : Array.from({ length: maxCols }, (_, i) => `列${i + 1}`));
+      : (maxCols === 16
+          ? [...HEADERS_16]
+          : ((maxCols === 10 || maxCols === 9) ? OFF_HEADERS_10.slice(0, maxCols) : Array.from({ length: maxCols }, (_, i) => `列${i + 1}`)));
 
     const detected = detectOffTableColumns(headers, dataRows);
     let { docCol, codeCol, dateCol, deptCol, nameCol, qtyCol, unitCol, delivCol, recCol } = detected;
+    // 若严格匹配 10 列模板表头，锁定各列精准索引
+    const isStd10 = headers.length >= 9 && headers[0] === '领用日期' && headers[1] === '物资编码' && headers[2] === '名称';
+    if (isStd10) {
+      dateCol = 0; codeCol = 1; nameCol = 2; unitCol = 5; qtyCol = 6; deptCol = 7; delivCol = 8;
+      if (headers.length >= 10) recCol = 9;
+    }
     const recColAppended = recCol < 0;
 
     // 如果原表没有回收列，自动在末尾追加「黄单是否回收」列
@@ -807,7 +820,7 @@
     const normRows = dataRows.map(r => {
       const arr = Array.from({ length: headers.length }, (_, i) => {
         if (i === dateCol) return U.formatDate(r[i]);
-        if (i === codeCol) return U.formatCode(r[i]);
+        if (i === codeCol) return U.formatCode(String(r[i] ?? '').replace(/^'+/, ''));
         return U.cleanStr(r[i]);
       });
       return arr;
@@ -1197,8 +1210,10 @@
 
   function isOffDateCompatible(d1, d2) {
     if (!d1 || !d2) return true;
-    const m1 = String(d1).match(/^(\d{4})-(\d{2})-(\d{2})$/);
-    const m2 = String(d2).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    const f1 = U.formatDate(d1);
+    const f2 = U.formatDate(d2);
+    const m1 = String(f1).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    const m2 = String(f2).match(/^(\d{4})-(\d{2})-(\d{2})$/);
     if (!m1 || !m2) return true;
     const t1 = Date.UTC(+m1[1], +m1[2] - 1, +m1[3]);
     const t2 = Date.UTC(+m2[1], +m2[2] - 1, +m2[3]);
@@ -1207,8 +1222,13 @@
 
   function offCodeHit(rCode, slipCodes, slipTextNorm) {
     const rc = String(rCode || '').trim().toUpperCase();
-    if (!rc || rc.length < 5) return false;
+    if (!rc || rc.length < 2) return false;
     if (slipCodes.includes(rc)) return true;
+    // 2~4位短编码（如 P2、P224、0B21、0284）要求在 slipCodes 精确命中，或 3~4 位在原文中独立出现
+    if (rc.length < 5) {
+      if (rc.length >= 3 && slipTextNorm && slipTextNorm.includes(rc)) return true;
+      return false;
+    }
     if (slipTextNorm && slipTextNorm.includes(rc)) return true;
     // 1位 OCR 容错（如 A030401 vs A03040I / 050001329671）
     for (const sc of slipCodes) {
@@ -1242,7 +1262,7 @@
 
   /**
    * 不在帐黄单自动匹配回填「是」：
-   * 严禁按单号匹配！严格按「物资编码 + 物资名称 + 车间/部门（+日期校验）」综合识别回填「是」。
+   * 严禁按单号匹配！严格按「物资编码（含2~4位短码）+ 物资名称 + 车间/部门（+日期校验）」综合识别回填「是」。
    */
   function applyOffLedgerTableMatches() {
     if (!Array.isArray(state.offTableRows) || !state.offTableRows.length) return;
@@ -1254,7 +1274,7 @@
     const compiledSlips = state.offLedgerList.map(o => {
       o._matchedCount = 0;
       const codes = Array.from(new Set((o.codes || []).map(c => String(c).trim().toUpperCase()).filter(Boolean)));
-      const textNorm = normOffMatchText([o.rawText || '', o.dept || '', o.note || '', codes.join(' ')].join(' '));
+      const textNorm = normOffMatchText([o.rawText || '', o.dept || '', o.note || '', o.spec || '', codes.join(' ')].join(' '));
       return { o, codes, textNorm, date: o.date || '', dept: o.dept || '' };
     });
 
@@ -1266,11 +1286,11 @@
       const orig = state.origRecOff && state.origRecOff[i] !== undefined ? U.cleanStr(state.origRecOff[i]) : U.cleanStr(row[recCol]);
       const rDoc = docCol >= 0 ? normalizeDocKey(row[docCol]) : '';
 
-      // 收集本行所有候选物资编码（编码列 + 行内任何 A030401 / 05000... 短/长编码）
+      // 收集本行所有候选物资编码（兼容 P2 / P224 / 0B21 / 0284 / E010203 / 05000026754）
       const rowCodes = new Set();
       if (codeCol >= 0) {
         const c = U.cleanStr(row[codeCol]).toUpperCase();
-        if (c && c.length >= 5) rowCodes.add(c);
+        if (c && c.length >= 2) rowCodes.add(c);
       }
       row.forEach((cell, cIdx) => {
         if (cIdx === recCol || cIdx === dateCol) return;
@@ -3150,6 +3170,181 @@
     return true;
   }
 
+  function formatDateCn(d) {
+    const f = U.formatDate(d);
+    const m = String(f || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    return m ? `${m[1]}年${Number(m[2])}月${Number(m[3])}日` : U.cleanStr(d);
+  }
+
+  /** 将不在帐扫描/登记记录按标准 10 列模板展开输出 */
+  function offSlipTo10ColRows(list) {
+    const out = [];
+    for (const o of (list || [])) {
+      const dtCn = formatDateCn(o.date || '');
+      const deptStr = U.cleanStr(o.dept);
+      const delivStr = U.cleanStr(o.deliv || '');
+      if (Array.isArray(o.items) && o.items.length > 0) {
+        for (const it of o.items) {
+          out.push([
+            dtCn,
+            U.cleanStr(it.code),
+            U.cleanStr(it.name),
+            U.cleanStr(it.idName || ''),
+            U.cleanStr(it.spec || ''),
+            U.cleanStr(it.unit || ''),
+            it.qty !== undefined && it.qty !== '' ? it.qty : '',
+            deptStr,
+            delivStr,
+            '是'
+          ]);
+        }
+      } else {
+        out.push([
+          dtCn,
+          (o.codes || []).join(', '),
+          U.cleanStr(o.note || ''),
+          '',
+          U.cleanStr(o.spec || ''),
+          U.cleanStr(o.unit || ''),
+          o.qty !== undefined && o.qty !== '' ? o.qty : '',
+          deptStr,
+          delivStr,
+          '是'
+        ]);
+      }
+    }
+    return out;
+  }
+
+  /** 不在帐照片卡片内联关键词就地核销（输编码/名称/部门回车直接把 J 列填「是」） */
+  function quickMarkOffByKeyword(rawKw) {
+    const kw = U.cleanStr(rawKw).toUpperCase();
+    if (!kw || kw.length < 2) {
+      U.toast('请输入物资编码、名称或领用部门关键词（至少2字）', 'warn');
+      return false;
+    }
+    ensureOffTableMeta();
+    const { codeCol, nameCol, deptCol, recCol } = state.offTableMeta;
+    if (!state.offTableRows.length || recCol < 0) {
+      U.toast('请先导入不在帐台账表', 'warn');
+      return false;
+    }
+    const hits = [];
+    state.offTableRows.forEach((r, idx) => {
+      if (isRecYesVal(r[recCol])) return;
+      const hay = [
+        codeCol >= 0 ? r[codeCol] : '',
+        nameCol >= 0 ? r[nameCol] : '',
+        deptCol >= 0 ? r[deptCol] : ''
+      ].map(v => U.cleanStr(v).toUpperCase()).join(' ');
+      if (hay.includes(kw)) hits.push(idx);
+    });
+    if (!hits.length) {
+      U.toast(`不在帐未回收行中未找到「${rawKw}」`, 'warn');
+      return false;
+    }
+    if (hits.length > 5) {
+      U.toast(`命中 ${hits.length} 行，请输入更精准的编码或品名`, 'warn');
+      return false;
+    }
+    hits.forEach(idx => { state.offManualRecRows[idx] = true; });
+    applyYellowAndReasons();
+    persistState();
+    refreshIfVisible();
+    U.toast(`✅ 已将不在帐表 ${hits.length} 行「黄单是否回收」填为「是」`, 'success');
+    return true;
+  }
+
+  /** 云端 AI 按 10 列模板精扫不在帐照片（提取 领用日期/物资编码/名称/规格型号/单位/数量/领用部门 并自动回填 J 列「是」） */
+  async function runAiRescanOffLedgerPhotos() {
+    if (state.scanning) return U.toast('后台正在扫描中，请稍候完成', 'warn');
+    const targets = (state.offLedgerList || []).filter(o => {
+      const c = getDocPreview(o.pageLabel, o.doc);
+      return !!(c && (c.fullUrl || c.thumbUrl));
+    });
+    if (!targets.length) return U.toast('当前没有可识别原图的不在帐照片', 'info');
+
+    state.scanning = true;
+    let done = 0;
+    let okCnt = 0;
+    let aborted = '';
+    setGlobalBgPill(`✨ AI识别不在帐照片 0/${targets.length}`, true, false);
+    refreshIfVisible();
+
+    let idx = 0;
+    const worker = async () => {
+      while (idx < targets.length && !aborted) {
+        const o = targets[idx++];
+        const cache = getDocPreview(o.pageLabel, o.doc);
+        const imgUrl = cache && (cache.fullUrl || cache.thumbUrl);
+        if (!imgUrl) { done++; continue; }
+        try {
+          const resp = await fetch('/api/ocr-shot', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              imageBase64: imgUrl,
+              mimeType: 'image/jpeg',
+              module: companyMode,
+              mode: 'slip'
+            })
+          });
+          const j = await resp.json().catch(() => null);
+          if (!resp.ok || !j || !j.ok) {
+            if (j && j.configured === false) { aborted = '未配置云端 AI Key'; break; }
+            done++;
+            continue;
+          }
+          const d = j.data || {};
+          const meta = d.meta || {};
+          const rows = Array.isArray(d.rows) ? d.rows : [];
+          if (meta.date) o.date = meta.date;
+          const deptParts = [meta.dept, meta.person].filter(Boolean);
+          if (deptParts.length) o.dept = deptParts.join(' ');
+          const codes = [];
+          const names = [];
+          const specs = [];
+          const items = [];
+          for (const r of rows) {
+            const c = U.formatCode(String(r.code || '').replace(/^'+/, ''));
+            if (c) codes.push(c.toUpperCase());
+            if (r.name) names.push(r.name);
+            if (r.spec) specs.push(r.spec);
+            items.push({
+              code: c,
+              name: U.cleanStr(r.name),
+              idName: '',
+              spec: U.cleanStr(r.spec),
+              unit: U.cleanStr(r.unit),
+              qty: U.cleanStr(r.qty)
+            });
+          }
+          if (codes.length) o.codes = Array.from(new Set(codes));
+          if (items.length) o.items = items;
+          if (names.length) o.note = names.slice(0, 4).join('、');
+          if (specs.length) o.spec = specs.slice(0, 3).join(' / ');
+          o.rawText = [o.dept, ...codes, ...names, ...specs].filter(Boolean).join(' ');
+          if (codes.length || names.length || deptParts.length) okCnt++;
+        } catch (_) {}
+        done++;
+        setGlobalBgPill(`✨ AI识别不在帐照片 ${done}/${targets.length}`, true, false);
+      }
+    };
+
+    try {
+      await Promise.all(Array.from({ length: Math.min(3, targets.length) }, () => worker()));
+      applyYellowAndReasons();
+      persistState();
+      const matchedTotal = state.offLedgerList.reduce((acc, x) => acc + (Number(x._matchedCount || 0) > 0 ? 1 : 0), 0);
+      setGlobalBgPill(`✅ 不在帐AI识别完成 · 命中${matchedTotal}张`, true, true);
+      setTimeout(() => { if (!state.scanning) setGlobalBgPill('', false); }, 10000);
+      U.toast(aborted ? `AI 识别未启用：${aborted}` : `✨ 已按 10 列模板识别 ${okCnt}/${targets.length} 张不在帐照片，自动核上 ${matchedTotal} 张！`, aborted ? 'warn' : 'success');
+    } finally {
+      state.scanning = false;
+      refreshIfVisible();
+    }
+  }
+
   function showImageModal(title, imgUrl, galleryList = null, startIdx = 0) {
     const old = document.getElementById('y-img-modal');
     if (old) old.remove();
@@ -3571,35 +3766,40 @@
       `;
     } else if (state.activeTab === 'off') {
       const visibleOffUnrec = state.showFilledUnrec ? offUnrecAll : offBlankItems;
+      const offUnmatchedList = state.offLedgerList.filter(o => Number(o._matchedCount || 0) === 0);
 
       tabBodyHtml = `
         <div class="panel" style="border-color:#c4b5fd;background:#faf5ff;">
           <div class="panel-title" style="margin-bottom:6px;">
-            <span style="color:#5b21b6;">🟪 不在帐黄单（共 <b>${state.offLedgerList.length}</b> 张）</span>
-            <div style="display:flex;gap:6px;">
-              <button class="btn-sm" id="y-copy-off" ${!state.offLedgerList.length ? 'disabled' : ''}>📋 复制清单</button>
+            <span style="color:#5b21b6;">🟪 不在帐黄单（共 <b>${state.offLedgerList.length}</b> 张 · 标准10列模板）</span>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              ${state.offLedgerList.length > 0 ? `<button class="btn-sm" id="y-off-ai-rescan" ${state.scanning ? 'disabled' : ''} style="background:#7c3aed;border-color:#7c3aed;color:#fff;font-weight:700;" title="调用云端 AI 按10列模板精准识别不在帐照片并自动回填 J 列「是」">✨ AI识别照片 (${state.offLedgerList.length})</button>` : ''}
+              <button class="btn-sm" id="y-copy-off" ${!state.offLedgerList.length ? 'disabled' : ''}>📋 复制10列清单</button>
               <button class="btn-sm" id="y-clear-off" ${!state.offLedgerList.length ? 'disabled' : ''}>🗑️ 清空</button>
             </div>
           </div>
-          <div class="toolbar" style="margin-bottom:${state.offLedgerList.length ? '8px' : '0'};">
-            <input type="date" id="y-off-date" value="${U.escHtml(state.pdfDateInfo?.start || '')}" style="width:132px;" title="领用日期" />
-            <input type="text" id="y-off-dept" placeholder="车间/部门（如 诊所/机修）" style="width:165px;" />
-            <input type="text" id="y-off-codes" placeholder="物资编码（如 A030401）" style="width:165px;" />
-            <input type="text" id="y-off-doc" placeholder="物资名称（如 收据本/胶带）" style="width:185px;" />
-            <button class="btn btn-primary" id="y-off-add" style="background:#7c3aed;border-color:#7c3aed;padding:5px 11px;font-size:12px;">✔ 手动登记并匹配</button>
+          <div class="toolbar" style="margin-bottom:${state.offLedgerList.length ? '8px' : '0'};gap:5px;flex-wrap:wrap;">
+            <input type="date" id="y-off-date" value="${U.escHtml(state.pdfDateInfo?.start || '')}" style="width:128px;" title="A列：领用日期" />
+            <input type="text" id="y-off-codes" placeholder="B列 物资编码（如 P224/0B21/E010203）" style="width:170px;" />
+            <input type="text" id="y-off-doc" placeholder="C列 名称（如 安全绳/PVC电线管）" style="width:155px;" />
+            <input type="text" id="y-off-spec" placeholder="E列 规格型号" style="width:115px;" />
+            <input type="text" id="y-off-unit" placeholder="F列 单位" style="width:68px;" />
+            <input type="text" id="y-off-qty" placeholder="G列 数量" style="width:72px;" />
+            <input type="text" id="y-off-dept" placeholder="H列 领用部门（如 后勤服务 Stevaldo）" style="width:175px;" />
+            <button class="btn btn-primary" id="y-off-add" style="background:#7c3aed;border-color:#7c3aed;padding:5px 11px;font-size:12px;">✔ 登记并匹配</button>
           </div>
           ${state.offLedgerList.length > 0 ? `
-            <div style="display:flex;flex-wrap:wrap;gap:6px;max-height:190px;overflow-y:auto;">
+            <div data-scroll-id="off-list" style="display:flex;flex-wrap:wrap;gap:6px;max-height:190px;overflow-y:auto;">
               ${state.offLedgerList.map(o => {
                 const hitCnt = Number(o._matchedCount || 0);
                 const codeLabel = (o.codes && o.codes.length) ? o.codes.slice(0, 4).join(', ') : '';
                 const nameLabel = o.note && !String(o.note).startsWith('编码:') ? o.note : '';
                 return `<span style="display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border-radius:6px;background:#fff;border:1px solid ${hitCnt > 0 ? '#86efac' : '#ddd6fe'};font-size:12px;">
+                  ${o.date ? `<span style="color:#2563eb;font-size:11px;font-weight:600;">${U.escHtml(formatDateCn(o.date))}</span>` : ''}
+                  ${codeLabel ? `<span style="color:#166534;background:#dcfce7;padding:1px 5px;border-radius:4px;font-size:11px;font-weight:700;font-family:monospace;">${U.escHtml(codeLabel)}</span>` : ''}
+                  ${nameLabel ? `<span style="color:#0f172a;font-size:11.5px;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;" title="${U.escHtml(o.rawText || nameLabel)}">${U.escHtml(nameLabel)}</span>` : ''}
                   ${o.dept ? `<b style="color:#4c1d95;">${U.escHtml(o.dept)}</b>` : `<b style="color:#4c1d95;">不在帐</b>`}
-                  ${codeLabel ? `<span style="color:#166534;background:#dcfce7;padding:1px 5px;border-radius:4px;font-size:11px;font-weight:600;">${U.escHtml(codeLabel)}</span>` : ''}
-                  ${nameLabel ? `<span style="color:#334155;font-size:11.5px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${U.escHtml(o.rawText || nameLabel)}">${U.escHtml(nameLabel)}</span>` : ''}
-                  ${hitCnt > 0 ? `<span style="color:#16a34a;font-weight:700;">✔已回填${hitCnt}行</span>` : ''}
-                  ${o.date ? `<span style="color:#2563eb;font-size:11px;">${U.escHtml(o.date)}</span>` : ''}
+                  ${hitCnt > 0 ? `<span style="color:#16a34a;font-weight:700;">✔已填是(${hitCnt}行)</span>` : ''}
                   <span style="color:#64748b;font-size:11px;">${U.escHtml(o.pageLabel || '')}</span>
                   <button class="y-del-off" data-id="${U.escHtml(o.id)}" style="border:none;background:none;color:#94a3b8;cursor:pointer;padding:0 2px;">×</button>
                 </span>`;
@@ -3608,25 +3808,29 @@
           ` : ''}
         </div>
 
-        ${(state.offTableRows.length > 0 && state.offLedgerList.some(o => Number(o._matchedCount || 0) === 0)) ? `
+        ${(state.offTableRows.length > 0 && offUnmatchedList.length > 0) ? `
         <div class="panel" style="border-color:#fca5a5;background:#fef2f2;">
           <div class="panel-title" style="margin-bottom:8px;">
-            <span style="color:#991b1b;">🔴 不在帐照片未核对上（共 <b>${state.offLedgerList.filter(o => Number(o._matchedCount || 0) === 0).length}</b> 张 · 不在当前不在帐表内）</span>
+            <span style="color:#991b1b;">🔴 不在帐照片未核对上（共 <b>${offUnmatchedList.length}</b> 张 · 可点右上「✨ AI识别照片」或在卡片内直接输编码/品名填「是」）</span>
           </div>
-          <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;max-height:420px;overflow-y:auto;">
-            ${state.offLedgerList.filter(o => Number(o._matchedCount || 0) === 0).map(o => {
+          <div data-scroll-id="off-unmatched" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(235px,1fr));gap:10px;max-height:460px;overflow-y:auto;">
+            ${offUnmatchedList.map(o => {
               const cache = getDocPreview(o.pageLabel, o.doc);
               const lbl = `${o.dept || '不在帐'}${o.codes && o.codes.length ? ' · ' + o.codes.slice(0, 2).join(',') : ''}`;
               return `<div style="background:#fff;border:1px solid #fecaca;border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:5px;font-size:12px;">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;flex-wrap:wrap;">
                   <b style="color:#7f1d1d;">${U.escHtml(lbl)}</b>
-                  ${o.date ? `<span style="color:#2563eb;font-size:11px;font-weight:700;">${U.escHtml(o.date)}</span>` : ''}
+                  ${o.date ? `<span style="color:#2563eb;font-size:11px;font-weight:700;">${U.escHtml(formatDateCn(o.date))}</span>` : ''}
                 </div>
                 ${o.note ? `<div style="color:#475569;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${U.escHtml(o.rawText || o.note)}">${U.escHtml(o.note)}</div>` : ''}
                 ${cache && cache.thumbUrl
-                  ? `<img src="${cache.thumbUrl}" class="y-doc-thumb" data-key="${U.escHtml(o.pageLabel || '')}" data-fallback="${U.escHtml(o.doc || '')}" data-title="${U.escHtml(lbl + (o.date ? ' · ' + o.date : ''))}" style="width:100%;height:130px;object-fit:cover;border-radius:6px;border:1px solid #e2e8f0;cursor:zoom-in;" title="点击放大查看照片原图" />`
+                  ? `<img src="${cache.thumbUrl}" class="y-doc-thumb" data-key="${U.escHtml(o.pageLabel || '')}" data-fallback="${U.escHtml(o.doc || '')}" data-title="${U.escHtml(lbl + (o.date ? ' · ' + formatDateCn(o.date) : ''))}" style="width:100%;height:130px;object-fit:cover;border-radius:6px;border:1px solid #e2e8f0;cursor:zoom-in;" title="点击放大查看照片原图" />`
                   : `<div style="height:48px;display:flex;align-items:center;justify-content:center;background:#f8fafc;border-radius:6px;color:#94a3b8;font-size:11px;">重新导入 PDF 可看原图</div>`}
                 ${o.pageLabel ? `<div style="color:#64748b;font-size:10.5px;">${U.escHtml(o.pageLabel)}</div>` : ''}
+                <div style="display:flex;gap:4px;align-items:center;margin-top:2px;">
+                  <input type="text" class="y-off-photo-mark-inp" placeholder="输编码/品名/部门回车填「是」" style="flex:1;min-width:0;height:26px;padding:0 6px;font-size:11.5px;border:1px solid #cbd5e1;border-radius:5px;" />
+                  <button type="button" class="btn-sm y-off-photo-mark-ok" style="background:#16a34a;border-color:#15803d;color:#fff;padding:2px 7px;font-size:11px;font-weight:700;">✔是</button>
+                </div>
               </div>`;
             }).join('')}
           </div>
@@ -3641,7 +3845,7 @@
             </div>
           </div>
           ${visibleOffUnrec.length > 0 ? `
-          <div class="unrec-list">
+          <div class="unrec-list" data-scroll-id="off-unrec-list">
             ${visibleOffUnrec.map((it, i) => `
               <div class="unrec-item">
                 <div class="unrec-meta">
@@ -4374,21 +4578,45 @@
         const dept = (root.querySelector('#y-off-dept')?.value || '').trim();
         const codesRaw = (root.querySelector('#y-off-codes')?.value || '').trim();
         const nameRaw = (root.querySelector('#y-off-doc')?.value || '').trim();
-        if (!dept && !codesRaw && !nameRaw) return U.toast('请至少填写车间/部门、物资编码或物资名称中的一项', 'warn');
+        const specRaw = (root.querySelector('#y-off-spec')?.value || '').trim();
+        const unitRaw = (root.querySelector('#y-off-unit')?.value || '').trim();
+        const qtyRaw = (root.querySelector('#y-off-qty')?.value || '').trim();
+        if (!dept && !codesRaw && !nameRaw) return U.toast('请至少填写物资编码、名称或领用部门中的一项', 'warn');
         const codes = Array.from(new Set([...extractOffLedgerBinCodes(codesRaw), ...extractCodesFromText(codesRaw)]));
+        const normCode = codes.length ? codes[0] : (codesRaw ? codesRaw.toUpperCase() : '');
         recordOffLedgerSlip({
           date,
           dept: dept || '不在帐领用',
           codes: codes.length ? codes : (codesRaw ? [codesRaw.toUpperCase()] : []),
-          rawText: [dept, codesRaw, nameRaw].filter(Boolean).join(' '),
+          spec: specRaw,
+          unit: unitRaw,
+          qty: qtyRaw,
+          items: [{ code: normCode, name: nameRaw, idName: '', spec: specRaw, unit: unitRaw, qty: qtyRaw }],
+          rawText: [dept, codesRaw, nameRaw, specRaw].filter(Boolean).join(' '),
           pageLabel: '人工登记',
           note: nameRaw || codesRaw,
           source: 'manual'
         });
         applyYellowAndReasons(); persistState(); renderModule(root);
-        U.toast('✅ 已登记不在帐并按编码/名称/车间自动回填「是」', 'success');
+        U.toast('✅ 已按10列模板登记不在帐并自动匹配回填「是」', 'success');
       };
     }
+    const btnOffAiRescan = root.querySelector('#y-off-ai-rescan');
+    if (btnOffAiRescan) btnOffAiRescan.onclick = () => runAiRescanOffLedgerPhotos();
+    root.querySelectorAll('.y-off-photo-mark-ok').forEach(btn => {
+      btn.onclick = () => {
+        const inp = btn.parentElement && btn.parentElement.querySelector('.y-off-photo-mark-inp');
+        if (inp && quickMarkOffByKeyword(inp.value)) inp.value = '';
+      };
+    });
+    root.querySelectorAll('.y-off-photo-mark-inp').forEach(inp => {
+      inp.addEventListener('keydown', e => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          if (quickMarkOffByKeyword(inp.value)) inp.value = '';
+        }
+      });
+    });
     root.querySelectorAll('.y-del-off').forEach(btn => {
       btn.onclick = () => { state.offLedgerList = state.offLedgerList.filter(o => o.id !== btn.dataset.id); applyYellowAndReasons(); persistState(); renderModule(root); };
     });
@@ -4396,10 +4624,9 @@
     if (btnClearOff) btnClearOff.onclick = () => { state.offLedgerList = []; applyYellowAndReasons(); persistState(); renderModule(root); };
     const btnCopyOff = root.querySelector('#y-copy-off');
     if (btnCopyOff) btnCopyOff.onclick = async () => {
-      const headers = ['日期', '车间/部门', '物资编码', '物资名称/识别内容', '来源页', '回填行数'];
-      const offRows = state.offLedgerList.map(o => [o.date || '', o.dept || '', (o.codes || []).join(', '), o.note || '', o.pageLabel || '', o._matchedCount || 0]);
-      const ok = await U.copyAsTSV(headers, offRows, true);
-      U.toast(ok ? `✅ 已复制 ${offRows.length} 条不在帐记录` : '复制失败', ok ? 'success' : 'error');
+      const offRows = offSlipTo10ColRows(state.offLedgerList);
+      const ok = await U.copyAsTSV(OFF_HEADERS_10, offRows, true);
+      U.toast(ok ? `✅ 已按标准10列模板复制 ${offRows.length} 条不在帐记录` : '复制失败', ok ? 'success' : 'error');
     };
 
     // 未识别页操作
@@ -4650,9 +4877,20 @@
             sheets.push({ name: 'OST黄单核对结果', fmtKey: getSubFmtKey('ost'), headers: HEADERS_16, rows: state.ostRows, textCols: [1, 2, 6, 15], numCols: [9], colWidths: COL_WIDTHS });
           }
         }
-        if (state.offTableRows.length) sheets.push({ name: '不在帐黄单核对结果', fmtKey: getSubFmtKey('off'), headers: state.offTableHeaders, rows: state.offTableRows, textCols: [state.offTableMeta.docCol, state.offTableMeta.codeCol, state.offTableMeta.dateCol].filter(i => i >= 0) });
+        if (state.offTableRows.length) {
+          const isStd10 = state.offTableHeaders.length === 10 && state.offTableHeaders[0] === '领用日期';
+          sheets.push({
+            name: '不在帐黄单核对结果',
+            fmtKey: getSubFmtKey('off'),
+            headers: state.offTableHeaders,
+            rows: state.offTableRows,
+            textCols: [state.offTableMeta.docCol, state.offTableMeta.codeCol, state.offTableMeta.dateCol].filter(i => i >= 0),
+            numCols: state.offTableMeta.qtyCol >= 0 ? [state.offTableMeta.qtyCol] : [],
+            colWidths: isStd10 ? OFF_COL_WIDTHS_10 : undefined
+          });
+        }
         if (state.ostRecoveredList.length) sheets.push({ name: 'OST_CK分离单号', fmtKey: getSubFmtKey('ost'), headers: ['OST单据号(CK)', '识别日期', '来源页', '状态'], rows: state.ostRecoveredList.map(o => [o.doc, o.date || '', o.pageLabel || '', '是']), textCols: [0, 1], colWidths: [24, 14, 28, 10] });
-        if (state.offLedgerList.length) sheets.push({ name: '不在帐扫出清单', fmtKey: getSubFmtKey('off'), headers: ['单号/标记', '日期', '领料部门', '编码/物资', '来源页/备注', '状态'], rows: state.offLedgerList.map(o => [o.doc || '无单号', o.date || '', o.dept || '', (o.codes || []).join(', '), [o.note, o.pageLabel].filter(Boolean).join(' · '), '是']), textCols: [0, 1, 3], colWidths: [24, 14, 16, 28, 32, 10] });
+        if (state.offLedgerList.length) sheets.push({ name: '不在帐扫出清单', fmtKey: getSubFmtKey('off'), headers: OFF_HEADERS_10, rows: offSlipTo10ColRows(state.offLedgerList), textCols: [0, 1], numCols: [6], colWidths: OFF_COL_WIDTHS_10 });
         if (!sheets.length) return;
         const outName = companyMode === 'kps' ? 'KPS黄单回收核对结果.xlsx' : '黄单回收核对结果.xlsx';
         U.exportWorkbook(sheets, outName);
@@ -4696,19 +4934,21 @@
         applyPanelFontToBox(tblBox, state.activeTab);
       } else if (state.activeTab === 'off') {
         const rc = state.offTableMeta.recCol;
+        const dc = state.offTableMeta.delivCol;
         let displayRows = state.offTableRows;
-        if (rc >= 0 && state.filterMode === 'rec') displayRows = state.offTableRows.filter(r => U.cleanStr(r[rc]) === '是');
-        else if (rc >= 0 && state.filterMode === 'unrec') displayRows = state.offTableRows.filter(r => U.cleanStr(r[rc]) !== '是');
+        if (rc >= 0 && state.filterMode === 'rec') displayRows = state.offTableRows.filter(r => isRecYesVal(r[rc]));
+        else if (rc >= 0 && state.filterMode === 'unrec') displayRows = state.offTableRows.filter(r => !isRecYesVal(r[rc]));
 
         U.renderPagedTable(tblBox, {
-          headers: state.offTableHeaders.length ? state.offTableHeaders : ['提示'],
-          rows: state.offTableRows.length ? displayRows : [['点击上方「📂 导不在帐表」即可载入不在帐 Excel 并自动回填「是」']],
+          headers: state.offTableHeaders.length ? state.offTableHeaders : OFF_HEADERS_10,
+          rows: state.offTableRows.length ? displayRows : [['点击上方「📂 导不在帐表」或直接 Ctrl+V 粘贴10列模板数据即可自动回填 J 列「是」', '', '', '', '', '', '', '', '', '']],
           page: state.page,
           pageSize: 100,
-          rowClassFn: row => (rc >= 0 && U.cleanStr(row[rc]) === '是' ? 'row-ok' : ''),
+          rowClassFn: row => (rc >= 0 && isRecYesVal(row[rc]) ? 'row-ok' : (rc >= 0 && !U.cleanStr(row[rc]) ? 'row-warn' : '')),
           cellRenderFn: (val, row, absIdx, cIdx) => {
-            if (cIdx === rc && val === '是') return `<span class="pill pill-green">是</span>`;
+            if (cIdx === rc && isRecYesVal(val)) return `<span class="pill pill-green">是</span>`;
             if (cIdx === rc && val) return `<span class="pill pill-orange">${U.escHtml(val)}</span>`;
+            if (cIdx === rc && !val && state.offTableRows.length) return `<span style="color:#dc2626;font-weight:600;">待回收${dc >= 0 && U.cleanStr(row[dc]) === '是' ? '' : '(自取)'}</span>`;
             return U.escHtml(val);
           },
           onPageChange: pg => { state.page = pg; renderModule(root); }
