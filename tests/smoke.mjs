@@ -333,7 +333,13 @@ function bootEmbedWithShared(htmlPath) {
   assert.ok(photoSrc.includes('secondaryMatchScore'), 'mod_photo_check must support secondary dept/name/remark matching');
   assert.ok(photoSrc.includes('runAiRescanProblemPages'), 'mod_photo_check must support AI secondary rescan');
 
-  console.log('[6/6] D1 mod_ost_ledger perm + P9 concurrent hydration/CK sync + Photo Check IDB & AI secondary match PASSED');
+  const yellowSrc = fs.readFileSync('modules/mod_yellow_slip.js', 'utf8');
+  new vm.Script(yellowSrc, { filename: 'modules/mod_yellow_slip.js' });
+  assert.ok(yellowSrc.includes('findFuzzyDocCandidates'), 'mod_yellow_slip must support 5<->6 fuzzy doc matching');
+  assert.ok(yellowSrc.includes('quickMarkByTailInput'), 'mod_yellow_slip must support inline photo tail quick-mark');
+  assert.ok(yellowSrc.includes('data-scroll-id="unmatched-photos"'), 'mod_yellow_slip must preserve photo grid scroll position');
+
+  console.log('[6/6] D1 perm + P9 CK date + Photo Check IDB & AI + Yellow Slip 5<->6 & scroll PASSED');
 }
 
 console.log('ALL 6 SMOKE SUITES PASSED!');

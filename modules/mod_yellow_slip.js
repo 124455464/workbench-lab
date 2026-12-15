@@ -471,7 +471,7 @@
       state.unmatchedThumbs = (saved.unmatchedThumbs && typeof saved.unmatchedThumbs === 'object') ? saved.unmatchedThumbs : {};
       state.unrecReasons = saved.unrecReasons || {};
       state.pdfLog = saved.pdfLog || '';
-      recomputePdfDateInfoFromSlips();
+      applyYellowAndReasons();
     }
     await loadImgCacheFromIdb();
     // 云端缩略图兜底恢复（本地 IndexedDB 无图时补入并写回本地缓存，长期有效免重新导入 PDF）
@@ -1050,6 +1050,56 @@
     }
   }
 
+  // 记录本次 OCR 容错（如 5↔6、6↔8、8↔0）唯一命中映射：ocrDoc -> tableDoc
+  const fuzzyResolvedMap = new Map();
+
+  function classifyOcrCharPair(a, b) {
+    if (a === b) return 'eq';
+    const p = a < b ? (a + b) : (b + a);
+    if (p === '56') return '56';
+    if (p === '68' || p === '08' || p === '38' || p === '89' || p === '35' || p === '17' || p === '27' || p === '49' || p === '09' || p === '06') {
+      return 'ocr';
+    }
+    return 'other';
+  }
+
+  /** 查找与 OCR 扫出单号最相近的表内候选单号（专治 5↔6 / 6↔8 / 单字误读） */
+  function findFuzzyDocCandidates(ocrDoc, tableDocSet, maxResults = 3, strictOnly = false) {
+    const r = normalizeDocKey(ocrDoc);
+    if (!r || r.length < 10 || !tableDocSet || !tableDocSet.size) return [];
+    const rPref = (r.match(/^(?:CCHF|CCKP|CK)/) || [''])[0];
+    const cands = [];
+    for (const t of tableDocSet) {
+      if (!t || t.length !== r.length) continue;
+      if (rPref && !t.startsWith(rPref)) continue;
+      let diffCnt = 0;
+      let pair56Cnt = 0;
+      let pairOcrCnt = 0;
+      let otherDiffCnt = 0;
+      for (let i = rPref.length; i < r.length; i++) {
+        if (r[i] !== t[i]) {
+          diffCnt++;
+          const kind = classifyOcrCharPair(r[i], t[i]);
+          if (kind === '56') pair56Cnt++;
+          else if (kind === 'ocr') pairOcrCnt++;
+          else otherDiffCnt++;
+          if (diffCnt > 3) break;
+        }
+      }
+      if (diffCnt === 0 || diffCnt > 3) continue;
+      const isStrictAuto =
+        (otherDiffCnt === 0 && pairOcrCnt === 0 && pair56Cnt >= 1 && pair56Cnt <= 3) || // 纯 5↔6 误读（最多3位）
+        (diffCnt === 1) || // 任意单字符 1 位 OCR 误读
+        (diffCnt === 2 && otherDiffCnt === 0 && pair56Cnt >= 1); // 2 位均为常见 OCR 混淆且含 5↔6
+      if (strictOnly && !isStrictAuto) continue;
+      // 距离分越小越相近：5↔6 权重极低(0.5)，普通混淆(1)，其他数字(2)
+      const distScore = pair56Cnt * 0.5 + pairOcrCnt * 1 + otherDiffCnt * 2;
+      cands.push({ doc: t, diffCnt, pair56Cnt, isStrictAuto, distScore });
+    }
+    cands.sort((a, b) => a.distScore - b.distScore || a.diffCnt - b.diffCnt || a.doc.localeCompare(b.doc));
+    return cands.slice(0, maxResults);
+  }
+
   function applyYellowToRowList(rowList, origRecList) {
     if (!Array.isArray(rowList)) return;
     const recoveredNormSet = new Set();
@@ -1067,15 +1117,33 @@
         if (k && v !== undefined && v !== '') reasonNormMap.set(k, v);
       });
     }
-    // Pass 1: collect docs already marked '是' in origRecList so sibling rows of the same doc also get '是'
+    // Pass 1: collect all table docs + docs already marked '是' in origRecList
+    const tableDocSet = new Set();
     const allRecoveredDocs = new Set(recoveredNormSet);
     for (let i = 0; i < rowList.length; i++) {
       const row = rowList[i];
       if (!row || typeof row !== 'object') continue;
       const doc = normalizeDocKey(row[1]);
       if (!doc) continue;
+      tableDocSet.add(doc);
       const orig = origRecList && origRecList[i] !== undefined ? U.cleanStr(origRecList[i]) : U.cleanStr(row[13]);
       if (isRecYesVal(orig)) allRecoveredDocs.add(doc);
+    }
+    // Pass 1.5: 针对 OCR 把 5 看成 6（或单字混淆）导致未精确命中的扫出单号，若在表内存在唯一高置信匹配则自动回填「是」
+    if (tableDocSet.size > 0) {
+      for (const rDoc of recoveredNormSet) {
+        if (tableDocSet.has(rDoc)) continue;
+        const strictHits = findFuzzyDocCandidates(rDoc, tableDocSet, 2, true);
+        if (strictHits.length === 1) {
+          const targetDoc = strictHits[0].doc;
+          allRecoveredDocs.add(targetDoc);
+          fuzzyResolvedMap.set(rDoc, targetDoc);
+          const prevImg = docPreviewCache.get(rDoc);
+          if (prevImg && !docPreviewCache.has(targetDoc)) {
+            docPreviewCache.set(targetDoc, prevImg);
+          }
+        }
+      }
     }
     // Pass 2: apply whole-doc status uniformly across every row of the same slip
     for (let i = 0; i < rowList.length; i++) {
@@ -1288,6 +1356,7 @@
 
   /** 三表联动回填：HJF + OST + 不在帐全部自动回填「是」 */
   function applyYellowAndReasons() {
+    fuzzyResolvedMap.clear();
     applyYellowToRowList(state.rows, state.origRecHjf);
     applyYellowToRowList(state.ostRows, state.origRecOst);
     applyOffLedgerTableMatches();
@@ -2903,7 +2972,6 @@
       if (!doc) return;
       const isDeliv = U.cleanStr(row[12]) === '是';
       const isRec = state.recoveredSet.has(doc) || isRecYesVal(row[13]);
-      if (!isDeliv && !isRec) return;
 
       const ddKey = `${date}||${dept}`;
       if (!dayDeptWh.has(ddKey)) dayDeptWh.set(ddKey, new Map());
@@ -2911,7 +2979,7 @@
       if (!whMap.has(wh)) whMap.set(wh, { hasRec: false, hasUnrec: false });
       const st = whMap.get(wh);
       if (isRec) st.hasRec = true;
-      else if (isDeliv) st.hasUnrec = true;
+      else st.hasUnrec = true;
     });
 
     const map = new Map();
@@ -2919,8 +2987,8 @@
       const doc = normalizeDocKey(row[1]);
       const isDeliv = U.cleanStr(row[12]) === '是';
       const nText = U.cleanStr(row[13]);
-      const isRec = state.recoveredSet.has(doc) || nText === '是';
-      if (!doc || !isDeliv || isRec) return;
+      const isRec = state.recoveredSet.has(doc) || isRecYesVal(nText);
+      if (!doc || isRec) return;
       if (!map.has(doc)) {
         map.set(doc, {
           doc,
@@ -2928,6 +2996,7 @@
           dept: U.cleanStr(row[5]) || '未知车间',
           wh: U.cleanStr(row[3]) || '未知仓',
           date: U.cleanStr(row[2]),
+          isPickup: !isDeliv,
           existingText: '',
           rowIndices: [],
           samples: [],
@@ -2936,6 +3005,7 @@
         });
       }
       const g = map.get(doc);
+      if (isDeliv) g.isPickup = false;
       if (nText && !g.existingText) g.existingText = nText;
       g.rowIndices.push(idx + 1);
       const hNote = U.cleanStr(row[10]);
@@ -3022,6 +3092,64 @@
 
   let photoGalleryFilter = 'all'; // 'all' | 'matched' | 'unmatched' | 'problem'
 
+  /** 根据输入的尾号/完整单号就地核销填「是」（无需翻回顶部快填栏） */
+  function quickMarkByTailInput(rawVal, removeOcrKey = '') {
+    const clean = normalizeDocKey(rawVal);
+    if (!clean || clean.length < 3) {
+      U.toast('请至少输入单号后 3~6 位数字（如 5659）', 'warn');
+      return false;
+    }
+    const pool = [];
+    const collect = (rowList) => {
+      const seen = new Set();
+      for (const r of (rowList || [])) {
+        const d = normalizeDocKey(r[1]);
+        if (!d || seen.has(d)) continue;
+        seen.add(d);
+        pool.push({ doc: d, dept: U.cleanStr(r[5]), wh: U.cleanStr(r[3]), rec: isRecYesVal(r[13]) });
+      }
+    };
+    if (state.activeTab === 'ost') collect(state.ostRows);
+    else { collect(state.rows); collect(state.ostRows); }
+
+    const unrecPool = pool.filter(x => !x.rec);
+    let hits = unrecPool.filter(x => x.doc === clean || x.doc.endsWith(clean));
+    if (!hits.length) hits = unrecPool.filter(x => x.doc.includes(clean));
+    if (!hits.length) {
+      const anyHit = pool.find(x => x.doc === clean || x.doc.endsWith(clean));
+      if (anyHit && anyHit.rec) {
+        if (removeOcrKey && normalizeDocKey(removeOcrKey) !== anyHit.doc) {
+          state.recoveredSet.delete(removeOcrKey);
+          state.recoveredSet.delete(normalizeDocKey(removeOcrKey));
+          applyYellowAndReasons(); persistState(); refreshIfVisible();
+        }
+        U.toast(`ℹ️ ${anyHit.doc} 已是「是」`, 'info');
+        return true;
+      }
+      U.toast(`未找到尾号含「${clean}」的未回收单据`, 'warn');
+      return false;
+    }
+    if (hits.length > 1) {
+      U.toast(`尾号「${clean}」命中 ${hits.length} 张单（${hits.slice(0, 3).map(h => h.doc.slice(-6)).join(' / ')}），请多输 1~2 位`, 'warn');
+      return false;
+    }
+    const target = hits[0].doc;
+    state.recoveredSet.add(target);
+    if (removeOcrKey && normalizeDocKey(removeOcrKey) !== target) {
+      const prevImg = getDocPreview(removeOcrKey, '');
+      if (prevImg && !docPreviewCache.has(target)) setDocPreview(target, prevImg);
+      state.recoveredSet.delete(removeOcrKey);
+      state.recoveredSet.delete(normalizeDocKey(removeOcrKey));
+    }
+    if (/^CK\d{10,22}$/.test(target)) recordOstSlip({ doc: target, pageLabel: '看图就地核销' });
+    state.manualConfirmList = state.manualConfirmList.filter(it => !it.candidates.some(c => c.doc === target));
+    applyYellowAndReasons();
+    persistState();
+    refreshIfVisible();
+    U.toast(`✅ 已就地整单填「是」：${target}（${hits[0].dept || ''}·${hits[0].wh || ''}）`, 'success');
+    return true;
+  }
+
   function showImageModal(title, imgUrl, galleryList = null, startIdx = 0) {
     const old = document.getElementById('y-img-modal');
     if (old) old.remove();
@@ -3034,9 +3162,11 @@
     wrap.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.82);z-index:10050;display:flex;align-items:center;justify-content:center;padding:16px;';
     wrap.innerHTML = `
       <div style="background:#fff;border-radius:12px;max-width:94vw;max-height:94vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 20px 50px rgba(0,0,0,.4);">
-        <div style="padding:10px 14px;background:#0f172a;color:#fff;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+        <div style="padding:10px 14px;background:#0f172a;color:#fff;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
           <b id="y-img-title"></b>
-          <div style="display:flex;gap:6px;align-items:center;">
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            <input id="y-img-quick-tail" type="text" placeholder="输单号后4位回车填「是」" style="width:175px;height:28px;padding:0 8px;border-radius:6px;border:1px solid #475569;background:#1e293b;color:#fff;font-size:12px;" />
+            <button id="y-img-quick-ok" class="btn-sm" style="background:#16a34a;color:#fff;border-color:#15803d;font-weight:700;">✔ 填是</button>
             ${list.length > 1 ? `
               <button id="y-img-prev" class="btn-sm" style="background:#1e293b;color:#fff;border-color:#475569;">⬅ 上一张</button>
               <span id="y-img-counter" style="font-size:12px;color:#cbd5e1;"></span>
@@ -3062,8 +3192,22 @@
       if (nBtn) nBtn.disabled = idx >= list.length - 1;
     };
     const close = () => { wrap.remove(); document.removeEventListener('keydown', onKey); };
+    const tailInp = wrap.querySelector('#y-img-quick-tail');
+    const doQuickMark = () => {
+      const cur = list[idx] || {};
+      const ocrKey = (String(cur.title || '').match(/(?:CCHF|CCKP|CK)\d{10,22}/i) || [''])[0];
+      if (quickMarkByTailInput(tailInp.value, ocrKey)) {
+        tailInp.value = '';
+        if (idx < list.length - 1) { idx++; renderImg(); }
+      }
+    };
+    wrap.querySelector('#y-img-quick-ok').onclick = doQuickMark;
+    tailInp.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); doQuickMark(); }
+    });
     const onKey = e => {
       if (e.key === 'Escape') close();
+      else if (document.activeElement === tailInp) return;
       else if (e.key === 'ArrowLeft' && idx > 0) { idx--; renderImg(); }
       else if (e.key === 'ArrowRight' && idx < list.length - 1) { idx++; renderImg(); }
     };
@@ -3094,7 +3238,7 @@
           </div>
         </div>
         ${visibleGroups.length > 0 ? `
-        <div class="unrec-list">
+        <div class="unrec-list" data-scroll-id="unrec-list">
           ${visibleGroups.map((g, idx) => {
             const curVal = state.unrecReasons[g.doc] ?? (activeRows[g.rowIndices[0] - 1][13] || '');
             const rowSpan = g.rowIndices.length === 1
@@ -3105,6 +3249,7 @@
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                   <b style="font-size:13.5px;color:#0f172a;">${idx + 1}. ${U.escHtml(g.dept)}</b>
                   <span class="pill pill-blue">${U.escHtml(g.wh)}</span>
+                  ${g.isPickup ? `<span class="pill pill-orange">自取/非配送</span>` : ''}
                   <span class="pill ${g.whTone}">${U.escHtml(g.whHint)}</span>
                   <span style="color:#0f172a;font-size:12px;font-family:monospace;font-weight:700;background:#f1f5f9;padding:1px 6px;border-radius:4px;user-select:all;" title="完整单据号">${U.escHtml(g.doc)}</span>
                   <span style="color:#64748b;font-size:11.5px;">${g.date || ''} · ${rowSpan}</span>
@@ -3176,6 +3321,11 @@
   function renderModule(root) {
     syncActiveFormatScope();
     const prevWinY = window.scrollY || 0;
+    const prevScrollMap = new Map();
+    root.querySelectorAll('[data-scroll-id]').forEach(el => {
+      const sid = el.getAttribute('data-scroll-id');
+      if (sid) prevScrollMap.set(sid, { top: el.scrollTop || 0, left: el.scrollLeft || 0 });
+    });
     const prevUnrecList = root.querySelector('.unrec-list');
     const prevUnrecScroll = prevUnrecList ? prevUnrecList.scrollTop : 0;
     const prevTableWrap = root.querySelector('.table-wrap');
@@ -3272,11 +3422,16 @@
       };
       const hjfScannedList = isOst ? [] : Array.from(state.recoveredSet)
         .filter(d => !/^CK/i.test(d))
-        .map(d => ({
-          doc: d,
-          date: hjfDocDateMap.get(d) || extractDateFromDocNo(d) || '',
-          hit: hjfDocSetInTable.has(d)
-        }))
+        .map(d => {
+          const normD = normalizeDocKey(d);
+          const fuzzyTarget = fuzzyResolvedMap.get(normD) || '';
+          return {
+            doc: d,
+            fuzzyTarget,
+            date: hjfDocDateMap.get(fuzzyTarget || normD) || extractDateFromDocNo(fuzzyTarget || d) || '',
+            hit: hjfDocSetInTable.has(normD) || Boolean(fuzzyTarget && hjfDocSetInTable.has(fuzzyTarget))
+          };
+        })
         .sort((a, b) => (b.date || '').localeCompare(a.date || '') || a.doc.localeCompare(b.doc));
       const hjfDateCounts = {};
       hjfScannedList.forEach(x => { if (x.date) hjfDateCounts[x.date] = (hjfDateCounts[x.date] || 0) + 1; });
@@ -3284,26 +3439,41 @@
         `<span style="padding:1px 6px;border-radius:999px;background:#dbeafe;color:#1d4ed8;font-size:11px;font-weight:600;">${dt} (${hjfDateCounts[dt]}单)</span>`
       ).join(' ');
 
+      const unrecGroupByDoc = new Map(unrecGroups.map(g => [g.doc, g]));
+      const unrecDocSet = new Set(unrecGroups.filter(g => !g.isFilled).map(g => g.doc));
+
       const renderUnmatchedPhotoPanel = (panelTitle, items) => {
         if (!items || !items.length) return '';
         return `
           <div class="panel" style="border-color:#fca5a5;background:#fef2f2;">
             <div class="panel-title" style="margin-bottom:8px;">
-              <span style="color:#991b1b;">🔴 ${panelTitle}（共 <b>${items.length}</b> 张 · 不在当前表内）</span>
+              <span style="color:#991b1b;">🔴 ${panelTitle}（共 <b>${items.length}</b> 张 · 可直接就地核销填「是」，无需翻回顶部）</span>
             </div>
-            <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;max-height:420px;overflow-y:auto;">
+            <div data-scroll-id="unmatched-photos" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(235px,1fr));gap:10px;max-height:460px;overflow-y:auto;">
               ${items.map(it => {
                 const cache = getDocPreview(it.cacheKey, it.sub);
+                const cands = findFuzzyDocCandidates(it.cacheKey, unrecDocSet, 2, false);
                 return `<div style="background:#fff;border:1px solid #fecaca;border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:5px;font-size:12px;">
                   <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;flex-wrap:wrap;">
-                    <b style="color:#7f1d1d;">${U.escHtml(it.title)}</b>
+                    <b style="color:#7f1d1d;font-family:monospace;">${U.escHtml(it.title)}</b>
                     ${it.date ? `<span style="color:#2563eb;font-size:11px;font-weight:700;">${U.escHtml(it.date)}</span>` : ''}
                   </div>
                   ${it.sub ? `<div style="color:#475569;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${U.escHtml(it.sub)}">${U.escHtml(it.sub)}</div>` : ''}
                   ${cache && cache.thumbUrl
-                    ? `<img src="${cache.thumbUrl}" class="y-doc-thumb" data-key="${U.escHtml(it.cacheKey)}" data-fallback="${U.escHtml(it.sub || '')}" data-title="${U.escHtml(it.title + (it.date ? ' · ' + it.date : ''))}" style="width:100%;height:130px;object-fit:cover;border-radius:6px;border:1px solid #e2e8f0;cursor:zoom-in;" title="点击放大查看照片原图" />`
+                    ? `<img src="${cache.thumbUrl}" class="y-doc-thumb" data-key="${U.escHtml(it.cacheKey)}" data-fallback="${U.escHtml(it.sub || '')}" data-title="${U.escHtml(it.title + (it.date ? ' · ' + it.date : ''))}" style="width:100%;height:130px;object-fit:cover;border-radius:6px;border:1px solid #e2e8f0;cursor:zoom-in;" title="点击放大查看照片原图（支持大图内直接输尾号填「是」）" />`
                     : `<div style="height:48px;display:flex;align-items:center;justify-content:center;background:#f8fafc;border-radius:6px;color:#94a3b8;font-size:11px;">重新导入 PDF 可看原图</div>`}
                   ${cache && cache.pageLabel && cache.pageLabel !== it.sub ? `<div style="color:#64748b;font-size:10.5px;">${U.escHtml(cache.pageLabel)}</div>` : ''}
+                  ${cands.length > 0 ? `<div style="display:flex;flex-direction:column;gap:3px;margin-top:2px;">
+                    ${cands.map(c => {
+                      const cg = unrecGroupByDoc.get(c.doc);
+                      const hint = cg ? `${cg.dept}·${cg.wh}` : '';
+                      return `<button type="button" class="btn-sm y-mark-rec-btn" data-doc="${U.escHtml(c.doc)}" data-remove-ocr="${U.escHtml(it.cacheKey)}" style="background:#dcfce7;border-color:#86efac;color:#166534;font-weight:700;text-align:left;padding:3px 6px;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="点击直接将 ${U.escHtml(c.doc)} 标为已回收(是)">✔ 核销 ...${U.escHtml(c.doc.slice(-6))}${hint ? ' · ' + U.escHtml(hint) : ''}</button>`;
+                    }).join('')}
+                  </div>` : ''}
+                  <div style="display:flex;gap:4px;align-items:center;margin-top:2px;">
+                    <input type="text" class="y-photo-tail-inp" data-remove-ocr="${U.escHtml(it.cacheKey)}" placeholder="输单号后4位回车填「是」" style="flex:1;min-width:0;height:26px;padding:0 6px;font-size:11.5px;border:1px solid #cbd5e1;border-radius:5px;" />
+                    <button type="button" class="btn-sm y-photo-tail-ok" data-remove-ocr="${U.escHtml(it.cacheKey)}" style="background:#16a34a;border-color:#15803d;color:#fff;padding:2px 7px;font-size:11px;font-weight:700;">✔是</button>
+                  </div>
                 </div>`;
               }).join('')}
             </div>
@@ -3315,7 +3485,11 @@
         ? hjfScannedList.filter(o => !o.hit).map(o => ({ title: o.doc, date: o.date, sub: '', cacheKey: o.doc }))
         : [];
       const ostUnmatchedItems = (isOst && state.ostRows.length > 0)
-        ? state.ostRecoveredList.filter(o => !ostDocSetInTable.has(o.doc)).map(o => ({ title: o.doc, date: o.date, sub: o.pageLabel || '', cacheKey: o.doc }))
+        ? state.ostRecoveredList.filter(o => {
+            const normD = normalizeDocKey(o.doc);
+            const ft = fuzzyResolvedMap.get(normD);
+            return !ostDocSetInTable.has(normD) && !(ft && ostDocSetInTable.has(ft));
+          }).map(o => ({ title: o.doc, date: o.date, sub: o.pageLabel || '', cacheKey: o.doc }))
         : [];
 
       tabBodyHtml = `
@@ -3330,13 +3504,15 @@
             </div>
             ${state.ostRecoveredList.length === 0
               ? `<div style="font-size:12px;color:#64748b;">暂无 OST 单号</div>`
-              : `<div style="display:flex;flex-wrap:wrap;gap:6px;max-height:150px;overflow-y:auto;">
+              : `<div data-scroll-id="scanned-docs" style="display:flex;flex-wrap:wrap;gap:6px;max-height:150px;overflow-y:auto;">
                   ${state.ostRecoveredList.map(o => {
-                    const hit = ostDocSetInTable.has(o.doc);
+                    const normD = normalizeDocKey(o.doc);
+                    const ft = fuzzyResolvedMap.get(normD) || '';
+                    const hit = ostDocSetInTable.has(normD) || Boolean(ft && ostDocSetInTable.has(ft));
                     const hasImg = Boolean(getDocPreview(o.doc, o.pageLabel));
                     return `<span style="display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:6px;background:#fff;border:1px solid ${hit ? '#86efac' : '#fca5a5'};font-size:12px;">
                       <b style="color:#0c4a6e;">${U.escHtml(o.doc)}</b>
-                      ${hit ? `<span style="color:#16a34a;font-weight:700;">✔已填是</span>` : (state.ostRows.length ? `<span style="color:#dc2626;font-weight:700;">未核上</span>` : '')}
+                      ${hit ? `<span style="color:#16a34a;font-weight:700;">✔已填是${ft ? `(${ft.slice(-4)})` : ''}</span>` : (state.ostRows.length ? `<span style="color:#dc2626;font-weight:700;">未核上</span>` : '')}
                       <span style="color:#2563eb;font-size:11px;">${U.escHtml(o.date || '')}</span>
                       ${hasImg ? `<button class="y-doc-thumb" data-key="${U.escHtml(o.doc)}" data-fallback="${U.escHtml(o.pageLabel || '')}" data-title="${U.escHtml(o.doc + (o.date ? ' · ' + o.date : ''))}" style="border:none;background:none;cursor:pointer;padding:0 2px;" title="查看照片">🖼️</button>` : ''}
                       <button class="y-del-ost" data-doc="${U.escHtml(o.doc)}" style="border:none;background:none;color:#94a3b8;cursor:pointer;padding:0 2px;">×</button>
@@ -3354,12 +3530,12 @@
               </div>
             </div>
             ${hjfDateSummaryHtml ? `<div style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:6px;">${hjfDateSummaryHtml}</div>` : ''}
-            <div style="display:flex;flex-wrap:wrap;gap:6px;max-height:160px;overflow-y:auto;">
+            <div data-scroll-id="scanned-docs" style="display:flex;flex-wrap:wrap;gap:6px;max-height:160px;overflow-y:auto;">
               ${hjfScannedList.map(o => {
                 const hasImg = Boolean(getDocPreview(o.doc, ''));
                 return `<span style="display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:6px;background:#fff;border:1px solid ${o.hit ? '#86efac' : (state.rows.length ? '#fca5a5' : '#cbd5e1')};font-size:12px;">
                   <b style="color:#0f172a;">${U.escHtml(o.doc)}</b>
-                  ${o.hit ? `<span style="color:#16a34a;font-weight:700;">✔已填是</span>` : (state.rows.length ? `<span style="color:#dc2626;font-weight:700;">未核上</span>` : '')}
+                  ${o.hit ? `<span style="color:#16a34a;font-weight:700;">✔已填是${o.fuzzyTarget ? `(5↔6→${o.fuzzyTarget.slice(-4)})` : ''}</span>` : (state.rows.length ? `<span style="color:#dc2626;font-weight:700;">未核上</span>` : '')}
                   ${o.date ? `<span style="color:#2563eb;font-size:11px;font-weight:600;">${U.escHtml(o.date)}</span>` : ''}
                   ${hasImg ? `<button class="y-doc-thumb" data-key="${U.escHtml(o.doc)}" data-title="${U.escHtml(o.doc + (o.date ? ' · ' + o.date : ''))}" style="border:none;background:none;cursor:pointer;padding:0 2px;" title="查看照片">🖼️</button>` : ''}
                   <button class="y-del-hjf" data-doc="${U.escHtml(o.doc)}" style="border:none;background:none;color:#94a3b8;cursor:pointer;padding:0 2px;">×</button>
@@ -3689,11 +3865,12 @@
           </div>
           ${shownPhotos.length === 0
             ? `<div class="empty-cell">${allUploadedPhotos.length === 0 ? '请先点击上方「📄 导入黄单 PDF」上传扫描件，即可在此按「全部 / 核对成功 / 未核对成功 / 有问题」查看全部照片' : '当前分类下暂无照片'}</div>`
-            : `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(225px,1fr));gap:10px;max-height:620px;overflow-y:auto;">
+            : `<div data-scroll-id="photo-gallery" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(225px,1fr));gap:10px;max-height:620px;overflow-y:auto;">
                 ${shownPhotos.map((p, i) => {
                   const borderC = p.status === 'matched' ? '#86efac' : (p.status === 'unmatched' ? '#fca5a5' : '#fcd34d');
                   const bgC = p.status === 'matched' ? '#f0fdf4' : (p.status === 'unmatched' ? '#fef2f2' : '#fffbeb');
                   const badgeC = p.status === 'matched' ? '#166534' : (p.status === 'unmatched' ? '#991b1b' : '#92400e');
+                  const ocrKey = (String(p.title || '').match(/(?:CCHF|CCKP|CK)\d{10,22}/i) || [''])[0];
                   return `<div style="background:${bgC};border:1px solid ${borderC};border-radius:9px;padding:8px;display:flex;flex-direction:column;gap:5px;font-size:12px;">
                     <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
                       <span class="pill" style="background:#fff;border:1px solid ${borderC};color:${badgeC};font-size:10.5px;">${U.escHtml(p.group)}</span>
@@ -3701,10 +3878,14 @@
                     </div>
                     <div style="font-weight:700;color:#0f172a;word-break:break-all;">${U.escHtml(p.title)} ${p.date ? `<span style="color:#2563eb;font-size:11px;margin-left:4px;">${U.escHtml(p.date)}</span>` : ''}</div>
                     ${p.thumbUrl
-                      ? `<img src="${p.thumbUrl}" class="y-gallery-thumb" data-gidx="${i}" style="width:100%;height:140px;object-fit:cover;border-radius:6px;border:1px solid #cbd5e1;cursor:zoom-in;background:#fff;" title="点击放大查看原图（支持左右键切换）" />`
+                      ? `<img src="${p.thumbUrl}" class="y-gallery-thumb" data-gidx="${i}" style="width:100%;height:140px;object-fit:cover;border-radius:6px;border:1px solid #cbd5e1;cursor:zoom-in;background:#fff;" title="点击放大查看原图（支持左右键切换 + 大图内输尾号填「是」）" />`
                       : `<div style="height:64px;display:flex;align-items:center;justify-content:center;background:#fff;border:1px dashed #cbd5e1;border-radius:6px;color:#94a3b8;font-size:11px;text-align:center;padding:4px;">本次刷新后原图已释放<br/>重新导入 PDF 即可看高清图</div>`}
                     ${p.pageLabel ? `<div style="color:#64748b;font-size:10.5px;">来源：${U.escHtml(p.pageLabel)}</div>` : ''}
                     ${p.reason ? `<div style="color:${badgeC};font-size:11px;background:rgba(255,255,255,.75);padding:3px 6px;border-radius:4px;">${U.escHtml(p.reason)}</div>` : ''}
+                    ${p.status !== 'matched' ? `<div style="display:flex;gap:4px;align-items:center;margin-top:2px;">
+                      <input type="text" class="y-photo-tail-inp" data-remove-ocr="${U.escHtml(ocrKey)}" placeholder="输后4位回车填「是」" style="flex:1;min-width:0;height:26px;padding:0 6px;font-size:11.5px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;" />
+                      <button type="button" class="btn-sm y-photo-tail-ok" data-remove-ocr="${U.escHtml(ocrKey)}" style="background:#16a34a;border-color:#15803d;color:#fff;padding:2px 7px;font-size:11px;font-weight:700;">✔是</button>
+                    </div>` : ''}
                   </div>`;
                 }).join('')}
               </div>`}
@@ -4071,12 +4252,19 @@
       renderModule(root);
     };
 
-    // 标记回收（HJF/OST 16列表）
+    // 标记回收（HJF/OST 16列表，含照片卡片就地 1 键核销）
     root.querySelectorAll('.y-mark-rec-btn').forEach(btn => {
       btn.onclick = () => {
         const doc = normalizeDocKey(btn.dataset.doc);
         if (!doc) return;
+        const removeOcr = btn.dataset.removeOcr || '';
         state.recoveredSet.add(doc);
+        if (removeOcr && normalizeDocKey(removeOcr) !== doc) {
+          const prevImg = getDocPreview(removeOcr, '');
+          if (prevImg && !docPreviewCache.has(doc)) setDocPreview(doc, prevImg);
+          state.recoveredSet.delete(removeOcr);
+          state.recoveredSet.delete(normalizeDocKey(removeOcr));
+        }
         if (/^CK\d{10,22}$/.test(doc)) recordOstSlip({ doc, pageLabel: '人工标记' });
         state.manualConfirmList = state.manualConfirmList.filter(it => !it.candidates.some(c => c.doc === doc));
         applyYellowAndReasons();
@@ -4084,6 +4272,23 @@
         renderModule(root);
         U.toast(`✅ 已整单填「是」：${doc}`, 'success');
       };
+    });
+
+    // 照片卡片内联尾号快填（看完照片直接输后4位回车填「是」，不跳回顶部、不重置滚动条）
+    root.querySelectorAll('.y-photo-tail-ok').forEach(btn => {
+      btn.onclick = () => {
+        const inp = btn.parentElement && btn.parentElement.querySelector('.y-photo-tail-inp');
+        if (!inp) return;
+        if (quickMarkByTailInput(inp.value, btn.dataset.removeOcr || '')) inp.value = '';
+      };
+    });
+    root.querySelectorAll('.y-photo-tail-inp').forEach(inp => {
+      inp.addEventListener('keydown', e => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          if (quickMarkByTailInput(inp.value, inp.dataset.removeOcr || '')) inp.value = '';
+        }
+      });
     });
 
     // 标记回收（不在帐表）
@@ -4467,8 +4672,8 @@
         const useOst13 = isOstTab && isOst13Layout(activeRows);
         let displayRows = activeRows;
         if (state.filterMode === 'delivery') displayRows = activeRows.filter(r => r[12] === '是');
-        else if (state.filterMode === 'rec') displayRows = activeRows.filter(r => r[13] === '是');
-        else if (state.filterMode === 'unrec') displayRows = activeRows.filter(r => r[12] === '是' && r[13] !== '是');
+        else if (state.filterMode === 'rec') displayRows = activeRows.filter(r => isRecYesVal(r[13]));
+        else if (state.filterMode === 'unrec') displayRows = activeRows.filter(r => !isRecYesVal(r[13]));
 
         const recColIdx = useKps14Main ? 11 : (useOst13 ? 12 : 13);
         const delivColIdx = useKps14Main ? 10 : (useOst13 ? 11 : 12);
@@ -4479,11 +4684,11 @@
           rows: renderRows,
           page: state.page,
           pageSize: 100,
-          rowClassFn: row => (row[recColIdx] === '是' ? 'row-ok' : (row[delivColIdx] === '是' && !row[recColIdx] ? 'row-warn' : '')),
+          rowClassFn: row => (isRecYesVal(row[recColIdx]) ? 'row-ok' : (!U.cleanStr(row[recColIdx]) ? 'row-warn' : '')),
           cellRenderFn: (val, row, absIdx, cIdx) => {
-            if (cIdx === recColIdx && val === '是') return `<span class="pill pill-green">是</span>`;
+            if (cIdx === recColIdx && isRecYesVal(val)) return `<span class="pill pill-green">是</span>`;
             if (cIdx === recColIdx && val) return `<span class="pill pill-orange">${U.escHtml(val)}</span>`;
-            if (cIdx === recColIdx && row[delivColIdx] === '是') return `<span style="color:#dc2626;font-weight:600;">待回收</span>`;
+            if (cIdx === recColIdx && !val) return `<span style="color:#dc2626;font-weight:600;">待回收${row[delivColIdx] === '是' ? '' : '(自取)'}</span>`;
             return U.escHtml(val);
           },
           onPageChange: pg => { state.page = pg; renderModule(root); }
@@ -4512,8 +4717,14 @@
       }
     }
 
-    // 恢复滚动位置
+    // 恢复滚动位置（含所有照片列表、未回收快填栏、表格与主窗口，彻底防止填写后滑动条重置）
     const restoreScroll = () => {
+      prevScrollMap.forEach((pos, sid) => {
+        const el = root.querySelector(`[data-scroll-id="${sid}"]`);
+        if (!el) return;
+        if (pos.top > 0) el.scrollTop = pos.top;
+        if (pos.left > 0) el.scrollLeft = pos.left;
+      });
       const nextUnrecList = root.querySelector('.unrec-list');
       if (nextUnrecList && prevUnrecScroll > 0) nextUnrecList.scrollTop = prevUnrecScroll;
       const nextTableWrap = root.querySelector('.table-wrap');
