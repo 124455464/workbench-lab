@@ -18,7 +18,7 @@
   const SKIP_SHEET_RE = /纸巾|抽纸|卷纸|卫生纸|无ID信息|问题人员名单|车间物资明细|^(汇总|总汇总|统计)$/i;
   const META_COL_RE = /^(序号|no\.?|编号|岗位分类|岗位名称|岗位|职位|工种|jabatan|posisi|position|部门|departemen|department|bagian|divisi|车间|班组|单位|公司|姓名|中文名|印方姓名|领用人|领料人|人员|员工|name|nama|id卡号|id号|卡号|工号|id|nik|状态|是否休假|休假|请假|在岗|在职|status|备注|说明|keterangan|ket|正确id|照片|签字|签名|领用签字|领取签字|日期|时间|合计|总计|小计)$/i;
   const GENERIC_GROUP_RE = /^(劳保物资|劳保用品|领用物资|劳保明细|申领物资|发放物资|物资名称|物品)$/i;
-  const LEAVE_TEXT_RE = /休假|请假|休息|离职|回国|不在岗|cuti|resign/i;
+  const LEAVE_TEXT_RE = /^(?:休|假|离|退)$|休假|请假|休息|公休|年休|病假|事假|产假|离职|回国|不在岗|调离|调走|旷工|停职|cuti|resign/i;
 
   // 当前会话保留原始工作簿引用，支持用户在界面一键切换工作表即时重算
   const sessionWorkbooks = new Map(); // fileName -> parsed
@@ -546,6 +546,16 @@
             const nm = checkNameMismatch(name, hit.name, false, idRaw);
             if (nm) { issueType = nm.type; issueDesc = nm.desc; }
           }
+        } else if (hasCnRoster && state.cnById[idRaw]) {
+          // 拼音填写的中方员工（如 Yang Guo You / F1102201725）：通过中方花名册 ID 精准命中
+          const cnHit = state.cnById[idRaw];
+          if (cnHit.leftDate) {
+            issueType = '中方已离职';
+            issueDesc = `中方花名册已登记离职（离职日期: ${cnHit.leftDate}，${cnHit.dept}）`;
+          } else if (cnHit.company !== '未知' && cnHit.company !== expectedCompany) {
+            issueType = `串公司(${cnHit.company})`;
+            issueDesc = `中方花名册归属 ${cnHit.company}（${cnHit.dept} / ${cnHit.workshop}）`;
+          }
         } else {
           // 未在在职名单命中时，再按印方姓名核查是否已在离职名单
           const nk = hasIdResignRoster ? normResignNameKey(name) : '';
@@ -563,6 +573,15 @@
               issueDesc = '在 MP HJF / MP OST 中均未匹配到该 NIK 或近似姓名（可能离职/工号错误）';
             }
           }
+        }
+      } else if (hasCnRoster && state.cnById[idRaw]) {
+        const cnHit = state.cnById[idRaw];
+        if (cnHit.leftDate) {
+          issueType = '中方已离职';
+          issueDesc = `中方花名册已登记离职（离职日期: ${cnHit.leftDate}，${cnHit.dept}）`;
+        } else if (cnHit.company !== '未知' && cnHit.company !== expectedCompany) {
+          issueType = `串公司(${cnHit.company})`;
+          issueDesc = `中方花名册归属 ${cnHit.company}（${cnHit.dept} / ${cnHit.workshop}）`;
         }
       } else if (hasIdResignRoster) {
         // 即使未导入在职花名册，也可单独按印方离职名单筛出离职人员
@@ -933,7 +952,7 @@
     const expectedCompany = detectCompanyFromText(`${fileName} ${sn}`, 'HJF');
     const defaultDeptName = fileName.replace(/\.[^.]+$/, '');
 
-    // 规则 ①：仅在单栏人员表时，检测表头行是否存在逐人数值型劳保物资列（自动支持两行合并表头，剔除纸巾与元信息列）
+    // 规则 ①：仅在单栏人员表时，检测表头行是否存在逐人数值型劳保物资列（自动支持两行合并表头，严格截断右侧「发放标准」对照表，剔除纸巾与元信息列）
     const ppeCols = [];
     let excludedTissueCols = 0;
     if (groups.length === 1 && minFirstRow > 0) {
@@ -941,10 +960,45 @@
       const usedSet = new Set([g0.iId, g0.iName, g0.iSeq, g0.iDept, g0.iLeave].filter(x => x >= 0));
       const hRow1 = (aoa[minFirstRow - 1] || []).map(v => U.cleanStr(v).replace(/\s+/g, ' '));
       const hRow0 = minFirstRow >= 2 ? (aoa[minFirstRow - 2] || []).map(v => U.cleanStr(v).replace(/\s+/g, ' ')) : [];
-      const maxCols = Math.max(hRow1.length, hRow0.length);
+      let maxCols = Math.max(hRow1.length, hRow0.length);
+
+      // 防右表污染 ①：若上方标题行/合并格写有「发放标准 / 标准 / 定额 / 参考」，截断其起始列及右侧全部对照列
+      const stdExcludedCols = new Set();
+      const merges = (rawWs && rawWs['!merges']) || [];
+      for (let rTop = 0; rTop < minFirstRow; rTop++) {
+        const topRow = aoa[rTop] || [];
+        for (let c = 0; c < topRow.length; c++) {
+          const txt = U.cleanStr(topRow[c]);
+          if (txt && /发放标准|领用标准|劳保.*标准|参考标准/.test(txt)) {
+            const absR = wsRange.s.r + rTop;
+            const absC = wsRange.s.c + c;
+            const mHit = merges.find(m => absR >= m.s.r && absR <= m.e.r && absC >= m.s.c && absC <= m.e.c);
+            const endC = mHit ? (mHit.e.c - wsRange.s.c) : maxCols - 1;
+            for (let k = c; k <= endC; k++) stdExcludedCols.add(k);
+            if (c > g0.iId && c < maxCols) maxCols = c;
+          }
+        }
+      }
+
+      // 防右表污染 ②：在人员基础列右侧遇到「整列空白分隔列」且其右侧重新出现「岗位/序号/姓名/种类」等副表表头时，立即截断
+      const baseRightEdge = Math.max(...Array.from(usedSet));
+      for (let c = baseRightEdge + 1; c < maxCols; c++) {
+        if (hRow1[c] || hRow0[c]) continue;
+        let dataNonEmpty = 0;
+        for (let r = minFirstRow; r < Math.min(aoa.length, minFirstRow + 20); r++) {
+          if (U.cleanStr((aoa[r] || [])[c])) { dataNonEmpty++; break; }
+        }
+        if (dataNonEmpty === 0) {
+          const nextHdr = (hRow1[c + 1] || hRow0[c + 1] || '').replace(/（.*?）|\(.*?\)/g, '').trim();
+          if (nextHdr && /^(岗位|职位|工种|序号|姓名|种类|标准|position|jabatan)/i.test(nextHdr)) {
+            maxCols = c;
+            break;
+          }
+        }
+      }
 
       for (let c = 0; c < maxCols; c++) {
-        if (usedSet.has(c)) continue;
+        if (usedSet.has(c) || stdExcludedCols.has(c)) continue;
         const t1 = hRow1[c] || '';
         const t0 = hRow0[c] || '';
         const colName = t1 || (!GENERIC_GROUP_RE.test(t0) ? t0 : '');
@@ -990,33 +1044,56 @@
         // 若既不是有效工号、也没有合法姓名（例如表尾“合计”或空序号行），跳过
         if (!isEmployeeIdLike(idRaw) && !isPersonNameLike(name)) continue;
         if (/^(合计|总计|小计|汇总|人数|统计|制表|审核|审批|签字)/.test(name)) continue;
+        if (g.iSeq >= 0 && /^(合计|总计|小计|汇总)/.test(U.cleanStr(row[g.iSeq]))) continue;
 
-        // 休假判定：① 状态列或本栏邻格出现 休息/休假/Cuti/请假/离职/是；② 单元格红色底纹标休假
+        // 休假判定：① 状态列出现 休/休假/请假/休息/Cuti/离职/是；② 单元格红色底纹标休假
         const leaveCellTxt = g.iLeave >= 0 ? U.cleanStr(row[g.iLeave]) : '';
         const textLeave = /^(是|yes|y)$/i.test(leaveCellTxt) || LEAVE_TEXT_RE.test(leaveCellTxt);
         const colorLeave = rawWs && (
           isRedFillCell(rawWs, wsRowIdx, wsRange.s.c + g.iId) ||
           (g.iName >= 0 && isRedFillCell(rawWs, wsRowIdx, wsRange.s.c + g.iName))
         );
-        if (textLeave || colorLeave) {
+        const isLeaveRow = textLeave || colorLeave;
+        const rowPpeSum = ppeCols.length > 0
+          ? ppeCols.reduce((acc, col) => acc + Math.max(0, U.parseNum(row[col.idx]) || 0), 0)
+          : 0;
+
+        const seq = g.iSeq >= 0 && U.cleanStr(row[g.iSeq]) ? U.cleanStr(row[g.iSeq]) : String(activePeople + leaveSkipped + 1);
+        const dept = g.iDept >= 0 && U.cleanStr(row[g.iDept]) ? U.cleanStr(row[g.iDept]) : defaultDeptName;
+
+        if (isLeaveRow) {
           leaveSkipped++;
+          // 铁律：休假且数量为 0/空 → 跳过；若休假行明确填了 >0 折算数量（如半月在岗折算）→ 计入物资总数并同步核对花名册
+          if (ppeCols.length === 0 || rowPpeSum <= 0) {
+            continue;
+          }
+          ppeCols.forEach(col => {
+            const qty = U.parseNum(row[col.idx]);
+            if (qty > 0) {
+              if (!itemMap[col.name]) itemMap[col.name] = { qty: 0, people: 0 };
+              itemMap[col.name].qty += qty;
+              itemMap[col.name].people += 1;
+              details.push([fileName, dept, `${name || idRaw}(${leaveCellTxt || '休假折算'})`, col.name, qty]);
+            }
+          });
+          const personRec = { seq, dept, name: name || idRaw, idRaw, rem: leaveCellTxt || '休假折算' };
+          people.push(personRec);
+          const issueRow = auditSinglePerson(personRec, fileName, expectedCompany);
+          if (issueRow) issues.push(issueRow);
           continue;
         }
 
         activePeople++;
-        const isCn = isChineseName(name);
+        const isCn = isChineseName(name) || Boolean(idRaw && state.cnById && state.cnById[idRaw]);
         if (isCn) cnActive++;
         else idActive++;
 
-        const seq = g.iSeq >= 0 && U.cleanStr(row[g.iSeq]) ? U.cleanStr(row[g.iSeq]) : String(activePeople);
-        const dept = g.iDept >= 0 && U.cleanStr(row[g.iDept]) ? U.cleanStr(row[g.iDept]) : defaultDeptName;
-
-        // 规则 ①：逐人劳保列累加
+        // 规则 ①：逐人劳保列累加（仅保留 >0 的有效物资种类）
         if (ppeCols.length > 0) {
           ppeCols.forEach(col => {
             const qty = U.parseNum(row[col.idx]);
-            if (!itemMap[col.name]) itemMap[col.name] = { qty: 0, people: 0 };
             if (qty > 0) {
+              if (!itemMap[col.name]) itemMap[col.name] = { qty: 0, people: 0 };
               itemMap[col.name].qty += qty;
               itemMap[col.name].people += 1;
               details.push([fileName, dept, name || idRaw, col.name, qty]);
@@ -1058,9 +1135,15 @@
     };
   }
 
-  /** 自动选择含工号的有效工作表（跳过纸巾/汇总辅助表），同时保存全部可选工作表供界面一键切换 */
+  /** 自动选择含工号的可见有效工作表（跳过隐藏工作表与纸巾/汇总辅助表），同时保存全部可选工作表供界面一键切换 */
   function buildWorkshopFromParsed(parsed, forcedSheetName = '') {
     const fileName = parsed.fileName;
+    const wbMetaSheets = (parsed.wb && parsed.wb.Workbook && parsed.wb.Workbook.Sheets) || [];
+    const hiddenSheetSet = new Set();
+    parsed.sheetNames.forEach((sn, idx) => {
+      const h = wbMetaSheets[idx] && wbMetaSheets[idx].Hidden;
+      if (h === 1 || h === 2) hiddenSheetSet.add(sn);
+    });
     const availableSheets = parsed.sheetNames.filter(sn => (parsed.sheets[sn] || []).length >= 2);
 
     if (forcedSheetName) {
@@ -1072,9 +1155,11 @@
       return part;
     }
 
-    // 自动扫描所有非纸巾、非汇总工作表，按扫描到的工号数量选出全部有效人员表
+    // 优先只扫描可见且非纸巾/汇总工作表（彻底杜绝隐藏历史旧表如 9月份旧名单 混入本月汇总！）
+    const visibleSheets = availableSheets.filter(sn => !hiddenSheetSet.has(sn));
+    const scanOrder = visibleSheets.length > 0 ? visibleSheets : availableSheets;
     const validParts = [];
-    for (const sn of availableSheets) {
+    for (const sn of scanOrder) {
       if (SKIP_SHEET_RE.test(sn.trim())) continue;
       const aoa = parsed.sheets[sn] || [];
       const rawWs = parsed.wb && parsed.wb.Sheets ? parsed.wb.Sheets[sn] : null;

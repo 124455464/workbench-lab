@@ -352,7 +352,13 @@ function bootEmbedWithShared(htmlPath) {
   assert.ok(yellowSrc.includes('quickMarkByTailInput'), 'mod_yellow_slip must support inline photo tail quick-mark');
   assert.ok(yellowSrc.includes('data-scroll-id="unmatched-photos"'), 'mod_yellow_slip must preserve photo grid scroll position');
 
-  console.log('[6/6] D1 perm + P9 CK date + Photo Check IDB & AI + Yellow Slip 5<->6 & scroll PASSED');
+  const laobaoSrc = fs.readFileSync('modules/mod_laobao.js', 'utf8');
+  new vm.Script(laobaoSrc, { filename: 'modules/mod_laobao.js' });
+  assert.ok(laobaoSrc.includes('hiddenSheetSet'), 'mod_laobao must skip hidden Excel sheets');
+  assert.ok(laobaoSrc.includes('stdExcludedCols'), 'mod_laobao must isolate right-side standard reference tables');
+  assert.ok(laobaoSrc.includes('rowPpeSum'), 'mod_laobao must retain pro-rated >0 quantities on partial-leave rows');
+
+  console.log('[6/6] D1 perm + P9 CK date + Photo Check + Yellow Slip + Laobao PASSED');
 }
 
 console.log('ALL 6 SMOKE SUITES PASSED!');
