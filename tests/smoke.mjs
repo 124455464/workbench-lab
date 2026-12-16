@@ -357,6 +357,12 @@ function bootEmbedWithShared(htmlPath) {
   assert.ok(laobaoSrc.includes('hiddenSheetSet'), 'mod_laobao must skip hidden Excel sheets');
   assert.ok(laobaoSrc.includes('stdExcludedCols'), 'mod_laobao must isolate right-side standard reference tables');
   assert.ok(laobaoSrc.includes('rowPpeSum'), 'mod_laobao must retain pro-rated >0 quantities on partial-leave rows');
+  assert.strictEqual(ctx.WB.Utils.parseNum('1,5双'), 1.5, 'parseNum must parse unit-suffixed Indonesian decimal 1,5双');
+  assert.strictEqual(ctx.WB.Utils.parseNum('4,00卷'), 4, 'parseNum must parse unit-suffixed Indonesian decimal 4,00卷');
+  assert.strictEqual(ctx.WB.Utils.parseNum('30个'), 30, 'parseNum must parse 30个');
+  assert.ok(laobaoSrc.includes('ppeLeaveHit'), 'mod_laobao must recognize leave text written inside PPE column');
+  assert.ok(laobaoSrc.includes('colorLeave && !textLeave'), 'mod_laobao must exclude PPE on pure red-fill leave rows');
+  assert.ok(laobaoSrc.includes('const iCo ='), 'mod_laobao loadCnRosterFile must parse optional company column');
 
   console.log('[6/6] D1 perm + P9 CK date + Photo Check + Yellow Slip + Laobao PASSED');
 }

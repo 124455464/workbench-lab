@@ -569,6 +569,9 @@
         .replace(/[，、]/g, ',')
         .replace(/\s+/g, '');
       if (!s) return 0;
+      // 先剥离尾部单位文字（如 "1,5双" / "4,00卷" / "30个"），防止尾字破坏印尼逗号小数判定
+      const leadTok = s.match(/^[+-]?\d[\d.,]*/);
+      if (leadTok) s = leadTok[0];
       if (s.includes('.') && s.includes(',')) {
         s = s.lastIndexOf('.') > s.lastIndexOf(',') ? s.replace(/,/g, '') : s.replace(/\./g, '').replace(/,/g, '.');
       } else if (s.includes(',')) {
