@@ -4329,7 +4329,7 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
       usage = "办公用品";
       subject = "66020101";
     } else if (isLiving) {
-      usage = "后勤生活物资";
+      usage = "后勤生活物资（洗漱用品 床上用品等等）";
       subject = "660248";
     } else {
       usage = "食堂物资";
@@ -4338,7 +4338,7 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
   } else if (deptCfg.type === "admin") {
     // 铁律：食堂物资(660246)仅限食堂，医疗物资(660247)仅限诊所；后勤维修/其他行政部门绝不串出这两类
     if (isLiving) {
-      usage = "后勤生活物资";
+      usage = "后勤生活物资（洗漱用品 床上用品等等）";
       subject = "660248";
     } else if (isLabor) {
       usage = "劳保用品";
