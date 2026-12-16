@@ -5339,17 +5339,18 @@ const existingKeys = new Set();
   }
 
   // 标记每条记录是否已在请购审批/未开单列表中（pending / unopened / approved / rejected）
+  // 铁律：已拒绝(rejected)的单据不被防重过滤，保留左侧「已拒」标示允许重新开单并记入底表；不开由人工自行选择不开
   let procSkipped = 0;
   candidates.forEach(it => {
     const st = (typeof getProcStatusForRow === "function") ? getProcStatusForRow(it) : "";
     it._procStatus = st;
     if (st === "approved") it._alreadyInMaster = true;
-    if (dedupEnabled && !it._alreadyInMaster && st) procSkipped++;
+    if (dedupEnabled && !it._alreadyInMaster && st && st !== "rejected") procSkipped++;
   });
 
-  // 防重开启时：工作台只展示本次真正新增待处理的领料行（同时隐藏底表已开旧行与已转入请购/未开单的行）；防重关闭时：全部展示并标注状态
+  // 防重开启时：工作台展示本次新增待处理行 + 允许重开的「已拒」行（仅隐藏底表已开、待审批、未开单）
   const displayCandidates = dedupEnabled
-    ? candidates.filter(it => !it._alreadyInMaster && !it._procStatus)
+    ? candidates.filter(it => !it._alreadyInMaster && (!it._procStatus || it._procStatus === "rejected"))
     : candidates;
 
   if (dedupEnabled && displayCandidates.length === 0) {
@@ -6777,7 +6778,7 @@ function getProcStatusForRow(row) {
 
 function isBlockedByProcApproval(row) {
   const st = getProcStatusForRow(row);
-  return st === "pending" || st === "unopened" || st === "rejected";
+  return st === "pending" || st === "unopened";
 }
 
 function rebuildHjfStockMap() {
