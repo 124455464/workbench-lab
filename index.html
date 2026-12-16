@@ -230,6 +230,37 @@
       border-radius: 4px; cursor: pointer; padding: 1px 5px; font-size: 11px; font-weight: 700;
     }
     .wb-panel-handle button:hover { background: rgba(255,255,255,.35); }
+    .panel.wb-sub-container { display: flex; flex-direction: column; }
+    .panel.wb-sub-container > .panel-title { order: -999; }
+    body.wb-edit-mode .panel.wb-sub-container > .wb-sub-item {
+      position: relative;
+      outline: 1.5px dashed #0d9488 !important;
+      outline-offset: 2px;
+      border-radius: 8px;
+      cursor: grab;
+      transition: opacity .15s ease, outline-color .15s ease;
+    }
+    body.wb-edit-mode .panel.wb-sub-container > .wb-sub-item.wb-sub-dragging { opacity: 0.42; }
+    body.wb-edit-mode .panel.wb-sub-container > .wb-sub-item.wb-sub-dragover {
+      outline: 2.5px solid #f59e0b !important;
+      box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.22);
+    }
+    body:not(.wb-edit-mode) .panel.wb-sub-container > .wb-sub-item.wb-sub-hidden { display: none !important; }
+    body.wb-edit-mode .panel.wb-sub-container > .wb-sub-item.wb-sub-hidden { opacity: 0.35; outline-color: #94a3b8 !important; }
+    .wb-sub-handle {
+      display: none;
+      position: absolute; top: -10px; right: 8px; z-index: 45;
+      background: #0f766e; color: #fff; border-radius: 999px;
+      padding: 1px 7px; font-size: 10.5px; font-weight: 700;
+      align-items: center; gap: 3px; box-shadow: 0 2px 6px rgba(15, 118, 110, .32);
+      user-select: none; cursor: grab;
+    }
+    body.wb-edit-mode .wb-sub-handle { display: inline-flex; }
+    .wb-sub-handle button {
+      border: none; background: rgba(255,255,255,.2); color: #fff;
+      border-radius: 4px; cursor: pointer; padding: 0 4px; font-size: 10.5px; font-weight: 700;
+    }
+    .wb-sub-handle button:hover { background: rgba(255,255,255,.38); }
     #wb-edit-banner {
       display: none; background: linear-gradient(90deg, #1e3a8a 0%, #1d4ed8 100%); color: #eff6ff; padding: 8px 18px;
       font-size: 12px; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
@@ -989,7 +1020,7 @@
   </div>
 
   <div id="wb-edit-banner">
-    <span>🎛️ <b>调整模式已开启</b>：拖拽卡片换顺序、点 <b>🔍-/🔍+</b> 调单块大小、点 <b>👁️</b> 隐藏模块，或左右拖拽表头换列顺序</span>
+    <span>🎛️ <b>调整模式已开启</b>：拖拽蓝框大面板或青框小项目换顺序、点 <b>🔍-/🔍+</b> 调单块大小、点 <b>👁️</b> 隐藏，或左右拖拽表头换列顺序</span>
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
       <button class="btn-sm" id="wb-edit-unhide-cur" style="background:#0f766e;color:#fff;border-color:#115e59;">👁️ 显示隐藏块</button>
       <button class="btn-sm" id="wb-edit-reset-cols" style="background:#475569;color:#fff;border-color:#64748b;">↺ 重置列顺序</button>
@@ -1035,7 +1066,7 @@
   <script src="./modules/mod_photo_check.js?v=20261215c"></script>
   <script src="./modules/mod_stagnant.js?v=20261205g"></script>
   <script src="./modules/ost_ledger_v41.js?v=20261215d"></script>
-  <script src="./modules/mod_ost.js?v=20261215d"></script>
+  <script src="./modules/mod_ost.js?v=20261216e"></script>
   <script src="./modules/mod_laobao.js?v=20261216d"></script>
 
   <script>
@@ -3132,10 +3163,14 @@
         const LAYOUT_KEY = 'wb_lab_layout_v1';
         const PANEL_ORDER_KEY = 'wb_lab_panel_order_v1';
         const PANEL_STYLE_KEY = 'wb_lab_panel_style_v1';
+        const SUB_ORDER_KEY = 'wb_lab_sub_order_v1';
+        const SUB_STYLE_KEY = 'wb_lab_sub_style_v1';
         const DEF_LAYOUT = { zoom: 100, width: 1680, offsetX: 0, topPad: 14, fontSize: 13 };
         let layout = { ...DEF_LAYOUT };
         let panelOrders = {}; // { modId: { panelKey: orderIdx } }
         let panelStyles = {}; // { modId: { panelKey: { scale: 100, hidden: false } } }
+        let subOrders = {};   // { 'modId::panelKey': { subKey: orderIdx } }
+        let subStyles = {};   // { 'modId::panelKey': { subKey: { hidden: false } } }
         let editMode = false;
 
         try {
@@ -3149,6 +3184,14 @@
         try {
           const savedS = JSON.parse(localStorage.getItem(PANEL_STYLE_KEY) || 'null');
           if (savedS && typeof savedS === 'object') panelStyles = savedS;
+        } catch {}
+        try {
+          const savedSubO = JSON.parse(localStorage.getItem(SUB_ORDER_KEY) || 'null');
+          if (savedSubO && typeof savedSubO === 'object') subOrders = savedSubO;
+        } catch {}
+        try {
+          const savedSubS = JSON.parse(localStorage.getItem(SUB_STYLE_KEY) || 'null');
+          if (savedSubS && typeof savedSubS === 'object') subStyles = savedSubS;
         } catch {}
 
         const layoutModal = document.getElementById('layout-modal');
@@ -3167,6 +3210,12 @@
         };
         const savePanelStyles = () => {
           try { localStorage.setItem(PANEL_STYLE_KEY, JSON.stringify(panelStyles)); } catch {}
+        };
+        const saveSubOrders = () => {
+          try { localStorage.setItem(SUB_ORDER_KEY, JSON.stringify(subOrders)); } catch {}
+        };
+        const saveSubStyles = () => {
+          try { localStorage.setItem(SUB_STYLE_KEY, JSON.stringify(subStyles)); } catch {}
         };
 
         const applyLayout = () => {
@@ -3267,7 +3316,166 @@
         };
 
         let draggingPanelEl = null;
+        let draggingSubEl = null;
+        let draggingSubParent = null;
         let applyingPanels = false;
+
+        const isReorderableSubItem = (el) => {
+          if (!isReorderablePanel(el)) return false;
+          if (el.tagName === 'INPUT') return false;
+          if (el.classList.contains('wb-panel-handle') || el.classList.contains('panel-title') || el.classList.contains('hidden-input')) return false;
+          if (!el.classList.contains('wb-sub-hidden')) {
+            try { if (getComputedStyle(el).display === 'none') return false; } catch {}
+          }
+          return true;
+        };
+
+        const getSubItemKey = (el, fallbackIdx, usedKeys) => {
+          if (el.dataset.wbSubKey) {
+            if (!usedKeys.has(el.dataset.wbSubKey)) { usedKeys.add(el.dataset.wbSubKey); return el.dataset.wbSubKey; }
+          }
+          let base = el.dataset.subKey || (el.id ? `id_${el.id}` : '');
+          if (!base) {
+            if (el.classList.contains('kpi-grid')) base = 'cls_kpi_grid';
+            else if (el.classList.contains('toolbar')) base = 'cls_toolbar';
+            else if (el.classList.contains('dropzone')) base = 'cls_dropzone';
+            else {
+              const t = el.querySelector('b, h3, h4, .kpi-label');
+              const txt = (t ? t.textContent : el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 18);
+              base = txt ? `t_${txt}` : `sub_${fallbackIdx}`;
+            }
+          }
+          let key = base;
+          let seq = 2;
+          while (usedKeys.has(key)) { key = `${base}_${seq++}`; }
+          usedKeys.add(key);
+          return key;
+        };
+
+        const decoratePanelSubItems = (panelEl, modId, panelKey) => {
+          if (!panelEl) return;
+          const items = Array.from(panelEl.children).filter(isReorderableSubItem);
+          if (items.length < 2) return;
+          panelEl.classList.add('wb-sub-container');
+          const scopeKey = `${modId}::${panelKey}`;
+          const savedMap = subOrders[scopeKey] || {};
+          const styleMap = subStyles[scopeKey] || {};
+          const usedKeys = new Set();
+
+          items.forEach((sub, idx) => {
+            const key = getSubItemKey(sub, idx, usedKeys);
+            sub.dataset.wbSubKey = key;
+            sub.classList.add('wb-sub-item');
+            sub.style.order = String(savedMap[key] !== undefined ? savedMap[key] : idx);
+
+            const st = styleMap[key] || {};
+            sub.classList.toggle('wb-sub-hidden', !!st.hidden);
+
+            let handle = sub.querySelector(':scope > .wb-sub-handle');
+            if (!handle) {
+              handle = document.createElement('div');
+              handle.className = 'wb-sub-handle';
+              handle.innerHTML = `<span class="wb-sh-grip" title="拖拽此小项换顺序">⋮⋮</span><button type="button" class="wb-sh-up" title="上移小项">⬆️</button><button type="button" class="wb-sh-dn" title="下移小项">⬇️</button><button type="button" class="wb-sh-hide" title="${st.hidden ? '显示此小项' : '隐藏此小项'}">${st.hidden ? '显示' : '👁️'}</button>`;
+              sub.appendChild(handle);
+            } else {
+              const hdBtn = handle.querySelector('.wb-sh-hide');
+              const nextTxt = st.hidden ? '显示' : '👁️';
+              if (hdBtn && hdBtn.textContent !== nextTxt) {
+                hdBtn.textContent = nextTxt;
+                hdBtn.title = st.hidden ? '显示此小项' : '隐藏此小项';
+              }
+            }
+            sub.draggable = editMode;
+
+            const moveSubStep = (dir) => {
+              const allOrdered = Array.from(panelEl.children).filter(isReorderableSubItem).sort((a, b) => Number(a.style.order || 0) - Number(b.style.order || 0));
+              const cur = allOrdered.indexOf(sub);
+              const tgt = cur + dir;
+              if (cur < 0) return;
+              if (tgt < 0) { WB.Utils.toast('已在面板最顶部', 'info'); return; }
+              if (tgt >= allOrdered.length) { WB.Utils.toast('已在面板最底部', 'info'); return; }
+              [allOrdered[cur], allOrdered[tgt]] = [allOrdered[tgt], allOrdered[cur]];
+              const nextMap = {};
+              allOrdered.forEach((c, i2) => {
+                c.style.order = String(i2);
+                nextMap[c.dataset.wbSubKey] = i2;
+              });
+              subOrders[scopeKey] = nextMap;
+              saveSubOrders();
+              WB.Utils.toast(dir < 0 ? '已上移小项目（自动记住）' : '已下移小项目（自动记住）', 'info');
+            };
+
+            handle.querySelectorAll('button').forEach(btn => {
+              btn.onmousedown = e => e.stopPropagation();
+              btn.draggable = false;
+            });
+            handle.querySelector('.wb-sh-up').onclick = e => { e.stopPropagation(); moveSubStep(-1); };
+            handle.querySelector('.wb-sh-dn').onclick = e => { e.stopPropagation(); moveSubStep(1); };
+            handle.querySelector('.wb-sh-hide').onclick = e => {
+              e.stopPropagation();
+              if (!subStyles[scopeKey]) subStyles[scopeKey] = {};
+              const prev = subStyles[scopeKey][key] || { hidden: false };
+              const nextHidden = !prev.hidden;
+              subStyles[scopeKey][key] = { hidden: nextHidden };
+              saveSubStyles();
+              sub.classList.toggle('wb-sub-hidden', nextHidden);
+              const hdBtn = handle.querySelector('.wb-sh-hide');
+              if (hdBtn) {
+                hdBtn.textContent = nextHidden ? '显示' : '👁️';
+                hdBtn.title = nextHidden ? '显示此小项' : '隐藏此小项';
+              }
+              WB.Utils.toast(nextHidden ? '已隐藏此小项目（可点「👁️ 显示隐藏块」恢复）' : '已恢复显示此小项目', 'info');
+            };
+
+            sub.ondragstart = e => {
+              if (!editMode) { e.preventDefault(); return; }
+              if (e.target && e.target.closest && e.target.closest('button, input, textarea, select')) {
+                e.preventDefault(); return;
+              }
+              e.stopPropagation();
+              draggingPanelEl = null;
+              draggingSubEl = sub;
+              draggingSubParent = panelEl;
+              sub.classList.add('wb-sub-dragging');
+              try { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', key); } catch {}
+            };
+            sub.ondragend = e => {
+              e.stopPropagation();
+              draggingSubEl = null;
+              draggingSubParent = null;
+              Array.from(panelEl.children).forEach(c => c.classList.remove('wb-sub-dragging', 'wb-sub-dragover'));
+            };
+            sub.ondragover = e => {
+              if (!editMode || !draggingSubEl || draggingSubEl === sub || draggingSubParent !== panelEl) return;
+              e.preventDefault();
+              e.stopPropagation();
+              Array.from(panelEl.children).forEach(c => { if (c !== sub) c.classList.remove('wb-sub-dragover'); });
+              sub.classList.add('wb-sub-dragover');
+            };
+            sub.ondragleave = e => { e.stopPropagation(); sub.classList.remove('wb-sub-dragover'); };
+            sub.ondrop = e => {
+              if (!editMode || !draggingSubEl || draggingSubEl === sub || draggingSubParent !== panelEl) return;
+              e.preventDefault();
+              e.stopPropagation();
+              const ordered = Array.from(panelEl.children).filter(isReorderableSubItem).sort((a, b) => Number(a.style.order || 0) - Number(b.style.order || 0));
+              const fromI = ordered.indexOf(draggingSubEl);
+              const toI = ordered.indexOf(sub);
+              if (fromI >= 0 && toI >= 0 && fromI !== toI) {
+                const [moved] = ordered.splice(fromI, 1);
+                ordered.splice(toI, 0, moved);
+                const nextMap = {};
+                ordered.forEach((c, i2) => {
+                  c.style.order = String(i2);
+                  nextMap[c.dataset.wbSubKey] = i2;
+                });
+                subOrders[scopeKey] = nextMap;
+                saveSubOrders();
+                WB.Utils.toast('已调整小项目顺序（自动记住）', 'info');
+              }
+              Array.from(panelEl.children).forEach(c => c.classList.remove('wb-sub-dragging', 'wb-sub-dragover'));
+            };
+          });
+        };
 
         const decoratePanePanels = (pane) => {
           if (!pane || applyingPanels) return;
@@ -3375,6 +3583,9 @@
                 if (e.target && e.target.closest && e.target.closest('button, input, textarea, select')) {
                   e.preventDefault(); return;
                 }
+                if (e.target && e.target.closest && e.target.closest('.wb-sub-item') && !e.target.closest('.wb-panel-handle')) {
+                  return;
+                }
                 draggingPanelEl = el;
                 el.classList.add('wb-panel-dragging');
                 document.body.classList.add('wb-panel-dragging-active');
@@ -3412,6 +3623,17 @@
                   WB.Utils.toast('已调整功能块顺序（自动记住）', 'info');
                 }
               };
+
+              // 面板内部小项目拖拽排序（如 OST P9 内的 KPI / 补单提示 / 填单号栏 / 异常提醒 / 工具栏 / 表格）
+              if (el.classList.contains('panel')) {
+                decoratePanelSubItems(el, modId, key);
+              } else {
+                const nestedPanels = el.querySelectorAll('.panel');
+                nestedPanels.forEach((np, nIdx) => {
+                  const npKey = `${key}_p${nIdx}`;
+                  decoratePanelSubItems(np, modId, npKey);
+                });
+              }
             });
           } finally {
             applyingPanels = false;
@@ -3472,10 +3694,21 @@
             });
             savePanelStyles();
           }
+          const subPrefix = `${activeId}::`;
+          let subChanged = false;
+          Object.keys(subStyles).forEach(sk => {
+            if (sk.startsWith(subPrefix) && subStyles[sk]) {
+              Object.keys(subStyles[sk]).forEach(k => {
+                if (subStyles[sk][k]) subStyles[sk][k].hidden = false;
+              });
+              subChanged = true;
+            }
+          });
+          if (subChanged) saveSubStyles();
           const activePane = document.querySelector('.mod-pane.active');
           if (activePane) decoratePanePanels(activePane);
           if (activeId === 'mod_hjf_embed' || activeId === 'mod_kps_embed') postEditToHjfIframe({ type: 'wb-edit-action', action: 'unhide' });
-          WB.Utils.toast('已恢复显示本页所有隐藏功能块', 'info');
+          WB.Utils.toast('已恢复显示本页所有隐藏功能块与小项目', 'info');
         };
         document.getElementById('wb-edit-reset-cols').onclick = () => {
           if (WB.Utils && WB.Utils.resetColOrder) WB.Utils.resetColOrder(activeId);
@@ -3484,12 +3717,17 @@
         document.getElementById('wb-edit-reset-cur').onclick = () => {
           delete panelOrders[activeId];
           delete panelStyles[activeId];
+          const subPrefix = `${activeId}::`;
+          Object.keys(subOrders).forEach(sk => { if (sk.startsWith(subPrefix)) delete subOrders[sk]; });
+          Object.keys(subStyles).forEach(sk => { if (sk.startsWith(subPrefix)) delete subStyles[sk]; });
           savePanelOrders();
           savePanelStyles();
+          saveSubOrders();
+          saveSubStyles();
           const activePane = document.querySelector('.mod-pane.active');
           if (activePane) decoratePanePanels(activePane);
           if (activeId === 'mod_hjf_embed' || activeId === 'mod_kps_embed') postEditToHjfIframe({ type: 'wb-edit-action', action: 'reset' });
-          WB.Utils.toast('已恢复本页默认功能顺序、大小与显隐', 'info');
+          WB.Utils.toast('已恢复本页默认面板与小项目顺序、大小与显隐', 'info');
         };
 
         [
@@ -3507,8 +3745,10 @@
           layout = { ...DEF_LAYOUT };
           panelOrders = {};
           panelStyles = {};
+          subOrders = {};
+          subStyles = {};
           tabOrder = [...DEFAULT_ORDER];
-          saveLayout(); savePanelOrders(); savePanelStyles(); saveTabOrder();
+          saveLayout(); savePanelOrders(); savePanelStyles(); saveSubOrders(); saveSubStyles(); saveTabOrder();
           if (WB.Utils && WB.Utils.resetColOrder) WB.Utils.resetColOrder();
           applyLayout(); renderTabs(); renderTabOrderList();
           document.querySelectorAll('.mod-pane').forEach(p => decoratePanePanels(p));

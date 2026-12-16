@@ -1897,7 +1897,7 @@
             const alerts = state.p9Alerts || [];
             if (!alerts.length) return '';
             const hasErr = alerts.some(a => a.level === 'error');
-            return `<div style="margin-bottom:10px;padding:9px 13px;border-radius:9px;border:1.5px solid ${hasErr ? '#f87171' : '#fbbf24'};background:${hasErr ? '#fef2f2' : '#fffbeb'};font-size:12px;">
+            return `<div id="o-p9-alerts-banner" style="margin-bottom:10px;padding:9px 13px;border-radius:9px;border:1.5px solid ${hasErr ? '#f87171' : '#fbbf24'};background:${hasErr ? '#fef2f2' : '#fffbeb'};font-size:12px;">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px;">
                 <b style="color:${hasErr ? '#991b1b' : '#92400e'};">🚨 P9 核对异常与错误及时提醒（共 ${alerts.length} 项）</b>
                 <button type="button" class="btn-sm o-p9-alert-view" style="background:#fff;color:#991b1b;border-color:#fca5a5;">🔍 切到 10列详单核查</button>
