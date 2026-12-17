@@ -21,27 +21,61 @@
   const FUZZY_DOC_REGEX = /(?:[CGOQ0]{2}(?:[HN][FEP]|[KX][PF])|C[KH])\s*[0-9OIL]{10,22}/gi;
   const CODE_REGEX = /\b0[1-9]\d{8,10}\b/g;
 
-  /** OCR 抗噪编码提取：自动纠正 O/Q/D→0、I/l/L/|→1、S→5、B→8、G→6 及内部误插空格，绝不把右侧数量列粘到编码末尾 */
+  /** 合法物料编码判定：支持 10~11 位 ERP 编码（05000.../1001P...）与不在帐 3~7 位短编码（0415/E010203/P224/0B21） */
+  function isValidMaterialCode(code) {
+    const c = String(code || '').trim().toUpperCase();
+    if (!c) return false;
+    if (/^0[1-9]\d{8,10}$/.test(c) || /^1001?P\d{5,12}$/i.test(c)) return true;
+    if (/^[A-Z]\d{5,6}$/.test(c)) return true;               // E010203 / D050301 / A030401
+    if (/^0\d{3}$/.test(c) && c !== '0000') return true;     // 0415 / 0343 / 0021
+    if (/^(?:[A-Z]\d{2,4}|0[A-Z]\d{2,4}|[A-Z]{2}\d{2,4})$/.test(c)) return true; // P224 / 0B21
+    return false;
+  }
+
+  /** 判断 OCR 文本是否属于《物资领用单 / Borrow List》不在帐手工单版式 */
+  function isBorrowListText(rawText) {
+    const t = String(rawText || '');
+    return /物资领用单|Borrow\s*List|Borrowin|Material\s*coding|印尼语|存货位置|CK20\d{6}\s*[-_—–·]/i.test(t)
+      || (/\bDescription\b/i.test(t) && /\bIndonesia\b/i.test(t));
+  }
+
+  /** OCR 抗噪编码提取：同时抓取 10~11 位 ERP 编码 + 3~7 位不在帐短编码（0415/E010203/P224/0B21），绝不把右侧数量粘进编码 */
   function extractCodesFromText(rawText) {
     const out = new Set();
     const text = String(rawText || '');
+    const upper = text.toUpperCase();
     const normChunk = s => String(s || '')
       .replace(/[OQD]/gi, '0')
       .replace(/[IlL|]/g, '1')
       .replace(/S/gi, '5')
-      .replace(/B/g, '8')
-      .replace(/G/g, '6')
+      .replace(/B/gi, '8')
+      .replace(/G/gi, '6')
       .replace(/Z/gi, '2');
 
-    // 1) 原文直接抓标准 10~11 位前导 0 编码
+    // 1) 原文直接抓标准 10~11 位前导 0 编码 & 1001P 编码
     (text.match(/(?<!\d)0[1-9]\d{8,9}(?!\d)/g) || []).forEach(c => out.add(c));
+    (upper.match(/\b1001?P\d{5,12}\b/g) || []).forEach(c => out.add(c));
 
-    // 2) 逐行容错纠偏：先抓连续无空格词元，绝不把右侧数量粘进编码
+    // 2) 不在帐字母+数字短编码（E010203 / D050301 / A030401）
+    (upper.match(/(?<![A-Z0-9])[A-Z][0-9OILQD]{5,6}(?![A-Z0-9])/g) || []).forEach(tok => {
+      const fixed = tok[0] + tok.slice(1).replace(/[OQD]/g, '0').replace(/[IL]/g, '1');
+      if (/^[A-Z]\d{5,6}$/.test(fixed)) out.add(fixed);
+    });
+
+    // 3) 不在帐《物资领用单 Borrow List》4 位前导 0 短编码（如 0415 / 0343 / 0021）
+    if (isBorrowListText(text)) {
+      const noBorrowDoc = upper.replace(/C[KHX]\s*20\d{6}\s*[-_—–~·]\s*[0-9A-Z]{3,12}/g, ' ');
+      (noBorrowDoc.match(/(?<![A-Z0-9:-])0\d{3}(?![A-Z0-9:-])/g) || []).forEach(c => {
+        if (c !== '0000') out.add(c);
+      });
+    }
+
+    // 4) 逐行容错纠偏：先抓连续无空格词元，绝不把右侧数量粘进编码
     const lines = text.split(/[\r\n]+/);
     for (const line of lines) {
-      const stripped = line.replace(/(?:[CGOQ0]{2}[HN][FEP]|C[KH])\s*[0-9OIL]{8,22}/gi, ' ');
+      const stripped = line.replace(/(?:[CGOQ0]{2}(?:[HN][FEP]|[KX][PF])|C[KH])\s*[0-9OIL\-]{8,24}/gi, ' ');
 
-      // 2a) 连续 10~11 位（含 O/Q/I/L/S/B/Z 误读）
+      // 4a) 连续 10~11 位（含 O/Q/I/L/S/B/Z 误读）
       const solidTokens = stripped.match(/[0-9OQDIlLSBGZ|]{10,12}/g) || [];
       for (const tok of solidTokens) {
         const n = normChunk(tok);
@@ -49,7 +83,7 @@
         else if (/^[356789]00\d{7}$/.test(n)) out.add('0' + n);
       }
 
-      // 2b) 中间被 OCR 拆出 1 个空格的 10~11 位编码（如 "07000 002102"）
+      // 4b) 中间被 OCR 拆出 1 个空格的 10~11 位编码（如 "07000 002102"）
       const splitTokens = stripped.match(/[0OQ][1-9OQDIlLSBGZ|][0-9OQDIlLSBGZ|]{1,5}\s+[0-9OQDIlLSBGZ|]{4,8}/g) || [];
       for (const tok of splitTokens) {
         const n = normChunk(tok).replace(/\s+/g, '');
@@ -59,27 +93,28 @@
     return Array.from(out);
   }
 
-  /** 判断 OCR 识别到的编码与台账编码的匹配度：精确=10，1位误差/后6位精确=6，不匹配=0 */
+  /** 判断 OCR 识别到的编码与台账编码的匹配度：长码精确=10 / 1位误差或后6位=6；短码严格精确=10 */
   function codeMatchScore(tCode, pCodes) {
     if (!tCode || !pCodes || !pCodes.length) return 0;
-    if (pCodes.includes(tCode)) return 10;
-    const tLen = tCode.length;
-    const tTail6 = tLen >= 8 ? tCode.slice(-6) : '';
-    for (const pc of pCodes) {
-      if (pc === tCode) return 10;
-      // 同长度（10~12位）且最多 1 位 OCR 误读（如 8↔6 / 3↔8 / 0↔9）
+    const tUp = String(tCode).trim().toUpperCase();
+    if (pCodes.some(pc => String(pc || '').trim().toUpperCase() === tUp)) return 10;
+    const tLen = tUp.length;
+    if (tLen < 9) return 0; // 短编码（3~8位）严禁模糊匹配，防止 0415 误碰 0416
+    const tTail6 = tUp.slice(-6);
+    for (const pcRaw of pCodes) {
+      const pc = String(pcRaw || '').trim().toUpperCase();
+      if (pc === tUp) return 10;
       if (pc.length === tLen && tLen >= 10) {
         let diff = 0;
         for (let i = 0; i < tLen; i++) {
-          if (pc[i] !== tCode[i]) {
+          if (pc[i] !== tUp[i]) {
             diff++;
             if (diff > 1) break;
           }
         }
         if (diff === 1) return 6;
       }
-      // 前缀 05000/07000 略有增减但后 6 位唯一流水号完全一致且同属前导 0 编码
-      if (tTail6 && pc.length >= 9 && pc.slice(-6) === tTail6 && pc[0] === tCode[0]) {
+      if (tTail6 && pc.length >= 9 && pc.slice(-6) === tTail6 && pc[0] === tUp[0]) {
         return 6;
       }
     }
@@ -727,12 +762,12 @@
 
     let newlyAuto = 0;
 
-    // Pass 1: 主匹配（11位物料编码）
+    // Pass 1: 主匹配（10~11位 ERP 编码 + 3~7位不在帐短编码）
     scoped.forEach(t => {
       if (t.matchType === 'manual' || t.matchType === 'not_issued') return;
 
       const tCodes = Array.from(new Set(
-        t.items.map(it => U.formatCode(it.code)).filter(c => /^0[1-9]\d{8,10}$/.test(c))
+        t.items.map(it => U.formatCode(it.code)).filter(c => isValidMaterialCode(c))
       ));
       if (!tCodes.length) return;
 
@@ -1032,19 +1067,19 @@
               const codeSet = new Set();
               let combinedTxt = '';
 
-              // 1) 专扫左侧「物料 Code」列（加宽至 x=2%~32%, y=18%~94%，兼容带左侧走纸孔的针式复写联）
-              const codeColCanvas = cropAndEnhanceCanvas(src, { x: 0.02, y: 0.18, w: 0.30, h: 0.76 }, 2.4);
+              // 1) 专扫左侧「物料编码 / 编码」列（扩宽至 x=1%~43%, y=14%~94%，同时覆盖带走纸孔的针式 ERP 单与不在帐领用单第3列短码）
+              const codeColCanvas = cropAndEnhanceCanvas(src, { x: 0.01, y: 0.14, w: 0.42, h: 0.80 }, 2.4);
               const rCodeCol = worker ? await worker.recognize(codeColCanvas) : await Tesseract.recognize(codeColCanvas, 'eng');
               const codeColTxt = rCodeCol.data.text || '';
               combinedTxt += codeColTxt + '\n';
               extractCodesFromText(codeColTxt).forEach(c => codeSet.add(c));
 
-              // 2) 专扫表头单据号与日期区（x=4%~96%, y=18%~44%，1.5x 放大）
-              const hdrCanvas = cropAndEnhanceCanvas(src, { x: 0.04, y: 0.18, w: 0.92, h: 0.26 }, 1.5);
+              // 2) 专扫表头单据号、版式与日期区（上提至 y=5%~39%，完整覆盖《物资领用单 / Borrow List》顶部标题与单号）
+              const hdrCanvas = cropAndEnhanceCanvas(src, { x: 0.02, y: 0.05, w: 0.96, h: 0.34 }, 1.6);
               const rHdr = worker ? await worker.recognize(hdrCanvas) : await Tesseract.recognize(hdrCanvas, 'eng');
               const hdrTxt = rHdr.data.text || '';
               combinedTxt += hdrTxt + '\n';
-              extractCodesFromText(hdrTxt).forEach(c => codeSet.add(c));
+              extractCodesFromText(combinedTxt).forEach(c => codeSet.add(c));
 
               // 3) 若左列未抓到编码（非标准排版/手机歪拍/横拍），兜底跑整页 + 90°旋转 OCR
               if (codeSet.size === 0) {
@@ -1052,14 +1087,14 @@
                 const rFull = worker ? await worker.recognize(enhanced) : await Tesseract.recognize(enhanced, 'eng');
                 const fullTxt = rFull.data.text || '';
                 combinedTxt += fullTxt + '\n';
-                extractCodesFromText(fullTxt).forEach(c => codeSet.add(c));
+                extractCodesFromText(combinedTxt).forEach(c => codeSet.add(c));
               }
               if (codeSet.size === 0) {
                 const rot90 = preprocessScanCanvas(src, 90);
                 const rRot = worker ? await worker.recognize(rot90) : await Tesseract.recognize(rot90, 'eng');
                 const rotTxt = rRot.data.text || '';
                 combinedTxt += rotTxt + '\n';
-                extractCodesFromText(rotTxt).forEach(c => codeSet.add(c));
+                extractCodesFromText(combinedTxt).forEach(c => codeSet.add(c));
               }
 
               const codes = Array.from(codeSet);
@@ -1069,6 +1104,7 @@
               job.pageEntry.docs = docs;
               job.pageEntry.codes = codes;
               job.pageEntry.dates = dates;
+              job.pageEntry.rawText = combinedTxt.slice(0, 1200);
               donePages++;
 
               const added = runAutoMatchScoped();
@@ -1098,9 +1134,9 @@
 
         runAutoMatchScoped();
 
-        // 二次智能补扫：对本地 OCR 未检出编码的「有问题」页自动调云端视觉提取 编码+部门+品名+领料人+备注+数量
+        // 二次智能补扫：对本地 OCR 未检出编码或未核上的全部页面，自动调云端视觉提取 长/短编码+部门+品名+领料人+备注+数量
         const remainProblemPages = state.pdfPages.filter(p =>
-          (!p.matchedTicketIds || !p.matchedTicketIds.length) && (!p.codes || !p.codes.length)
+          (!p.matchedTicketIds || !p.matchedTicketIds.length) && !p.aiScanned
         );
         if (remainProblemPages.length > 0) {
           await runAiRescanProblemPages(remainProblemPages, true);
@@ -1138,13 +1174,13 @@
     })();
   }
 
-  /** 云端 AI 视觉二次精扫（专治针式复写联/淡字/未检出编码页：同时补提编码+单据号+部门+领料人+物资名称+备注+数量并触发二次匹配） */
+  /** 云端 AI 视觉二次精扫（专治针式复写联/淡字/不在帐领用单：带 429/5xx 指数退避重试，同时补提长短编码+单据号+部门+领料人+物资名称+备注+数量并触发二次匹配） */
   async function runAiRescanProblemPages(targetPages, isAutoFollowup = false) {
     const pages = Array.isArray(targetPages) && targetPages.length
       ? targetPages
-      : state.pdfPages.filter(p => (!p.matchedTicketIds || !p.matchedTicketIds.length) && (!p.codes || !p.codes.length));
+      : state.pdfPages.filter(p => !p.matchedTicketIds || !p.matchedTicketIds.length);
     if (!pages.length) {
-      if (!isAutoFollowup) U.toast('当前没有未识别编码的问题页', 'info');
+      if (!isAutoFollowup) U.toast('当前没有未核对上的页面需要 AI 精扫', 'info');
       return;
     }
     if (!isAutoFollowup && state.scanning) {
@@ -1162,17 +1198,17 @@
     const updateAiStatus = () => {
       const scoped = getScopedTickets();
       const autoCnt = scoped.filter(t => t.matchType === 'auto').length;
-      state.scanLog = `✨ AI 二次精扫问题页 ${done}/${total}（已补提 ${recovered} 页 · 编码+部门+品名+备注）｜ 已核销 ${autoCnt}/${scoped.length} 张`;
-      setGlobalBgPill(`✨ AI二次精扫 ${done}/${total}页`, true, false);
+      state.scanLog = `✨ AI 二次精扫未核页 ${done}/${total}（已补提 ${recovered} 页 · 长短编码+部门+品名+备注）｜ 已核销 ${autoCnt}/${scoped.length} 张`;
+      setGlobalBgPill(`✨ AI精扫 ${done}/${total}页`, true, false);
       const stEl = activeRoot && activeRoot.isConnected ? activeRoot.querySelector('#p-scan-log') : null;
       if (stEl) stEl.textContent = state.scanLog;
     };
     updateAiStatus();
 
-    let idx = 0;
-    const worker = async () => {
-      while (idx < total && !abortedReason) {
-        const pg = pages[idx++];
+    const sleepMs = ms => new Promise(r => setTimeout(r, ms));
+    const callOcrWithRetry = async (pg) => {
+      const delays = [1200, 2600, 4500];
+      for (let attempt = 0; attempt <= delays.length; attempt++) {
         try {
           const resp = await fetch('/api/ocr-shot', {
             method: 'POST',
@@ -1185,16 +1221,41 @@
             })
           });
           const j = await resp.json().catch(() => null);
-          if (!resp.ok || !j || !j.ok) {
-            if (j && j.configured === false) {
-              abortedReason = '未配置云端 AI Key';
+          if (resp.ok && j && j.ok) return { ok: true, data: j.data || {} };
+          if (j && j.configured === false) return { ok: false, fatal: '未配置云端 AI Key' };
+          const retryable = resp.status === 429 || resp.status >= 500 || resp.status === 408;
+          if (retryable && attempt < delays.length) {
+            await sleepMs(delays[attempt]);
+            continue;
+          }
+          return { ok: false };
+        } catch (_) {
+          if (attempt < delays.length) {
+            await sleepMs(delays[attempt]);
+            continue;
+          }
+          return { ok: false };
+        }
+      }
+      return { ok: false };
+    };
+
+    let idx = 0;
+    const worker = async () => {
+      while (idx < total && !abortedReason) {
+        const pg = pages[idx++];
+        try {
+          const resAi = await callOcrWithRetry(pg);
+          if (!resAi.ok) {
+            if (resAi.fatal) {
+              abortedReason = resAi.fatal;
               break;
             }
             done++;
             updateAiStatus();
             continue;
           }
-          const d = j.data || {};
+          const d = resAi.data || {};
           const meta = d.meta || {};
           const rows = Array.isArray(d.rows) ? d.rows : [];
 
@@ -1211,8 +1272,8 @@
           const qtys = [];
           for (const r of rows) {
             if (r.code) {
-              const normC = U.formatCode(r.code);
-              if (/^0[1-9]\d{8,10}$/.test(normC)) newCodes.add(normC);
+              const normC = U.formatCode(r.code).toUpperCase();
+              if (isValidMaterialCode(normC)) newCodes.add(normC);
               else extractCodesFromText(r.code).forEach(x => newCodes.add(x));
             }
             if (r.name) names.push(r.name);
@@ -1226,6 +1287,7 @@
           pg.codes = Array.from(newCodes);
           pg.docs = Array.from(newDocs);
           pg.dates = Array.from(newDates).sort();
+          pg.aiScanned = true;
           pg.aiMeta = {
             docNo: meta.docNo || '',
             dept: meta.dept || (rows.find(r => r.dept) || {}).dept || '',
@@ -1253,7 +1315,7 @@
     };
 
     try {
-      const concurrency = Math.min(3, total);
+      const concurrency = Math.min(2, total);
       await Promise.all(Array.from({ length: concurrency }, () => worker()));
       runAutoMatchScoped();
       savePdfPagesLocal();
@@ -1262,7 +1324,11 @@
         const scoped = getScopedTickets();
         const autoCnt = scoped.filter(t => t.matchType === 'auto').length;
         const remainCnt = scoped.filter(t => !t.checked).length;
-        const leftProb = state.pdfPages.filter(p => (!p.matchedTicketIds || !p.matchedTicketIds.length) && (!p.codes || !p.codes.length)).length;
+        const leftProb = state.pdfPages.filter(p => {
+          if (p.matchedTicketIds && p.matchedTicketIds.length > 0) return false;
+          const hasAiInfo = !!(p.aiMeta && (p.aiMeta.dept || (p.aiMeta.names && p.aiMeta.names.length > 0)));
+          return (!p.codes || !p.codes.length) && !hasAiInfo;
+        }).length;
         state.scanLog = abortedReason
           ? `⚠️ AI 二次精扫已跳过（${abortedReason}）`
           : `✅ AI 二次精扫完成：补扫 ${done} 页（有效识别 ${recovered} 页，剩余问题页 ${leftProb}）｜ 当前已核销 ${autoCnt}/${scoped.length} 张，剩 ${remainCnt} 张待核`;
@@ -1385,7 +1451,7 @@
               <button class="btn-sm p-page-filter ${state.pageFilter === 'matched' ? 'btn-primary' : ''}" data-pf="matched" style="${state.pageFilter === 'matched' ? 'background:#16a34a;border-color:#16a34a;color:#fff;' : ''}">✅ 核对成功 (${pageMatchedCnt})</button>
               <button class="btn-sm p-page-filter ${state.pageFilter === 'unmatched' ? 'btn-primary' : ''}" data-pf="unmatched" style="${state.pageFilter === 'unmatched' ? 'background:#dc2626;border-color:#dc2626;color:#fff;' : ''}">❌ 未核上 (${pageUnmatchedCnt})</button>
               <button class="btn-sm p-page-filter ${state.pageFilter === 'problem' ? 'btn-primary' : ''}" data-pf="problem" style="${state.pageFilter === 'problem' ? 'background:#d97706;border-color:#d97706;color:#fff;' : ''}">⚠️ 有问题 (${pageProblemCnt})</button>
-              ${pageProblemCnt > 0 ? `<button class="btn-sm" id="p-ai-rescan" ${state.scanning ? 'disabled' : ''} style="background:#7c3aed;border-color:#7c3aed;color:#fff;font-weight:700;" title="调用云端AI从部门/物资名称/编码/备注二次精扫并自动核销">✨ AI二次精扫 (${pageProblemCnt})</button>` : ''}
+              ${(pageProblemCnt + pageUnmatchedCnt) > 0 ? `<button class="btn-sm" id="p-ai-rescan" ${state.scanning ? 'disabled' : ''} style="background:#7c3aed;border-color:#7c3aed;color:#fff;font-weight:700;" title="调用云端AI从长短编码/部门/物资名称/备注二次精扫全部未核页并自动核销">✨ AI二次精扫 (${pageProblemCnt + pageUnmatchedCnt})</button>` : ''}
               <button class="btn-sm" id="m-prev" ${state.activePageIdx <= 0 ? 'disabled' : ''}>⬅</button>
               <button class="btn-sm" id="m-next" ${state.activePageIdx >= visiblePages.length - 1 ? 'disabled' : ''}>➡</button>
             </div>

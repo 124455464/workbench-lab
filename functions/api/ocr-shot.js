@@ -84,7 +84,7 @@ function buildVisionPrompt(moduleName, modeHint) {
   const modeRule = modeHint === 'card'
     ? '用户已指定本图为【物料管制卡 (Material Control Card)】，请将 isControlCard 设为 true，仅返回 1 行，只填 code、name、spec，严禁填 qty/dept/person/date/remark。'
     : modeHint === 'slip'
-      ? '用户已指定本图为【ERP 打印/针式复写出库单扫描件】，请将 isControlCard 设为 false。即使针式打印字迹偏淡、左侧有走纸孔或略微倾斜，也请尽量精准识别：表头单据号（CCHF/CCKP/CK 开头放入 meta.docNo）、出库日期（meta.date）、领料部门/车间（meta.dept）、领料人/经办人（meta.person）、仓库（meta.warehouse），以及明细表每一行的 11 位物料编码（code，保留前导0）、物资名称（name）、规格型号（spec）、单位（unit）、实发数量（qty）和行备注/表头备注（remark）。若整图严重模糊、纯噪点或不是出库单，rows 返回空数组。'
+      ? '用户已指定本图为【仓库出库单/物资领用单扫描件】（包含两类：① ERP 打印/针式复写《材料出库单》；② 不在帐《物资领用单 / Equipment (Materials) Borrow List》），请将 isControlCard 设为 false。即使针式打印字迹偏淡、左侧有走纸孔、手写批注或略微倾斜，也必须精准识别：表头单据号（CCHF/CCKP/CK 或 CK2026xxxx-xxxx 放入 meta.docNo）、出库/领用日期（meta.date）、领料部门/车间（meta.dept，如 后勤维修 / 电炉一车间）、领料人/经办人（meta.person）、仓库（meta.warehouse），以及明细表每一行的物料编码（code：既支持 10~11 位 ERP 编码如 05000120340，也必须完整提取不在帐领用单里的 3~7 位短编码如 0415、0343、0021、E010203、P224、0B21，严格保留全部前导 0）、物资名称（name）、规格型号（spec）、单位（unit）、实发数量（qty）和行备注/存货位置（remark）。若整图严重模糊、纯噪点或不是领料/出库单，rows 返回空数组。'
       : modeHint === 'table'
         ? '用户已指定本图为【领料表格/单据截图】，请将 isControlCard 设为 false，完整逐行提取所有物资记录。'
         : '请先判断图像类型：若是纸质/拍照的【物料管制卡 / Material Control Card】，设 isControlCard=true 且仅返回 1 行（只填 code/name/spec，qty/dept/person/date/remark 全留空）；否则（Excel表格截图、WPS截图、微信聊天表格、ERP列表截图）设 isControlCard=false，完整逐行提取全部物资行。';
@@ -95,7 +95,7 @@ function buildVisionPrompt(moduleName, modeHint) {
     '',
     '必须严格遵守以下字段隔离与防错铁律：',
     '1. 【绝不串列】严禁把日期（如 2026.12.14）、领料人姓名（如 卢亚辉、徐开通）、领料部门/使用区域（如 设备部、水系统）、仓库名、备注（如 水池调节水质用）或状态词（补单、自取）混进 name（物资名称）里！',
-    '2. 【物料编码 code】完整保留全部前导 0（如 03000003169、03000003180、05000119579、1001P...）；若该行确实没有编码则填空字符串 ""，绝不编造。',
+    '2. 【物料编码 code】完整保留全部前导 0（含 10~11 位 ERP 编码如 03000003169、05000119579、1001P...，以及不在帐领用单 3~7 位短编码如 0415、0343、0021、E010203、P224）；若该行确实没有编码则填空字符串 ""，绝不编造。',
     '3. 【物资名称 name 与规格 spec】name 只放纯净品名（如 非氧化性杀菌剂、缓蚀阻垢剂）；型号/规格（如 SCT991、ISCT3210、DN50）放 spec；若表中品名与规格写在同一列，name 放品名、spec 放规格（不重复堆砌）。',
     '4. 【数量 qty 与单位 unit】严格按原数字提取（绝不能把 20 识别成 2，或把 4,00 识别成 400）；印尼逗号小数如 4,5 转为 "4.5"；unit 放纯净单位（吨、个、卷、升、套等）。',
     '5. 【备注 remark 与补单/自取 pickupFlag】表中“用途/备注/使用位置/说明/单号”等说明文字必须合并提取到 remark（如 "水系统 水池调节水质用"）；若出现“补单/补领/补开”则 pickupFlag 填 "补单"，出现“自取/自提”则 pickupFlag 填 "自取"，否则填 ""。若 remark 里原本带有“补单/自取”字样可一并保留或放 pickupFlag。',
