@@ -187,7 +187,7 @@
     if (!s || s.length < 7 || s.length > 18) return false;
     if (/^(?:0[1-9]\d{6,10}|1001P\d+|100P\d+)$/i.test(s)) return false;
     const compact = s.replace(/-/g, '');
-    if (/^[A-Z]{1,3}\d{6,13}$/.test(compact)) return true;
+    if (/^[A-Z]{1,5}\d{5,13}$/.test(compact)) return true;
     return false;
   }
 
@@ -412,13 +412,26 @@
         ? { type: '姓名拼写/近似不符', desc: `ID匹配，但车间填「${wClean}」，花名册原名「${rClean}」` }
         : { type: 'ID与姓名不符', desc: `ID ${idRaw} 在花名册对应「${rClean}」，与车间填「${wClean}」不符` };
     } else {
-      // 印方：若车间带了中文绰号（如 EDIKA WAMI艾迪），即便英文一致也提示近似不符让人工看车间是否规范填报
-      const hasCnSuffix = /[\u4e00-\u9fa5]/.test(wClean);
+      // 印方：车间常在英文全名后加中文称呼（如 Ari Agung Santoso阿里 / La Dedin 的顶），剔除中文称呼后若英文全名一致直接通过
       const wTok = extractLatinTokens(wClean);
       const rTok = extractLatinTokens(rClean);
       const wFlat = wTok.join(' ');
       const rFlat = rTok.join(' ');
-      if (!hasCnSuffix && wFlat && rFlat && wFlat === rFlat) return null; // 英文全名完全一致，直接通过
+      if (wFlat && rFlat && wFlat === rFlat) return null; // 英文全名完全一致，直接通过
+
+      // 兼容车间将印方末段姓氏缩写为首字母（如 Muhammad Shony S vs Muhammad Shony Shofiyuddin / Harist Abdurrahman S vs Harist Abdurrahman Sofyan Syauri）
+      if (wTok.length >= 2 && rTok.length >= wTok.length) {
+        let allPrefixOk = true;
+        let fullWordMatches = 0;
+        for (let i = 0; i < wTok.length; i++) {
+          const wt = wTok[i], rt = rTok[i];
+          if (wt === rt) { fullWordMatches++; continue; }
+          if (wt.length === 1 && rt.startsWith(wt)) continue;
+          allPrefixOk = false;
+          break;
+        }
+        if (allPrefixOk && fullWordMatches >= 2) return null;
+      }
 
       // 判断是简称/绰号/拼写近似还是完全不同人
       let matchedCnt = 0;
@@ -692,7 +705,7 @@
       const iNik = h.findIndex(x => /^NIK$/i.test(x));
       const iOldNik = h.findIndex(x => /NIK\s*Sebelumnya/i.test(x));
       const iNama = h.findIndex(x => /^Nama$|姓名/i.test(x));
-      const iStatus = h.findIndex(x => /^Status$|状态/i.test(x));
+      const iStatus = h.findIndex(x => /^Status\b|Status\s*Bekerja|状态/i.test(x));
       const iComp = h.findIndex(x => /Perusahaan|公司/i.test(x));
       const iDept = h.findIndex(x => /^Department$|部门/i.test(x));
 
@@ -1640,7 +1653,7 @@
     async handleIncomingFiles(files) {
       const wsFiles = [];
       for (const f of files) {
-        if (/ID卡信息|中方人员|中方名单/i.test(f.name)) {
+        if (/ID卡信息|中方人员|中方名单|火法人员|中方花名册/i.test(f.name) && !/劳保/.test(f.name)) {
           await loadCnRosterFile(f);
         } else if (/离职|resign|keluar/i.test(f.name) && !/劳保/.test(f.name)) {
           await loadIdResignRosterFile(f);
