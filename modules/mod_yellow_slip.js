@@ -3874,20 +3874,31 @@
             <button class="btn btn-primary" id="y-off-add" style="background:#7c3aed;border-color:#7c3aed;padding:5px 11px;font-size:12px;">✔ 登记并匹配</button>
           </div>
           ${state.offLedgerList.length > 0 ? `
-            <div data-scroll-id="off-list" style="display:flex;flex-wrap:wrap;gap:6px;max-height:190px;overflow-y:auto;">
+            <div data-scroll-id="off-list" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(235px,1fr));gap:10px;max-height:480px;overflow-y:auto;">
               ${state.offLedgerList.map(o => {
                 const hitCnt = Number(o._matchedCount || 0);
                 const codeLabel = (o.codes && o.codes.length) ? o.codes.slice(0, 4).join(', ') : '';
                 const nameLabel = o.note && !String(o.note).startsWith('编码:') ? o.note : '';
-                return `<span style="display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border-radius:6px;background:#fff;border:1px solid ${hitCnt > 0 ? '#86efac' : '#ddd6fe'};font-size:12px;">
-                  ${o.date ? `<span style="color:#2563eb;font-size:11px;font-weight:600;">${U.escHtml(formatDateCn(o.date))}</span>` : ''}
-                  ${codeLabel ? `<span style="color:#166534;background:#dcfce7;padding:1px 5px;border-radius:4px;font-size:11px;font-weight:700;font-family:monospace;">${U.escHtml(codeLabel)}</span>` : ''}
-                  ${nameLabel ? `<span style="color:#0f172a;font-size:11.5px;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;" title="${U.escHtml(o.rawText || nameLabel)}">${U.escHtml(nameLabel)}</span>` : ''}
-                  ${o.dept ? `<b style="color:#4c1d95;">${U.escHtml(o.dept)}</b>` : `<b style="color:#4c1d95;">不在帐</b>`}
-                  ${hitCnt > 0 ? `<span style="color:#16a34a;font-weight:700;">✔已填是(${hitCnt}行)</span>` : ''}
-                  <span style="color:#64748b;font-size:11px;">${U.escHtml(o.pageLabel || '')}</span>
-                  <button class="y-del-off" data-id="${U.escHtml(o.id)}" style="border:none;background:none;color:#94a3b8;cursor:pointer;padding:0 2px;">×</button>
-                </span>`;
+                const cache = getDocPreview(o.pageLabel, o.doc);
+                const cardTitle = `${o.dept || '不在帐'}${codeLabel ? ' · ' + codeLabel : ''}${o.date ? ' · ' + formatDateCn(o.date) : ''}`;
+                return `<div style="background:#fff;border:1.5px solid ${hitCnt > 0 ? '#86efac' : '#ddd6fe'};border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:5px;font-size:12px;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
+                    <b style="color:#4c1d95;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${U.escHtml(o.dept || '不在帐')}">${U.escHtml(o.dept || '不在帐')}</b>
+                    <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+                      ${o.date ? `<span style="color:#2563eb;font-size:11px;font-weight:700;">${U.escHtml(formatDateCn(o.date))}</span>` : ''}
+                      ${hitCnt > 0 ? `<span style="color:#16a34a;background:#dcfce7;padding:1px 5px;border-radius:4px;font-size:10.5px;font-weight:700;">✔是(${hitCnt})</span>` : ''}
+                      <button type="button" class="y-del-off" data-id="${U.escHtml(o.id)}" title="删除此条" style="border:none;background:none;color:#94a3b8;cursor:pointer;padding:0 2px;font-size:14px;line-height:1;">×</button>
+                    </div>
+                  </div>
+                  ${(codeLabel || nameLabel) ? `<div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
+                    ${codeLabel ? `<span style="color:#166534;background:#dcfce7;padding:1px 5px;border-radius:4px;font-size:10.5px;font-weight:700;font-family:monospace;">${U.escHtml(codeLabel)}</span>` : ''}
+                    ${nameLabel ? `<span style="color:#334155;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;" title="${U.escHtml(o.rawText || nameLabel)}">${U.escHtml(nameLabel)}</span>` : ''}
+                  </div>` : ''}
+                  ${cache && cache.thumbUrl
+                    ? `<img src="${cache.thumbUrl}" class="y-doc-thumb" data-key="${U.escHtml(o.pageLabel || '')}" data-fallback="${U.escHtml(o.doc || '')}" data-title="${U.escHtml(cardTitle)}" style="width:100%;height:130px;object-fit:cover;border-radius:6px;border:1px solid #e2e8f0;cursor:zoom-in;" title="点击放大查看照片原图" />`
+                    : `<div style="height:48px;display:flex;align-items:center;justify-content:center;background:#f8fafc;border-radius:6px;color:#94a3b8;font-size:11px;">重新导入 PDF 可看原图</div>`}
+                  ${o.pageLabel ? `<div style="color:#64748b;font-size:10.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${U.escHtml(o.pageLabel)}">${U.escHtml(o.pageLabel)}</div>` : ''}
+                </div>`;
               }).join('')}
             </div>
           ` : ''}
