@@ -246,12 +246,16 @@ function bootEmbedWithShared(htmlPath) {
   const rAr5 = hjf.classifyRow({ code: '05000099999', name: '氩气', spec: '', qty: '5', unit: '瓶', warehouse: '综合仓', person: '王龙', remark: '汽机检修空瓶换满瓶 自提', rawDept: '汽修厂' }, deptCfg, '2026-12-15', 4);
   const rAr7 = hjf.classifyRow({ code: '05000099999', name: '氩气', spec: '', qty: '7', unit: '瓶', warehouse: '综合仓', person: '王龙', remark: '锅炉检修空瓶换满瓶 自提', rawDept: '汽修厂' }, deptCfg, '2026-12-15', 5);
   const rPropane = hjf.classifyRow({ code: '05000088888', name: '丙烷', spec: '', qty: '3', unit: '瓶', warehouse: '综合仓', person: '王龙', remark: '食堂专用', rawDept: '汽修厂' }, deptCfg, '2026-12-15', 6);
+  const rArrestor = hjf.classifyRow({ code: '05000119658', name: '[停用]氧气回火器', spec: 'HF-2', qty: '10', unit: '个', warehouse: '通用仓', person: '刘俊飞', remark: 'JETTY HJF 维修用', rawDept: '码头运营中心公共' }, deptCfg, '2026-12-17', 7);
   assert.strictEqual(rAr5.remark, '空瓶换满瓶5瓶');
   assert.strictEqual(rAr5.pickup, '自取');
   assert.strictEqual(rAr5.code, '05000099999');
   assert.strictEqual(rAr7.remark, '空瓶换满瓶7瓶');
   assert.strictEqual(rAr7.pickup, '自取');
   assert.strictEqual(rPropane.remark, '食堂专用');
+  assert.ok(!rArrestor.remark.includes('空瓶换满瓶'), `氧气回火器 remark must not become 空瓶换满瓶, got: ${rArrestor.remark}`);
+  assert.strictEqual(rArrestor.code, '05000119658');
+  assert.strictEqual(rArrestor.warehouse, '通用仓');
   assert.deepStrictEqual(Array.from(hjf.resolveHjfDefaultPersonsForDept('汽修厂').persons), ['王龙']);
 
   const kps = bootEmbedWithShared('kps_lab_embed.html');

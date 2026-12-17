@@ -4234,23 +4234,31 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
   const rawRemarkOrig = kText(raw.remark);
   let remark = cleanRemark(rawRemarkOrig, deptCfg.std);
 
-  // 补丁 3：无编码气体自动补码 + 40 升/瓶换算 + 5大气体统一「空瓶换满瓶X瓶」纯净备注
-  const isNonGasEquip = /(灭火器|压力表|减压阀|减压器|气管|软管|接头|瓶阀|传感器|检测仪|报警器|钢瓶|气瓶架|焊把|焊机|焊枪|保护焊|导电嘴|送丝|焊丝|割炬|割枪|焊炬|吹氧管|面罩)/.test(fullName);
-  const FIVE_GAS_RE = /(氧气|乙炔|二氧化碳|氮气|氩气)|\bco2\b|karbon\s*dioksida/i;
-  let matchedGasKey = "";
-  let matchedGasCfg = null;
-  if (!isNonGasEquip) {
+  // 补丁 3：无编码气体自动补码 + 40 升/瓶换算 + 5大气体统一「空瓶换满瓶X瓶」纯净备注（严格按固定气体名称精确匹配，彻底杜绝氧气回火器/阀/表/灭火器等误命中）
+  const pureGasName = kText(raw.name || fullName)
+    .replace(/[\[【]\s*停用\s*[\]】]/g, "")
+    .replace(/[（(][^）)]*[）)]/g, "")
+    .replace(/\s+/g, "")
+    .trim();
+  const EXACT_GAS_NAME_MAP = {
+    "氧气": "氧气", "工业氧气": "氧气", "瓶装氧气": "氧气", "高纯氧气": "氧气", "医用氧气": "氧气", "OXYGEN": "氧气", "OKSIGEN": "氧气", "O2": "氧气",
+    "氮气": "氮气", "工业氮气": "氮气", "高纯氮气": "氮气", "NITROGEN": "氮气", "N2": "氮气",
+    "乙炔": "乙炔", "工业乙炔": "乙炔", "溶解乙炔": "乙炔", "乙炔气": "乙炔", "ACETYLENE": "乙炔", "ASETILEN": "乙炔", "C2H2": "乙炔",
+    "二氧化碳": "二氧化碳", "工业二氧化碳": "二氧化碳", "液态二氧化碳": "二氧化碳", "二氧化碳气": "二氧化碳", "CO2": "二氧化碳", "KARBONDIOKSIDA": "二氧化碳",
+    "氩气": "氩气", "工业氩气": "氩气", "高纯氩气": "氩气", "ARGON": "氩气"
+  };
+  let matchedGasKey = EXACT_GAS_NAME_MAP[pureGasName.toUpperCase()] || "";
+  let matchedGasCfg = matchedGasKey ? (KPS_WAREHOUSE_RULES.gasAutoMatch[matchedGasKey] || null) : null;
+  if (!matchedGasCfg && code) {
     for (const [gKey, gCfg] of Object.entries(KPS_WAREHOUSE_RULES.gasAutoMatch)) {
-      const hitName = fullName.includes(gKey) || (gKey === "二氧化碳" && /\bco2\b|karbon\s*dioksida/i.test(fullName));
-      const hitCode = code && code === gCfg.code;
-      if (hitName || hitCode) {
+      if (code === gCfg.code) {
         matchedGasKey = gKey;
         matchedGasCfg = gCfg;
         break;
       }
     }
   }
-  const isFiveGas = !isNonGasEquip && (Boolean(matchedGasCfg) || FIVE_GAS_RE.test(fullName));
+  const isFiveGas = Boolean(matchedGasKey);
   if (matchedGasCfg && (!code || code === matchedGasCfg.code || !wh)) {
     code = matchedGasCfg.code;
     wh = matchedGasCfg.warehouse;
