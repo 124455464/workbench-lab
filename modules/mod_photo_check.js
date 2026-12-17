@@ -1457,14 +1457,14 @@
             </div>
           </div>
           ${visiblePages.length > 0 ? `
-            <div style="display:flex;gap:6px;width:100%;max-width:100%;overflow-x:auto;padding:4px 2px 8px;margin-bottom:6px;border-bottom:1px solid #e2e8f0;box-sizing:border-box;">
+            <div style="display:flex;gap:5px;width:100%;max-width:100%;overflow-x:auto;padding:3px 2px 6px;margin-bottom:5px;border-bottom:1px solid #e2e8f0;box-sizing:border-box;">
               ${visiblePages.map((pg, i) => {
                 const st = classifyPage(pg);
                 const bd = i === state.activePageIdx ? '#2563eb' : (st === 'matched' ? '#86efac' : (st === 'problem' ? '#fcd34d' : '#fca5a5'));
                 const tag = st === 'matched' ? '✅' : (st === 'problem' ? '⚠️' : '❌');
-                return `<div class="p-thumb-item" data-pidx="${i}" style="flex:0 0 88px;cursor:pointer;border:2px solid ${bd};border-radius:6px;padding:3px;background:${i === state.activePageIdx ? '#eff6ff' : '#fff'};text-align:center;" title="${U.escHtml(pg.fileName + ' 第' + pg.pageNum + '页')}">
-                  <img src="${pg.url}" style="width:100%;height:56px;object-fit:cover;border-radius:4px;display:block;" />
-                  <div style="font-size:10px;color:#334155;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${tag} P${pg.pageNum}</div>
+                return `<div class="p-thumb-item" data-pidx="${i}" style="flex:0 0 74px;cursor:pointer;border:2px solid ${bd};border-radius:6px;padding:2px;background:${i === state.activePageIdx ? '#eff6ff' : '#fff'};text-align:center;" title="${U.escHtml(pg.fileName + ' 第' + pg.pageNum + '页')}">
+                  <img src="${pg.url}" style="width:100%;height:44px;object-fit:cover;border-radius:4px;display:block;" />
+                  <div style="font-size:10px;color:#334155;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${tag} P${pg.pageNum}</div>
                 </div>`;
               }).join('')}
             </div>
@@ -1480,16 +1480,20 @@
               : (curSt === 'problem'
                   ? `<span class="pill pill-orange">⚠️ 有问题：未检出有效编码（可点上方 ✨ AI二次精扫）</span>`
                   : `<span class="pill pill-red">❌ 未核对成功（检出 ${curPage.codes.length} 码${aiSummary ? ' · ' + U.escHtml(aiSummary) : ''}，表内未匹配）</span>`);
+            const canPrev = state.activePageIdx > 0;
+            const canNext = state.activePageIdx < visiblePages.length - 1;
             return `
-            <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#475569;margin-bottom:6px;flex-wrap:wrap;gap:6px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#475569;margin-bottom:5px;flex-wrap:wrap;gap:6px;">
               <span><b>第 ${curPage.pageNum} 页</b> · ${U.escHtml(curPage.fileName)}${aiSummary && curSt === 'matched' ? ` <span style="color:#6d28d9;">[${U.escHtml(aiSummary)}]</span>` : ''}</span>
               <span style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
                 ${curPage.dates && curPage.dates.length ? `<span class="pill pill-blue">${curPage.dates.join(', ')}</span>` : ''}
                 ${curBadge}
               </span>
             </div>
-            <div style="max-height:520px;width:100%;overflow:auto;text-align:center;background:#0f172a;border-radius:8px;padding:6px;box-sizing:border-box;">
-              <img id="p-cur-img" src="${curPage.url}" style="max-width:100%;height:auto;border-radius:4px;cursor:zoom-in;display:inline-block;" title="点击全屏放大查看" />
+            <div style="position:relative;height:310px;width:100%;display:flex;align-items:center;justify-content:center;background:#0f172a;border-radius:8px;padding:6px 52px;box-sizing:border-box;overflow:hidden;user-select:none;">
+              <button type="button" id="p-stage-prev" ${canPrev ? '' : 'disabled'} title="上一页" style="position:absolute;left:0;top:0;bottom:0;width:18%;min-width:52px;max-width:110px;border:none;background:linear-gradient(90deg,rgba(15,23,42,.55),transparent);color:#fff;font-size:28px;font-weight:700;cursor:${canPrev ? 'pointer' : 'default'};opacity:${canPrev ? '0.78' : '0.18'};display:flex;align-items:center;justify-content:flex-start;padding-left:12px;transition:opacity .15s;" onmouseover="if(!this.disabled)this.style.opacity='1'" onmouseout="if(!this.disabled)this.style.opacity='0.78'">‹</button>
+              <img id="p-cur-img" src="${curPage.url}" style="max-width:100%;max-height:298px;width:auto;height:auto;object-fit:contain;border-radius:4px;cursor:zoom-in;display:block;position:relative;z-index:2;" title="点击居中照片放大（左侧上一页 / 右侧下一页）" />
+              <button type="button" id="p-stage-next" ${canNext ? '' : 'disabled'} title="下一页" style="position:absolute;right:0;top:0;bottom:0;width:18%;min-width:52px;max-width:110px;border:none;background:linear-gradient(270deg,rgba(15,23,42,.55),transparent);color:#fff;font-size:28px;font-weight:700;cursor:${canNext ? 'pointer' : 'default'};opacity:${canNext ? '0.78' : '0.18'};display:flex;align-items:center;justify-content:flex-end;padding-right:12px;transition:opacity .15s;" onmouseover="if(!this.disabled)this.style.opacity='1'" onmouseout="if(!this.disabled)this.style.opacity='0.78'">›</button>
             </div>
           `; })() : (state.pdfPages.length > 0
             ? `<div class="empty-cell">当前分类下暂无照片，可点击上方切换「📷 全部」查看</div>`
@@ -1647,33 +1651,70 @@
         renderModule(root);
       };
     });
-    const curImgEl = root.querySelector('#p-cur-img');
-    if (curImgEl && curPage) {
-      curImgEl.onclick = () => {
-        const old = document.getElementById('p-zoom-modal');
-        if (old) old.remove();
-        const wrap = document.createElement('div');
-        wrap.id = 'p-zoom-modal';
-        wrap.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.85);z-index:10050;display:flex;align-items:center;justify-content:center;padding:16px;';
+    const openZoomModalAt = (startIdx) => {
+      if (!visiblePages.length) return;
+      let zIdx = Math.max(0, Math.min(visiblePages.length - 1, startIdx));
+      const old = document.getElementById('p-zoom-modal');
+      if (old) old.remove();
+      const wrap = document.createElement('div');
+      wrap.id = 'p-zoom-modal';
+      wrap.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.86);z-index:10050;display:flex;align-items:center;justify-content:center;padding:16px;';
+      const renderZoom = () => {
+        const pg = visiblePages[zIdx];
+        if (!pg) return;
+        const canP = zIdx > 0, canN = zIdx < visiblePages.length - 1;
         wrap.innerHTML = `<div style="background:#fff;border-radius:10px;max-width:94vw;max-height:94vh;display:flex;flex-direction:column;overflow:hidden;">
           <div style="padding:8px 14px;background:#0f172a;color:#fff;display:flex;justify-content:space-between;align-items:center;gap:10px;">
-            <b>🖼️ ${U.escHtml(curPage.fileName)} · 第 ${curPage.pageNum} 页</b>
-            <button id="p-zoom-close" class="btn-sm" style="background:#334155;color:#fff;border-color:#475569;">✕ 关闭 (ESC)</button>
+            <b>🖼️ ${U.escHtml(pg.fileName)} · 第 ${pg.pageNum} 页 (${zIdx + 1}/${visiblePages.length})</b>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <button id="p-zoom-prev" class="btn-sm" ${canP ? '' : 'disabled'} style="background:#1e293b;color:#fff;border-color:#475569;">⬅ 上一页</button>
+              <button id="p-zoom-next" class="btn-sm" ${canN ? '' : 'disabled'} style="background:#1e293b;color:#fff;border-color:#475569;">下一页 ➡</button>
+              <button id="p-zoom-close" class="btn-sm" style="background:#334155;color:#fff;border-color:#475569;">✕ 关闭 (ESC)</button>
+            </div>
           </div>
-          <div style="overflow:auto;padding:10px;background:#f8fafc;text-align:center;">
-            <img src="${curPage.url}" style="max-width:100%;max-height:82vh;border-radius:6px;" />
+          <div style="position:relative;overflow:auto;padding:10px 48px;background:#f8fafc;text-align:center;">
+            <button type="button" id="p-zoom-edge-prev" ${canP ? '' : 'disabled'} style="position:fixed;left:22px;top:50%;transform:translateY(-50%);width:42px;height:68px;border:none;border-radius:10px;background:rgba(15,23,42,.62);color:#fff;font-size:28px;cursor:${canP ? 'pointer' : 'default'};opacity:${canP ? '0.85' : '0.2'};">‹</button>
+            <img src="${pg.url}" style="max-width:100%;max-height:82vh;border-radius:6px;" />
+            <button type="button" id="p-zoom-edge-next" ${canN ? '' : 'disabled'} style="position:fixed;right:22px;top:50%;transform:translateY(-50%);width:42px;height:68px;border:none;border-radius:10px;background:rgba(15,23,42,.62);color:#fff;font-size:28px;cursor:${canN ? 'pointer' : 'default'};opacity:${canN ? '0.85' : '0.2'};">›</button>
           </div>
         </div>`;
-        const close = () => { wrap.remove(); document.removeEventListener('keydown', onEsc); };
-        const onEsc = e => { if (e.key === 'Escape') close(); };
-        wrap.onclick = e => { if (e.target === wrap) close(); };
         wrap.querySelector('#p-zoom-close').onclick = close;
-        document.addEventListener('keydown', onEsc);
-        document.body.appendChild(wrap);
+        const step = (d) => {
+          const next = Math.max(0, Math.min(visiblePages.length - 1, zIdx + d));
+          if (next === zIdx) return;
+          zIdx = next;
+          state.activePageIdx = zIdx;
+          renderZoom();
+        };
+        wrap.querySelector('#p-zoom-prev').onclick = () => step(-1);
+        wrap.querySelector('#p-zoom-next').onclick = () => step(1);
+        wrap.querySelector('#p-zoom-edge-prev').onclick = () => step(-1);
+        wrap.querySelector('#p-zoom-edge-next').onclick = () => step(1);
       };
+      const close = () => { wrap.remove(); document.removeEventListener('keydown', onKey); renderModule(root); };
+      const onKey = e => {
+        if (e.key === 'Escape') close();
+        else if (e.key === 'ArrowLeft' && zIdx > 0) { zIdx--; state.activePageIdx = zIdx; renderZoom(); }
+        else if (e.key === 'ArrowRight' && zIdx < visiblePages.length - 1) { zIdx++; state.activePageIdx = zIdx; renderZoom(); }
+      };
+      wrap.onclick = e => { if (e.target === wrap) close(); };
+      document.addEventListener('keydown', onKey);
+      renderZoom();
+      document.body.appendChild(wrap);
+    };
+
+    const curImgEl = root.querySelector('#p-cur-img');
+    if (curImgEl && curPage) {
+      curImgEl.onclick = () => openZoomModalAt(state.activePageIdx);
     }
-    root.querySelector('#m-prev').onclick = () => { state.activePageIdx = Math.max(0, state.activePageIdx - 1); renderModule(root); };
-    root.querySelector('#m-next').onclick = () => { state.activePageIdx = Math.min(visiblePages.length - 1, state.activePageIdx + 1); renderModule(root); };
+    const goPrevPage = () => { if (state.activePageIdx > 0) { state.activePageIdx--; renderModule(root); } };
+    const goNextPage = () => { if (state.activePageIdx < visiblePages.length - 1) { state.activePageIdx++; renderModule(root); } };
+    const btnStagePrev = root.querySelector('#p-stage-prev');
+    const btnStageNext = root.querySelector('#p-stage-next');
+    if (btnStagePrev) btnStagePrev.onclick = goPrevPage;
+    if (btnStageNext) btnStageNext.onclick = goNextPage;
+    root.querySelector('#m-prev').onclick = goPrevPage;
+    root.querySelector('#m-next').onclick = goNextPage;
 
     const setAuditFilter = (f) => { state.auditFilter = f; persistState(); renderModule(root); };
     root.querySelector('#p-f-unmatched').onclick = () => setAuditFilter('unmatched');
