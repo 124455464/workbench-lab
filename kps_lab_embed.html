@@ -4484,14 +4484,39 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
 }
 
 // =========================================================================
-// 9. 统一排序与组间分隔空行引擎（按部门序→仓库序→分组序；空行整行为空）
+// 9. 统一排序与组间分隔空行引擎（按部门序→仓库序→分组序；五大气体独立归拢在一起；空行整行为空）
 // =========================================================================
+const EXACT_FIVE_GAS_NAMES = new Set([
+  "氧气", "工业氧气", "瓶装氧气", "高纯氧气", "医用氧气", "OXYGEN", "OKSIGEN", "O2",
+  "氮气", "工业氮气", "高纯氮气", "NITROGEN", "N2",
+  "乙炔", "工业乙炔", "溶解乙炔", "乙炔气", "ACETYLENE", "ASETILEN", "C2H2",
+  "二氧化碳", "工业二氧化碳", "液态二氧化碳", "二氧化碳气", "CO2", "KARBONDIOKSIDA",
+  "氩气", "工业氩气", "高纯氩气", "ARGON"
+]);
+const EXACT_FIVE_GAS_CODES = new Set(Object.values(KPS_WAREHOUSE_RULES.gasAutoMatch).map(g => g.code));
+
+function isFiveGasRow(row) {
+  if (!row || row._isBlank) return false;
+  const c = kText(row.code);
+  if (c && EXACT_FIVE_GAS_CODES.has(c)) return true;
+  const pure = kText(row.name)
+    .replace(/[\[【]\s*停用\s*[\]】]/g, "")
+    .replace(/[（(][^）)]*[）)]/g, "")
+    .replace(/\s+/g, "")
+    .trim()
+    .toUpperCase();
+  return Boolean(pure && EXACT_FIVE_GAS_NAMES.has(pure));
+}
+
 function sortAndInsertBlankRows(rows) {
   const realRows = (rows || []).filter(r => r && !r._isBlank);
   if (realRows.length === 0) return [];
 
   const sorted = [...realRows].sort((a, b) => {
     if ((a.date || "") !== (b.date || "")) return (a.date || "").localeCompare(b.date || "");
+    const gasA = isFiveGasRow(a) ? 1 : 0;
+    const gasB = isFiveGasRow(b) ? 1 : 0;
+    if (gasA !== gasB) return gasA - gasB;
     const drA = a._deptRank || 999, drB = b._deptRank || 999;
     if (drA !== drB) return drA - drB;
     if ((a.dept || "") !== (b.dept || "")) return (a.dept || "").localeCompare(b.dept || "", "zh-CN");
@@ -4518,13 +4543,18 @@ function sortAndInsertBlankRows(rows) {
     const cur = sorted[i];
     if (i > 0) {
       const prev = sorted[i - 1];
-      const changed = (
-        prev.date !== cur.date ||
-        prev.dept !== cur.dept ||
-        prev.person !== cur.person ||
-        baseWhKey(prev.warehouse) !== baseWhKey(cur.warehouse) ||
-        getGroupOrder(prev) !== getGroupOrder(cur)
-      );
+      const prevGas = isFiveGasRow(prev);
+      const curGas = isFiveGasRow(cur);
+      const changed = (prevGas && curGas)
+        ? (prev.date !== cur.date)
+        : (
+          prevGas !== curGas ||
+          prev.date !== cur.date ||
+          prev.dept !== cur.dept ||
+          prev.person !== cur.person ||
+          baseWhKey(prev.warehouse) !== baseWhKey(cur.warehouse) ||
+          getGroupOrder(prev) !== getGroupOrder(cur)
+        );
       if (changed) {
         out.push({
           _isBlank: true,

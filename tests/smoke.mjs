@@ -256,6 +256,16 @@ function bootEmbedWithShared(htmlPath) {
   assert.ok(!rArrestor.remark.includes('空瓶换满瓶'), `氧气回火器 remark must not become 空瓶换满瓶, got: ${rArrestor.remark}`);
   assert.strictEqual(rArrestor.code, '05000119658');
   assert.strictEqual(rArrestor.warehouse, '通用仓');
+  const grouped = hjf.sortAndInsertBlankRows([
+    { ...rC2H2, date: '2026-12-15' },
+    { ...rArrestor, date: '2026-12-15' },
+    { ...rO2, date: '2026-12-15' },
+    { ...rAr5, date: '2026-12-15' }
+  ]);
+  assert.strictEqual(grouped.length, 5, `Expected 1 non-gas + 1 blank + 3 contiguous gases = 5 rows, got ${grouped.length}`);
+  assert.strictEqual(grouped[0].code, '05000119658');
+  assert.strictEqual(grouped[1]._isBlank, true);
+  assert.ok(!grouped[2]._isBlank && !grouped[3]._isBlank && !grouped[4]._isBlank, 'All 5-gas rows must be contiguous with no blank row between 综合仓 and 自制材料仓');
   assert.deepStrictEqual(Array.from(hjf.resolveHjfDefaultPersonsForDept('汽修厂').persons), ['王龙']);
 
   const kps = bootEmbedWithShared('kps_lab_embed.html');
