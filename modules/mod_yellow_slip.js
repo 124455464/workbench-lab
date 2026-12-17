@@ -1475,18 +1475,62 @@
       .replace(/Z/g, '2');
   }
 
+  function extractCkBorrowDocs(rawText) {
+    const out = new Set();
+    const curYear = new Date().getFullYear();
+    const fixYear = d => (curYear <= 2026
+      ? d.replace(/^CK(2006|2016|2028)/, 'CK2026')
+      : d.replace(/^CK(2006|2016)/, 'CK2026'));
+    const text = String(rawText || '').toUpperCase();
+    // 兼容 CK20261214-10341844 / CK20261214-3002 / CK20261214 - 0378 / CK20261214_50084 等不在帐手工领用单号
+    const re = /C[KHX]\s*20\d{6}\s*[-_—–~·]\s*[0-9A-Z]{3,12}/g;
+    (text.match(re) || []).forEach(m => {
+      const cleaned = m.replace(/^C[KHX]/, 'CK').replace(/\s+/g, '').replace(/[_—–~·]/g, '-');
+      out.add(fixYear(cleaned));
+    });
+    return Array.from(out);
+  }
+
+  /** 判断是否为《物资领用单 Equipment (Materials) Borrow List》不在帐手工单版式（绝不可归入 OST ERP） */
+  function isOffBookBorrowLayout(rawText) {
+    const t = String(rawText || '');
+    if (!t) return false;
+    if (/物资领用单|领料借用单|Equipment\s*\(?\s*Materials?\)?\s*Borrow|Borrow\s*List|领料部门\s*Borrowin|Borrowin\s*[:：]|Material\s*coding|印尼语|存货位置/i.test(t)) {
+      return true;
+    }
+    const engCols = [/\bDescription\b/i, /\bIndonesia\b/i, /\bModel\b/i, /\bSerial\b/i].filter(re => re.test(t)).length;
+    if (engCols >= 2) return true;
+    if (extractCkBorrowDocs(t).length > 0) return true;
+    return false;
+  }
+
+  /** 真实 OST ERP 单号严格为 CK + 8位日期 + 0开头的7~10位流水号（总长17~20位），拦截去横杠后的不在帐短号/非0号 */
+  function isLikelyOstErpDoc(doc) {
+    const up = String(doc || '').trim().toUpperCase();
+    return /^CK20\d{6}0\d{6,9}$/.test(up);
+  }
+
   function extractFullDocsFromText(rawText) {
     const out = new Set();
     const curYear = new Date().getFullYear();
     const fixYear = d => (curYear <= 2026
       ? d.replace(/^(CCHF|CCKP|CK)(2006|2016|2028)/, '$12026')
       : d.replace(/^(CCHF|CCKP|CK)(2006|2016)/, '$12026'));
+    const isOffLayout = isOffBookBorrowLayout(rawText);
     const nonDateText = String(rawText || '')
+      // 先屏蔽带连字符的 CK20261214-xxxx 不在帐借用单号，彻底杜绝去横杠后误拼成 OST 单号
+      .replace(/C[KHX]\s*20\d{6}\s*[-_—–~·]\s*[0-9A-Z]{3,12}/gi, '\n')
       .replace(/(?:20\d{2}[-/.年]\s*\d{1,2}[-/.月]\s*\d{1,2}日?|\d{1,2}[/-]\d{1,2}[/-]20\d{2})/g, '\n')
       .replace(/\s+(?=(?:0[1-9]\d{8,9}|[356789]00\d{7})\b)/g, '\n');
     for (const ln of nonDateText.split(/[\r\n]+/)) {
       const compact = ln.replace(/[\t _-]+/g, '');
-      (compact.match(DOC_REGEX) || []).forEach(m => out.add(fixYear(m.toUpperCase())));
+      (compact.match(DOC_REGEX) || []).forEach(m => {
+        const fixed = fixYear(m.toUpperCase());
+        if (fixed.startsWith('CK')) {
+          if (isOffLayout || !isLikelyOstErpDoc(fixed)) return;
+        }
+        out.add(fixed);
+      });
 
       const fuzzy = ln.match(/(?:[CGOQ0]{2}(?:[HNM][FEP]|[KX][PF])|C[KHX])[\s\-_]*[0-9OQDIlLSBGZ|]{4,12}[\s\-_]*[0-9OQDIlLSBGZ|]{4,14}/gi) || [];
       fuzzy.forEach(m => {
@@ -1504,7 +1548,10 @@
           if (/^\d{10,22}$/.test(digits)) out.add(fixYear('CCHF' + digits));
         } else if (s.length >= 12 && /^C[KHX]/.test(s)) {
           const digits = extractBody(s.slice(2));
-          if (/^\d{10,22}$/.test(digits)) out.add(fixYear('CK' + digits));
+          if (/^\d{10,22}$/.test(digits)) {
+            const fixed = fixYear('CK' + digits);
+            if (!isOffLayout && isLikelyOstErpDoc(fixed)) out.add(fixed);
+          }
         }
       });
     }
@@ -1517,7 +1564,7 @@
     for (const d of (docs || [])) {
       const up = String(d || '').trim().toUpperCase();
       if (/^(?:CCHF|CCKP)\d{10,22}$/.test(up)) hjfDocs.push(up);
-      else if (/^CK\d{10,22}$/.test(up)) ostDocs.push(up);
+      else if (isLikelyOstErpDoc(up)) ostDocs.push(up);
     }
     return { hjfDocs, ostDocs };
   }
@@ -1652,22 +1699,22 @@
     }
   }
 
-  function extractCkBorrowDocs(rawText) {
-    const out = new Set();
-    const compact = String(rawText || '').replace(/\s+/g, '').toUpperCase();
-    (compact.match(/CK20\d{6}-[A-Z0-9]{4,12}/g) || []).forEach(m => out.add(m.replace(/^CK(2006|2016)/, 'CK2026')));
-    return Array.from(out);
-  }
-
   function extractOffLedgerBinCodes(rawText) {
     const out = new Set();
     const text = String(rawText || '').toUpperCase();
-    // 严格 A030401 / D020303 等 1字母+5~6位数字货位/物资短编码，兼容 OCR 把 0/1 误读为 O/I/L
+    // 1) 严格 A030401 / D020303 等 1字母+5~6位数字货位/物资短编码，兼容 OCR 把 0/1 误读为 O/I/L
     const matches = text.match(/(?<![A-Z0-9])[A-Z][0-9OILQD]{5,6}(?![A-Z0-9])/g) || [];
     matches.forEach(c => {
       const fixed = c[0] + c.slice(1).replace(/[OQD]/g, '0').replace(/[IL]/g, '1');
       if (/^[A-Z]\d{5,6}$/.test(fixed)) out.add(fixed);
     });
+    // 2) 不在帐《物资领用单 Borrow List》专属 4 位前导0短编码（如 0415 / 0343 / 0021）及 P224/0B21 短码
+    if (isOffBookBorrowLayout(text)) {
+      const cleaned = text.replace(/C[KHX]\s*20\d{6}\s*[-_—–~·]\s*[0-9A-Z]{3,12}/g, ' ');
+      (cleaned.match(/(?<![A-Z0-9:-])0\d{3}(?![A-Z0-9:-])/g) || []).forEach(c => {
+        if (!/^0000$/.test(c)) out.add(c);
+      });
+    }
     return Array.from(out);
   }
 
@@ -1951,10 +1998,12 @@
     };
 
     const { hjfDocs, ostDocs } = splitDocsBySystem(fullDocs);
+    const isOffLayoutPage = isOffBookBorrowLayout(pageRawText);
 
     ostDocs.forEach(d => {
       const up = normalizeDocKey(d);
       if (!up) return;
+      if (isOffLayoutPage && !docMap.has(up)) return;
       const wasNew = recordOstSlip({ doc: up, date: pageDate, pageLabel, codes: pageCodes });
       if (wasNew) newlyOst++;
       if (!matchedDocs.includes(up)) matchedDocs.push(up);
@@ -2563,8 +2612,26 @@
             const offCodes = extractOffLedgerBinCodes(pageText);
             const tail5s = extractTail5FromHeaderText(pageText);
             const pDates = extractDatesFromTextAndDocs(pageText, [...fullDocs, ...ckDocs]);
+            const isOffLayout = isOffBookBorrowLayout(pageText);
+            const hasHjfKpsDoc = fullDocs.some(d => /^(?:CCHF|CCKP)/i.test(d));
             pDates.forEach(d => pdfDatesSet.add(d));
             updateDateInfo();
+
+            if ((isOffLayout || ckDocs.length > 0) && !hasHjfKpsDoc) {
+              if (recordOffLedgerSlip({
+                date: pDates[0] || state.pdfDateInfo.start || '',
+                codes: Array.from(new Set([...offCodes, ...pageCodes])),
+                rawText: pageText,
+                pageLabel,
+                note: ckDocs[0] ? `单号: ${ckDocs[0]}` : '',
+                source: 'pdf'
+              })) newlyOffLedger++;
+              await cachePdfPagePreview(page, [pageLabel], pageLabel);
+              donePages++;
+              scheduleThrottledFlush();
+              updateProgress(`不在帐领用单分流 ${donePages}/${totalPages} 页...`);
+              continue;
+            }
 
             if (fullDocs.length > 0 || pageCodes.length > 0 || ckDocs.length > 0 || offCodes.length > 0) {
               const res = resolveYellowPageMatch(pageLabel, fullDocs, tail5s, pageCodes, docIndex, pDates, pageText);
@@ -2699,10 +2766,14 @@
               updateDateInfo();
 
               const pageLabel = `${job.name} 第${job.p}页`;
-              const isOffCandidate = ckDocs.length > 0 || (offCodes.length > 0 && fullDocs.length === 0);
-              const exactDocHit = (docIndex.docMap.size > 0 && fullDocs.some(d => docIndex.docMap.has(normalizeDocKey(d))))
+              const isOffLayout = isOffBookBorrowLayout(headerTxtAll);
+              const hasHjfKpsDoc = fullDocs.some(d => /^(?:CCHF|CCKP)/i.test(d));
+              const isOffCandidate = ((isOffLayout || ckDocs.length > 0) && !hasHjfKpsDoc) || (offCodes.length > 0 && fullDocs.length === 0);
+              const exactDocHit = !isOffCandidate && (
+                (docIndex.docMap.size > 0 && fullDocs.some(d => docIndex.docMap.has(normalizeDocKey(d))))
                 || (docIndex.docMap.size === 0 && fullDocs.length > 0)
-                || fullDocs.some(d => /^CK\d{10,22}$/.test(d.toUpperCase()));
+                || fullDocs.some(d => isLikelyOstErpDoc(d))
+              );
               const needCropPaddleRescue = state.cropFocusMode && state.paddleMode === 'auto' && !exactDocHit && !isOffCandidate;
               if (state.cropFocusMode && state.paddleMode === 'off' && !exactDocHit && !isOffCandidate && (pageCodes.length > 0 || tail5s.length > 0 || state.offTableRows.length > 0)) {
                 try {
@@ -2726,12 +2797,16 @@
                 } catch (_) {}
               }
 
-              const res = resolveYellowPageMatch(
-                pageLabel, fullDocs, tail5s, pageCodes, docIndex,
-                allTextDates.length ? allTextDates : pageDates,
-                headerTxtAll,
-                needCropPaddleRescue ? { skipNonExact: true } : {}
-              );
+              const finalIsOff = ((isOffBookBorrowLayout(headerTxtAll) || ckDocs.length > 0) && !fullDocs.some(d => /^(?:CCHF|CCKP)/i.test(d)));
+              let res = { newlyRecovered: 0, newlyOst: 0, newlyAmbiguous: 0, matchedAny: false, matchedDocs: [], exactMatch: false };
+              if (!finalIsOff) {
+                res = resolveYellowPageMatch(
+                  pageLabel, fullDocs, tail5s, pageCodes, docIndex,
+                  allTextDates.length ? allTextDates : pageDates,
+                  headerTxtAll,
+                  needCropPaddleRescue ? { skipNonExact: true } : {}
+                );
+              }
               newlyFound += res.newlyRecovered;
               newlyOst += res.newlyOst;
               newlyAmbiguous += res.newlyAmbiguous;
@@ -2745,12 +2820,13 @@
               }
 
               let pageHandled = res.matchedAny;
-              if (!pageHandled && (ckDocs.length > 0 || (offCodes.length > 0 && fullDocs.length === 0))) {
+              if (!pageHandled && (finalIsOff || ckDocs.length > 0 || (offCodes.length > 0 && fullDocs.length === 0))) {
                 // 混合 PDF 里发现的不在帐页：送入不在帐中英文精扫队列，提取物资名称 + 车间 + 编码！
                 offLedgerQueue.push({
                   name: job.name, p: job.p, page: job.page, pageLabel,
                   initCodes: Array.from(new Set([...offCodes, ...pageCodes])),
-                  initDate: pageDates[0] || ''
+                  initDate: pageDates[0] || '',
+                  initNote: ckDocs[0] ? `单号: ${ckDocs[0]}` : ''
                 });
                 pageHandled = true;
               }
@@ -2805,6 +2881,7 @@
               codes: mergedCodes,
               rawText: offRes.rawText || '',
               pageLabel: item.pageLabel,
+              note: item.initNote || '',
               source: 'pdf'
             })) newlyOffLedger++;
             if (item.pageLabel) {
@@ -2908,11 +2985,15 @@
               pageDates.forEach(d => pdfDatesSet.add(d));
               updateDateInfo();
 
-              const res = resolveYellowPageMatch(
-                item.pageLabel, fullDocs, tail5s, pageCodes, docIndex,
-                allTextDates.length ? allTextDates : (item.dateHint ? [item.dateHint] : []),
-                tAll
-              );
+              const paddleIsOff = (isOffBookBorrowLayout(tAll) || ckDocs.length > 0) && !fullDocs.some(d => /^(?:CCHF|CCKP)/i.test(d));
+              let res = { newlyRecovered: 0, newlyOst: 0, newlyAmbiguous: 0, matchedAny: false, matchedDocs: [], exactMatch: false };
+              if (!paddleIsOff) {
+                res = resolveYellowPageMatch(
+                  item.pageLabel, fullDocs, tail5s, pageCodes, docIndex,
+                  allTextDates.length ? allTextDates : (item.dateHint ? [item.dateHint] : []),
+                  tAll
+                );
+              }
               newlyFound += res.newlyRecovered;
               newlyOst += res.newlyOst;
               newlyAmbiguous += res.newlyAmbiguous;
@@ -2926,13 +3007,14 @@
               }
 
               let handled = res.matchedAny;
-              if (!handled && (ckDocs.length > 0 || (offCodes.length > 0 && fullDocs.length === 0) || (state.offTableRows.length > 0 && /[\u4e00-\u9fa5]{3,}/.test(tAll)))) {
+              if (!handled && (paddleIsOff || ckDocs.length > 0 || (offCodes.length > 0 && fullDocs.length === 0) || (state.offTableRows.length > 0 && /[\u4e00-\u9fa5]{3,}/.test(tAll)))) {
                 if (recordOffLedgerSlip({
                   date: pageDates[0] || item.dateHint || state.pdfDateInfo.start || '',
                   dept: extractOffLedgerDeptFromText(tAll),
                   codes: Array.from(new Set([...offCodes, ...pageCodes])),
                   rawText: tAll,
                   pageLabel: item.pageLabel,
+                  note: ckDocs[0] ? `单号: ${ckDocs[0]}` : '',
                   source: 'pdf'
                 })) newlyOffLedger++;
                 if (item.pageLabel) {
@@ -3639,10 +3721,12 @@
 
       const renderUnmatchedPhotoPanel = (panelTitle, items) => {
         if (!items || !items.length) return '';
+        const badOstCount = isOst ? items.filter(it => !isLikelyOstErpDoc(it.cacheKey)).length : 0;
         return `
           <div class="panel" style="border-color:#fca5a5;background:#fef2f2;">
             <div class="panel-title" style="margin-bottom:8px;">
               <span style="color:#991b1b;">🔴 ${panelTitle}（共 <b>${items.length}</b> 张 · 可直接就地核销填「是」，无需翻回顶部）</span>
+              ${isOst && badOstCount > 0 ? `<button type="button" class="btn-sm" id="y-ost-move-bad-off" style="background:#7c3aed;border-color:#6d28d9;color:#fff;font-weight:700;" title="将非 OST ERP 格式的领用单（如去横杠短号/借用单）一键移入不在帐">🧹 移至不在帐 (${badOstCount})</button>` : ''}
             </div>
             <div data-scroll-id="unmatched-photos" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(235px,1fr));gap:10px;max-height:460px;overflow-y:auto;">
               ${items.map(it => {
@@ -3668,6 +3752,7 @@
                   <div style="display:flex;gap:4px;align-items:center;margin-top:2px;">
                     <input type="text" class="y-photo-tail-inp" data-remove-ocr="${U.escHtml(it.cacheKey)}" placeholder="输单号后4位回车填「是」" style="flex:1;min-width:0;height:26px;padding:0 6px;font-size:11.5px;border:1px solid #cbd5e1;border-radius:5px;" />
                     <button type="button" class="btn-sm y-photo-tail-ok" data-remove-ocr="${U.escHtml(it.cacheKey)}" style="background:#16a34a;border-color:#15803d;color:#fff;padding:2px 7px;font-size:11px;font-weight:700;">✔是</button>
+                    ${isOst ? `<button type="button" class="btn-sm y-ost-to-off" data-doc="${U.escHtml(it.cacheKey)}" style="background:#f5f3ff;border-color:#c4b5fd;color:#6d28d9;padding:2px 6px;font-size:11px;font-weight:700;" title="移入「不在帐」单据列表">↪不在帐</button>` : ''}
                   </div>
                 </div>`;
               }).join('')}
@@ -4494,6 +4579,50 @@
         }
       });
     });
+
+    const moveOstDocToOff = (docKey) => {
+      const k = normalizeDocKey(docKey);
+      const item = state.ostRecoveredList.find(o => normalizeDocKey(o.doc) === k);
+      if (!item) return false;
+      state.ostRecoveredList = state.ostRecoveredList.filter(o => normalizeDocKey(o.doc) !== k);
+      state.recoveredSet.delete(k);
+      const cache = getDocPreview(item.doc, item.pageLabel);
+      const pLabel = item.pageLabel || `移入_${item.doc}`;
+      if (cache && pLabel) setDocPreview(pLabel, { ...cache, pageLabel: pLabel });
+      recordOffLedgerSlip({
+        date: item.date || '',
+        dept: '',
+        codes: item.codes || [],
+        rawText: '',
+        pageLabel: pLabel,
+        note: `原单号: ${item.doc}`,
+        source: 'pdf'
+      });
+      return true;
+    };
+    root.querySelectorAll('.y-ost-to-off').forEach(btn => {
+      btn.onclick = () => {
+        if (!moveOstDocToOff(btn.dataset.doc || '')) return;
+        applyYellowAndReasons();
+        persistState();
+        renderModule(root);
+        U.toast('已将该单移至「不在帐」页签', 'success');
+      };
+    });
+    const btnMoveBadOst = root.querySelector('#y-ost-move-bad-off');
+    if (btnMoveBadOst) {
+      btnMoveBadOst.onclick = () => {
+        const badDocs = state.ostRecoveredList.filter(o => !isLikelyOstErpDoc(o.doc)).map(o => o.doc);
+        let moved = 0;
+        badDocs.forEach(d => { if (moveOstDocToOff(d)) moved++; });
+        if (moved > 0) {
+          applyYellowAndReasons();
+          persistState();
+          renderModule(root);
+          U.toast(`已一键将 ${moved} 张非 OST 单据移至「不在帐」`, 'success');
+        }
+      };
+    }
 
     // 标记回收（不在帐表）
     root.querySelectorAll('.y-off-mark-rec').forEach(btn => {

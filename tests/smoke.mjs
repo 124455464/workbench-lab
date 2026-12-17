@@ -351,6 +351,9 @@ function bootEmbedWithShared(htmlPath) {
   assert.ok(yellowSrc.includes('findFuzzyDocCandidates'), 'mod_yellow_slip must support 5<->6 fuzzy doc matching');
   assert.ok(yellowSrc.includes('quickMarkByTailInput'), 'mod_yellow_slip must support inline photo tail quick-mark');
   assert.ok(yellowSrc.includes('data-scroll-id="unmatched-photos"'), 'mod_yellow_slip must preserve photo grid scroll position');
+  assert.ok(yellowSrc.includes('isOffBookBorrowLayout'), 'mod_yellow_slip must route Borrow List slips to off-book instead of OST');
+  assert.ok(yellowSrc.includes('isLikelyOstErpDoc'), 'mod_yellow_slip must guard OST against short/non-zero CK borrow numbers');
+  assert.ok(yellowSrc.includes('y-ost-move-bad-off'), 'mod_yellow_slip must support one-click move of misclassified OST cards to off-book');
 
   const laobaoSrc = fs.readFileSync('modules/mod_laobao.js', 'utf8');
   new vm.Script(laobaoSrc, { filename: 'modules/mod_laobao.js' });
