@@ -647,6 +647,7 @@
   function normMatchText(s) {
     return String(s || '')
       .toUpperCase()
+      .replace(/[\[【]\s*停用\s*[\]】]/g, '')
       .replace(/（[^）]*）|\([^)]*\)/g, ' ')
       .replace(/[^\u4e00-\u9fa5A-Z0-9]+/g, '')
       .trim();
@@ -661,7 +662,7 @@
     return s ? parseFloat(s[0]) : NaN;
   }
 
-  /** 二次多维度交叉评分（部门 + 物资名称 + 领料人 + 备注 + 数量），专治编码淡/缺/未识别单据 */
+  /** 二次多维度交叉评分（部门 + 物资名称 + 领料人 + 备注 + 数量/合计数），专治编码淡/缺/未识别单据 */
   function secondaryMatchScore(ticket, page, sDate, eDate) {
     const meta = page && page.aiMeta;
     if (!meta) return { score: 0, reasons: [] };
@@ -672,6 +673,7 @@
     const pNames = (meta.names || []).map(normMatchText).filter(s => s.length >= 2);
     const pRemarks = (meta.remarks || []).map(normMatchText).filter(s => s.length >= 2);
     const pQtys = (meta.qtys || []).map(parseQtyNum).filter(n => Number.isFinite(n) && n > 0);
+    const pQtySum = pQtys.length > 1 ? pQtys.reduce((a, b) => a + b, 0) : 0;
     const pAllText = [pDept, pPerson, ...pNames, ...pRemarks].join(' ');
     if (!pAllText.trim()) return { score: 0, reasons: [] };
 
@@ -690,12 +692,16 @@
     }
     if (deptHit) { score += 8; reasons.push('部门'); }
 
-    // 2. 领料人匹配 (+6)
+    // 2. 领料人匹配 (+6，兼容 "FURNACE 1 李广" 拆字命中表头备注或领料人)
     const tPerson = normMatchText(ticket.rec);
+    const tPersonTokens = Array.from(new Set([
+      tPerson,
+      ...((String(ticket.rec || '').match(/[\u4e00-\u9fa5]{2,4}|[A-Za-z]{4,}/g) || []).map(normMatchText))
+    ])).filter(s => s.length >= 2);
     let personHit = false;
-    if (tPerson && tPerson.length >= 2 && (
-      (pPerson && (pPerson.includes(tPerson) || tPerson.includes(pPerson))) ||
-      pRemarks.some(rm => rm.includes(tPerson))
+    if (tPersonTokens.length && (
+      (pPerson && tPersonTokens.some(tk => pPerson.includes(tk) || tk.includes(pPerson))) ||
+      pRemarks.some(rm => tPersonTokens.some(tk => rm.includes(tk)))
     )) {
       personHit = true;
       score += 6;
@@ -711,7 +717,6 @@
       if (tn.length >= 2) {
         const hit = pNames.some(pn => {
           if (pn === tn || pn.includes(tn) || tn.includes(pn)) return true;
-          // 核心前3~4字或最长公共子串 >= 3 字
           if (tn.length >= 3 && pn.length >= 3) {
             for (let i = 0; i <= tn.length - 3; i++) {
               if (pn.includes(tn.slice(i, i + 3))) return true;
@@ -722,7 +727,10 @@
         if (hit) nameHits++;
       }
       const tq = parseQtyNum(it.qty);
-      if (!qtyHit && Number.isFinite(tq) && tq > 0 && pQtys.some(pq => Math.abs(pq - tq) < 1e-6)) {
+      if (!qtyHit && Number.isFinite(tq) && tq > 0 && (
+        pQtys.some(pq => Math.abs(pq - tq) < 1e-4) ||
+        (pQtySum > 0 && Math.abs(pQtySum - tq) < 1e-3)
+      )) {
         qtyHit = true;
       }
       const tr = normMatchText(it.remark);
@@ -856,68 +864,69 @@
     return newlyAuto;
   }
 
-  /** 对手机拍摄/黄单扫描页做灰度对比度拉伸，大幅提升 Tesseract 对 11 位物料编码的识别率 */
+  /** Bradley 局部自适应二值化（去阴影、去针打底噪、抗表格竖线干扰） */
   function preprocessScanCanvas(src, rotateDeg = 0) {
-    const sw = src.width;
-    const sh = src.height;
     const c = document.createElement('canvas');
-    if (rotateDeg === 90 || rotateDeg === 270) {
-      c.width = sh;
-      c.height = sw;
-    } else {
-      c.width = sw;
-      c.height = sh;
-    }
+    if (rotateDeg === 90 || rotateDeg === 270) { c.width = src.height; c.height = src.width; }
+    else { c.width = src.width; c.height = src.height; }
     const ctx = c.getContext('2d', { willReadFrequently: true });
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, c.width, c.height);
-    if (rotateDeg === 90) {
-      ctx.translate(c.width, 0);
-      ctx.rotate(Math.PI / 2);
-    } else if (rotateDeg === 270) {
-      ctx.translate(0, c.height);
-      ctx.rotate(-Math.PI / 2);
-    }
+    if (rotateDeg === 90) { ctx.translate(c.width, 0); ctx.rotate(Math.PI / 2); }
+    else if (rotateDeg === 270) { ctx.translate(0, c.height); ctx.rotate(-Math.PI / 2); }
     ctx.drawImage(src, 0, 0);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
 
     try {
-      const imgData = ctx.getImageData(0, 0, c.width, c.height);
+      const w = c.width, h = c.height;
+      const imgData = ctx.getImageData(0, 0, w, h);
       const d = imgData.data;
-      // 采样统计亮度分布，避开极端黑边/白边（5% ~ 95% 分位做线性拉伸）
-      const hist = new Uint32Array(256);
-      for (let i = 0; i < d.length; i += 16) {
-        const g = (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
-        hist[g]++;
+      const n = w * h;
+      const gray = new Uint8Array(n);
+      const integral = new Float64Array(n);
+
+      for (let y = 0; y < h; y++) {
+        let rowSum = 0;
+        const rowOff = y * w;
+        for (let x = 0; x < w; x++) {
+          const idx = rowOff + x;
+          const p = idx << 2;
+          const g = (d[p] * 90 + d[p + 1] * 140 + d[p + 2] * 26) >> 8;
+          gray[idx] = g;
+          rowSum += g;
+          integral[idx] = rowSum + (y > 0 ? integral[idx - w] : 0);
+        }
       }
-      const totalSamples = (d.length >> 4) || 1;
-      let acc = 0, lo = 0, hi = 255;
-      for (let v = 0; v < 256; v++) {
-        acc += hist[v];
-        if (acc >= totalSamples * 0.04) { lo = v; break; }
-      }
-      acc = 0;
-      for (let v = 255; v >= 0; v--) {
-        acc += hist[v];
-        if (acc >= totalSamples * 0.06) { hi = v; break; }
-      }
-      const span = Math.max(32, hi - lo);
-      const scale = 255 / span;
-      for (let i = 0; i < d.length; i += 4) {
-        const g = (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
-        let v = (g - lo) * scale;
-        // 轻微压深文字墨迹、提亮黄纸底色
-        v = v < 155 ? v * 0.78 : Math.min(255, v * 1.12);
-        const out = v < 0 ? 0 : (v > 255 ? 255 : v);
-        d[i] = d[i + 1] = d[i + 2] = out;
+
+      const radius = Math.max(12, Math.min(52, Math.round(Math.min(w, h) / 26)));
+      const tFactor = 0.89;
+      const minDiff = 11;
+
+      for (let y = 0; y < h; y++) {
+        const y1 = Math.max(0, y - radius);
+        const y2 = Math.min(h - 1, y + radius);
+        const rowOff = y * w;
+        for (let x = 0; x < w; x++) {
+          const x1 = Math.max(0, x - radius);
+          const x2 = Math.min(w - 1, x + radius);
+          const count = (x2 - x1 + 1) * (y2 - y1 + 1);
+          const sum = integral[y2 * w + x2]
+            - (y1 > 0 ? integral[(y1 - 1) * w + x2] : 0)
+            - (x1 > 0 ? integral[y2 * w + (x1 - 1)] : 0)
+            + (y1 > 0 && x1 > 0 ? integral[(y1 - 1) * w + (x1 - 1)] : 0);
+          const localMean = sum / count;
+          const g = gray[rowOff + x];
+          const out = ((g < localMean * tFactor) && ((localMean - g) >= minDiff)) ? 0 : 255;
+          const p = (rowOff + x) << 2;
+          d[p] = d[p + 1] = d[p + 2] = out;
+        }
       }
       ctx.putImageData(imgData, 0, 0);
     } catch { /* ignore */ }
     return c;
   }
 
-  /** 精准裁剪指定区域并放大 + 灰度对比度拉伸（专治出库单左侧窄列「物料 Code」小字号漏识） */
-  function cropAndEnhanceCanvas(src, rect, scaleUp = 2.4) {
+  function cropRawCanvas(src, rect, scaleUp = 2.4) {
     const sx = Math.max(0, Math.round(src.width * rect.x));
     const sy = Math.max(0, Math.round(src.height * rect.y));
     const sw = Math.max(20, Math.min(src.width - sx, Math.round(src.width * rect.w)));
@@ -931,7 +940,12 @@
     tctx.imageSmoothingEnabled = true;
     tctx.imageSmoothingQuality = 'high';
     tctx.drawImage(src, sx, sy, sw, sh, 0, 0, tmp.width, tmp.height);
-    return preprocessScanCanvas(tmp, 0);
+    return tmp;
+  }
+
+  /** 精准裁剪指定区域并放大 + Bradley 二值化 */
+  function cropAndEnhanceCanvas(src, rect, scaleUp = 2.4) {
+    return preprocessScanCanvas(cropRawCanvas(src, rect, scaleUp), 0);
   }
 
   async function getOcrWorkerPool() {
@@ -941,7 +955,10 @@
     const nWorkers = Math.min(3, (navigator.hardwareConcurrency || 4) >= 4 ? 3 : 2);
     for (let i = 0; i < nWorkers; i++) {
       const w = await Tesseract.createWorker('eng');
-      await w.setParameters({ tessedit_char_whitelist: 'CCHFKGOQILSBZ0123456789-./ ' });
+      await w.setParameters({
+        tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-./: ',
+        tessedit_pageseg_mode: '11'
+      });
       pool.push(w);
     }
     ocrWorkers = pool;
@@ -1074,6 +1091,15 @@
               combinedTxt += codeColTxt + '\n';
               extractCodesFromText(codeColTxt).forEach(c => codeSet.add(c));
 
+              // 1b) 若二值化左列未检出编码，对清晰原图左列直接放大识别一次（防清晰黑字被二值化打断）
+              if (codeSet.size === 0) {
+                const rawColCanvas = cropRawCanvas(src, { x: 0.01, y: 0.14, w: 0.42, h: 0.80 }, 2.2);
+                const rRawCol = worker ? await worker.recognize(rawColCanvas) : await Tesseract.recognize(rawColCanvas, 'eng');
+                const rawColTxt = rRawCol.data.text || '';
+                combinedTxt += rawColTxt + '\n';
+                extractCodesFromText(combinedTxt).forEach(c => codeSet.add(c));
+              }
+
               // 2) 专扫表头单据号、版式与日期区（上提至 y=5%~39%，完整覆盖《物资领用单 / Borrow List》顶部标题与单号）
               const hdrCanvas = cropAndEnhanceCanvas(src, { x: 0.02, y: 0.05, w: 0.96, h: 0.34 }, 1.6);
               const rHdr = worker ? await worker.recognize(hdrCanvas) : await Tesseract.recognize(hdrCanvas, 'eng');
@@ -1192,6 +1218,8 @@
     if (ownLock) state.scanning = true;
     let done = 0;
     let recovered = 0;
+    let failCnt = 0;
+    let lastAiError = '';
     let abortedReason = '';
     const total = pages.length;
 
@@ -1208,6 +1236,7 @@
     const sleepMs = ms => new Promise(r => setTimeout(r, ms));
     const callOcrWithRetry = async (pg) => {
       const delays = [1200, 2600, 4500];
+      let lastErr = '';
       for (let attempt = 0; attempt <= delays.length; attempt++) {
         try {
           const resp = await fetch('/api/ocr-shot', {
@@ -1223,21 +1252,25 @@
           const j = await resp.json().catch(() => null);
           if (resp.ok && j && j.ok) return { ok: true, data: j.data || {} };
           if (j && j.configured === false) return { ok: false, fatal: '未配置云端 AI Key' };
-          const retryable = resp.status === 429 || resp.status >= 500 || resp.status === 408;
+          lastErr = (j && j.error) ? String(j.error) : `HTTP ${resp.status}`;
+          const retryable = resp.status === 429 || resp.status >= 500 || resp.status === 408
+            || !!(j && j.retryable)
+            || /429|500|502|503|504|408|timeout|RESOURCE_EXHAUSTED|overloaded|暂不可用/i.test(lastErr);
           if (retryable && attempt < delays.length) {
             await sleepMs(delays[attempt]);
             continue;
           }
-          return { ok: false };
-        } catch (_) {
+          return { ok: false, error: lastErr };
+        } catch (err) {
+          lastErr = err && err.message ? err.message : '网络异常';
           if (attempt < delays.length) {
             await sleepMs(delays[attempt]);
             continue;
           }
-          return { ok: false };
+          return { ok: false, error: lastErr };
         }
       }
-      return { ok: false };
+      return { ok: false, error: lastErr };
     };
 
     let idx = 0;
@@ -1251,6 +1284,8 @@
               abortedReason = resAi.fatal;
               break;
             }
+            failCnt++;
+            if (resAi.error) lastAiError = resAi.error;
             done++;
             updateAiStatus();
             continue;
@@ -1269,6 +1304,7 @@
 
           const names = [];
           const remarks = [];
+          if (meta.remark) remarks.push(meta.remark);
           const qtys = [];
           for (const r of rows) {
             if (r.code) {
@@ -1307,7 +1343,9 @@
             if (added > 0) refreshIfVisible();
           }
           updateAiStatus();
-        } catch (_) {
+        } catch (err) {
+          failCnt++;
+          if (err && err.message) lastAiError = err.message;
           done++;
           updateAiStatus();
         }
@@ -1329,12 +1367,18 @@
           const hasAiInfo = !!(p.aiMeta && (p.aiMeta.dept || (p.aiMeta.names && p.aiMeta.names.length > 0)));
           return (!p.codes || !p.codes.length) && !hasAiInfo;
         }).length;
+        const errHint = (!abortedReason && failCnt > 0 && lastAiError) ? ` · 接口失败${failCnt}页(${lastAiError.slice(0, 60)})` : '';
         state.scanLog = abortedReason
           ? `⚠️ AI 二次精扫已跳过（${abortedReason}）`
-          : `✅ AI 二次精扫完成：补扫 ${done} 页（有效识别 ${recovered} 页，剩余问题页 ${leftProb}）｜ 当前已核销 ${autoCnt}/${scoped.length} 张，剩 ${remainCnt} 张待核`;
+          : `✅ AI 二次精扫完成：补扫 ${done} 页（有效识别 ${recovered} 页，剩余问题页 ${leftProb}${errHint}）｜ 当前已核销 ${autoCnt}/${scoped.length} 张，剩 ${remainCnt} 张待核`;
         setGlobalBgPill(`✅ AI精扫完成 · 剩${remainCnt}单`, true, true);
         setTimeout(() => { if (!state.scanning) setGlobalBgPill('', false); }, 10000);
-        U.toast(abortedReason ? `AI 二次精扫未启用：${abortedReason}` : `✨ AI 二次精扫完成：有效补提 ${recovered}/${done} 页，当前剩余 ${remainCnt} 张待核对`, abortedReason ? 'warn' : 'success');
+        U.toast(abortedReason
+          ? `AI 二次精扫未启用：${abortedReason}`
+          : (recovered === 0 && failCnt > 0 && lastAiError
+            ? `AI 精扫接口异常：${lastAiError.slice(0, 80)}`
+            : `✨ AI 二次精扫完成：有效补提 ${recovered}/${done} 页，当前剩余 ${remainCnt} 张待核对`),
+          (abortedReason || (recovered === 0 && failCnt > 0)) ? 'warn' : 'success');
       }
     } finally {
       if (ownLock) {
@@ -1546,7 +1590,7 @@
                     </div>
                   </div>
                   <div style="font-size:12px;color:${isNotIssued ? '#64748b' : '#1e293b'};line-height:1.55;${isNotIssued ? 'text-decoration:line-through;' : ''}">
-                    ${t.items.map(it => `${U.escHtml(it.name)}(<b>${U.escHtml(it.qty)}${U.escHtml(it.unit)}</b>)`).join('、')}
+                    ${t.items.map(it => `${it.code ? `<span style="font-family:monospace;color:#2563eb;font-size:11px;margin-right:2px;">[${U.escHtml(it.code)}]</span>` : ''}${U.escHtml(it.name)}(<b>${U.escHtml(it.qty)}${U.escHtml(it.unit)}</b>)`).join('、')}
                   </div>
                 </div>
               `;

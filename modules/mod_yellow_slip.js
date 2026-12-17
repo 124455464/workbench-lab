@@ -3353,6 +3353,7 @@
     setGlobalBgPill(`✨ AI识别不在帐照片 0/${targets.length}`, true, false);
     refreshIfVisible();
 
+    const sleepMs = ms => new Promise(r => setTimeout(r, ms));
     let idx = 0;
     const worker = async () => {
       while (idx < targets.length && !aborted) {
@@ -3360,24 +3361,33 @@
         const cache = getDocPreview(o.pageLabel, o.doc);
         const imgUrl = cache && (cache.fullUrl || cache.thumbUrl);
         if (!imgUrl) { done++; continue; }
-        try {
-          const resp = await fetch('/api/ocr-shot', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              imageBase64: imgUrl,
-              mimeType: 'image/jpeg',
-              module: companyMode,
-              mode: 'slip'
-            })
-          });
-          const j = await resp.json().catch(() => null);
-          if (!resp.ok || !j || !j.ok) {
+        let aiData = null;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            const resp = await fetch('/api/ocr-shot', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                imageBase64: imgUrl,
+                mimeType: 'image/jpeg',
+                module: companyMode,
+                mode: 'slip'
+              })
+            });
+            const j = await resp.json().catch(() => null);
+            if (resp.ok && j && j.ok) { aiData = j.data || {}; break; }
             if (j && j.configured === false) { aborted = '未配置云端 AI Key'; break; }
-            done++;
-            continue;
+            const errTxt = (j && j.error) ? String(j.error) : `HTTP ${resp.status}`;
+            const retryable = resp.status === 429 || resp.status >= 500 || !!(j && j.retryable) || /429|500|502|503|504|timeout|RESOURCE_EXHAUSTED|暂不可用/i.test(errTxt);
+            if (retryable && attempt < 2) { await sleepMs(attempt === 0 ? 1200 : 2800); continue; }
+            break;
+          } catch (_) {
+            if (attempt < 2) { await sleepMs(1500); continue; }
           }
-          const d = j.data || {};
+        }
+        if (aborted) break;
+        if (aiData) {
+          const d = aiData;
           const meta = d.meta || {};
           const rows = Array.isArray(d.rows) ? d.rows : [];
           if (meta.date) o.date = meta.date;
@@ -3405,9 +3415,9 @@
           if (items.length) o.items = items;
           if (names.length) o.note = names.slice(0, 4).join('、');
           if (specs.length) o.spec = specs.slice(0, 3).join(' / ');
-          o.rawText = [o.dept, ...codes, ...names, ...specs].filter(Boolean).join(' ');
+          o.rawText = [o.dept, meta.remark || '', ...codes, ...names, ...specs].filter(Boolean).join(' ');
           if (codes.length || names.length || deptParts.length) okCnt++;
-        } catch (_) {}
+        }
         done++;
         setGlobalBgPill(`✨ AI识别不在帐照片 ${done}/${targets.length}`, true, false);
       }

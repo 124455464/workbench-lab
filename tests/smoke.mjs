@@ -139,10 +139,46 @@ console.log('[1/5] Syntax check PASSED (all JS + HTML inline scripts + ESM ocr-s
     assert.strictEqual(jOk.data.meta.date, '2026-12-14');
     assert.strictEqual(jOk.data.rows[0].name, '非氧化性杀菌剂');
     assert.strictEqual(jOk.data.rows[1].qty, '20');
+
+    // Verify mode:'slip' is honored (never downgraded to auto/controlCard) and preserves meta.remark + multi-row
+    globalThis.fetch = async () => ({
+      ok: true,
+      text: async () => JSON.stringify({
+        candidates: [{
+          content: {
+            parts: [{
+              text: JSON.stringify({
+                isControlCard: true,
+                meta: { docNo: 'CCHF2026121600015711', date: '2026-12-16', dept: '电炉一车间', remark: 'FURNACE 1 李广' },
+                rows: [
+                  { code: '03000003121', name: '脱模剂', unit: '吨', qty: '15.6' },
+                  { code: '03000003121', name: '脱模剂', unit: '吨', qty: '13.2' }
+                ]
+              })
+            }]
+          }
+        }]
+      })
+    });
+    const rSlip = await onRequestPost({
+      request: new Request('https://x/api/ocr-shot', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageBase64: 'data:image/jpeg;base64,AAAA', module: 'hjf', mode: 'slip' })
+      }),
+      env: { GEMINI_API_KEY: 'test-key' }
+    });
+    const jSlip = await rSlip.json();
+    assert.strictEqual(jSlip.ok, true);
+    assert.strictEqual(jSlip.data.isControlCard, false, 'mode=slip must force isControlCard=false');
+    assert.strictEqual(jSlip.data.meta.dept, '电炉一车间');
+    assert.strictEqual(jSlip.data.meta.remark, 'FURNACE 1 李广');
+    assert.strictEqual(jSlip.data.rows.length, 2, 'mode=slip must preserve all rows');
+    assert.strictEqual(jSlip.data.rows[0].code, '03000003121');
   } finally {
     globalThis.fetch = origFetch;
   }
-  console.log('[2/5] /api/ocr-shot (AI Studio + AQ. Vertex fallback + normalization) PASSED');
+  console.log('[2/5] /api/ocr-shot (AI Studio + AQ. Vertex fallback + mode=slip + normalization) PASSED');
 }
 
 // 3. core_utils.js pure-clipboard image guard + local OCR anti-pollution + stock calibration
@@ -345,6 +381,9 @@ function bootEmbedWithShared(htmlPath) {
   assert.ok(photoSrc.includes("addEventListener('beforeunload'"), 'mod_photo_check must guard beforeunload while scanning');
   assert.ok(photoSrc.includes('secondaryMatchScore'), 'mod_photo_check must support secondary dept/name/remark matching');
   assert.ok(photoSrc.includes('runAiRescanProblemPages'), 'mod_photo_check must support AI secondary rescan');
+  assert.ok(photoSrc.includes("tessedit_pageseg_mode: '11'"), 'mod_photo_check must enable Tesseract PSM 11 for grid tables');
+  assert.ok(photoSrc.includes('cropRawCanvas'), 'mod_photo_check must include raw unbinarized left-col OCR fallback');
+  assert.ok(photoSrc.includes('pQtySum'), 'mod_photo_check secondaryMatchScore must match multi-row summed qty');
 
   const yellowSrc = fs.readFileSync('modules/mod_yellow_slip.js', 'utf8');
   new vm.Script(yellowSrc, { filename: 'modules/mod_yellow_slip.js' });

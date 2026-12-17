@@ -111,6 +111,7 @@ function buildVisionPrompt(moduleName, modeHint) {
     '    "dept": "领料部门/车间/区域，无则空串",',
     '    "person": "领料人姓名，无则空串",',
     '    "warehouse": "公共仓库名，无则空串",',
+    '    "remark": "表头备注（如 FURNACE 1 李广 / GA MTC TKI Stevaldo），无则空串",',
     '    "pickupFlag": "补单 / 自取 / 空串"',
     '  },',
     '  "rows": [',
@@ -144,6 +145,7 @@ function normalizeVisionPayload(rawObj, modeHint) {
     dept: isControlCard ? '' : cleanStr(metaIn.dept),
     person: isControlCard ? '' : cleanStr(metaIn.person),
     warehouse: isControlCard ? '' : cleanStr(metaIn.warehouse),
+    remark: isControlCard ? '' : cleanStr(metaIn.remark),
     pickupFlag: isControlCard ? '' : cleanStr(metaIn.pickupFlag)
   };
 
@@ -364,7 +366,7 @@ export async function onRequestPost(context) {
   if (mimeType === 'image/jpg') mimeType = 'image/jpeg';
 
   const moduleName = String(body?.module || 'hjf').toLowerCase();
-  const modeHint = ['auto', 'card', 'table'].includes(body?.mode) ? body.mode : 'auto';
+  const modeHint = ['auto', 'card', 'table', 'slip'].includes(body?.mode) ? body.mode : 'auto';
   const prompt = buildVisionPrompt(moduleName, modeHint);
 
   const errors = [];
@@ -419,10 +421,13 @@ export async function onRequestPost(context) {
     }
   }
 
+  const errText = errors.slice(0, 2).join(' | ');
+  const retryable = /429|500|502|503|504|408|timeout|RESOURCE_EXHAUSTED|overloaded/i.test(errText);
   return jsonResp({
     ok: false,
     configured: true,
+    retryable,
     reason: 'VISION_FAILED',
-    error: `AI 视觉服务暂不可用（${errors.slice(0, 2).join(' | ')}）`
+    error: `AI 视觉服务暂不可用（${errText}）`
   }, 200);
 }
