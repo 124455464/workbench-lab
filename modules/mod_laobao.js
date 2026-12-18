@@ -15,7 +15,7 @@
   const ROSTER_IDB_KEY = 'rosters_v1';
 
   const EXCLUDE_TISSUE = ['纸巾', '抽纸', '卷纸', '卫生纸', '面巾纸', '擦手纸', '餐巾纸'];
-  const SKIP_SHEET_RE = /纸巾|抽纸|卷纸|卫生纸|无ID信息|问题人员名单|车间物资明细|^(汇总|总汇总|统计)$/i;
+  const SKIP_SHEET_RE = /纸巾|抽纸|卷纸|卫生纸|无ID信息|问题人员名单|车间物资明细|^(汇总|总汇总|总数量|总计|合计|统计)$/i;
   const META_COL_RE = /^(序号|no\.?|编号|岗位分类|岗位名称|岗位|职位|工种|jabatan|posisi|position|部门|departemen|department|bagian|divisi|车间|班组|单位|公司|姓名|中文名|印方姓名|领用人|领料人|人员|员工|name|nama|id卡号|id号|卡号|工号|id|nik|状态|是否休假|休假|请假|在岗|在职|status|备注|说明|keterangan|ket|正确id|照片|签字|签名|领用签字|领取签字|日期|时间|合计|总计|小计)$/i;
   const GENERIC_GROUP_RE = /^(劳保物资|劳保用品|领用物资|劳保明细|申领物资|发放物资|物资名称|物品)$/i;
   const LEAVE_TEXT_RE = /^(?:休|假|离|退)$|休假|请假|休息|公休|年休|病假|事假|产假|离职|回国|不在岗|调离|调走|旷工|停职|cuti|resign/i;
@@ -44,9 +44,10 @@
     idResignFileName: '',
     idResignByNik: {},
     idResignByName: {},
-    workshops: [],           // [{ fileName, sheetName, availableSheets, expectedCompany, activePeople, cnActive, idActive, leaveSkipped, groupCount, itemMap, people, issues, details }]
+    workshops: [],           // [{ fileName, sheetName, availableSheets, selectedSheets, sheetsData, expectedCompany, activePeople, cnActive, idActive, leaveSkipped, groupCount, itemMap, people, issues, details }]
     workshopFilter: 'ALL',   // 'ALL' | 'MULTI' | <single fileName>
     selectedWorkshops: [],   // 多选筛选的车间表 fileName 列表（空数组 = 全部汇总）
+    sheetConfigFile: '',     // 当前展开子表(Sheet)多选栏的文件名
     page: 1
   };
 
@@ -663,6 +664,20 @@
   function reAuditAllWorkshops() {
     let totalIssues = 0;
     state.workshops.forEach(w => {
+      if (w.sheetsData && typeof w.sheetsData === 'object') {
+        Object.values(w.sheetsData).forEach(part => {
+          if (!part || !Array.isArray(part.people)) return;
+          const pIssues = [];
+          part.people.forEach(p => {
+            const row = auditSinglePerson(p, w.fileName, w.expectedCompany);
+            if (row) pIssues.push(row);
+          });
+          part.issues = pIssues;
+        });
+        applySelectedSheets(w);
+        totalIssues += (w.issues || []).length;
+        return;
+      }
       if (!Array.isArray(w.people)) return;
       const issues = [];
       w.people.forEach(p => {
@@ -1280,7 +1295,50 @@
     };
   }
 
-  /** 自动选择含工号的可见有效工作表（跳过隐藏工作表与纸巾/汇总辅助表），同时保存全部可选工作表供界面一键切换 */
+  /** 按 w.selectedSheets 实时合并各子表(Sheet)数据，刷新页面后依然可随时勾选/取消子表重算 */
+  function applySelectedSheets(w) {
+    if (!w || !w.sheetsData || typeof w.sheetsData !== 'object') return w;
+    const order = Array.isArray(w.availableSheets) && w.availableSheets.length
+      ? w.availableSheets
+      : Object.keys(w.sheetsData);
+    const selSet = new Set((w.selectedSheets || []).filter(sn => Boolean(w.sheetsData[sn])));
+    const chosen = order.filter(sn => selSet.has(sn));
+    w.selectedSheets = chosen;
+
+    w.sheetName = chosen.length ? chosen.join(' + ') : '未选子表';
+    w.activePeople = 0;
+    w.cnActive = 0;
+    w.idActive = 0;
+    w.leaveSkipped = 0;
+    w.excludedTissueCols = 0;
+    w.groupCount = 0;
+    w.itemMap = {};
+    w.people = [];
+    w.issues = [];
+    w.details = [];
+
+    chosen.forEach(sn => {
+      const p = w.sheetsData[sn];
+      if (!p) return;
+      w.activePeople += p.activePeople || 0;
+      w.cnActive += p.cnActive || 0;
+      w.idActive += p.idActive || 0;
+      w.leaveSkipped += p.leaveSkipped || 0;
+      w.excludedTissueCols += p.excludedTissueCols || 0;
+      w.groupCount = Math.max(w.groupCount, p.groupCount || 1);
+      Object.entries(p.itemMap || {}).forEach(([k, v]) => {
+        if (!w.itemMap[k]) w.itemMap[k] = { qty: 0, people: 0 };
+        w.itemMap[k].qty += v.qty;
+        w.itemMap[k].people += v.people;
+      });
+      (p.people || []).forEach(x => w.people.push(x));
+      (p.issues || []).forEach(x => w.issues.push(x));
+      (p.details || []).forEach(x => w.details.push(x));
+    });
+    return w;
+  }
+
+  /** 解析工作簿全部子表(Sheet)并缓存至 sheetsData，默认勾选可见且非汇总/纸巾子表，界面支持随时单选/多选子表计入总表 */
   function buildWorkshopFromParsed(parsed, forcedSheetName = '', forcedCompany = '') {
     const fileName = parsed.fileName;
     const wbMetaSheets = (parsed.wb && parsed.wb.Workbook && parsed.wb.Workbook.Sheets) || [];
@@ -1292,43 +1350,56 @@
     const availableSheets = parsed.sheetNames.filter(sn => (parsed.sheets[sn] || []).length >= 2);
     const targetCompany = forcedCompany || detectCompanyFromText(fileName, state.activeCompany || 'HJF');
 
-    if (forcedSheetName) {
-      const aoa = parsed.sheets[forcedSheetName] || [];
-      const rawWs = parsed.wb && parsed.wb.Sheets ? parsed.wb.Sheets[forcedSheetName] : null;
-      const part = parseWorkshopSheet(aoa, rawWs, forcedSheetName, fileName, targetCompany);
-      if (!part) throw new Error(`工作表 [${forcedSheetName}] 中未扫描到有效工号/人员记录`);
-      part.availableSheets = availableSheets;
-      return part;
-    }
-
-    // 优先只扫描可见且非纸巾/汇总工作表（彻底杜绝隐藏历史旧表如 9月份旧名单 混入本月汇总！）
+    const sheetsData = {};
+    const defaultSelected = [];
     const visibleSheets = availableSheets.filter(sn => !hiddenSheetSet.has(sn));
-    const scanOrder = visibleSheets.length > 0 ? visibleSheets : availableSheets;
-    const validParts = [];
-    for (const sn of scanOrder) {
-      if (SKIP_SHEET_RE.test(sn.trim())) continue;
+    const visibleSet = new Set(visibleSheets.length > 0 ? visibleSheets : availableSheets);
+
+    for (const sn of availableSheets) {
       const aoa = parsed.sheets[sn] || [];
       const rawWs = parsed.wb && parsed.wb.Sheets ? parsed.wb.Sheets[sn] : null;
       const part = parseWorkshopSheet(aoa, rawWs, sn, fileName, targetCompany);
       if (part && (part.activePeople + part.leaveSkipped) > 0) {
-        validParts.push(part);
+        sheetsData[sn] = {
+          sheetName: sn,
+          activePeople: part.activePeople,
+          cnActive: part.cnActive,
+          idActive: part.idActive,
+          leaveSkipped: part.leaveSkipped,
+          excludedTissueCols: part.excludedTissueCols,
+          groupCount: part.groupCount,
+          itemMap: part.itemMap,
+          people: part.people,
+          issues: part.issues,
+          details: part.details
+        };
+        if (visibleSet.has(sn) && !SKIP_SHEET_RE.test(sn.trim())) {
+          defaultSelected.push(sn);
+        }
       }
     }
 
-    if (!validParts.length) {
-      throw new Error(`[${fileName}] 未在非纸巾工作表中扫描到有效员工工号（如 F07235024 / T0525000381），请检查表格`);
+    const validSheetNames = Object.keys(sheetsData);
+    if (!validSheetNames.length) {
+      throw new Error(`[${fileName}] 未在工作表中扫描到有效员工工号（如 F07235024 / 211203001），请检查表格`);
     }
 
-    if (validParts.length === 1) {
-      validParts[0].availableSheets = availableSheets;
-      return validParts[0];
+    let selectedSheets;
+    if (forcedSheetName) {
+      if (!sheetsData[forcedSheetName]) {
+        throw new Error(`工作表 [${forcedSheetName}] 中未扫描到有效工号/人员记录`);
+      }
+      selectedSheets = [forcedSheetName];
+    } else {
+      selectedSheets = defaultSelected.length > 0 ? defaultSelected : [validSheetNames[0]];
     }
 
-    // 同一文件若拆分多张人员表（如「中方」+「印方」），全部合并
-    const merged = {
+    const workshop = {
       fileName,
-      sheetName: validParts.map(p => p.sheetName).join(' + '),
+      sheetName: '',
       availableSheets,
+      selectedSheets,
+      sheetsData,
       expectedCompany: targetCompany,
       activePeople: 0,
       cnActive: 0,
@@ -1341,23 +1412,7 @@
       issues: [],
       details: []
     };
-    validParts.forEach(p => {
-      merged.activePeople += p.activePeople;
-      merged.cnActive += p.cnActive;
-      merged.idActive += p.idActive;
-      merged.leaveSkipped += p.leaveSkipped;
-      merged.excludedTissueCols += p.excludedTissueCols;
-      merged.groupCount = Math.max(merged.groupCount, p.groupCount);
-      Object.entries(p.itemMap).forEach(([k, v]) => {
-        if (!merged.itemMap[k]) merged.itemMap[k] = { qty: 0, people: 0 };
-        merged.itemMap[k].qty += v.qty;
-        merged.itemMap[k].people += v.people;
-      });
-      p.people.forEach(x => merged.people.push(x));
-      p.issues.forEach(x => merged.issues.push(x));
-      p.details.forEach(x => merged.details.push(x));
-    });
-    return merged;
+    return applySelectedSheets(workshop);
   }
 
   async function loadWorkshopFiles(fileList, forcedCompany = '') {
@@ -1464,10 +1519,10 @@
     const activeSingleWs = selList.length === 1
       ? state.workshops.find(w => w.fileName === selList[0])
       : null;
-    const canSwitchSheet = activeSingleWs &&
-      Array.isArray(activeSingleWs.availableSheets) &&
-      activeSingleWs.availableSheets.length > 1 &&
-      sessionWorkbooks.has(activeSingleWs.fileName);
+    const isMultiSheetWs = (w) => Boolean(w && Array.isArray(w.availableSheets) && w.availableSheets.length > 1);
+    const sheetConfigWs = (state.sheetConfigFile
+      ? state.workshops.find(w => w.fileName === state.sheetConfigFile && isMultiSheetWs(w))
+      : null) || (activeSingleWs && isMultiSheetWs(activeSingleWs) ? activeSingleWs : null);
 
     const hjfWsCnt = state.workshops.filter(w => (w.expectedCompany || 'HJF') === 'HJF').length;
     const ostWsCnt = state.workshops.filter(w => w.expectedCompany === 'OST').length;
@@ -1506,12 +1561,6 @@
               ${state.workshops.map(w => `<option value="${U.escHtml(w.fileName)}" ${selList.length === 1 && w.fileName === selList[0] ? 'selected' : ''}>[${U.escHtml(w.expectedCompany || 'HJF')}] ${U.escHtml(w.fileName)}</option>`).join('')}
             </select>
             ${activeSingleWs ? `<button class="btn" id="l-del-cur-ws" style="color:#dc2626;border-color:#fca5a5;background:#fef2f2;">✕ 移除当前表</button>` : ''}
-            ${canSwitchSheet ? `
-              <select id="l-sheet-switch" title="切换工作表">
-                <option value="">自动 (${U.escHtml(activeSingleWs.sheetName)})</option>
-                ${activeSingleWs.availableSheets.map(sn => `<option value="${U.escHtml(sn)}" ${sn === activeSingleWs.sheetName ? 'selected' : ''}>${U.escHtml(sn)}</option>`).join('')}
-              </select>
-            ` : ''}
           ` : ''}
           <span class="pill ${state.cnRosterCount && state.idRosterCount ? 'pill-green' : 'pill-orange'}" style="font-size:11.5px;">
             名单：中${state.cnRosterCount || 0} / HJF印${state.idRosterHjfCount || 0} / OST印${state.idRosterOstCount || 0}${state.idResignCount ? ` / 离${state.idResignCount}` : ''}
@@ -1549,8 +1598,8 @@
         </div>
 
         ${state.workshops.length > 0 ? `
-          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:10px;padding:8px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:12px;">
-            <span style="color:#475569;font-weight:700;">筛选子文件（点击可多选汇总）：</span>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:${sheetConfigWs ? '6px' : '10px'};padding:8px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:12px;">
+            <span style="color:#475569;font-weight:700;">已载入文件（点文件名可多选文件，点 📑 可多选表内子表）：</span>
             <button type="button" class="l-file-chip-all" style="padding:3px 9px;border-radius:999px;border:1px solid ${isAllMode ? '#2563eb' : '#cbd5e1'};background:${isAllMode ? '#2563eb' : '#fff'};color:${isAllMode ? '#fff' : '#334155'};font-weight:${isAllMode ? '700' : '500'};cursor:pointer;font-size:12px;">全部汇总 (${state.workshops.length})</button>
             ${hasHjfWs && hasOstWs ? `
               <button type="button" class="l-file-chip-co" data-co="HJF" style="padding:3px 8px;border-radius:999px;border:1px solid #93c5fd;background:#eff6ff;color:#1d4ed8;font-weight:600;cursor:pointer;font-size:11.5px;">仅选 HJF (${hjfWsCnt})</button>
@@ -1564,16 +1613,51 @@
               const coTag = w.expectedCompany === 'OST' ? 'OST' : 'HJF';
               const coBg = coTag === 'OST' ? '#ccfbf1' : '#dbeafe';
               const coColor = coTag === 'OST' ? '#0f766e' : '#1d4ed8';
-              return `<span style="display:inline-flex;align-items:center;gap:4px;padding:2px 6px 2px 7px;border-radius:999px;border:1px solid ${checked ? '#2563eb' : '#cbd5e1'};background:${checked ? '#eff6ff' : '#fff'};color:${checked ? '#1d4ed8' : '#334155'};font-weight:${checked ? '700' : '500'};max-width:320px;">
-                <span class="l-file-chip-sel" data-idx="${idx}" title="点击勾选/取消：${U.escHtml(w.fileName)}" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;overflow:hidden;min-width:0;">
+              const multiSheet = isMultiSheetWs(w);
+              const validSheetCnt = w.sheetsData ? Object.keys(w.sheetsData).length : (w.availableSheets || []).length;
+              const chosenSheetCnt = Array.isArray(w.selectedSheets) ? w.selectedSheets.length : 1;
+              const isSheetOpen = sheetConfigWs && sheetConfigWs.fileName === w.fileName;
+              return `<span style="display:inline-flex;align-items:center;gap:4px;padding:2px 6px 2px 7px;border-radius:999px;border:1px solid ${checked ? '#2563eb' : (isSheetOpen ? '#d97706' : '#cbd5e1')};background:${checked ? '#eff6ff' : '#fff'};color:${checked ? '#1d4ed8' : '#334155'};font-weight:${checked ? '700' : '500'};max-width:360px;">
+                <span class="l-file-chip-sel" data-idx="${idx}" title="点击勾选/取消文件：${U.escHtml(w.fileName)}" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;overflow:hidden;min-width:0;">
                   <span style="font-size:12px;line-height:1;color:${checked ? '#2563eb' : '#94a3b8'};flex-shrink:0;">${checked ? '☑' : '☐'}</span>
                   <span style="font-size:10px;font-weight:700;padding:1px 5px;border-radius:999px;background:${coBg};color:${coColor};flex-shrink:0;">${coTag}</span>
                   <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${U.escHtml(w.fileName)}</span>
                 </span>
+                ${multiSheet ? `<button type="button" class="l-file-chip-sheets" data-idx="${idx}" title="点击选择该文件内的单个或多个子表(Sheet)" style="border:1px solid ${isSheetOpen ? '#d97706' : '#cbd5e1'};background:${isSheetOpen ? '#fef3c7' : '#f1f5f9'};color:${isSheetOpen ? '#b45309' : '#475569'};border-radius:999px;padding:0 6px;font-size:10.5px;font-weight:700;cursor:pointer;flex-shrink:0;line-height:1.5;">📑 ${chosenSheetCnt}/${validSheetCnt}表</button>` : ''}
                 <button type="button" class="l-file-chip-del" data-idx="${idx}" title="仅移除：${U.escHtml(w.fileName)}" style="border:none;background:transparent;color:#94a3b8;cursor:pointer;font-weight:700;padding:0 3px;line-height:1;font-size:13px;" onmouseover="this.style.color='#dc2626'" onmouseout="this.style.color='#94a3b8'">×</button>
               </span>`;
             }).join('')}
           </div>
+          ${sheetConfigWs ? (() => {
+            const sd = sheetConfigWs.sheetsData || null;
+            const selShSet = new Set(sheetConfigWs.selectedSheets || []);
+            const allSheets = sheetConfigWs.availableSheets || [];
+            const validSheets = sd ? allSheets.filter(sn => Boolean(sd[sn])) : [];
+            return `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:10px;padding:8px 10px;background:#fffbeb;border:1px solid #f59e0b;border-radius:8px;font-size:12px;">
+              <span style="color:#92400e;font-weight:700;">📑 子表筛选 [${U.escHtml(sheetConfigWs.fileName)}]（勾选单个或多个子表计入总表）：</span>
+              ${sd ? `
+                <button type="button" id="l-sh-all" style="padding:2px 8px;border-radius:999px;border:1px solid #f59e0b;background:#fef3c7;color:#92400e;font-weight:700;cursor:pointer;font-size:11.5px;">全选有效 (${validSheets.length})</button>
+                <button type="button" id="l-sh-none" style="padding:2px 8px;border-radius:999px;border:1px solid #cbd5e1;background:#fff;color:#475569;font-weight:600;cursor:pointer;font-size:11.5px;">清空勾选</button>
+                ${allSheets.map((sn, sIdx) => {
+                  const part = sd[sn];
+                  if (!part) {
+                    return `<span title="该子表未检测到人员工号记录" style="display:inline-flex;align-items:center;gap:3px;padding:2px 8px;border-radius:999px;border:1px dashed #cbd5e1;background:#f8fafc;color:#94a3b8;font-size:11.5px;">${U.escHtml(sn)} (无人员)</span>`;
+                  }
+                  const on = selShSet.has(sn);
+                  const cnt = part.activePeople || 0;
+                  const lv = part.leaveSkipped || 0;
+                  return `<button type="button" class="l-sheet-chip" data-sidx="${sIdx}" style="display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:999px;border:1px solid ${on ? '#2563eb' : '#cbd5e1'};background:${on ? '#2563eb' : '#fff'};color:${on ? '#fff' : '#334155'};font-weight:${on ? '700' : '500'};cursor:pointer;font-size:12px;">
+                    <span>${on ? '☑' : '☐'}</span>
+                    <span>${U.escHtml(sn)}</span>
+                    <span style="font-size:10.5px;opacity:${on ? '0.9' : '0.7'};">(${cnt}在岗${lv ? `/休${lv}` : ''})</span>
+                  </button>`;
+                }).join('')}
+              ` : `
+                <span style="color:#b45309;">该文件为旧缓存，重新拖入导入一次即可开启表内子表多选。</span>
+              `}
+              ${state.sheetConfigFile ? `<button type="button" id="l-sh-close" style="margin-left:auto;border:none;background:transparent;color:#92400e;cursor:pointer;font-weight:700;font-size:12px;">✕ 收起</button>` : ''}
+            </div>`;
+          })() : ''}
         ` : ''}
 
         <div class="toolbar" style="margin-bottom:0;">
@@ -1796,31 +1880,59 @@
         renderModule(root);
       };
     });
+    root.querySelectorAll('.l-file-chip-sheets').forEach(el => {
+      el.onclick = e => {
+        e.stopPropagation();
+        const w = state.workshops[Number(el.dataset.idx)];
+        if (!w) return;
+        state.sheetConfigFile = state.sheetConfigFile === w.fileName ? '' : w.fileName;
+        renderModule(root);
+      };
+    });
     root.querySelectorAll('.l-file-chip-del').forEach(el => {
       el.onclick = e => {
         e.stopPropagation();
         const w = state.workshops[Number(el.dataset.idx)];
-        if (w) removeWorkshopFile(w.fileName, root);
-      };
-    });
-    const selSheet = root.querySelector('#l-sheet-switch');
-    if (selSheet && activeSingleWs) {
-      selSheet.onchange = e => {
-        const chosen = e.target.value;
-        const parsed = sessionWorkbooks.get(activeSingleWs.fileName);
-        if (!parsed) return;
-        try {
-          const updated = buildWorkshopFromParsed(parsed, chosen, activeSingleWs.expectedCompany);
-          const idx = state.workshops.findIndex(w => w.fileName === activeSingleWs.fileName);
-          if (idx >= 0) state.workshops[idx] = updated;
-          persistState();
-          renderModule(root);
-          U.toast(`已切换 [${activeSingleWs.fileName}] 工作表为：${updated.sheetName}`, 'success');
-        } catch (err) {
-          U.toast(err.message, 'warn');
-          renderModule(root);
+        if (w) {
+          if (state.sheetConfigFile === w.fileName) state.sheetConfigFile = '';
+          removeWorkshopFile(w.fileName, root);
         }
       };
+    });
+
+    if (sheetConfigWs && sheetConfigWs.sheetsData) {
+      const updateTargetSheets = (nextList) => {
+        sheetConfigWs.selectedSheets = nextList;
+        applySelectedSheets(sheetConfigWs);
+        state.page = 1;
+        persistState();
+        renderModule(root);
+      };
+      root.querySelectorAll('.l-sheet-chip').forEach(el => {
+        el.onclick = () => {
+          const sn = (sheetConfigWs.availableSheets || [])[Number(el.dataset.sidx)];
+          if (!sn || !sheetConfigWs.sheetsData[sn]) return;
+          const cur = new Set(sheetConfigWs.selectedSheets || []);
+          if (cur.has(sn)) cur.delete(sn);
+          else cur.add(sn);
+          updateTargetSheets(Array.from(cur));
+        };
+      });
+      const btnShAll = root.querySelector('#l-sh-all');
+      if (btnShAll) {
+        btnShAll.onclick = () => {
+          const valid = (sheetConfigWs.availableSheets || []).filter(sn => Boolean(sheetConfigWs.sheetsData[sn]));
+          updateTargetSheets(valid);
+        };
+      }
+      const btnShNone = root.querySelector('#l-sh-none');
+      if (btnShNone) {
+        btnShNone.onclick = () => updateTargetSheets([]);
+      }
+    }
+    const btnShClose = root.querySelector('#l-sh-close');
+    if (btnShClose) {
+      btnShClose.onclick = () => { state.sheetConfigFile = ''; renderModule(root); };
     }
 
     const btnClear = root.querySelector('#l-clear-ws');
@@ -1828,6 +1940,7 @@
       btnClear.onclick = () => {
         state.workshops = [];
         state.selectedWorkshops = [];
+        state.sheetConfigFile = '';
         state.workshopFilter = 'ALL';
         state.page = 1;
         sessionWorkbooks.clear();
