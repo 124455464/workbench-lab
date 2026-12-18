@@ -35,20 +35,36 @@
     '高温手套'
   ];
 
-  /** 将各种带[停用]/数量/中印文别名的劳保品名归并到标准分类 */
+  /** 判定是否为非劳保的元数据/表头杂列（序号、编码、规格型号、纯数量、天数、电话、日期等），绝不计入劳保汇总与总表 */
+  function isNonPpeMetaCol(rawName) {
+    const raw = String(rawName || '').replace(/\s+/g, ' ').trim();
+    if (!raw) return true;
+    const stripped = raw.replace(/[（(][^）)]*[）)]/g, '').trim();
+    if (!stripped || /^\d+$/.test(stripped)) return true;
+    if (META_COL_RE.test(stripped) || GENERIC_GROUP_RE.test(stripped)) return true;
+    if (/^(?:序号|编号|no\.?)(?:[\s/\\\-_.]+(?:序号|编号|no\.?))*$/i.test(stripped)) return true;
+    if (/(?:^|\s)(?:no\.?\s*(?:序号|编号)|(?:序号|编号)\s*no\.?)(?:$|\s)/i.test(stripped)) return true;
+    if (/^(?:规格型号|规格|型号|物料编码|存货编码|物资编码|商品编码|编码|代码|主计量单位|计量单位|单位|仓库名称|仓库|用途|班次|班组|考勤|出勤|在岗天数|出勤天数|工作天数|天数|人数|工龄|年龄|手机号?|电话|联系方式|身份证号?|护照号?|卡号|工号|入职日期|离职日期|日期|时间|月份|年份|领用人|领料人|签字|签名|备注|说明|合计|总计|小计|汇总)$/i.test(stripped)) return true;
+    if (/^(?:申领|领用|发放|实发|应发|计划|实际|本次|本月|总)?(?:数量|总数|合计|人数|天数|金额|单价|总价|qty|quantity|total|jumlah)$/i.test(stripped)) return true;
+    if (/(?:编码|规格型号|出勤天数|在岗天数|身份证|手机号|联系电话|签字|签名|日期|时间戳)/i.test(stripped)) return true;
+    return false;
+  }
+
+  /** 将各种带[停用]/数量/中印文别名的劳保品名归并到标准分类（杂列返回空串自动剔除） */
   function normalizePpeCategory(rawName) {
     let s = String(rawName || '')
       .replace(/[\[【(（]\s*停用\s*[\]】)）]/g, '')
       .replace(/^\s*停用\s*/g, '')
       .replace(/\s+/g, ' ')
       .trim();
-    if (!s) return '';
+    if (!s || isNonPpeMetaCol(s)) return '';
     // 去掉尾部「数量/总数/合计」及括号单位
     const cleaned = s
       .replace(/[（(][^）)]*[）)]/g, '')
       .replace(/(?:申领|领用|发放)?(?:数量|总数|合计|明细)$/g, '')
       .trim();
     const target = cleaned || s;
+    if (!target || isNonPpeMetaCol(target)) return '';
 
     if (/过滤棉|滤棉|滤毒盒|滤盒|filter/i.test(s)) return '过滤棉';
     if (/面罩|面屏|face\s*shield|respirator/i.test(s)) return '防护面罩';
@@ -1220,9 +1236,7 @@
         const t0 = hRow0[c] || '';
         const colName = t1 || (!GENERIC_GROUP_RE.test(t0) ? t0 : '');
         if (!colName) continue;
-        const stripped = colName.replace(/（.*?）|\(.*?\)/g, '').trim();
-        if (!stripped || /^\d+$/.test(stripped)) continue;
-        if (META_COL_RE.test(stripped) || GENERIC_GROUP_RE.test(stripped)) continue;
+        if (isNonPpeMetaCol(colName)) continue;
         if (isTissueName(colName)) { excludedTissueCols++; continue; }
 
         let numHits = 0;
@@ -1569,7 +1583,8 @@
 
       const wsCatQty = new Map();
       Object.entries(w.itemMap || {}).forEach(([rawName, info]) => {
-        const cat = normalizePpeCategory(rawName) || rawName;
+        const cat = normalizePpeCategory(rawName);
+        if (!cat) return;
         if (!stdSet.has(cat) && (info.qty || 0) > 0) extraCatSet.add(cat);
         wsCatQty.set(cat, (wsCatQty.get(cat) || 0) + (info.qty || 0));
 
@@ -1593,7 +1608,9 @@
         }
       });
       (w.details || []).forEach(r => {
-        allDetails.push([r[0], r[1], r[2], normalizePpeCategory(r[3]) || r[3], r[4]]);
+        const dCat = normalizePpeCategory(r[3]);
+        if (!dCat) return;
+        allDetails.push([r[0], r[1], r[2], dCat, r[4]]);
       });
 
       const cnLeaveVal = w.cnLeave || 0;
