@@ -551,14 +551,32 @@
         if (allPrefixOk && fullWordMatches >= 2) return null;
       }
 
-      // 判断是简称/绰号/拼写近似还是完全不同人
+      // 判断是简称/绰号/拼写近似还是完全不同人（严格收紧短词编辑距离与子串占比，防张冠李戴误标为近似）
+      const isWordApproxMatch = (wt, rt) => {
+        if (wt === rt) return true;
+        const maxLen = Math.max(wt.length, rt.length);
+        const minLen = Math.min(wt.length, rt.length);
+        if (minLen < 4) return false;
+        if ((rt.includes(wt) || wt.includes(rt)) && minLen >= 5 && (minLen / maxLen) >= 0.7) {
+          return true;
+        }
+        const maxDist = maxLen >= 6 ? 2 : 1;
+        const dist = editDistance(wt, rt);
+        return dist <= maxDist && (1 - dist / maxLen) >= 0.7;
+      };
       let matchedCnt = 0;
+      let rareMatch = false;
       for (const wt of wTok) {
-        if (rTok.includes(wt) || rTok.some(rt => (wt.length >= 4 && rt.length >= 4 && (rt.includes(wt) || wt.includes(rt))) || (wt.length >= 4 && editDistance(wt, rt) <= 2))) {
+        if (rTok.includes(wt)) {
           matchedCnt++;
+          if (!COMMON_ID_STOP_TOKENS.has(wt) && wt.length >= 4) rareMatch = true;
+        } else if (rTok.some(rt => isWordApproxMatch(wt, rt))) {
+          matchedCnt++;
+          if (!COMMON_ID_STOP_TOKENS.has(wt) && wt.length >= 4) rareMatch = true;
         }
       }
-      const isApprox = matchedCnt > 0;
+      const minTokLen = Math.min(wTok.length, rTok.length);
+      const isApprox = (matchedCnt >= 2) || (matchedCnt >= 1 && (minTokLen <= 1 || (rareMatch && matchedCnt / minTokLen >= 0.5)));
       return isApprox
         ? { type: '姓名拼写/近似不符', desc: `ID匹配，但车间填「${wClean}」，花名册原名「${rClean}」` }
         : { type: 'ID与姓名不符', desc: `NIK ${idRaw} 在花名册对应「${rClean}」，与车间填「${wClean}」不符` };
@@ -1038,20 +1056,43 @@
       const roughLeft = g === 0 ? 0 : idCols[g - 1][0] + 1;
       const roughRight = g === idCols.length - 1 ? 99 : idCols[g + 1][0] - 1;
 
-      const candOffsets = [-1, 1, -2, 2];
+      const NAME_HDR_RE = /(?:^|[\s/\\_\-(（])(?:姓名|中文名|印方姓名|员工姓名|名字|领用人|领料人|name|nama)(?:$|[\s/\\_\-)）])/i;
+      const NON_NAME_HDR_RE = /部门|车间|班组|工段|科室|岗位|职位|工种|单位|公司|备注|说明|状态|休假|请假|日期|时间|序号|编号|编码|物资|物料|存货|商品|码数|尺码|规格|型号|数量|合计|总计|小计|签字|签名|照片|departemen|department|bagian|divisi|jabatan|posisi|position|status|keterangan|ket|ukuran|size|jumlah|qty|quantity|tanggal|tgl|material|barang|^no\.?$|^id$|^nik$/i;
+      const EXCLUDE_NAME_HDR_RE = /(?:物资|物料|存货|商品|物品|产品|部门|车间|公司|岗位|职位|文件|表格?)\s*(?:名称|名)|nama\s*(?:material|barang|bagian|dept|departemen|jabatan|posisi)/i;
+      const getColHdr = (col) => {
+        const r1 = info.firstRow >= 1 ? U.cleanStr((aoa[info.firstRow - 1] || [])[col]) : '';
+        if (r1) return r1.replace(/\s+/g, ' ').trim();
+        const r2 = info.firstRow >= 2 ? U.cleanStr((aoa[info.firstRow - 2] || [])[col]) : '';
+        return r2.replace(/\s+/g, ' ').trim();
+      };
+
+      const candOffsets = [1, -1, 2, -2, 3, -3];
       let bestNameCol = -1;
-      let bestNameScore = -1;
+      let bestNameScore = -Infinity;
       for (const off of candOffsets) {
         const nc = iId + off;
         if (nc < roughLeft || nc > roughRight) continue;
+        const hdr = getColHdr(nc);
+        const isNameHdr = Boolean(hdr && NAME_HDR_RE.test(hdr) && !NON_NAME_HDR_RE.test(hdr) && !EXCLUDE_NAME_HDR_RE.test(hdr));
+        const isNonNameHdr = Boolean(hdr && (NON_NAME_HDR_RE.test(hdr) || EXCLUDE_NAME_HDR_RE.test(hdr)));
+        if (isNonNameHdr && !isNameHdr) continue;
+
         let nameHits = 0;
+        const uniqVals = new Set();
         for (let r = info.firstRow; r < Math.min(aoa.length, info.firstRow + 40); r++) {
           const row = aoa[r] || [];
           if (!isEmployeeIdLike(row[iId])) continue;
-          if (isPersonNameLike(row[nc])) nameHits++;
+          if (isPersonNameLike(row[nc])) {
+            nameHits++;
+            uniqVals.add(U.cleanStr(row[nc]).toUpperCase());
+          }
         }
-        const score = nameHits * 10 - Math.abs(off);
-        if (nameHits > 0 && score > bestNameScore) {
+        if (nameHits === 0) continue;
+        const uniqueRatio = uniqVals.size / nameHits;
+        let score = nameHits * 10 + Math.round(uniqueRatio * 50) - Math.abs(off);
+        if (isNameHdr) score += 100000;
+        else if (uniqueRatio < 0.2 && nameHits >= 5) score -= 200;
+        if (score > bestNameScore) {
           bestNameScore = score;
           bestNameCol = nc;
         }
@@ -1126,7 +1167,10 @@
         iId: g.iId,
         iName: g.iName,
         iSeq: findNearHeader(/^序号|^no\.?$/i),
-        iDept: findNearHeader(/岗位分类|部门|车间|班组|岗位名称|岗位|jabatan|department/i),
+        iDept: (() => {
+          const d = findNearHeader(/部门|departemen|department|divisi|bagian|车间|班组/i);
+          return d >= 0 ? d : findNearHeader(/岗位分类|岗位名称|岗位|jabatan/i);
+        })(),
         iLeave: findNearHeader(/休假|状态|请假|在岗|^status$/i),
         firstRow: g.firstRow,
         leftLimit: g.leftLimit,
@@ -2196,7 +2240,7 @@
         rows: agg.allIssues,
         page: state.page,
         pageSize: 100,
-        rowClassFn: r => (r[6].includes('离职') || r[6].includes('串公司')) ? 'row-err' : 'row-warn',
+        rowClassFn: r => (r[6].includes('离职') || r[6].includes('串公司') || r[6].includes('ID与姓名不符')) ? 'row-err' : 'row-warn',
         onPageChange: pg => { state.page = pg; renderModule(root); }
       });
     } else if (state.viewMode === 'workshops') {
