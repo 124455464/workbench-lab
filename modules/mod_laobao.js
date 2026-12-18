@@ -194,6 +194,10 @@
     if (/^(?:0[1-9]\d{6,10}|1001P\d+|100P\d+)$/i.test(s)) return false;
     const compact = s.replace(/-/g, '');
     if (/^[A-Z]{1,5}\d{5,13}$/.test(compact)) return true;
+    // 兼容中方纯数字工号（如 211203001 / 230703043 等 8~10 位非 0 开头工号，排除 8 位 YYYYMMDD 日期）
+    if (/^[1-9]\d{7,9}$/.test(compact) && !/^20\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$/.test(compact)) {
+      return true;
+    }
     return false;
   }
 
@@ -531,10 +535,19 @@
             const pureCn = extractPureChineseName(name);
             const nameHits = state.cnByName[name] || (pureCn ? state.cnByName[pureCn] : null) || [];
             if (nameHits.length > 0) {
-              const first = nameHits[0];
+              const isNumericHrNo = /^[1-9]\d{7,9}$/.test(idRaw);
+              const matchedCo = nameHits.find(h => !h.leftDate && (h.company === '未知' || h.company === expectedCompany));
+              const activeAny = nameHits.find(h => !h.leftDate);
+              const first = matchedCo || activeAny || nameHits[0];
               if (first.leftDate) {
                 issueType = '中方已离职';
                 issueDesc = `按姓名匹配已离职（离职日期: ${first.leftDate}，原ID: ${first.id || '无'}）`;
+              } else if (isNumericHrNo && first.id && /^[A-Z]/i.test(first.id)) {
+                // 车间填的是 HR 纯数字工号（如 221001060），而花名册存的是 F 开头 ID卡号（如 F0802200834）：按姓名核验归属公司，不误报 ID 不符
+                if (first.company !== '未知' && first.company !== expectedCompany) {
+                  issueType = `串公司(${first.company})`;
+                  issueDesc = `按姓名匹配中方花名册归属 ${first.company}（${first.dept} / ${first.workshop}，ID: ${first.id}）`;
+                }
               } else {
                 issueType = '中方ID不符';
                 issueDesc = `花名册同名人员ID为 ${first.id || '空'}（${first.dept}/${first.workshop}）`;
