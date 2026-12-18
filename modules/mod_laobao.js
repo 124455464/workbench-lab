@@ -1210,11 +1210,18 @@
       if (dist === 1) {
         const prevRatio = prev.count / Math.max(1, prev.count + prev.nameCount);
         const itemRatio = item.count / Math.max(1, item.count + item.nameCount);
-        const itemWins =
-          (item.isIdHdr !== prev.isIdHdr) ? item.isIdHdr :
-          (item.count !== prev.count) ? (item.count > prev.count) :
-          (itemRatio > prevRatio);
-        if (itemWins) filteredCols[filteredCols.length - 1] = item;
+                const bothIdHdr = prev.isIdHdr && item.isIdHdr;
+        const itemWins = bothIdHdr
+          ? (item.firstRow < prev.firstRow || (item.firstRow === prev.firstRow && item.count > prev.count))
+          : ((item.isIdHdr !== prev.isIdHdr) ? item.isIdHdr :
+             (item.count !== prev.count) ? (item.count > prev.count) :
+             (itemRatio > prevRatio));
+        const mergedFirstRow = Math.min(prev.firstRow, item.firstRow);
+        if (itemWins) {
+          filteredCols[filteredCols.length - 1] = { ...item, firstRow: mergedFirstRow };
+        } else {
+          filteredCols[filteredCols.length - 1] = { ...prev, firstRow: mergedFirstRow };
+        }
         continue;
       }
       if (dist < 3) {
