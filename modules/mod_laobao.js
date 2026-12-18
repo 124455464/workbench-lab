@@ -23,7 +23,13 @@
   // 当前会话保留原始工作簿引用，支持用户在界面一键切换工作表即时重算
   const sessionWorkbooks = new Map(); // fileName -> parsed
 
+  const COMPANY_MODE_KEY = 'wb_laobao_company_v1';
+  const loadSavedCompany = () => {
+    try { return localStorage.getItem(COMPANY_MODE_KEY) === 'OST' ? 'OST' : 'HJF'; } catch { return 'HJF'; }
+  };
+
   let state = {
+    activeCompany: loadSavedCompany(), // 'HJF' | 'OST'（顶端拖入/导入归属公司选择）
     viewMode: 'items',       // 'items' | 'issues' | 'workshops' | 'detail'
     cnRosterCount: 0,
     cnRosterFileName: '',
@@ -1030,13 +1036,13 @@
   }
 
   /** 解析指定工作表（100% 免模板：工号直扫 + 支持单栏/中印双栏并排/三栏逐人劳保列 + 顶部申报单兜底） */
-  function parseWorkshopSheet(aoa, rawWs, sn, fileName) {
+  function parseWorkshopSheet(aoa, rawWs, sn, fileName, forcedCompany = '') {
     const groups = detectPersonGroupsByData(aoa);
     if (!groups.length) return null;
 
     const wsRange = rawWs && rawWs['!ref'] ? XLSX.utils.decode_range(rawWs['!ref']) : { s: { r: 0, c: 0 } };
     const minFirstRow = Math.min(...groups.map(g => g.firstRow));
-    const expectedCompany = detectCompanyFromText(`${fileName} ${sn}`, 'HJF');
+    const expectedCompany = forcedCompany || detectCompanyFromText(`${fileName} ${sn}`, state.activeCompany || 'HJF');
     const defaultDeptName = fileName.replace(/\.[^.]+$/, '');
 
     // 预扫描上方「发放标准 / 领用标准 / 参考标准」标题合并格，防止任何栏位把右侧对照标准表误算入实发总数
@@ -1235,7 +1241,7 @@
   }
 
   /** 自动选择含工号的可见有效工作表（跳过隐藏工作表与纸巾/汇总辅助表），同时保存全部可选工作表供界面一键切换 */
-  function buildWorkshopFromParsed(parsed, forcedSheetName = '') {
+  function buildWorkshopFromParsed(parsed, forcedSheetName = '', forcedCompany = '') {
     const fileName = parsed.fileName;
     const wbMetaSheets = (parsed.wb && parsed.wb.Workbook && parsed.wb.Workbook.Sheets) || [];
     const hiddenSheetSet = new Set();
@@ -1244,11 +1250,12 @@
       if (h === 1 || h === 2) hiddenSheetSet.add(sn);
     });
     const availableSheets = parsed.sheetNames.filter(sn => (parsed.sheets[sn] || []).length >= 2);
+    const targetCompany = forcedCompany || detectCompanyFromText(fileName, state.activeCompany || 'HJF');
 
     if (forcedSheetName) {
       const aoa = parsed.sheets[forcedSheetName] || [];
       const rawWs = parsed.wb && parsed.wb.Sheets ? parsed.wb.Sheets[forcedSheetName] : null;
-      const part = parseWorkshopSheet(aoa, rawWs, forcedSheetName, fileName);
+      const part = parseWorkshopSheet(aoa, rawWs, forcedSheetName, fileName, targetCompany);
       if (!part) throw new Error(`工作表 [${forcedSheetName}] 中未扫描到有效工号/人员记录`);
       part.availableSheets = availableSheets;
       return part;
@@ -1262,7 +1269,7 @@
       if (SKIP_SHEET_RE.test(sn.trim())) continue;
       const aoa = parsed.sheets[sn] || [];
       const rawWs = parsed.wb && parsed.wb.Sheets ? parsed.wb.Sheets[sn] : null;
-      const part = parseWorkshopSheet(aoa, rawWs, sn, fileName);
+      const part = parseWorkshopSheet(aoa, rawWs, sn, fileName, targetCompany);
       if (part && (part.activePeople + part.leaveSkipped) > 0) {
         validParts.push(part);
       }
@@ -1282,7 +1289,7 @@
       fileName,
       sheetName: validParts.map(p => p.sheetName).join(' + '),
       availableSheets,
-      expectedCompany: detectCompanyFromText(fileName, 'HJF'),
+      expectedCompany: targetCompany,
       activePeople: 0,
       cnActive: 0,
       idActive: 0,
@@ -1313,18 +1320,19 @@
     return merged;
   }
 
-  async function loadWorkshopFiles(fileList) {
+  async function loadWorkshopFiles(fileList, forcedCompany = '') {
     const files = Array.from(fileList || []);
     if (!files.length) return;
     let okCnt = 0;
     let lastLoadedName = '';
     const errs = [];
+    const targetCompany = forcedCompany || state.activeCompany || 'HJF';
 
     for (const f of files) {
       try {
         const parsed = await U.readSpreadsheet(f);
         sessionWorkbooks.set(f.name, parsed);
-        const res = buildWorkshopFromParsed(parsed);
+        const res = buildWorkshopFromParsed(parsed, '', targetCompany);
         const idx = state.workshops.findIndex(w => w.fileName === res.fileName);
         if (idx >= 0) state.workshops[idx] = res;
         else state.workshops.push(res);
@@ -1409,6 +1417,7 @@
 
   function renderModule(root) {
     const agg = getAggregatedView();
+    const activeCo = state.activeCompany === 'OST' ? 'OST' : 'HJF';
     const activeSingleWs = state.workshopFilter !== 'ALL'
       ? state.workshops.find(w => w.fileName === state.workshopFilter)
       : null;
@@ -1417,11 +1426,23 @@
       activeSingleWs.availableSheets.length > 1 &&
       sessionWorkbooks.has(activeSingleWs.fileName);
 
+    const hasHjfWs = state.workshops.some(w => w.expectedCompany === 'HJF');
+    const hasOstWs = state.workshops.some(w => w.expectedCompany === 'OST');
+    const missingParts = [];
+    if (!state.cnRosterCount) missingParts.push('【中方人员名单】');
+    if (hasHjfWs && !state.idRosterHjfCount) missingParts.push('【HJF 印方名单】');
+    if (hasOstWs && !state.idRosterOstCount) missingParts.push('【OST 印方名单】');
+
     root.innerHTML = `
       <div class="panel">
-        <div class="panel-title">
+        <div class="panel-title" style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;">
           <span>🦺 劳保发放统计</span>
           <span class="pill pill-blue">${state.workshops.length} 份车间表</span>
+          <div style="display:inline-flex;align-items:center;gap:4px;margin-left:auto;background:#f1f5f9;padding:3px 4px;border-radius:9px;border:1px solid #cbd5e1;" title="选择拖入或导入的车间劳保表归属公司（用于核对对应公司花名册）">
+            <span style="font-size:11.5px;color:#475569;font-weight:600;padding:0 5px;">拖入/导入归属：</span>
+            <button type="button" id="l-co-hjf" style="border:none;border-radius:6px;padding:3px 11px;font-size:12px;font-weight:700;cursor:pointer;background:${activeCo === 'HJF' ? '#2563eb' : 'transparent'};color:${activeCo === 'HJF' ? '#fff' : '#475569'};">HJF</button>
+            <button type="button" id="l-co-ost" style="border:none;border-radius:6px;padding:3px 11px;font-size:12px;font-weight:700;cursor:pointer;background:${activeCo === 'OST' ? '#0f766e' : 'transparent'};color:${activeCo === 'OST' ? '#fff' : '#475569'};">OST</button>
+          </div>
         </div>
         <div class="kpi-grid">
           <div class="kpi-card blue"><div class="kpi-label">在岗人数 (中/印)</div><div class="kpi-val">${agg.activePeople} (${agg.cnActive}/${agg.idActive})</div></div>
@@ -1431,12 +1452,12 @@
         </div>
 
         <div class="toolbar">
-          <button class="btn btn-primary" id="l-up-ws">📂 导入车间劳保表</button>
+          <button class="btn btn-primary" id="l-up-ws" style="${activeCo === 'OST' ? 'background:#0f766e;border-color:#0f766e;' : ''}" title="点击选择或直接把 ${activeCo} 车间劳保表拖到此处">📂 拖入/导入 ${activeCo} 车间劳保表</button>
           <input type="file" id="l-in-ws" accept=".xlsx,.xls,.csv" multiple class="hidden-input" />
           ${state.workshops.length > 0 ? `
             <select id="l-ws-filter">
               <option value="ALL" ${state.workshopFilter === 'ALL' ? 'selected' : ''}>全部汇总 (${state.workshops.length} 份)</option>
-              ${state.workshops.map(w => `<option value="${U.escHtml(w.fileName)}" ${w.fileName === state.workshopFilter ? 'selected' : ''}>${U.escHtml(w.fileName)}</option>`).join('')}
+              ${state.workshops.map(w => `<option value="${U.escHtml(w.fileName)}" ${w.fileName === state.workshopFilter ? 'selected' : ''}>[${U.escHtml(w.expectedCompany || 'HJF')}] ${U.escHtml(w.fileName)}</option>`).join('')}
             </select>
             ${state.workshopFilter !== 'ALL' ? `<button class="btn" id="l-del-cur-ws" style="color:#dc2626;border-color:#fca5a5;background:#fef2f2;">✕ 移除当前表</button>` : ''}
             ${canSwitchSheet ? `
@@ -1447,7 +1468,7 @@
             ` : ''}
           ` : ''}
           <span class="pill ${state.cnRosterCount && state.idRosterCount ? 'pill-green' : 'pill-orange'}" style="font-size:11.5px;">
-            名单：中${state.cnRosterCount || 0} / 印${state.idRosterCount || 0}${state.idResignCount ? ` / 离${state.idResignCount}` : ''}
+            名单：中${state.cnRosterCount || 0} / HJF印${state.idRosterHjfCount || 0} / OST印${state.idRosterOstCount || 0}${state.idResignCount ? ` / 离${state.idResignCount}` : ''}
           </span>
           <span style="flex:1"></span>
           <button class="btn btn-success" id="l-exp" ${!state.workshops.length ? 'disabled' : ''}>💾 导出汇总 (.xlsx)</button>
@@ -1460,11 +1481,19 @@
           <span class="pill ${state.cnRosterCount ? 'pill-green' : 'pill-orange'}">
             ${state.cnRosterCount ? `中方：${state.cnRosterCount} 人` : '未导入中方名单'}
           </span>
-          <button class="btn" id="l-up-id" title="点击或拖入 HJF / OST 印方名单（支持同时拖入两份或分次拖入自动合并）">📚 2. 印方名单 · 点击/拖入 (HJF/OST)</button>
-          <input type="file" id="l-in-id" accept=".xlsx,.xls" multiple class="hidden-input" />
-          <span class="pill ${state.idRosterCount ? 'pill-green' : 'pill-orange'}" style="display:inline-flex;align-items:center;gap:4px;">
-            ${state.idRosterCount ? `印方：HJF ${state.idRosterHjfCount} / OST ${state.idRosterOstCount} <button type="button" id="l-clear-id-roster" title="清空印方底库" style="border:none;background:transparent;color:inherit;cursor:pointer;font-weight:700;padding:0 2px;line-height:1;">×</button>` : '未导入印方名单'}
+
+          <button class="btn" id="l-up-id-hjf" style="border-color:#93c5fd;color:#1d4ed8;background:#eff6ff;" title="点击选择或直接拖入 HJF 印方人员名单">📚 2A. HJF 印方名单 · 点击/拖入</button>
+          <input type="file" id="l-in-id-hjf" accept=".xlsx,.xls" multiple class="hidden-input" />
+          <span class="pill ${state.idRosterHjfCount ? 'pill-green' : 'pill-orange'}" style="display:inline-flex;align-items:center;gap:4px;">
+            ${state.idRosterHjfCount ? `HJF 印方：${state.idRosterHjfCount} 人 <button type="button" id="l-clear-id-hjf" title="清空 HJF 印方名单" style="border:none;background:transparent;color:inherit;cursor:pointer;font-weight:700;padding:0 2px;line-height:1;">×</button>` : '未导入 HJF 印方'}
           </span>
+
+          <button class="btn" id="l-up-id-ost" style="border-color:#5eead4;color:#0f766e;background:#f0fdfa;" title="点击选择或直接拖入 OST 印方人员名单">📚 2B. OST 印方名单 · 点击/拖入</button>
+          <input type="file" id="l-in-id-ost" accept=".xlsx,.xls" multiple class="hidden-input" />
+          <span class="pill ${state.idRosterOstCount ? 'pill-green' : 'pill-orange'}" style="display:inline-flex;align-items:center;gap:4px;">
+            ${state.idRosterOstCount ? `OST 印方：${state.idRosterOstCount} 人 <button type="button" id="l-clear-id-ost" title="清空 OST 印方名单" style="border:none;background:transparent;color:inherit;cursor:pointer;font-weight:700;padding:0 2px;line-height:1;">×</button>` : '未导入 OST 印方'}
+          </span>
+
           <button class="btn" id="l-up-id-resign" style="border-color:#fca5a5;color:#b91c1c;background:#fff5f5;" title="点击选择或直接拖入印方离职名单">📕 3. 印方离职 · 点击/拖入 (.xlsx)</button>
           <input type="file" id="l-in-id-resign" accept=".xlsx,.xls,.csv" class="hidden-input" />
           <span class="pill ${state.idResignCount ? 'pill-red' : ''}" style="${state.idResignCount ? '' : 'background:#f1f5f9;color:#64748b;'}display:inline-flex;align-items:center;gap:4px;">
@@ -1479,7 +1508,11 @@
             <button type="button" class="l-file-chip-all" style="padding:3px 9px;border-radius:999px;border:1px solid ${state.workshopFilter === 'ALL' ? '#2563eb' : '#cbd5e1'};background:${state.workshopFilter === 'ALL' ? '#eff6ff' : '#fff'};color:${state.workshopFilter === 'ALL' ? '#1d4ed8' : '#334155'};font-weight:${state.workshopFilter === 'ALL' ? '700' : '500'};cursor:pointer;font-size:12px;">全部汇总 (${state.workshops.length})</button>
             ${state.workshops.map((w, idx) => {
               const active = w.fileName === state.workshopFilter;
-              return `<span style="display:inline-flex;align-items:center;gap:4px;padding:2px 6px 2px 9px;border-radius:999px;border:1px solid ${active ? '#2563eb' : '#cbd5e1'};background:${active ? '#eff6ff' : '#fff'};color:${active ? '#1d4ed8' : '#334155'};font-weight:${active ? '700' : '500'};max-width:280px;">
+              const coTag = w.expectedCompany === 'OST' ? 'OST' : 'HJF';
+              const coBg = coTag === 'OST' ? '#ccfbf1' : '#dbeafe';
+              const coColor = coTag === 'OST' ? '#0f766e' : '#1d4ed8';
+              return `<span style="display:inline-flex;align-items:center;gap:4px;padding:2px 6px 2px 7px;border-radius:999px;border:1px solid ${active ? '#2563eb' : '#cbd5e1'};background:${active ? '#eff6ff' : '#fff'};color:${active ? '#1d4ed8' : '#334155'};font-weight:${active ? '700' : '500'};max-width:300px;">
+                <span style="font-size:10px;font-weight:700;padding:1px 5px;border-radius:999px;background:${coBg};color:${coColor};flex-shrink:0;">${coTag}</span>
                 <span class="l-file-chip-sel" data-idx="${idx}" title="点击单看：${U.escHtml(w.fileName)}" style="cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${U.escHtml(w.fileName)}</span>
                 <button type="button" class="l-file-chip-del" data-idx="${idx}" title="仅移除：${U.escHtml(w.fileName)}" style="border:none;background:transparent;color:#94a3b8;cursor:pointer;font-weight:700;padding:0 3px;line-height:1;font-size:13px;" onmouseover="this.style.color='#dc2626'" onmouseout="this.style.color='#94a3b8'">×</button>
               </span>`;
@@ -1496,23 +1529,35 @@
       </div>
 
       <div class="panel">
-        ${state.workshops.length > 0 && (!state.cnRosterCount || !state.idRosterCount) ? `
+        ${state.workshops.length > 0 && missingParts.length > 0 ? `
           <div style="background:#fffbeb;border:1px solid #f59e0b;color:#92400e;border-radius:8px;padding:9px 12px;margin-bottom:10px;font-size:12.5px;">
-            ⚠️ 尚未导入${!state.cnRosterCount && !state.idRosterCount ? '【中方人员名单】与【印方人员名单】' : (!state.cnRosterCount ? '【中方人员名单】' : '【印方人员名单】')}，未导入侧的问题人员无法核对！请点右上「⚙️ 名单与工具」导入名单。
+            ⚠️ 尚未导入${missingParts.join('、')}，对应侧的问题人员无法核对！请点右上「⚙️ 名单与工具」点击或拖入名单。
           </div>
         ` : ''}
         <div id="l-table-box"></div>
       </div>
     `;
 
-    U.wireToolsTrigger(root, '#l-tools-btn', '#l-tools-vault', '劳保发放统计 · 名单底库与工具箱', '点击按钮或直接拖入中方、印方（HJF/OST自动分辨合并）、离职人员底库名单');
+    U.wireToolsTrigger(root, '#l-tools-btn', '#l-tools-vault', '劳保发放统计 · 名单底库与工具箱', '中方名单合表不变；HJF 与 OST 印方名单分别点击或直接拖入对应按钮');
+
+    const switchActiveCompany = (co) => {
+      if (state.activeCompany === co) return;
+      state.activeCompany = co;
+      try { localStorage.setItem(COMPANY_MODE_KEY, co); } catch (_) {}
+      renderModule(root);
+      U.toast(`已切换车间表拖入/导入归属：${co}`, 'info');
+    };
+    const btnCoHjf = root.querySelector('#l-co-hjf');
+    const btnCoOst = root.querySelector('#l-co-ost');
+    if (btnCoHjf) btnCoHjf.onclick = () => switchActiveCompany('HJF');
+    if (btnCoOst) btnCoOst.onclick = () => switchActiveCompany('OST');
 
     const bindDropOnBtn = (btnEl, onFiles) => {
       if (!btnEl) return;
       const setHl = (on) => {
         btnEl.style.outline = on ? '2px dashed #2563eb' : '';
         btnEl.style.outlineOffset = on ? '2px' : '';
-        btnEl.style.background = on ? '#eff6ff' : '';
+        btnEl.style.filter = on ? 'brightness(0.95)' : '';
       };
       btnEl.addEventListener('dragenter', e => { e.preventDefault(); e.stopPropagation(); setHl(true); });
       btnEl.addEventListener('dragover', e => { e.preventDefault(); e.stopPropagation(); setHl(true); });
@@ -1542,36 +1587,61 @@
       e.target.value = '';
     };
 
-    const btnId = root.querySelector('#l-up-id');
-    const inId = root.querySelector('#l-in-id');
-    const handleIdFiles = async (files) => {
+    const clearIdCompany = async (co) => {
+      Object.keys(state.idByNik).forEach(k => {
+        if ((state.idByNik[k]?.company || '').toUpperCase() === co) delete state.idByNik[k];
+      });
+      let hjfCnt = 0, ostCnt = 0;
+      Object.values(state.idByNik).forEach(v => {
+        if (v.company === 'OST') ostCnt++;
+        else hjfCnt++;
+      });
+      state.idRosterHjfCount = hjfCnt;
+      state.idRosterOstCount = ostCnt;
+      state.idRosterCount = Object.keys(state.idByNik).length;
+      if (!state.idRosterCount) state.idRosterFileName = '';
+      if (state.workshops.length) reAuditAllWorkshops();
+      await saveLocalRosters();
+      persistState();
+      renderModule(root);
+      U.toast(`已清空 ${co} 印方人员底库`, 'info');
+    };
+
+    const btnIdHjf = root.querySelector('#l-up-id-hjf');
+    const inIdHjf = root.querySelector('#l-in-id-hjf');
+    const handleIdHjfFiles = async (files) => {
       for (const f of files) {
-        try { await loadIdRosterFile(f); }
-        catch (err) { U.toast('印方名单导入失败：' + err.message, 'error'); }
+        try { await loadIdRosterFile(f, 'HJF'); }
+        catch (err) { U.toast('HJF 印方名单导入失败：' + err.message, 'error'); }
       }
       renderModule(root);
     };
-    btnId.onclick = () => inId.click();
-    bindDropOnBtn(btnId, handleIdFiles);
-    inId.onchange = async e => {
-      if (e.target.files && e.target.files.length) await handleIdFiles(Array.from(e.target.files));
+    btnIdHjf.onclick = () => inIdHjf.click();
+    bindDropOnBtn(btnIdHjf, handleIdHjfFiles);
+    inIdHjf.onchange = async e => {
+      if (e.target.files && e.target.files.length) await handleIdHjfFiles(Array.from(e.target.files));
       e.target.value = '';
     };
-    const btnClearIdRoster = root.querySelector('#l-clear-id-roster');
-    if (btnClearIdRoster) {
-      btnClearIdRoster.onclick = async () => {
-        state.idByNik = {};
-        state.idRosterHjfCount = 0;
-        state.idRosterOstCount = 0;
-        state.idRosterCount = 0;
-        state.idRosterFileName = '';
-        if (state.workshops.length) reAuditAllWorkshops();
-        await saveLocalRosters();
-        persistState();
-        renderModule(root);
-        U.toast('已清空印方人员底库', 'info');
-      };
-    }
+    const btnClearIdHjf = root.querySelector('#l-clear-id-hjf');
+    if (btnClearIdHjf) btnClearIdHjf.onclick = () => clearIdCompany('HJF');
+
+    const btnIdOst = root.querySelector('#l-up-id-ost');
+    const inIdOst = root.querySelector('#l-in-id-ost');
+    const handleIdOstFiles = async (files) => {
+      for (const f of files) {
+        try { await loadIdRosterFile(f, 'OST'); }
+        catch (err) { U.toast('OST 印方名单导入失败：' + err.message, 'error'); }
+      }
+      renderModule(root);
+    };
+    btnIdOst.onclick = () => inIdOst.click();
+    bindDropOnBtn(btnIdOst, handleIdOstFiles);
+    inIdOst.onchange = async e => {
+      if (e.target.files && e.target.files.length) await handleIdOstFiles(Array.from(e.target.files));
+      e.target.value = '';
+    };
+    const btnClearIdOst = root.querySelector('#l-clear-id-ost');
+    if (btnClearIdOst) btnClearIdOst.onclick = () => clearIdCompany('OST');
 
     const btnIdResign = root.querySelector('#l-up-id-resign');
     const inIdResign = root.querySelector('#l-in-id-resign');
@@ -1596,10 +1666,10 @@
     const btnWs = root.querySelector('#l-up-ws');
     const inWs = root.querySelector('#l-in-ws');
     btnWs.onclick = () => inWs.click();
-    bindDropOnBtn(btnWs, async (files) => { await loadWorkshopFiles(files); renderModule(root); });
+    bindDropOnBtn(btnWs, async (files) => { await loadWorkshopFiles(files, state.activeCompany); renderModule(root); });
     inWs.onchange = async e => {
       if (e.target.files && e.target.files.length) {
-        await loadWorkshopFiles(e.target.files);
+        await loadWorkshopFiles(e.target.files, state.activeCompany);
         renderModule(root);
       }
       e.target.value = '';
@@ -1641,7 +1711,7 @@
         const parsed = sessionWorkbooks.get(activeSingleWs.fileName);
         if (!parsed) return;
         try {
-          const updated = buildWorkshopFromParsed(parsed, chosen);
+          const updated = buildWorkshopFromParsed(parsed, chosen, activeSingleWs.expectedCompany);
           const idx = state.workshops.findIndex(w => w.fileName === activeSingleWs.fileName);
           if (idx >= 0) state.workshops[idx] = updated;
           persistState();
