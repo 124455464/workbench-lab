@@ -276,6 +276,42 @@
     return true;
   }
 
+  /** 4 级中/印身份判定：花名册真值 → 无歧义工号前缀 → 智能混写姓名（兼容印方中文绰号前置/无空格/单字母开头）→ 默认中方 */
+  function detectIsChinese(name, idRaw) {
+    const id = normId(idRaw);
+    // 第 1 级：花名册真值最权威
+    if (id) {
+      if ((state.idByNik && state.idByNik[id]) || (state.idResignByNik && state.idResignByNik[id])) return false;
+      if (state.cnById && state.cnById[id]) return true;
+    }
+    // 第 2 级：无歧义工号前缀
+    if (id) {
+      if (/^(?:FTHL|THL|HL)\d+/i.test(id) || /^T\d{8,}/i.test(id)) return false;
+      if (/^SF\d+/i.test(id) || /^[1-9]\d{7,9}$/.test(id)) return true;
+      if (/^F\d{8}$/i.test(id) && /[A-Za-z]{2,}/.test(String(name || ''))) return false;
+    }
+    // 第 3 级：智能混写姓名识别
+    const s = U.cleanStr(name);
+    if (!/[\u4e00-\u9fa5]/.test(s)) return false;
+    const latinLetters = (s.match(/[A-Za-z]/g) || []).length;
+    if (/^[A-Za-z]/.test(s) && latinLetters >= 2) return false;
+    const pureCn = extractPureChineseName(s);
+    if (latinLetters >= 4 && !(state.cnByName && (state.cnByName[s] || state.cnByName[pureCn]))) {
+      const latinPart = s.replace(/[\u4e00-\u9fa5]+/g, ' ').trim();
+      const words = latinPart.split(/[\s.]+/).filter(w => w.length >= 2);
+      const nonPinyinWords = words.filter(w => {
+        const lw = w.toLowerCase();
+        if (/v|[bcdfghjklmpqrstwxyz]$/i.test(lw) && !/(?:ng|er)$/i.test(lw)) return true;
+        if (/(?:br|pr|tr|dr|cr|fr|gr|bl|pl|cl|fl|gl|st|sp|sk|nd|nt|mp|rd|rt|lt|lm|rs|ry|ly|dy|ny|sy|tj|dj)/i.test(lw)) return true;
+        return false;
+      });
+      if (latinPart.includes('.') || nonPinyinWords.length >= 2 || (words.length >= 1 && nonPinyinWords.length === words.length && words.join('').length >= 5)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   function extractPureChineseName(name) {
     const m = String(name || '').match(/[\u4e00-\u9fa5]+/g);
     return m ? m.join('') : '';
@@ -536,6 +572,9 @@
       const wFlat = wTok.join(' ');
       const rFlat = rTok.join(' ');
       if (wFlat && rFlat && wFlat === rFlat) return null; // 英文全名完全一致，直接通过
+      const wCompact = wTok.join('');
+      const rCompact = rTok.join('');
+      if (wCompact && rCompact && wCompact === rCompact) return null;
 
       // 兼容车间将印方末段姓氏缩写为首字母（如 Muhammad Shony S vs Muhammad Shony Shofiyuddin / Harist Abdurrahman S vs Harist Abdurrahman Sofyan Syauri）
       if (wTok.length >= 2 && rTok.length >= wTok.length) {
@@ -603,7 +642,9 @@
     const hasIdRoster = Object.keys(state.idByNik).length > 0;
     const hasIdResignRoster = Object.keys(state.idResignByNik).length > 0 || Object.keys(state.idResignByName).length > 0;
     const { seq, dept, name, idRaw, rem } = p;
-    const isCn = isChineseName(name);
+    const isCn = detectIsChinese(name, idRaw);
+    const dispName = U.cleanStr(name) || '(缺姓名)';
+    const noteSuffix = p.swappedNote ? `（${p.swappedNote}）` : '';
 
     let issueType = '';
     let issueDesc = '';
@@ -611,7 +652,7 @@
     // 优先核对「印方人员离职名单」：凡在离职名单中的人员（按 NIK 精确命中，或无在职匹配时按印方姓名命中）直接判为「印方已离职」
     if (hasIdResignRoster && idRaw && state.idResignByNik[idRaw]) {
       const rHit = state.idResignByNik[idRaw];
-      return [fileName, seq, dept, name, idRaw, isCn ? '中方' : '印方', '印方已离职', formatIdResignDesc(rHit, false)];
+      return [fileName, seq, dept, dispName, idRaw, isCn ? '中方' : '印方', '印方已离职', formatIdResignDesc(rHit, false) + noteSuffix];
     }
 
     if (!idRaw) {
@@ -619,7 +660,7 @@
         const nk = normResignNameKey(name);
         const rNameHits = nk ? state.idResignByName[nk] : null;
         if (rNameHits && rNameHits.length) {
-          return [fileName, seq, dept, name, idRaw, '印方', '印方已离职', formatIdResignDesc(rNameHits[0], true)];
+          return [fileName, seq, dept, dispName, idRaw, '印方', '印方已离职', formatIdResignDesc(rNameHits[0], true) + noteSuffix];
         }
       }
       const fuzzy = isCn ? findFuzzyCnMatches(name, '') : findFuzzyIdMatches(name, '');
@@ -641,7 +682,9 @@
             issueType = `串公司(${hit.company})`;
             issueDesc = `中方花名册归属 ${hit.company}（${hit.dept} / ${hit.workshop}）`;
           } else {
-            const nm = checkNameMismatch(name, hit.name, true, idRaw);
+            let nm = null;
+            if (!U.cleanStr(name)) { issueType = '缺失姓名'; issueDesc = p.swappedNote || '未识别到姓名或姓名列为空'; }
+            else nm = checkNameMismatch(name, hit.name, true, idRaw);
             if (nm) { issueType = nm.type; issueDesc = nm.desc; }
           }
         } else {
@@ -654,7 +697,9 @@
               issueType = `印方非在职(${idFallback.status})`;
               issueDesc = `印方花名册状态为 ${idFallback.status}`;
             } else {
-              const nm = checkNameMismatch(name, idFallback.name, false, idRaw);
+              let nm = null;
+              if (!U.cleanStr(name)) { issueType = '缺失姓名'; issueDesc = p.swappedNote || '未识别到姓名或姓名列为空'; }
+              else nm = checkNameMismatch(name, idFallback.name, false, idRaw);
               if (nm) { issueType = nm.type; issueDesc = nm.desc; }
             }
           } else {
@@ -704,7 +749,9 @@
             issueType = `印方非在职(${hit.status})`;
             issueDesc = `印方花名册状态为 ${hit.status}`;
           } else {
-            const nm = checkNameMismatch(name, hit.name, false, idRaw);
+            let nm = null;
+            if (!U.cleanStr(name)) { issueType = '缺失姓名'; issueDesc = p.swappedNote || '未识别到姓名或姓名列为空'; }
+            else nm = checkNameMismatch(name, hit.name, false, idRaw);
             if (nm) { issueType = nm.type; issueDesc = nm.desc; }
           }
         } else if (hasCnRoster && state.cnById[idRaw]) {
@@ -756,7 +803,8 @@
     }
 
     if (!issueType) return null;
-    return [fileName, seq, dept, name, idRaw, isCn ? '中方' : '印方', issueType, issueDesc];
+    const finalDesc = (p.swappedNote && issueDesc !== p.swappedNote) ? `${issueDesc}（${p.swappedNote}）` : issueDesc;
+    return [fileName, seq, dept, dispName, idRaw, isCn ? '中方' : '印方', issueType, finalDesc];
   }
 
   function reAuditAllWorkshops() {
@@ -1027,6 +1075,96 @@
    * 在任意工作表中直接按「工号/ID特征」定位全部人员栏位（支持 1 栏、2 栏并排、3 栏、无表头）
    * 返回 [{ iId, iName, iSeq, iDept, iLeave, firstRow }]
    */
+  const NAME_HDR_RE = /(?:^|[\s/\\_\-(（])(?:姓名|中文名|印方姓名|中方姓名|员工姓名|名字|领用人|领料人|name|nama)(?:$|[\s/\\_\-(（)）])/i;
+  const ID_HDR_RE = /(?:^|[\s/\\_\-(（])(?:id卡号|id号|id|nik|工号|卡号|员工编号|no\.?\s*id|employee\s*id|emp\s*id)(?:$|[\s/\\_\-(（)）])/i;
+  const NON_NAME_HDR_RE = /部门|车间|班组|班别|组别|工段|科室|职务|团队|区域|工位|岗位|职位|工种|单位|公司|备注|说明|状态|休假|请假|日期|时间|序号|编号|编码|物资|物料|存货|商品|码数|尺码|规格|型号|数量|合计|总计|小计|签字|签名|照片|departemen|department|bagian|divisi|jabatan|posisi|position|status|keterangan|ket|ukuran|size|jumlah|qty|quantity|tanggal|tgl|material|barang|shift|group|team|section|line|area|^no\.?$|^id$|^nik$/i;
+  const EXCLUDE_NAME_HDR_RE = /(?:物资|物料|存货|商品|物品|产品|部门|车间|公司|岗位|职位|文件|表格?)\s*(?:名称|名)|nama\s*(?:material|barang|bagian|dept|departemen|jabatan|posisi)/i;
+
+  function normHdrCell(val) {
+    let s = U.cleanStr(val).replace(/\s+/g, ' ').trim();
+    if (/^[\u4e00-\u9fa5](?:\s+[\u4e00-\u9fa5])+$/.test(s)) s = s.replace(/\s+/g, '');
+    return s;
+  }
+
+  function isHeaderIdCell(txt) {
+    const h = normHdrCell(txt);
+    if (!h || h.length > 28) return false;
+    if (/物资编码|物料编码|存货编码|商品编码|序号|^no\.?$/i.test(h)) return false;
+    return ID_HDR_RE.test(h);
+  }
+
+  function isHeaderNameCell(txt) {
+    const h = normHdrCell(txt);
+    if (!h || h.length > 28) return false;
+    return NAME_HDR_RE.test(h) && !NON_NAME_HDR_RE.test(h) && !EXCLUDE_NAME_HDR_RE.test(h);
+  }
+
+  function getColHdrAbove(aoa, firstRow, col) {
+    for (let step = 1; step <= 3; step++) {
+      const r = firstRow - step;
+      if (r < 0) break;
+      const h = normHdrCell((aoa[r] || [])[col]);
+      if (!h || h.length > 35) continue;
+      if (/发放标准|领用标准|合计|总计/.test(h)) continue;
+      return h;
+    }
+    return '';
+  }
+
+  function looksLikeDeptOrRole(txt) {
+    const s = U.cleanStr(txt);
+    if (!s) return false;
+    return /^\d+\s*[甲乙丙丁早中晚白夜]\s*班$|(?:班组?|车间|工段|部门|科室|中心|炉前工|中控工|浇铸工|卸料工|加糊工|巡检工|操作工|维修工|班长|副班长|主任|工程师|Supervisor|Foreman|Operator|Crew|Engineer)$/i.test(s);
+  }
+
+  function looksLikeNameInIdCol(rawTxt) {
+    const s = U.cleanStr(rawTxt);
+    if (!s || isEmployeeIdLike(s)) return false;
+    if (/^(?:F|SF|T|FTHL|THL|HL)?\d{3,}$/i.test(s.replace(/[\s-]/g, ''))) return false;
+    const latinCnt = (s.match(/[A-Za-z]/g) || []).length;
+    const cnCnt = (s.match(/[\u4e00-\u9fa5]/g) || []).length;
+    return latinCnt >= 4 || (latinCnt >= 2 && cnCnt >= 1);
+  }
+
+  function resolveRowIdAndName(row, g, ppeColSet) {
+    const rawIdCell = U.cleanStr(row[g.iId]);
+    const rawNameCell = g.iName >= 0 ? U.cleanStr(row[g.iName]) : '';
+    let idRaw = normId(rawIdCell);
+    let name = rawNameCell;
+    let swappedNote = '';
+
+    if (idRaw && !isEmployeeIdLike(idRaw)) {
+      if (name && isEmployeeIdLike(normId(name))) {
+        idRaw = normId(name);
+        name = rawIdCell;
+        swappedNote = '原表ID与姓名互换(已自动纠偏)';
+      } else {
+        let foundIdCol = -1;
+        for (const off of [-1, 1, -2, 2]) {
+          const c = g.iId + off;
+          if (c < g.leftLimit || c > g.rightLimit || (ppeColSet && ppeColSet.has(c)) || c === g.iSeq) continue;
+          if (isEmployeeIdLike(row[c])) { foundIdCol = c; break; }
+        }
+        if (foundIdCol >= 0) {
+          idRaw = normId(row[foundIdCol]);
+          if (looksLikeNameInIdCol(rawIdCell) && (!name || looksLikeDeptOrRole(name))) {
+            name = rawIdCell;
+          }
+          swappedNote = '原行ID列错位(已自动纠偏)';
+        } else if (looksLikeNameInIdCol(rawIdCell)) {
+          if (!name || looksLikeDeptOrRole(name)) name = rawIdCell;
+          idRaw = '';
+          swappedNote = '原表ID列误填为姓名';
+        }
+      }
+    }
+    if (name && idRaw && normId(name) === idRaw) {
+      name = '';
+      if (!swappedNote) swappedNote = '未取到有效姓名';
+    }
+    return { idRaw, name, swappedNote };
+  }
+
   function detectPersonGroupsByData(aoa) {
     const colHits = new Map(); // colIdx -> { count, firstRow }
     for (let r = 0; r < aoa.length; r++) {
@@ -1043,10 +1181,53 @@
     // 保留所有至少出现 1 次真实工号的列（若存在出现>=2次的列，则过滤偶发噪声单格）
     const maxHit = Math.max(0, ...Array.from(colHits.values()).map(v => v.count));
     const minThreshold = maxHit >= 2 ? 2 : 1;
-    const idCols = Array.from(colHits.entries())
-      .filter(([, v]) => v.count >= minThreshold)
-      .sort((a, b) => a[0] - b[0]);
+    const candCols = [];
+    for (const [col, rec] of colHits.entries()) {
+      if (rec.count < minThreshold) continue;
+      let nameCount = 0;
+      for (let r = rec.firstRow; r < Math.min(aoa.length, rec.firstRow + 60); r++) {
+        const val = (aoa[r] || [])[col];
+        if (!isEmployeeIdLike(val) && isPersonNameLike(val)) nameCount++;
+      }
+      const hdr = getColHdrAbove(aoa, rec.firstRow, col);
+      const isIdHdr = isHeaderIdCell(hdr);
+      const isNameHdr = isHeaderNameCell(hdr);
+      const isNonNameHdr = Boolean(hdr && (NON_NAME_HDR_RE.test(hdr) || EXCLUDE_NAME_HDR_RE.test(hdr)) && !isIdHdr);
+      if (isNameHdr && !isIdHdr) continue;
+      if (isNonNameHdr && !isIdHdr) continue;
+      candCols.push({ col, count: rec.count, firstRow: rec.firstRow, nameCount, isIdHdr });
+    }
+    candCols.sort((a, b) => a.col - b.col);
 
+    const filteredCols = [];
+    for (const item of candCols) {
+      if (!filteredCols.length) {
+        filteredCols.push(item);
+        continue;
+      }
+      const prev = filteredCols[filteredCols.length - 1];
+      const dist = item.col - prev.col;
+      if (dist === 1) {
+        const prevRatio = prev.count / Math.max(1, prev.count + prev.nameCount);
+        const itemRatio = item.count / Math.max(1, item.count + item.nameCount);
+        const itemWins =
+          (item.isIdHdr !== prev.isIdHdr) ? item.isIdHdr :
+          (item.count !== prev.count) ? (item.count > prev.count) :
+          (itemRatio > prevRatio);
+        if (itemWins) filteredCols[filteredCols.length - 1] = item;
+        continue;
+      }
+      if (dist < 3) {
+        if (!item.isIdHdr && item.count < Math.max(3, prev.count * 0.25)) continue;
+        if (!prev.isIdHdr && prev.count < Math.max(3, item.count * 0.25)) {
+          filteredCols[filteredCols.length - 1] = item;
+          continue;
+        }
+      }
+      filteredCols.push(item);
+    }
+
+    const idCols = filteredCols.map(x => [x.col, { count: x.count, firstRow: x.firstRow }]);
     if (!idCols.length) return [];
 
     // 第 1 步：先定位每个栏位的工号列、邻近姓名列，并向上回溯「首行缺工号」的漏网员工
@@ -1056,15 +1237,6 @@
       const roughLeft = g === 0 ? 0 : idCols[g - 1][0] + 1;
       const roughRight = g === idCols.length - 1 ? 99 : idCols[g + 1][0] - 1;
 
-      const NAME_HDR_RE = /(?:^|[\s/\\_\-(（])(?:姓名|中文名|印方姓名|员工姓名|名字|领用人|领料人|name|nama)(?:$|[\s/\\_\-)）])/i;
-      const NON_NAME_HDR_RE = /部门|车间|班组|工段|科室|岗位|职位|工种|单位|公司|备注|说明|状态|休假|请假|日期|时间|序号|编号|编码|物资|物料|存货|商品|码数|尺码|规格|型号|数量|合计|总计|小计|签字|签名|照片|departemen|department|bagian|divisi|jabatan|posisi|position|status|keterangan|ket|ukuran|size|jumlah|qty|quantity|tanggal|tgl|material|barang|^no\.?$|^id$|^nik$/i;
-      const EXCLUDE_NAME_HDR_RE = /(?:物资|物料|存货|商品|物品|产品|部门|车间|公司|岗位|职位|文件|表格?)\s*(?:名称|名)|nama\s*(?:material|barang|bagian|dept|departemen|jabatan|posisi)/i;
-      const getColHdr = (col) => {
-        const r1 = info.firstRow >= 1 ? U.cleanStr((aoa[info.firstRow - 1] || [])[col]) : '';
-        if (r1) return r1.replace(/\s+/g, ' ').trim();
-        const r2 = info.firstRow >= 2 ? U.cleanStr((aoa[info.firstRow - 2] || [])[col]) : '';
-        return r2.replace(/\s+/g, ' ').trim();
-      };
 
       const candOffsets = [1, -1, 2, -2, 3, -3];
       let bestNameCol = -1;
@@ -1072,7 +1244,7 @@
       for (const off of candOffsets) {
         const nc = iId + off;
         if (nc < roughLeft || nc > roughRight) continue;
-        const hdr = getColHdr(nc);
+        const hdr = getColHdrAbove(aoa, info.firstRow, nc);
         const isNameHdr = Boolean(hdr && NAME_HDR_RE.test(hdr) && !NON_NAME_HDR_RE.test(hdr) && !EXCLUDE_NAME_HDR_RE.test(hdr));
         const isNonNameHdr = Boolean(hdr && (NON_NAME_HDR_RE.test(hdr) || EXCLUDE_NAME_HDR_RE.test(hdr)));
         if (isNonNameHdr && !isNameHdr) continue;
@@ -1082,7 +1254,7 @@
         for (let r = info.firstRow; r < Math.min(aoa.length, info.firstRow + 40); r++) {
           const row = aoa[r] || [];
           if (!isEmployeeIdLike(row[iId])) continue;
-          if (isPersonNameLike(row[nc])) {
+          if (!looksLikeDeptOrRole(row[nc]) && isPersonNameLike(row[nc])) {
             nameHits++;
             uniqVals.add(U.cleanStr(row[nc]).toUpperCase());
           }
@@ -1315,8 +1487,44 @@
 
       for (const g of groups) {
         if (r < g.firstRow) continue;
-        const idRaw = normId(row[g.iId]);
-        const name = g.iName >= 0 ? U.cleanStr(row[g.iName]) : '';
+        if (!g._ppeColSet) g._ppeColSet = new Set((g.ppeCols || []).map(x => x.idx));
+
+        // 中段子表头动态重绑（同一 Sheet 上下两段表列序不同，如上半段 ID|姓名、下半段 姓名|ID）
+        const maxScanC = Math.min(g.rightLimit, row.length - 1);
+        let subIdCol = -1;
+        let subNameCol = -1;
+        let subHdrCnt = 0;
+        for (let c = g.leftLimit; c <= maxScanC; c++) {
+          const hTxt = normHdrCell(row[c]);
+          if (!hTxt || hTxt.length > 28) continue;
+          subHdrCnt++;
+          if (subIdCol < 0 && isHeaderIdCell(hTxt)) subIdCol = c;
+          else if (subNameCol < 0 && isHeaderNameCell(hTxt)) subNameCol = c;
+        }
+        if (subIdCol >= 0 && subNameCol >= 0 && subIdCol !== subNameCol && subHdrCnt >= 2) {
+          g.iId = subIdCol;
+          g.iName = subNameCol;
+          let newSeq = -1, newDept = -1, newJob = -1, newLeave = -1;
+          for (let c = g.leftLimit; c <= maxScanC; c++) {
+            if (c === g.iId || c === g.iName) continue;
+            const hTxt = normHdrCell(row[c]);
+            if (!hTxt || hTxt.length > 28) continue;
+            if (newSeq < 0 && /^序号|^no\.?$/i.test(hTxt)) newSeq = c;
+            if (newDept < 0 && /部门|departemen|department|divisi|bagian|车间|班组/i.test(hTxt)) newDept = c;
+            if (newJob < 0 && /岗位分类|岗位名称|岗位|jabatan/i.test(hTxt)) newJob = c;
+            if (newLeave < 0 && /休假|状态|请假|在岗|^status$/i.test(hTxt)) newLeave = c;
+          }
+          if (newSeq >= 0) g.iSeq = newSeq;
+          else if (g.iSeq === g.iId || g.iSeq === g.iName) g.iSeq = -1;
+          if (newDept >= 0 || newJob >= 0) g.iDept = newDept >= 0 ? newDept : newJob;
+          else if (g.iDept === g.iId || g.iDept === g.iName) g.iDept = -1;
+          if (newLeave >= 0) g.iLeave = newLeave;
+          else if (g.iLeave === g.iId || g.iLeave === g.iName) g.iLeave = -1;
+          g._ppeColSet = new Set((g.ppeCols || []).map(x => x.idx).filter(idx => idx !== g.iId && idx !== g.iName && idx !== g.iSeq && idx !== g.iDept && idx !== g.iLeave));
+          continue;
+        }
+
+        const { idRaw, name, swappedNote } = resolveRowIdAndName(row, g, g._ppeColSet);
         if (!idRaw && !name) continue;
         // 若既不是有效工号、也没有合法姓名（例如表尾“合计”或说明行），跳过
         if (!isEmployeeIdLike(idRaw) && !isPersonNameLike(name)) continue;
@@ -1347,7 +1555,7 @@
 
         if (isLeaveRow) {
           leaveSkipped++;
-          const isCnLeave = isChineseName(name) || Boolean(idRaw && state.cnById && state.cnById[idRaw]);
+          const isCnLeave = detectIsChinese(name, idRaw);
           if (isCnLeave) cnLeave++;
           else idLeave++;
           // 铁律：① 纯红色底纹标休假直接整行剔除不计物资；② 文本休假且数量为 0/空 → 跳过；③ 文本休假且明确填了 >0 折算数量（如半月在岗折算）→ 计入物资总数并同步核对花名册
@@ -1363,7 +1571,7 @@
               details.push([fileName, dept, `${name || idRaw}(${leaveCellTxt || '休假折算'})`, col.name, qty]);
             }
           });
-          const personRec = { seq, dept, name: name || idRaw, idRaw, rem: leaveCellTxt || '休假折算' };
+          const personRec = { seq, dept, name, idRaw, rem: leaveCellTxt || '休假折算', swappedNote };
           people.push(personRec);
           const issueRow = auditSinglePerson(personRec, fileName, expectedCompany);
           if (issueRow) issues.push(issueRow);
@@ -1371,7 +1579,7 @@
         }
 
         activePeople++;
-        const isCn = isChineseName(name) || Boolean(idRaw && state.cnById && state.cnById[idRaw]);
+        const isCn = detectIsChinese(name, idRaw);
         if (isCn) cnActive++;
         else idActive++;
 
@@ -1388,7 +1596,7 @@
           });
         }
 
-        const personRec = { seq, dept, name: name || idRaw, idRaw, rem: '' };
+        const personRec = { seq, dept, name, idRaw, rem: '', swappedNote };
         people.push(personRec);
         const issueRow = auditSinglePerson(personRec, fileName, expectedCompany);
         if (issueRow) issues.push(issueRow);
