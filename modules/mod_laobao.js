@@ -45,9 +45,26 @@
     idResignByNik: {},
     idResignByName: {},
     workshops: [],           // [{ fileName, sheetName, availableSheets, expectedCompany, activePeople, cnActive, idActive, leaveSkipped, groupCount, itemMap, people, issues, details }]
-    workshopFilter: 'ALL',
+    workshopFilter: 'ALL',   // 'ALL' | 'MULTI' | <single fileName>
+    selectedWorkshops: [],   // 多选筛选的车间表 fileName 列表（空数组 = 全部汇总）
     page: 1
   };
+
+  function syncWorkshopFilter() {
+    const validNames = new Set(state.workshops.map(w => w.fileName));
+    const uniq = [];
+    const seen = new Set();
+    (state.selectedWorkshops || []).forEach(fn => {
+      if (validNames.has(fn) && !seen.has(fn)) {
+        seen.add(fn);
+        uniq.push(fn);
+      }
+    });
+    state.selectedWorkshops = uniq;
+    if (uniq.length === 0) state.workshopFilter = 'ALL';
+    else if (uniq.length === 1) state.workshopFilter = uniq[0];
+    else state.workshopFilter = 'MULTI';
+  }
 
   /* ==================== 本地 IndexedDB 花名册持久化 ==================== */
   function openRosterDb() {
@@ -101,6 +118,7 @@
   }
 
   function persistState() {
+    syncWorkshopFilter();
     WB.Store.save('mod_laobao', {
       schemaVer: SCHEMA_VER,
       viewMode: state.viewMode,
@@ -113,7 +131,8 @@
       idResignCount: state.idResignCount,
       idResignFileName: state.idResignFileName,
       workshops: state.workshops,
-      workshopFilter: state.workshopFilter
+      workshopFilter: state.workshopFilter,
+      selectedWorkshops: state.selectedWorkshops
     });
   }
 
@@ -123,9 +142,17 @@
     if (saved && saved.schemaVer === SCHEMA_VER) {
       state.viewMode = saved.viewMode || 'items';
       state.workshops = Array.isArray(saved.workshops) ? saved.workshops : [];
-      state.workshopFilter = saved.workshopFilter || 'ALL';
+      if (Array.isArray(saved.selectedWorkshops)) {
+        state.selectedWorkshops = saved.selectedWorkshops;
+      } else if (saved.workshopFilter && saved.workshopFilter !== 'ALL' && saved.workshopFilter !== 'MULTI') {
+        state.selectedWorkshops = [saved.workshopFilter];
+      } else {
+        state.selectedWorkshops = [];
+      }
+      syncWorkshopFilter();
     } else {
       state.workshops = [];
+      state.selectedWorkshops = [];
       state.workshopFilter = 'ALL';
       persistState();
     }
@@ -1356,12 +1383,11 @@
       }
     }
 
-    // 单份导入时自动锁定单看该文件；批量导入时若原本正在单看某文件且仍存在则保持，不再强制重置成「全部」
+    // 单份导入时自动锁定单看该文件；批量导入时保留当前有效勾选
     if (files.length === 1 && lastLoadedName) {
-      state.workshopFilter = lastLoadedName;
-    } else if (state.workshopFilter !== 'ALL' && !state.workshops.some(w => w.fileName === state.workshopFilter)) {
-      state.workshopFilter = 'ALL';
+      state.selectedWorkshops = [lastLoadedName];
     }
+    syncWorkshopFilter();
     state.page = 1;
     persistState();
     if (errs.length) {
@@ -1378,9 +1404,8 @@
     if (idx < 0) return;
     state.workshops.splice(idx, 1);
     sessionWorkbooks.delete(fileName);
-    if (state.workshopFilter === fileName) {
-      state.workshopFilter = state.workshops.length === 1 ? state.workshops[0].fileName : 'ALL';
-    }
+    state.selectedWorkshops = (state.selectedWorkshops || []).filter(fn => fn !== fileName);
+    syncWorkshopFilter();
     state.page = 1;
     persistState();
     renderModule(root);
@@ -1388,9 +1413,11 @@
   }
 
   function getAggregatedView() {
-    const scoped = state.workshopFilter === 'ALL'
+    syncWorkshopFilter();
+    const selSet = new Set(state.selectedWorkshops || []);
+    const scoped = selSet.size === 0
       ? state.workshops
-      : state.workshops.filter(w => w.fileName === state.workshopFilter);
+      : state.workshops.filter(w => selSet.has(w.fileName));
 
     let activePeople = 0, cnActive = 0, idActive = 0, leaveSkipped = 0;
     const itemTotals = new Map();
@@ -1415,7 +1442,7 @@
     const itemRows = Array.from(itemTotals.entries())
       .filter(([, info]) => info.qty > 0)
       .map(([name, info]) => [name, U.fmtNum(info.qty), info.people]);
-    const wsRows = state.workshops.map(w => [
+    const wsRows = scoped.map(w => [
       w.fileName,
       w.sheetName + (w.groupCount > 1 ? ` (${w.groupCount}栏并排)` : ''),
       w.expectedCompany,
@@ -1425,22 +1452,27 @@
       (w.issues || []).length
     ]);
 
-    return { activePeople, cnActive, idActive, leaveSkipped, itemRows, allIssues, allDetails, wsRows };
+    return { activePeople, cnActive, idActive, leaveSkipped, itemRows, allIssues, allDetails, wsRows, scopedCount: scoped.length };
   }
 
   function renderModule(root) {
     const agg = getAggregatedView();
     const activeCo = state.activeCompany === 'OST' ? 'OST' : 'HJF';
-    const activeSingleWs = state.workshopFilter !== 'ALL'
-      ? state.workshops.find(w => w.fileName === state.workshopFilter)
+    const selList = state.selectedWorkshops || [];
+    const selSet = new Set(selList);
+    const isAllMode = selSet.size === 0;
+    const activeSingleWs = selList.length === 1
+      ? state.workshops.find(w => w.fileName === selList[0])
       : null;
     const canSwitchSheet = activeSingleWs &&
       Array.isArray(activeSingleWs.availableSheets) &&
       activeSingleWs.availableSheets.length > 1 &&
       sessionWorkbooks.has(activeSingleWs.fileName);
 
-    const hasHjfWs = state.workshops.some(w => w.expectedCompany === 'HJF');
-    const hasOstWs = state.workshops.some(w => w.expectedCompany === 'OST');
+    const hjfWsCnt = state.workshops.filter(w => (w.expectedCompany || 'HJF') === 'HJF').length;
+    const ostWsCnt = state.workshops.filter(w => w.expectedCompany === 'OST').length;
+    const hasHjfWs = hjfWsCnt > 0;
+    const hasOstWs = ostWsCnt > 0;
     const missingParts = [];
     if (!state.cnRosterCount) missingParts.push('【中方人员名单】');
     if (hasHjfWs && !state.idRosterHjfCount) missingParts.push('【HJF 印方名单】');
@@ -1450,7 +1482,7 @@
       <div class="panel">
         <div class="panel-title" style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;">
           <span>🦺 劳保发放统计</span>
-          <span class="pill pill-blue">${state.workshops.length} 份车间表</span>
+          <span class="pill ${isAllMode ? 'pill-blue' : 'pill-orange'}">${isAllMode ? `${state.workshops.length} 份车间表` : `已筛选 ${selList.length} / ${state.workshops.length} 份`}</span>
           <div style="display:inline-flex;align-items:center;gap:4px;margin-left:auto;background:#f1f5f9;padding:3px 4px;border-radius:9px;border:1px solid #cbd5e1;" title="选择拖入或导入的车间劳保表归属公司（用于核对对应公司花名册）">
             <span style="font-size:11.5px;color:#475569;font-weight:600;padding:0 5px;">拖入/导入归属：</span>
             <button type="button" id="l-co-hjf" style="border:none;border-radius:6px;padding:3px 11px;font-size:12px;font-weight:700;cursor:pointer;background:${activeCo === 'HJF' ? '#2563eb' : 'transparent'};color:${activeCo === 'HJF' ? '#fff' : '#475569'};">HJF</button>
@@ -1469,10 +1501,11 @@
           <input type="file" id="l-in-ws" accept=".xlsx,.xls,.csv" multiple class="hidden-input" />
           ${state.workshops.length > 0 ? `
             <select id="l-ws-filter">
-              <option value="ALL" ${state.workshopFilter === 'ALL' ? 'selected' : ''}>全部汇总 (${state.workshops.length} 份)</option>
-              ${state.workshops.map(w => `<option value="${U.escHtml(w.fileName)}" ${w.fileName === state.workshopFilter ? 'selected' : ''}>[${U.escHtml(w.expectedCompany || 'HJF')}] ${U.escHtml(w.fileName)}</option>`).join('')}
+              <option value="ALL" ${isAllMode ? 'selected' : ''}>全部汇总 (${state.workshops.length} 份)</option>
+              ${selList.length > 1 ? `<option value="MULTI" selected>✅ 已勾选汇总 (${selList.length} / ${state.workshops.length} 份)</option>` : ''}
+              ${state.workshops.map(w => `<option value="${U.escHtml(w.fileName)}" ${selList.length === 1 && w.fileName === selList[0] ? 'selected' : ''}>[${U.escHtml(w.expectedCompany || 'HJF')}] ${U.escHtml(w.fileName)}</option>`).join('')}
             </select>
-            ${state.workshopFilter !== 'ALL' ? `<button class="btn" id="l-del-cur-ws" style="color:#dc2626;border-color:#fca5a5;background:#fef2f2;">✕ 移除当前表</button>` : ''}
+            ${activeSingleWs ? `<button class="btn" id="l-del-cur-ws" style="color:#dc2626;border-color:#fca5a5;background:#fef2f2;">✕ 移除当前表</button>` : ''}
             ${canSwitchSheet ? `
               <select id="l-sheet-switch" title="切换工作表">
                 <option value="">自动 (${U.escHtml(activeSingleWs.sheetName)})</option>
@@ -1484,7 +1517,7 @@
             名单：中${state.cnRosterCount || 0} / HJF印${state.idRosterHjfCount || 0} / OST印${state.idRosterOstCount || 0}${state.idResignCount ? ` / 离${state.idResignCount}` : ''}
           </span>
           <span style="flex:1"></span>
-          <button class="btn btn-success" id="l-exp" ${!state.workshops.length ? 'disabled' : ''}>💾 导出汇总 (.xlsx)</button>
+          <button class="btn btn-success" id="l-exp" ${!state.workshops.length ? 'disabled' : ''}>${isAllMode ? '💾 导出汇总 (.xlsx)' : `💾 导出已选汇总 (${selList.length}份)`}</button>
           <button class="btn" id="l-tools-btn">⚙️ 名单与工具</button>
         </div>
 
@@ -1516,17 +1549,27 @@
         </div>
 
         ${state.workshops.length > 0 ? `
-          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:10px;padding:7px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:12px;">
-            <span style="color:#64748b;font-weight:600;">已载入文件：</span>
-            <button type="button" class="l-file-chip-all" style="padding:3px 9px;border-radius:999px;border:1px solid ${state.workshopFilter === 'ALL' ? '#2563eb' : '#cbd5e1'};background:${state.workshopFilter === 'ALL' ? '#eff6ff' : '#fff'};color:${state.workshopFilter === 'ALL' ? '#1d4ed8' : '#334155'};font-weight:${state.workshopFilter === 'ALL' ? '700' : '500'};cursor:pointer;font-size:12px;">全部汇总 (${state.workshops.length})</button>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:10px;padding:8px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:12px;">
+            <span style="color:#475569;font-weight:700;">筛选子文件（点击可多选汇总）：</span>
+            <button type="button" class="l-file-chip-all" style="padding:3px 9px;border-radius:999px;border:1px solid ${isAllMode ? '#2563eb' : '#cbd5e1'};background:${isAllMode ? '#2563eb' : '#fff'};color:${isAllMode ? '#fff' : '#334155'};font-weight:${isAllMode ? '700' : '500'};cursor:pointer;font-size:12px;">全部汇总 (${state.workshops.length})</button>
+            ${hasHjfWs && hasOstWs ? `
+              <button type="button" class="l-file-chip-co" data-co="HJF" style="padding:3px 8px;border-radius:999px;border:1px solid #93c5fd;background:#eff6ff;color:#1d4ed8;font-weight:600;cursor:pointer;font-size:11.5px;">仅选 HJF (${hjfWsCnt})</button>
+              <button type="button" class="l-file-chip-co" data-co="OST" style="padding:3px 8px;border-radius:999px;border:1px solid #5eead4;background:#f0fdfa;color:#0f766e;font-weight:600;cursor:pointer;font-size:11.5px;">仅选 OST (${ostWsCnt})</button>
+            ` : ''}
+            ${!isAllMode && state.workshops.length > 1 ? `
+              <button type="button" class="l-file-chip-invert" style="padding:3px 8px;border-radius:999px;border:1px solid #cbd5e1;background:#fff;color:#475569;font-weight:600;cursor:pointer;font-size:11.5px;">反选</button>
+            ` : ''}
             ${state.workshops.map((w, idx) => {
-              const active = w.fileName === state.workshopFilter;
+              const checked = selSet.has(w.fileName);
               const coTag = w.expectedCompany === 'OST' ? 'OST' : 'HJF';
               const coBg = coTag === 'OST' ? '#ccfbf1' : '#dbeafe';
               const coColor = coTag === 'OST' ? '#0f766e' : '#1d4ed8';
-              return `<span style="display:inline-flex;align-items:center;gap:4px;padding:2px 6px 2px 7px;border-radius:999px;border:1px solid ${active ? '#2563eb' : '#cbd5e1'};background:${active ? '#eff6ff' : '#fff'};color:${active ? '#1d4ed8' : '#334155'};font-weight:${active ? '700' : '500'};max-width:300px;">
-                <span style="font-size:10px;font-weight:700;padding:1px 5px;border-radius:999px;background:${coBg};color:${coColor};flex-shrink:0;">${coTag}</span>
-                <span class="l-file-chip-sel" data-idx="${idx}" title="点击单看：${U.escHtml(w.fileName)}" style="cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${U.escHtml(w.fileName)}</span>
+              return `<span style="display:inline-flex;align-items:center;gap:4px;padding:2px 6px 2px 7px;border-radius:999px;border:1px solid ${checked ? '#2563eb' : '#cbd5e1'};background:${checked ? '#eff6ff' : '#fff'};color:${checked ? '#1d4ed8' : '#334155'};font-weight:${checked ? '700' : '500'};max-width:320px;">
+                <span class="l-file-chip-sel" data-idx="${idx}" title="点击勾选/取消：${U.escHtml(w.fileName)}" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;overflow:hidden;min-width:0;">
+                  <span style="font-size:12px;line-height:1;color:${checked ? '#2563eb' : '#94a3b8'};flex-shrink:0;">${checked ? '☑' : '☐'}</span>
+                  <span style="font-size:10px;font-weight:700;padding:1px 5px;border-radius:999px;background:${coBg};color:${coColor};flex-shrink:0;">${coTag}</span>
+                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${U.escHtml(w.fileName)}</span>
+                </span>
                 <button type="button" class="l-file-chip-del" data-idx="${idx}" title="仅移除：${U.escHtml(w.fileName)}" style="border:none;background:transparent;color:#94a3b8;cursor:pointer;font-weight:700;padding:0 3px;line-height:1;font-size:13px;" onmouseover="this.style.color='#dc2626'" onmouseout="this.style.color='#94a3b8'">×</button>
               </span>`;
             }).join('')}
@@ -1536,7 +1579,7 @@
         <div class="toolbar" style="margin-bottom:0;">
           <button class="btn ${state.viewMode === 'items' ? 'btn-primary' : ''}" id="l-v-items">📊 纯劳保物资汇总</button>
           <button class="btn ${state.viewMode === 'issues' ? 'btn-primary' : ''}" id="l-v-issues">⚠️ 问题人员核对 (${agg.allIssues.length})</button>
-          <button class="btn ${state.viewMode === 'workshops' ? 'btn-primary' : ''}" id="l-v-ws">🏭 已导入车间清单 (${state.workshops.length})</button>
+          <button class="btn ${state.viewMode === 'workshops' ? 'btn-primary' : ''}" id="l-v-ws">🏭 已导入车间清单 (${agg.scopedCount}${isAllMode ? '' : `/${state.workshops.length}`})</button>
           <button class="btn ${state.viewMode === 'detail' ? 'btn-primary' : ''}" id="l-v-detail">📑 未休假发放明细</button>
         </div>
       </div>
@@ -1690,21 +1733,64 @@
 
     const selWs = root.querySelector('#l-ws-filter');
     if (selWs) {
-      selWs.onchange = e => { state.workshopFilter = e.target.value; state.page = 1; persistState(); renderModule(root); };
+      selWs.onchange = e => {
+        const val = e.target.value;
+        if (val === 'ALL') state.selectedWorkshops = [];
+        else if (val !== 'MULTI') state.selectedWorkshops = [val];
+        syncWorkshopFilter();
+        state.page = 1;
+        persistState();
+        renderModule(root);
+      };
     }
     const btnDelCur = root.querySelector('#l-del-cur-ws');
-    if (btnDelCur && state.workshopFilter !== 'ALL') {
-      btnDelCur.onclick = () => removeWorkshopFile(state.workshopFilter, root);
+    if (btnDelCur && activeSingleWs) {
+      btnDelCur.onclick = () => removeWorkshopFile(activeSingleWs.fileName, root);
     }
     const btnChipAll = root.querySelector('.l-file-chip-all');
     if (btnChipAll) {
-      btnChipAll.onclick = () => { state.workshopFilter = 'ALL'; state.page = 1; persistState(); renderModule(root); };
+      btnChipAll.onclick = () => {
+        state.selectedWorkshops = [];
+        syncWorkshopFilter();
+        state.page = 1;
+        persistState();
+        renderModule(root);
+      };
+    }
+    root.querySelectorAll('.l-file-chip-co').forEach(el => {
+      el.onclick = () => {
+        const co = el.dataset.co;
+        state.selectedWorkshops = state.workshops
+          .filter(w => (w.expectedCompany || 'HJF') === co)
+          .map(w => w.fileName);
+        syncWorkshopFilter();
+        state.page = 1;
+        persistState();
+        renderModule(root);
+      };
+    });
+    const btnChipInvert = root.querySelector('.l-file-chip-invert');
+    if (btnChipInvert) {
+      btnChipInvert.onclick = () => {
+        const curSet = new Set(state.selectedWorkshops || []);
+        state.selectedWorkshops = state.workshops
+          .filter(w => !curSet.has(w.fileName))
+          .map(w => w.fileName);
+        syncWorkshopFilter();
+        state.page = 1;
+        persistState();
+        renderModule(root);
+      };
     }
     root.querySelectorAll('.l-file-chip-sel').forEach(el => {
       el.onclick = () => {
         const w = state.workshops[Number(el.dataset.idx)];
         if (!w) return;
-        state.workshopFilter = w.fileName;
+        const cur = new Set(state.selectedWorkshops || []);
+        if (cur.has(w.fileName)) cur.delete(w.fileName);
+        else cur.add(w.fileName);
+        state.selectedWorkshops = Array.from(cur);
+        syncWorkshopFilter();
         state.page = 1;
         persistState();
         renderModule(root);
@@ -1741,6 +1827,7 @@
     if (btnClear) {
       btnClear.onclick = () => {
         state.workshops = [];
+        state.selectedWorkshops = [];
         state.workshopFilter = 'ALL';
         state.page = 1;
         sessionWorkbooks.clear();
@@ -1763,8 +1850,11 @@
       if (agg.allIssues.length) {
         sheets.push({ name: '问题人员核对清单', headers: ['来源车间表', '序号', '岗位/部门', '姓名', 'ID卡号', '中/印方', '问题类型', '核对说明'], rows: agg.allIssues, textCols: [4] });
       }
-      U.exportWorkbook(sheets, `纯劳保批量核对与汇总.xlsx`);
-      U.toast('已导出：纯劳保批量核对与汇总.xlsx', 'success');
+      const expName = isAllMode
+        ? '纯劳保批量核对与汇总.xlsx'
+        : `纯劳保筛选汇总(已选${selList.length}份).xlsx`;
+      U.exportWorkbook(sheets, expName);
+      U.toast(`已导出：${expName}`, 'success');
     };
 
     const box = root.querySelector('#l-table-box');
