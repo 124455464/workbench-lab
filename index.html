@@ -1060,14 +1060,14 @@
   <script src="./core_utils.js?v=20261216d"></script>
   <!-- 8 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
   <script src="./modules/mod_hjf_embed.js?v=20261217h"></script>
-  <script src="./modules/mod_kps_embed.js?v=20261219a"></script>
+  <script src="./modules/mod_kps_embed.js?v=20261219b"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261212g"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261217e"></script>
   <script src="./modules/mod_photo_check.js?v=20261219a"></script>
   <script src="./modules/mod_stagnant.js?v=20261205g"></script>
   <script src="./modules/ost_ledger_v41.js?v=20261215d"></script>
   <script src="./modules/mod_ost.js?v=20261216e"></script>
-  <script src="./modules/mod_laobao.js?v=20261219j"></script>
+  <script src="./modules/mod_laobao.js?v=20261219k"></script>
 
   <script>
     window.addEventListener('error', function (ev) {
@@ -1911,7 +1911,7 @@
         if (isExplicitKps && (looksLikeReqSheet || /P10钢材/i.test(name))) {
           return { file, target: 'mod_kps_embed', confidence: 'high', reason: '文件名或部门命中 KPS 特征 → 自动路由至 KPS 领料核算', preview, candidates: ['mod_kps_embed', 'mod_hjf_embed', 'mod_16col_yellow', 'mod_ost'] };
         }
-        if (isExplicitHjf && looksLikeReqSheet) {
+        const earlyLaobaoHit = /劳保|纸巾|安全帽|劳保鞋|工作服|手套|口罩|面罩|过滤棉|护目镜|耳塞|雨衣|ID卡/.test(headStr + ' ' + allSheetsStr + ' ' + name) && /领用人|领料人|姓名|工号|部门|车间|班组|岗位|ID卡/.test(headStr + ' ' + allSheetsStr); if (earlyLaobaoHit || /人员名单|空白表格|ID卡信息|劳保/.test(allSheetsStr + ' ' + name)) { return { file, target: 'mod_laobao', confidence: 'high', reason: '内容命中「劳保物资 / 口罩 / 手套 / 人员名单」特征', preview, candidates: ['mod_laobao'] }; } if (isExplicitHjf && looksLikeReqSheet) {
           return { file, target: 'mod_hjf_embed', confidence: 'medium', reason: '文件名含 HJF 且为物资申报/领料单（请在 HJF 出库核算页内上传）', preview, candidates: ['mod_hjf_embed', 'mod_kps_embed', 'mod_16col_yellow', 'mod_ost'] };
         }
 
@@ -1926,8 +1926,8 @@
         }
 
         // 3. 劳保发放统计（劳保/纸巾/穿戴物资 + 领用人/姓名/部门）
-        const hasLaobaoItem = /劳保|纸巾|安全帽|劳保鞋|工作服|手套|护目镜|耳塞|雨衣|ID卡/.test(titleAndHdrStr + ' ' + allSheetsStr);
-        const hasLaobaoPerson = /领用人|姓名|工号|部门|车间|班组|岗位/.test(titleAndHdrStr + ' ' + allSheetsStr);
+        const hasLaobaoItem = /劳保|纸巾|安全帽|劳保鞋|工作服|手套|口罩|面罩|过滤棉|护目镜|耳塞|雨衣|ID卡/.test(headStr + ' ' + allSheetsStr + ' ' + name);
+        const hasLaobaoPerson = /领用人|领料人|姓名|工号|部门|车间|班组|岗位|ID卡/.test(headStr + ' ' + allSheetsStr);
         if ((hasLaobaoItem && hasLaobaoPerson) || /人员名单|空白表格|ID卡信息|劳保/.test(allSheetsStr + ' ' + name)) {
           return { file, target: 'mod_laobao', confidence: 'high', reason: '内容命中「劳保物资 / 人员名单」特征', preview, candidates: ['mod_laobao'] };
         }
@@ -2997,7 +2997,7 @@
                 ws.people.forEach(p => peopleRows.push([fname, gsT(p.seq), gsT(p.dept), gsT(p.name), gsT(p.idRaw)]));
               }
             });
-            pushGroup('劳保', '发放明细', 'mod_laobao', 'special', ['来源车间表', '岗位/部门', '姓名', '纯劳保物资', '申领数量'], detailRows);
+            const reqItemRows = []; mLao.workshops.forEach(ws => { const fn = gsT(ws.fileName || ws.sheetName || '车间劳保'); const mm = ws.reqMetaMap || {}; Object.entries(ws.itemMap || {}).forEach(([k, info]) => { const q = info && info.qty !== undefined ? info.qty : info; const m = mm[k] || {}; reqItemRows.push([fn, gsT((info && info.code) || m.code), gsT(k), gsT((info && info.spec) || m.spec), q, gsT((info && info.unit) || m.unit), gsT((info && info.person) || m.person), gsT((info && info.remark) || m.remark || ws.qtySource)]); }); }); pushGroup('劳保', '物资申领汇总', 'mod_laobao', 'special', ['来源车间表', '物料编码', '存货名称', '规格型号', '数量', '单位', '领料人', '来源/备注'], reqItemRows); pushGroup('劳保', '发放明细', 'mod_laobao', 'special', ['来源车间表', '岗位/部门', '姓名', '纯劳保物资', '申领数量'], detailRows);
             pushGroup('劳保', '问题人员', 'mod_laobao', 'special', ['来源车间表', '序号', '岗位/部门', '姓名', 'ID卡号', '中/印方', '问题类型', '核对说明'], issueRows);
             pushGroup('劳保', '领用人员', 'mod_laobao', 'special', ['来源车间表', '序号', '岗位/部门', '姓名', 'ID卡号'], peopleRows);
           }
