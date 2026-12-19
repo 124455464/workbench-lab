@@ -1723,7 +1723,7 @@
     for (let i = sumHdrIdx + 1; i < maxRow; i++) {
       const r = aoa[i] || [];
       if (/^(?:合计|总计|小计|汇总|total|jumlah)$/i.test(U.cleanStr(r[0])) || /^(?:合计|总计|小计|汇总|total|jumlah)$/i.test(U.cleanStr(r[1]))) continue;
-      const rawName = U.cleanStr(r[iSumName]);
+      const rawName = U.cleanStr(r[iSumName]) || (iSumName + 1 < r.length && iSumName + 1 !== iSumCode && iSumName + 1 !== iSumSpec && iSumName + 1 !== iSumUnit && iSumName + 1 !== iSumQty && iSumName + 1 !== iSumUser && iSumName + 1 !== iSumRemark ? U.cleanStr(r[iSumName + 1]) : '');
       const spec = iSumSpec >= 0 ? U.cleanStr(r[iSumSpec]) : '';
       let name = rawName;
       if (!name && spec && normalizePpeCategory(spec)) {
@@ -1768,7 +1768,7 @@
 
     const wsRange = rawWs && rawWs['!ref'] ? XLSX.utils.decode_range(rawWs['!ref']) : { s: { r: 0, c: 0 } };
     const minFirstRow = Math.min(...groups.map(g => g.firstRow));
-    const expectedCompany = forcedCompany || detectCompanyFromText(`${fileName} ${sn}`, state.activeCompany || 'HJF');
+    const topBannerText = aoa.slice(0, 8).flat().map(v => U.cleanStr(v)).filter(Boolean).join(' ');     const expectedCompany = forcedCompany || detectCompanyFromText(`${fileName} ${sn}`, detectCompanyFromText(topBannerText, state.activeCompany || 'HJF'));
     const defaultDeptName = fileName.replace(/\.[^.]+$/, '');
 
     // 预扫描上方「发放标准 / 领用标准 / 参考标准」标题合并格，防止任何栏位把右侧对照标准表误算入实发总数
@@ -2314,7 +2314,7 @@
       if (h === 1 || h === 2) hiddenSheetSet.add(sn);
     });
     const availableSheets = parsed.sheetNames.filter(sn => (parsed.sheets[sn] || []).length >= 2);
-    const targetCompany = forcedCompany || detectCompanyFromText(fileName, state.activeCompany || 'HJF');
+    const firstSheetTop = (parsed.sheets[availableSheets[0] || parsed.sheetNames[0]] || []).slice(0, 8).flat().map(v => U.cleanStr(v)).filter(Boolean).join(' ');     const targetCompany = forcedCompany || detectCompanyFromText(fileName, detectCompanyFromText(firstSheetTop, state.activeCompany || 'HJF'));
 
     const sheetsData = {};
     const candSelected = [];
