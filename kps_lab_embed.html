@@ -3000,7 +3000,7 @@ const KPS_DEPT_MAPS = [
   { keys: ['码头', '码头运营中心', '码头运营中心公共', 'JETTY'], persons: ['刘俊飞'], std: '码头运营中心公共', prefix: '', noPrefix: true, defaultPickup: true, project: 'KP999999999NT9999', line: '公用', type: 'prod', rank: 73 },
 
   // 工程 / 施工管理部
-  { keys: ['施工管理部', '施工管理部公共', 'CIVIL ENGINEERING'], persons: ['陈建明', '杨加才', '黄芳芳'], std: '施工管理部公共', deptCode: 'KP0030199', prefix: '', noPrefix: true, project: 'KPS99999999GG9999', line: '', type: 'other', rank: 80 },
+  { keys: ['施工管理部', '施工管理部公共', 'CIVIL ENGINEERING'], persons: ['陈建明', '杨加才', '黄芳芳'], std: '施工管理部公共', deptCode: 'KP0030199', prefix: '', noPrefix: true, project: 'KPS99999999GG9999', line: '无', type: 'other', rank: 80 },
 
   // 安环 / 诊所
   { keys: ['安全部', 'SAFETY'], persons: ['Kintan', '文娟'], std: '现场管理安环部', prefix: '安全部 SAFETY', suffix: '送 KPS 办公室', project: 'KP999999999NT9999', line: '公用', type: 'admin', rank: 90 },
@@ -3008,13 +3008,13 @@ const KPS_DEPT_MAPS = [
   { keys: ['诊所', 'KLINIK', '医疗'], persons: [], std: '现场管理安环部', prefix: '诊所 KLINIK', project: 'KP99220067', line: 'K21', type: 'clinic', rank: 92 },
 
   // 现场人事行政 / 食堂 / 后勤 / 财务 / IT（短码）
-  { keys: ['现场人事行政', '中方行政', 'ADM TKA'], persons: ['罗国君'], std: '现场人事行政', prefix: '中方行政 ADM TKA', project: 'KP99220059', line: '', type: 'admin', rank: 100 },
-  { keys: ['印方人事', 'HR TKI'], persons: ['Suci Ramadhanti'], std: '现场人事行政', prefix: '印方人事 HR TKI', project: 'KP99220059', line: '', type: 'admin', rank: 101 },
-  { keys: ['印方后勤维修', 'GA MTC TKI'], persons: ['M.RIZZA PAHLEWI'], std: '现场人事行政', prefix: '印方后勤维修 GA MTC TKI', project: 'KP99220059', line: '', type: 'admin', rank: 102 },
-  { keys: ['印方后勤服务', 'GA SERVICE TKI'], persons: ['DJul Batpoti'], std: '现场人事行政', prefix: '印方后勤服务 GA SERVICE TKI', project: 'KP99220059', line: '', type: 'admin', rank: 103 },
-  { keys: ['中方食堂', '中区食堂', '食堂'], persons: ['孔祥强'], std: '现场人事行政', prefix: '中方食堂', project: 'KP99220059', line: '', type: 'admin', rank: 104 },
-  { keys: ['P8办公楼', '112办公室'], persons: ['林泓涛'], std: '现场人事行政', prefix: 'P8办公楼112办公室', project: 'KP99220059', line: '', type: 'admin', rank: 105 },
-  { keys: ['印方财务', 'FINANCE TKI'], persons: [], std: '现场人事行政', prefix: '印方财务 FINANCE TKI', project: 'KP99220059', line: '', type: 'admin', rank: 106 },
+  { keys: ['现场人事行政', '中方行政', 'ADM TKA'], persons: ['罗国君'], std: '现场人事行政', prefix: '中方行政 ADM TKA', project: 'KP99220059', line: '无', type: 'admin', rank: 100 },
+  { keys: ['印方人事', 'HR TKI'], persons: ['Suci Ramadhanti'], std: '现场人事行政', prefix: '印方人事 HR TKI', project: 'KP99220059', line: '无', type: 'admin', rank: 101 },
+  { keys: ['印方后勤维修', 'GA MTC TKI'], persons: ['M.RIZZA PAHLEWI'], std: '现场人事行政', prefix: '印方后勤维修 GA MTC TKI', project: 'KP99220059', line: '无', type: 'admin', rank: 102 },
+  { keys: ['印方后勤服务', 'GA SERVICE TKI'], persons: ['DJul Batpoti'], std: '现场人事行政', prefix: '印方后勤服务 GA SERVICE TKI', project: 'KP99220059', line: '无', type: 'admin', rank: 103 },
+  { keys: ['中方食堂', '中区食堂', '食堂'], persons: ['孔祥强'], std: '现场人事行政', prefix: '中方食堂', project: 'KP99220059', line: '无', type: 'admin', rank: 104 },
+  { keys: ['P8办公楼', '112办公室'], persons: ['林泓涛'], std: '现场人事行政', prefix: 'P8办公楼112办公室', project: 'KP99220059', line: '无', type: 'admin', rank: 105 },
+  { keys: ['印方财务', 'FINANCE TKI'], persons: [], std: '现场人事行政', prefix: '印方财务 FINANCE TKI', project: 'KP99220059', line: '无', type: 'admin', rank: 106 },
   { keys: ['IT部门', '现场信息管理部', '信息管理部', 'IT'], persons: [], std: '现场信息管理部', prefix: 'IT', project: 'KP99220075', line: 'K21', type: 'admin', rank: 110 }
 ];
 
@@ -3064,10 +3064,10 @@ const KPS_USAGE_SUBJECT_RULES = {
     projectBuild: '材料-工程物资-在建工程'
   },
   oxygenDispatchRules: {
-    adminDept: { docType: '印尼办公及长期资产领用材料出库', subject: '660206物料消耗-管理费用', line: '', usagePos: '' },
+    adminDept: { docType: '印尼办公及长期资产领用材料出库', subject: '660206物料消耗-管理费用', line: '无', usagePos: '' },
     prodDept: { docType: '印尼生产领用材料出库', subject: '510107机物料消耗-制造费用-自制产成品', project: 'KP999999999NT9999', line: '公用', usagePos: '其他综合物资' },
-    projectDept: { docType: '印尼一般工程领用材料出库', subject: '1604050102土建材料-工程物资-在建工程', line: '', usagePos: '' },
-    contractor: { docType: '甲供乙付材料出库', subject: '1604050102土建材料-工程物资-在建工程', line: '', usagePos: '' }
+    projectDept: { docType: '印尼一般工程领用材料出库', subject: '1604050102土建材料-工程物资-在建工程', line: '无', usagePos: '' },
+    contractor: { docType: '甲供乙付材料出库', subject: '1604050102土建材料-工程物资-在建工程', line: '无', usagePos: '' }
   },
   oxygenStationRules: {
     office: { subject: '51010301办公用品及电脑用品-办公费-制造费用-自制产成品(印尼)', usagePos: '其他综合物资' },
@@ -4291,7 +4291,7 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
 
   const allText = `${fullName} ${rawRemarkOrig} ${remark} ${raw.special || ""}`;
   let project = kText(raw.project) || deptCfg.project || "KP999999999NT9999";
-  let line = deptCfg.line !== undefined ? deptCfg.line : "公用";
+  let line = deptCfg.line !== undefined ? (kText(deptCfg.line) || "无") : "公用";
   if (Array.isArray(deptCfg.furnaceLines) && deptCfg.furnaceLines.length) {
     const fm = allText.match(/(\d{1,2})\s*(?:号炉|#炉?|炉)/);
     if (fm) {
@@ -4347,7 +4347,9 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
       line = od.prodDept.line;
       usage = od.prodDept.usagePos;
     }
-  } else if (deptCfg.project === "KP999999999YQ9999") {
+  
+    if (!kText(line)) line = "无";  
+} else if (deptCfg.project === "KP999999999YQ9999") {
     const osr = KPS_USAGE_SUBJECT_RULES.oxygenStationRules;
     if (isLabor) { usage = osr.ppe.usagePos; subject = osr.ppe.subject; }
     else if (isOffice) { usage = osr.office.usagePos; subject = osr.office.subject; }
