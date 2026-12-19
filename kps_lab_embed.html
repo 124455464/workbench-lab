@@ -2963,9 +2963,9 @@ const KPS_EXCLUDED_DEPTS = [];
 
 const KPS_DEPT_MAPS = [
   // 电炉（辅料原材料按炉号分产线：3车间=9~12炉，4车间=13~16炉，5车间=17~20炉）
-  { keys: ['电炉三车间', 'FURNACE 3', '电炉3'], persons: ['徐开通'], std: '电炉三车间', deptCode: 'KP00903', prefix: '电炉三车间 FURNACE 3', project: 'KP999999999NT9999', line: '公用', furnaceLines: ['冶炼9号炉','冶炼10号炉','冶炼11号炉','冶炼12号炉'], type: 'prod', rank: 10 },
-  { keys: ['电炉四车间', 'FURNACE 4', '电炉4'], persons: ['王文杰'], std: '电炉四车间', deptCode: 'KP00904', prefix: '电炉四车间 FURNACE 4', project: 'KP999999999NT9999', line: '公用', furnaceLines: ['冶炼13号炉','冶炼14号炉','冶炼15号炉','冶炼16号炉'], type: 'prod', rank: 11 },
-  { keys: ['电炉五车间', 'FURNACE 5', '电炉5'], persons: ['孙元涛'], std: '电炉五车间', deptCode: 'KP00905', prefix: '电炉五车间 FURNACE 5', project: 'KP999999999NT9999', line: '公用', furnaceLines: ['冶炼17号炉','冶炼18号炉','冶炼19号炉','冶炼20号炉'], type: 'prod', rank: 12 },
+  { keys: ['电炉三车间', 'FURNACE 3', '电炉3'], persons: ['徐开通'], std: '电炉三车间', deptCode: 'KP00903', prefix: '电炉三车间 FURNACE 3', project: 'KP999999999NT9999', line: '公用', type: 'prod', rank: 10 },
+  { keys: ['电炉四车间', 'FURNACE 4', '电炉4'], persons: ['王文杰'], std: '电炉四车间', deptCode: 'KP00904', prefix: '电炉四车间 FURNACE 4', project: 'KP999999999NT9999', line: '公用', type: 'prod', rank: 11 },
+  { keys: ['电炉五车间', 'FURNACE 5', '电炉5'], persons: ['孙元涛'], std: '电炉五车间', deptCode: 'KP00905', prefix: '电炉五车间 FURNACE 5', project: 'KP999999999NT9999', line: '公用', type: 'prod', rank: 12 },
 
   // 回转窑
   { keys: ['回转窑三车间', 'ROTARY KILN 3', '回转窑3'], persons: ['王健'], std: '回转窑三车间', prefix: '回转窑三车间 ROTARY KILN 3', project: 'KP999999999NT9999', line: '公用', type: 'prod', rank: 20 },
@@ -4292,13 +4292,6 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
   const allText = `${fullName} ${rawRemarkOrig} ${remark} ${raw.special || ""}`;
   let project = kText(raw.project) || deptCfg.project || "KP999999999NT9999";
   let line = deptCfg.line !== undefined ? (kText(deptCfg.line) || "无") : "公用";
-  if (Array.isArray(deptCfg.furnaceLines) && deptCfg.furnaceLines.length) {
-    const fm = allText.match(/(\d{1,2})\s*(?:号炉|#炉?|炉)/);
-    if (fm) {
-      const fHit = deptCfg.furnaceLines.find(fl => fl.includes(`${fm[1]}号炉`));
-      if (fHit) line = fHit;
-    }
-  }
 
   let usage = "其他综合物资";
   let subject = KPS_USAGE_SUBJECT_RULES.subjects.prodGeneral;
