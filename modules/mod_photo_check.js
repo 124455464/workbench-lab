@@ -1486,7 +1486,8 @@
         })() : ''}
       </div>
 
-      <div class="split-grid">
+      <style>.p-photo-split{grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);}@media(max-width:960px){.p-photo-split{grid-template-columns:minmax(0,1fr);}}</style>
+      <div class="split-grid p-photo-split" style="align-items:stretch;">
         <div class="panel" style="min-width:0;max-width:100%;overflow:hidden;">
           <div class="panel-title" style="flex-wrap:wrap;gap:6px;">
             <span>📄 上传照片 / PDF (${visiblePages.length ? `${state.activePageIdx + 1}/${visiblePages.length}` : '0'}页)</span>
@@ -1534,10 +1535,10 @@
                 ${curBadge}
               </span>
             </div>
-            <div style="position:relative;height:310px;width:100%;display:flex;align-items:center;justify-content:center;background:#0f172a;border-radius:8px;padding:6px 52px;box-sizing:border-box;overflow:hidden;user-select:none;">
-              <button type="button" id="p-stage-prev" ${canPrev ? '' : 'disabled'} title="上一页" style="position:absolute;left:0;top:0;bottom:0;width:18%;min-width:52px;max-width:110px;border:none;background:linear-gradient(90deg,rgba(15,23,42,.55),transparent);color:#fff;font-size:28px;font-weight:700;cursor:${canPrev ? 'pointer' : 'default'};opacity:${canPrev ? '0.78' : '0.18'};display:flex;align-items:center;justify-content:flex-start;padding-left:12px;transition:opacity .15s;" onmouseover="if(!this.disabled)this.style.opacity='1'" onmouseout="if(!this.disabled)this.style.opacity='0.78'">‹</button>
-              <img id="p-cur-img" src="${curPage.url}" style="max-width:100%;max-height:298px;width:auto;height:auto;object-fit:contain;border-radius:4px;cursor:zoom-in;display:block;position:relative;z-index:2;" title="点击居中照片放大（左侧上一页 / 右侧下一页）" />
-              <button type="button" id="p-stage-next" ${canNext ? '' : 'disabled'} title="下一页" style="position:absolute;right:0;top:0;bottom:0;width:18%;min-width:52px;max-width:110px;border:none;background:linear-gradient(270deg,rgba(15,23,42,.55),transparent);color:#fff;font-size:28px;font-weight:700;cursor:${canNext ? 'pointer' : 'default'};opacity:${canNext ? '0.78' : '0.18'};display:flex;align-items:center;justify-content:flex-end;padding-right:12px;transition:opacity .15s;" onmouseover="if(!this.disabled)this.style.opacity='1'" onmouseout="if(!this.disabled)this.style.opacity='0.78'">›</button>
+            <div style="position:relative;height:clamp(520px,calc(100vh - 250px),860px);width:100%;display:flex;align-items:center;justify-content:center;background:#0f172a;border-radius:8px;padding:4px;box-sizing:border-box;overflow:hidden;user-select:none;">
+              <button type="button" id="p-stage-prev" ${canPrev ? '' : 'disabled'} title="上一页" style="position:absolute;left:8px;top:50%;transform:translateY(-50%);width:36px;height:68px;border:none;border-radius:8px;background:rgba(15,23,42,.58);color:#fff;font-size:28px;font-weight:700;cursor:${canPrev ? 'pointer' : 'default'};opacity:${canPrev ? '0.82' : '0.18'};display:flex;align-items:center;justify-content:center;padding:0;z-index:3;transition:opacity .15s;" onmouseover="if(!this.disabled)this.style.opacity='1'" onmouseout="if(!this.disabled)this.style.opacity='0.82'">‹</button>
+              <img id="p-cur-img" src="${curPage.url}" style="width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain;border-radius:4px;cursor:zoom-in;display:block;position:relative;z-index:2;" title="点击照片全屏放大（左侧上一页 / 右侧下一页）" />
+              <button type="button" id="p-stage-next" ${canNext ? '' : 'disabled'} title="下一页" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);width:36px;height:68px;border:none;border-radius:8px;background:rgba(15,23,42,.58);color:#fff;font-size:28px;font-weight:700;cursor:${canNext ? 'pointer' : 'default'};opacity:${canNext ? '0.82' : '0.18'};display:flex;align-items:center;justify-content:center;padding:0;z-index:3;transition:opacity .15s;" onmouseover="if(!this.disabled)this.style.opacity='1'" onmouseout="if(!this.disabled)this.style.opacity='0.82'">›</button>
             </div>
           `; })() : (state.pdfPages.length > 0
             ? `<div class="empty-cell">当前分类下暂无照片，可点击上方切换「📷 全部」查看</div>`
@@ -1555,7 +1556,7 @@
               <button class="btn-sm ${state.auditFilter === 'all' ? 'btn-primary' : ''}" id="p-f-all">全部 (${total})</button>
             </div>
           </div>
-          <div style="max-height:600px;overflow-y:auto;padding-right:4px;">
+          <div style="max-height:clamp(520px,calc(100vh - 250px),860px);overflow-y:auto;padding-right:4px;">
             ${listToShow.length === 0 ? `<div class="empty-cell">${total === 0 ? '请点上方「🔄 同步 HJF 历史出库底表」或拖入《HJF物资出库总账.xlsx》' : (state.auditFilter === 'unmatched' ? '🎉 当前日期区间所有 HJF 单据均已核对/处理完成！' : '当前分类下暂无单据')}</div>` :
               listToShow.map(t => {
                 const isAuto = t.checked && t.matchType === 'auto';
@@ -1702,12 +1703,12 @@
       if (old) old.remove();
       const wrap = document.createElement('div');
       wrap.id = 'p-zoom-modal';
-      wrap.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.86);z-index:10050;display:flex;align-items:center;justify-content:center;padding:16px;';
+      wrap.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.86);z-index:10050;display:flex;align-items:center;justify-content:center;padding:6px;';
       const renderZoom = () => {
         const pg = visiblePages[zIdx];
         if (!pg) return;
         const canP = zIdx > 0, canN = zIdx < visiblePages.length - 1;
-        wrap.innerHTML = `<div style="background:#fff;border-radius:10px;max-width:94vw;max-height:94vh;display:flex;flex-direction:column;overflow:hidden;">
+        wrap.innerHTML = `<div style="background:#fff;border-radius:10px;width:98vw;height:96vh;max-width:98vw;max-height:96vh;display:flex;flex-direction:column;overflow:hidden;">
           <div style="padding:8px 14px;background:#0f172a;color:#fff;display:flex;justify-content:space-between;align-items:center;gap:10px;">
             <b>🖼️ ${U.escHtml(pg.fileName)} · 第 ${pg.pageNum} 页 (${zIdx + 1}/${visiblePages.length})</b>
             <div style="display:flex;gap:6px;align-items:center;">
@@ -1716,9 +1717,9 @@
               <button id="p-zoom-close" class="btn-sm" style="background:#334155;color:#fff;border-color:#475569;">✕ 关闭 (ESC)</button>
             </div>
           </div>
-          <div style="position:relative;overflow:auto;padding:10px 48px;background:#f8fafc;text-align:center;">
+          <div style="flex:1;min-height:0;overflow:auto;padding:4px;background:#0f172a;display:flex;align-items:center;justify-content:center;">
             <button type="button" id="p-zoom-edge-prev" ${canP ? '' : 'disabled'} style="position:fixed;left:22px;top:50%;transform:translateY(-50%);width:42px;height:68px;border:none;border-radius:10px;background:rgba(15,23,42,.62);color:#fff;font-size:28px;cursor:${canP ? 'pointer' : 'default'};opacity:${canP ? '0.85' : '0.2'};">‹</button>
-            <img src="${pg.url}" style="max-width:100%;max-height:82vh;border-radius:6px;" />
+            <img src="${pg.url}" style="width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain;border-radius:4px;" />
             <button type="button" id="p-zoom-edge-next" ${canN ? '' : 'disabled'} style="position:fixed;right:22px;top:50%;transform:translateY(-50%);width:42px;height:68px;border:none;border-radius:10px;background:rgba(15,23,42,.62);color:#fff;font-size:28px;cursor:${canN ? 'pointer' : 'default'};opacity:${canN ? '0.85' : '0.2'};">›</button>
           </div>
         </div>`;
