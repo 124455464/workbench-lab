@@ -297,9 +297,9 @@
 
       state.idResignByNik = rosters.idResignByNik || {};
       state.idResignByName = rosters.idResignByName || {};
-            state.idResignFileName = state.idResignCount ? (rosters.idResignFileName || '') : '';
+                  state.idResignCount = (Object.keys(state.idResignByNik).length || Object.keys(state.idResignByName).length) ? (rosters.idResignCount || 0) : 0;
+      state.idResignFileName = state.idResignCount ? (rosters.idResignFileName || '') : '';
     } else {
-      const hasCnData = Object.keys(state.cnById).length > 0 || Object.keys(state.cnByName).length > 0;
       const hasCnData = Object.keys(state.cnById).length > 0 || Object.keys(state.cnByName).length > 0;
       state.cnRosterCount = hasCnData ? state.cnRosterCount : 0;
       if (!state.cnRosterCount) { state.cnRosterHjfCount = 0; state.cnRosterOstCount = 0; state.cnRosterOtherCount = 0; }
