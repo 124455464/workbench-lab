@@ -15,7 +15,7 @@
   const ROSTER_IDB_KEY = 'rosters_v1';
 
   const EXCLUDE_TISSUE = ['纸巾', '抽纸', '卷纸', '卫生纸', '面巾纸', '擦手纸', '餐巾纸'];
-  const SKIP_SHEET_RE = /纸巾|抽纸|卷纸|卫生纸|无ID信息|问题人员名单|车间物资明细|^(汇总|总汇总|总数量|总计|合计|统计)$/i;
+  const SKIP_SHEET_RE = /纸巾|抽纸|卷纸|卫生纸|无ID信息|问题人员名单|车间物资明细|发放标准|领用标准|参考标准|模板|备份|副本|草稿|^(汇总|总汇总|总数量|总计|合计|统计|copy|template|draft|standar)/i;
   const META_COL_RE = /^(序号|no\.?|编号|岗位分类|岗位名称|岗位|职位|工种|jabatan|posisi|position|部门|departemen|department|bagian|divisi|车间|班组|单位|公司|姓名|中文名|印方姓名|领用人|领料人|人员|员工|name|nama|id卡号|id号|卡号|工号|id|nik|状态|是否休假|休假|请假|在岗|在职|status|备注|说明|keterangan|ket|正确id|照片|签字|签名|领用签字|领取签字|日期|时间|合计|总计|小计)$/i;
   const GENERIC_GROUP_RE = /^(劳保物资|劳保用品|领用物资|劳保明细|申领物资|发放物资|物资名称|物品)$/i;
   const LEAVE_TEXT_RE = /^(?:休|假|离|退)$|休假|请假|休息|公休|年休|病假|事假|产假|离职|回国|不在岗|调离|调走|旷工|停职|cuti|resign/i;
@@ -47,6 +47,8 @@
     if (/^(?:规格型号|规格|型号|物料编码|存货编码|物资编码|商品编码|编码|代码|主计量单位|计量单位|单位|仓库名称|仓库|用途|班次|班组|考勤|出勤|在岗天数|出勤天数|工作天数|天数|人数|工龄|年龄|手机号?|电话|联系方式|身份证号?|护照号?|卡号|工号|入职日期|离职日期|日期|时间|月份|年份|领用人|领料人|签字|签名|备注|说明|合计|总计|小计|汇总)$/i.test(stripped)) return true;
     if (/^(?:申领|领用|发放|实发|应发|计划|实际|本次|本月|总)?(?:数量|总数|合计|人数|天数|金额|单价|总价|qty|quantity|total|jumlah)$/i.test(stripped)) return true;
     if (/(?:编码|规格型号|出勤天数|在岗天数|身份证|手机号|联系电话|签字|签名|日期|时间戳)/i.test(stripped)) return true;
+    if (/^(?:shift|tim|team|group|line|section|area|divisi|bagian|roster|schedule|kode|code|size|ukuran|kategori|tipe|type|kelas|level|golongan|umur|age|phone|tel|hp|no\.?\s*hp|no\.?\s*telp|nik|id|nama|name|jabatan|posisi|departemen|department|status|ket|keterangan|排班|倒班|班别|组别|线别|区域|工段|尺码|码数|鞋码|衣码|裤码|身高|体重|类别|分类)$/i.test(stripped)) return true;
+    if (/(?:group\s*\/\s*line|shift|排班|码数|尺码)/i.test(stripped)) return true;
     return false;
   }
 
@@ -72,11 +74,11 @@
     if (/一次性.*口罩|医用.*口罩|外科.*口罩|手术.*口罩|sensi\s*masker|masker\s*medis|disposable\s*mask|口罩|masker/i.test(s)) return '一次性口罩';
     if (/高温.*手套|隔热.*手套|防火.*手套|石棉.*手套|铝箔.*手套|耐热.*手套/i.test(s)) return '高温手套';
     if (/电工.*手套|绝缘.*手套|耐压.*手套/i.test(s)) return '电工手套';
-    if (/焊工.*手套|电焊.*手套|焊接.*手套|welding\s*glove|sarung\s*tangan\s*las/i.test(s)) return '焊工手套';
-    if (/帆布.*手套|kanvas/i.test(s)) return '帆布手套';
-    if (/尼龙.*手套|丁腈.*手套|浸胶.*手套|防滑.*手套|挂胶.*手套|点胶.*手套|胶浸.*手套|nitrile/i.test(s)) return '尼龙睛手套';
+    if (/焊工|电焊|焊接|长皮.*焊|welding\s*glove|sarung\s*tangan\s*las/i.test(s)) return '焊工手套';
+    if (/帆布|kanvas/i.test(s)) return '帆布手套';
+    if (/尼龙睛|尼龙.*手套|丁腈|浸胶|防滑.*手套|挂胶|点胶|胶浸|nitrile/i.test(s)) return '尼龙睛手套';
     if (/胶片.*手套|橡胶.*手套|乳胶.*手套|胶皮.*手套|耐酸碱.*手套|胶手套|film\s*glove|rubber\s*glove|latex\s*glove/i.test(s)) return '胶片手套';
-    if (/线手套|棉线.*手套|纱线.*手套|棉纱.*手套|白线.*手套|sarung\s*tangan\s*(?:katun|benang)/i.test(s)) return '线手套';
+    if (/线手套|棉线|纱线|棉纱|白线|sarung\s*tangan\s*(?:katun|benang)/i.test(s)) return '线手套';
 
     return target;
   }
@@ -1536,37 +1538,79 @@
     });
   }
 
-  /** 规则 ②：从人员名单上方的「通用物资领料申报单」提取纯劳保汇总 */
+  function parseReqQty(val) {
+    if (typeof val === 'number') return Number.isFinite(val) ? roundQty(val) : 0;
+    let s = U.cleanStr(val);
+    if (!s) return 0;
+    s = s.replace(/,/g, '').replace(/\s+/g, '');
+    const m = s.match(/^(-?\d+(?:\.\d+)?)(?:双|个|只|盒|副|条|件|套|张|包|袋|箱|对|支|把|块|顶|pcs?|pasang|unit|box|pack|bh|buah|lsn|lusin)?$/i);
+    if (m) {
+      const n = Number(m[1]);
+      return Number.isFinite(n) ? roundQty(n) : 0;
+    }
+    const n = U.parseNum(val);
+    return Number.isFinite(n) ? roundQty(n) : 0;
+  }
+
+  /** 规则 ②：从人员名单上方「通用物资领料申报单」或独立申请表提取纯劳保汇总（兼容有编码+无编码混写、多表头别名及元数据） */
   function extractTopRequisitionItems(aoa, beforeRowIdx) {
     const items = {};
     let excludedTissue = 0;
+    const maxRow = beforeRowIdx > 0 ? Math.min(beforeRowIdx, aoa.length) : aoa.length;
     let sumHdrIdx = -1;
+    let iSumCode = -1;
     let iSumName = -1;
+    let iSumSpec = -1;
+    let iSumUnit = -1;
     let iSumQty = -1;
+    let iSumUser = -1;
+    let iSumRemark = -1;
 
-    for (let i = 0; i < Math.min(beforeRowIdx, aoa.length); i++) {
+    for (let i = 0; i < maxRow; i++) {
       const row = (aoa[i] || []).map(v => U.cleanStr(v));
-      const idxName = row.findIndex(x => /存货名称|物资名称|物料名称|品名/.test(x));
-      const idxQty = row.findIndex(x => /领用数量|申领数量|发放数量|数量/.test(x));
-      if (idxName >= 0 && idxQty >= 0) {
+      const idxName = row.findIndex(x => /存货名称|物资名称|物料名称|劳保名称|物品名称|商品名称|品名|nama\s*barang|nama\s*material|^名称$|^物资$|^物料$/i.test(x));
+      const idxQty = row.findIndex(x => /领用数量|申领数量|申请数量|实发数量|应发数量|领料数量|发放数量|需求数量|计划数量|本月数量|数量|qty|quantity|jumlah/i.test(x));
+      if (idxName >= 0 && idxQty >= 0 && idxName !== idxQty) {
         sumHdrIdx = i;
         iSumName = idxName;
         iSumQty = idxQty;
+        iSumCode = row.findIndex(x => /物料编码|存货编码|物资编码|商品编码|编码|kode\s*barang|code/i.test(x));
+        iSumSpec = row.findIndex(x => /规格型号|规格|型号|spec/i.test(x));
+        iSumUnit = row.findIndex(x => /计量单位|主计量单位|单位|satuan|unit/i.test(x));
+        iSumUser = row.findIndex(x => /领用人|领料人|申领人|申请人/i.test(x));
+        iSumRemark = row.findIndex(x => /备注|说明|keterangan|ket/i.test(x));
         break;
       }
     }
     if (sumHdrIdx < 0) return { items, excludedTissue };
 
-    for (let i = sumHdrIdx + 1; i < Math.min(beforeRowIdx, aoa.length); i++) {
+    for (let i = sumHdrIdx + 1; i < maxRow; i++) {
       const r = aoa[i] || [];
-      const name = U.cleanStr(r[iSumName]);
-      const qty = U.parseNum(r[iSumQty]);
+      if (/^(?:合计|总计|小计|汇总|total|jumlah)$/i.test(U.cleanStr(r[0]))) continue;
+      const rawName = U.cleanStr(r[iSumName]);
+      const spec = iSumSpec >= 0 ? U.cleanStr(r[iSumSpec]) : '';
+      let name = rawName;
+      if (!name && spec && normalizePpeCategory(spec)) {
+        name = spec;
+      }
+      const qty = parseReqQty(r[iSumQty]);
       if (!name || qty <= 0) continue;
-      if (/^(合计|总计|小计|存货名称|物资名称)/.test(name)) continue;
+      if (/^(?:合计|总计|小计|汇总|total|jumlah|存货名称|物资名称|物料名称|品名)$/i.test(name)) continue;
       if (isTissueName(name)) { excludedTissue++; continue; }
-      const cleanName = name.replace(/\s+/g, ' ');
-      if (!items[cleanName]) items[cleanName] = { qty: 0, people: 0 };
-      items[cleanName].qty += qty;
+      const code = iSumCode >= 0 ? U.cleanStr(r[iSumCode]) : '';
+      const unit = iSumUnit >= 0 ? U.cleanStr(r[iSumUnit]) : '';
+      const person = iSumUser >= 0 ? U.cleanStr(r[iSumUser]) : '';
+      const remark = iSumRemark >= 0 ? U.cleanStr(r[iSumRemark]) : '';
+      const cleanName = name.replace(/\s+/g, ' ').trim();
+      if (!items[cleanName]) {
+        items[cleanName] = { qty: 0, people: 0, code: '', spec: '', unit: '', person: '', remark: '' };
+      }
+      items[cleanName].qty = roundQty(items[cleanName].qty + qty);
+      if (code && !items[cleanName].code) items[cleanName].code = code;
+      if (spec && !items[cleanName].spec) items[cleanName].spec = spec;
+      if (unit && !items[cleanName].unit) items[cleanName].unit = unit;
+      if (person && !items[cleanName].person) items[cleanName].person = person;
+      if (remark && !items[cleanName].remark) items[cleanName].remark = remark;
     }
     return { items, excludedTissue };
   }
@@ -1635,16 +1679,29 @@
         if (usedSet.has(c) || stdExcludedCols.has(c)) continue;
         const t1 = hRow1[c] || '';
         const t0 = hRow0[c] || '';
-        const colName = t1 || (!GENERIC_GROUP_RE.test(t0) ? t0 : '');
+        let colName = '';
+        if (t0 && t1 && !GENERIC_GROUP_RE.test(t0) && t0 !== t1 && /^(手套|口罩|面罩|过滤棉|数量|双|个|只|盒|副|pasang|pcs)$/i.test(t1)) {
+          colName = `${t0}${t1}`;
+        } else if (t1 && /^(双|个|只|盒|副|pasang|pcs|数量|qty)$/i.test(t1) && t0) {
+          colName = t0;
+        } else {
+          colName = t1 || (!GENERIC_GROUP_RE.test(t0) ? t0 : '');
+        }
         if (!colName) continue;
         if (isNonPpeMetaCol(colName)) continue;
         if (isTissueName(colName)) { excludedTissueCols++; continue; }
 
         let numHits = 0;
         let textOnlyHits = 0;
-        for (let r = g.firstRow; r < Math.min(aoa.length, g.firstRow + 30); r++) {
-          const v = U.cleanStr((aoa[r] || [])[c]);
+        const maxScanRow = Math.min(aoa.length, g.firstRow + 600);
+        for (let r = g.firstRow; r < maxScanRow; r++) {
+          const rRow = aoa[r] || [];
+          const seqTxt = g.iSeq >= 0 ? U.cleanStr(rRow[g.iSeq]) : '';
+          const nameTxt = g.iName >= 0 ? U.cleanStr(rRow[g.iName]) : '';
+          if (/^(?:合计|总计|小计|汇总|total|jumlah)$/i.test(seqTxt) || /^(?:合计|总计|小计|汇总|total|jumlah)$/i.test(nameTxt)) continue;
+          const v = U.cleanStr(rRow[c]);
           if (!v) continue;
+          if (/^[\-\/\\—–~]+$|^(无|空|nil|none|n\/a|na)$/i.test(v) || LEAVE_TEXT_RE.test(v)) continue;
           if (/^\d+(?:[.,]\d+)?/.test(v)) numHits++;
           else textOnlyHits++;
         }
@@ -1792,13 +1849,63 @@
       }
     }
 
-    // 规则 ②：若所有栏位均无逐人劳保列（如并排双栏纯人员名单），自动从上方「通用物资领料申报单」提取纯劳保汇总
-    if (totalPpeColsFound === 0) {
-      const topSum = extractTopRequisitionItems(aoa, minFirstRow);
-      excludedTissueCols += topSum.excludedTissue;
-      Object.entries(topSum.items).forEach(([k, v]) => {
-        itemMap[k] = { qty: v.qty, people: activePeople };
+    // 规则 ②：始终扫描上方「通用物资领料申报单」，若存在有效申领明细则以申请表口径为准（并核对与人员累加的差额，绝不重复相加）
+    const topSum = minFirstRow > 0 ? extractTopRequisitionItems(aoa, minFirstRow) : { items: {}, excludedTissue: 0 };
+    excludedTissueCols += topSum.excludedTissue;
+    let qtySource = '人员表累加';
+    let qtyDiffNote = '';
+    const reqMetaMap = {};
+
+    if (Object.keys(topSum.items).length > 0) {
+      const personSumByCat = new Map();
+      Object.entries(itemMap).forEach(([rawName, info]) => {
+        const cat = normalizePpeCategory(rawName);
+        if (!cat) return;
+        personSumByCat.set(cat, roundQty((personSumByCat.get(cat) || 0) + (info.qty || 0)));
       });
+      const reqSumByCat = new Map();
+      const nextItemMap = {};
+      Object.entries(topSum.items).forEach(([k, v]) => {
+        nextItemMap[k] = {
+          qty: v.qty,
+          people: activePeople,
+          code: v.code || '',
+          unit: v.unit || '',
+          spec: v.spec || '',
+          person: v.person || '',
+          remark: v.remark || ''
+        };
+        const cat = normalizePpeCategory(k);
+        if (cat) {
+          reqSumByCat.set(cat, roundQty((reqSumByCat.get(cat) || 0) + (v.qty || 0)));
+          if (!reqMetaMap[cat]) {
+            reqMetaMap[cat] = { code: '', unit: '', spec: '', person: '', remark: '' };
+          }
+          if (v.code && !reqMetaMap[cat].code) reqMetaMap[cat].code = v.code;
+          if (v.unit && !reqMetaMap[cat].unit) reqMetaMap[cat].unit = v.unit;
+          if (v.spec && !reqMetaMap[cat].spec) reqMetaMap[cat].spec = v.spec;
+          if (v.person && !reqMetaMap[cat].person) reqMetaMap[cat].person = v.person;
+          if (v.remark && !reqMetaMap[cat].remark) reqMetaMap[cat].remark = v.remark;
+        }
+      });
+      Object.keys(itemMap).forEach(k => delete itemMap[k]);
+      Object.entries(nextItemMap).forEach(([k, v]) => { itemMap[k] = v; });
+      qtySource = '申请表';
+
+      if (personSumByCat.size > 0) {
+        const diffs = [];
+        const allDiffCats = new Set([...reqSumByCat.keys(), ...personSumByCat.keys()]);
+        allDiffCats.forEach(cat => {
+          const rq = roundQty(reqSumByCat.get(cat) || 0);
+          const pq = roundQty(personSumByCat.get(cat) || 0);
+          if (Math.abs(rq - pq) > 0.001) {
+            diffs.push(`${cat}: 申请${U.fmtNum(rq)} vs 人员累加${U.fmtNum(pq)}`);
+          }
+        });
+        if (diffs.length > 0) {
+          qtyDiffNote = `${diffs.join('；')}，已按申请表口径`;
+        }
+      }
     }
 
     if (activePeople === 0 && leaveSkipped === 0) return null;
@@ -1817,7 +1924,10 @@
       itemMap,
       people,
       issues,
-      details
+      details,
+      qtySource,
+      qtyDiffNote,
+      reqMetaMap
     };
   }
 
@@ -1844,6 +1954,12 @@
     w.people = [];
     w.issues = [];
     w.details = [];
+    w.qtySource = '人员表累加';
+    w.qtyDiffNote = '';
+    w.reqMetaMap = {};
+
+    let hasInlineReq = false;
+    const diffNotes = [];
 
     chosen.forEach(sn => {
       const p = w.sheetsData[sn];
@@ -1857,18 +1973,96 @@
       w.excludedTissueCols += p.excludedTissueCols || 0;
       w.groupCount = Math.max(w.groupCount, p.groupCount || 1);
       Object.entries(p.itemMap || {}).forEach(([k, v]) => {
-        if (!w.itemMap[k]) w.itemMap[k] = { qty: 0, people: 0 };
-        w.itemMap[k].qty += v.qty;
-        w.itemMap[k].people += v.people;
+        if (!w.itemMap[k]) w.itemMap[k] = { qty: 0, people: 0, code: '', unit: '', spec: '', person: '', remark: '' };
+        w.itemMap[k].qty = roundQty(w.itemMap[k].qty + (v.qty || 0));
+        w.itemMap[k].people += v.people || 0;
+        if (v.code && !w.itemMap[k].code) w.itemMap[k].code = v.code;
+        if (v.unit && !w.itemMap[k].unit) w.itemMap[k].unit = v.unit;
+        if (v.spec && !w.itemMap[k].spec) w.itemMap[k].spec = v.spec;
+        if (v.person && !w.itemMap[k].person) w.itemMap[k].person = v.person;
+        if (v.remark && !w.itemMap[k].remark) w.itemMap[k].remark = v.remark;
       });
+      Object.entries(p.reqMetaMap || {}).forEach(([cat, meta]) => {
+        if (!w.reqMetaMap[cat]) w.reqMetaMap[cat] = { code: '', unit: '', spec: '', person: '', remark: '' };
+        if (meta && meta.code && !w.reqMetaMap[cat].code) w.reqMetaMap[cat].code = meta.code;
+        if (meta && meta.unit && !w.reqMetaMap[cat].unit) w.reqMetaMap[cat].unit = meta.unit;
+        if (meta && meta.spec && !w.reqMetaMap[cat].spec) w.reqMetaMap[cat].spec = meta.spec;
+        if (meta && meta.person && !w.reqMetaMap[cat].person) w.reqMetaMap[cat].person = meta.person;
+        if (meta && meta.remark && !w.reqMetaMap[cat].remark) w.reqMetaMap[cat].remark = meta.remark;
+      });
+      if (p.qtySource === '申请表' || p.qtySource === '独立申请子表') hasInlineReq = true;
+      if (p.qtyDiffNote) diffNotes.push(chosen.length > 1 ? `[${sn}] ${p.qtyDiffNote}` : p.qtyDiffNote);
       (p.people || []).forEach(x => w.people.push(x));
       (p.issues || []).forEach(x => w.issues.push(x));
       (p.details || []).forEach(x => w.details.push(x));
     });
+
+    if (hasInlineReq) {
+      w.qtySource = '申请表';
+      w.qtyDiffNote = diffNotes.join(' | ');
+    } else if (Array.isArray(w.pureReqSheets) && w.pureReqSheets.length > 0 && chosen.length > 0) {
+      const pureList = w.pureReqSheets;
+      let bestPure = pureList[0];
+      if (pureList.length > 1) {
+        const chosenText = chosen.join(' ').toLowerCase();
+        bestPure = pureList.slice().sort((a, b) => {
+          const sa = (chosenText.includes(String(a.sheetName || '').toLowerCase()) ? 100 : 0) + Object.keys(a.items || {}).length;
+          const sb = (chosenText.includes(String(b.sheetName || '').toLowerCase()) ? 100 : 0) + Object.keys(b.items || {}).length;
+          return sb - sa;
+        })[0];
+      }
+      const personSumByCat = new Map();
+      Object.entries(w.itemMap || {}).forEach(([rawName, info]) => {
+        const cat = normalizePpeCategory(rawName);
+        if (!cat) return;
+        personSumByCat.set(cat, roundQty((personSumByCat.get(cat) || 0) + (info.qty || 0)));
+      });
+      const reqSumByCat = new Map();
+      const nextItemMap = {};
+      w.reqMetaMap = {};
+      Object.entries(bestPure.items || {}).forEach(([k, v]) => {
+        nextItemMap[k] = {
+          qty: v.qty,
+          people: w.activePeople,
+          code: v.code || '',
+          unit: v.unit || '',
+          spec: v.spec || '',
+          person: v.person || '',
+          remark: v.remark || ''
+        };
+        const cat = normalizePpeCategory(k);
+        if (cat) {
+          reqSumByCat.set(cat, roundQty((reqSumByCat.get(cat) || 0) + (v.qty || 0)));
+          if (!w.reqMetaMap[cat]) w.reqMetaMap[cat] = { code: '', unit: '', spec: '', person: '', remark: '' };
+          if (v.code && !w.reqMetaMap[cat].code) w.reqMetaMap[cat].code = v.code;
+          if (v.unit && !w.reqMetaMap[cat].unit) w.reqMetaMap[cat].unit = v.unit;
+          if (v.spec && !w.reqMetaMap[cat].spec) w.reqMetaMap[cat].spec = v.spec;
+          if (v.person && !w.reqMetaMap[cat].person) w.reqMetaMap[cat].person = v.person;
+          if (v.remark && !w.reqMetaMap[cat].remark) w.reqMetaMap[cat].remark = v.remark;
+        }
+      });
+      w.itemMap = nextItemMap;
+      w.excludedTissueCols += bestPure.excludedTissue || 0;
+      w.qtySource = '独立申请子表';
+      if (personSumByCat.size > 0) {
+        const diffs = [];
+        const allDiffCats = new Set([...reqSumByCat.keys(), ...personSumByCat.keys()]);
+        allDiffCats.forEach(cat => {
+          const rq = roundQty(reqSumByCat.get(cat) || 0);
+          const pq = roundQty(personSumByCat.get(cat) || 0);
+          if (Math.abs(rq - pq) > 0.001) {
+            diffs.push(`${cat}: 申请${U.fmtNum(rq)} vs 人员累加${U.fmtNum(pq)}`);
+          }
+        });
+        if (diffs.length > 0) {
+          w.qtyDiffNote = `${diffs.join('；')}，已按申请表口径`;
+        }
+      }
+    }
     return w;
   }
 
-  /** 解析工作簿全部子表(Sheet)并缓存至 sheetsData，默认勾选可见且非汇总/纸巾子表，界面支持随时单选/多选子表计入总表 */
+  /** 解析工作簿全部子表(Sheet)并缓存至 sheetsData，默认勾选可见且非汇总/纸巾子表（自动去重同源双子表），支持独立纯申请表子表 */
   function buildWorkshopFromParsed(parsed, forcedSheetName = '', forcedCompany = '') {
     const fileName = parsed.fileName;
     const wbMetaSheets = (parsed.wb && parsed.wb.Workbook && parsed.wb.Workbook.Sheets) || [];
@@ -1881,7 +2075,8 @@
     const targetCompany = forcedCompany || detectCompanyFromText(fileName, state.activeCompany || 'HJF');
 
     const sheetsData = {};
-    const defaultSelected = [];
+    const candSelected = [];
+    const pureReqSheets = [];
     const visibleSheets = availableSheets.filter(sn => !hiddenSheetSet.has(sn));
     const visibleSet = new Set(visibleSheets.length > 0 ? visibleSheets : availableSheets);
 
@@ -1903,18 +2098,131 @@
           itemMap: part.itemMap,
           people: part.people,
           issues: part.issues,
-          details: part.details
+          details: part.details,
+          qtySource: part.qtySource || '人员表累加',
+          qtyDiffNote: part.qtyDiffNote || '',
+          reqMetaMap: part.reqMetaMap || {}
         };
         if (visibleSet.has(sn) && !SKIP_SHEET_RE.test(sn.trim())) {
-          defaultSelected.push(sn);
+          candSelected.push(sn);
+        }
+      } else if (visibleSet.has(sn) && !SKIP_SHEET_RE.test(sn.trim())) {
+        const reqRes = extractTopRequisitionItems(aoa, 0);
+        if (Object.keys(reqRes.items || {}).length > 0) {
+          pureReqSheets.push({
+            sheetName: sn,
+            items: reqRes.items,
+            excludedTissue: reqRes.excludedTissue || 0
+          });
         }
       }
+    }
+
+    // 若整个工作簿只有纯申请表子表、无逐人名单，也允许兜底导入以便生成出库表
+    if (Object.keys(sheetsData).length === 0 && pureReqSheets.length > 0) {
+      const pr = pureReqSheets[0];
+      const itemMap = {};
+      const reqMetaMap = {};
+      Object.entries(pr.items || {}).forEach(([k, v]) => {
+        itemMap[k] = {
+          qty: v.qty,
+          people: 0,
+          code: v.code || '',
+          unit: v.unit || '',
+          spec: v.spec || '',
+          person: v.person || '',
+          remark: v.remark || ''
+        };
+        const cat = normalizePpeCategory(k);
+        if (cat) {
+          if (!reqMetaMap[cat]) reqMetaMap[cat] = { code: '', unit: '', spec: '', person: '', remark: '' };
+          if (v.code && !reqMetaMap[cat].code) reqMetaMap[cat].code = v.code;
+          if (v.unit && !reqMetaMap[cat].unit) reqMetaMap[cat].unit = v.unit;
+          if (v.spec && !reqMetaMap[cat].spec) reqMetaMap[cat].spec = v.spec;
+          if (v.person && !reqMetaMap[cat].person) reqMetaMap[cat].person = v.person;
+          if (v.remark && !reqMetaMap[cat].remark) reqMetaMap[cat].remark = v.remark;
+        }
+      });
+      sheetsData[pr.sheetName] = {
+        sheetName: pr.sheetName,
+        activePeople: 0,
+        cnActive: 0,
+        idActive: 0,
+        leaveSkipped: 0,
+        cnLeave: 0,
+        idLeave: 0,
+        excludedTissueCols: pr.excludedTissue || 0,
+        groupCount: 1,
+        itemMap,
+        people: [],
+        issues: [],
+        details: [],
+        qtySource: '独立申请子表',
+        qtyDiffNote: '',
+        reqMetaMap
+      };
+      candSelected.push(pr.sheetName);
     }
 
     const validSheetNames = Object.keys(sheetsData);
     if (!validSheetNames.length) {
       throw new Error(`[${fileName}] 未在工作表中扫描到有效员工工号（如 F07235024 / 211203001），请检查表格`);
     }
+
+    // 去重同源双子表（人数 + 人员 ID 集合重合度 >= 80% 时仅默认勾选信息最全的 1 张，防止 2× 重复累加）
+    const defaultSelected = [];
+    const getSheetIdSet = sn => {
+      const p = sheetsData[sn];
+      const set = new Set();
+      ((p && p.people) || []).forEach(x => {
+        const k = normId(x.idRaw) || U.cleanStr(x.name).toLowerCase();
+        if (k) set.add(k);
+      });
+      return set;
+    };
+    const getSheetScore = sn => {
+      const p = sheetsData[sn];
+      if (!p) return -1;
+      const ppeItemCnt = Object.keys(p.itemMap || {}).length;
+      const ppePeopleCnt = (p.people || []).filter(x => Object.keys(x.ppeMap || {}).length > 0).length;
+      return (p.qtySource === '申请表' ? 10000 : 0) + ppeItemCnt * 100 + ppePeopleCnt + (p.activePeople || 0) * 0.01;
+    };
+    const clusters = [];
+    candSelected.forEach(sn => {
+      const sSet = getSheetIdSet(sn);
+      let matchedCluster = null;
+      if (sSet.size > 0) {
+        for (const cl of clusters) {
+          const repSet = cl.idSet;
+          if (repSet.size === 0) continue;
+          let inter = 0;
+          sSet.forEach(k => { if (repSet.has(k)) inter++; });
+          const maxSz = Math.max(sSet.size, repSet.size);
+          if (maxSz > 0 && inter / maxSz >= 0.8) {
+            matchedCluster = cl;
+            break;
+          }
+        }
+      }
+      if (matchedCluster) matchedCluster.sheets.push(sn);
+      else clusters.push({ idSet: sSet, sheets: [sn] });
+    });
+    clusters.forEach(cl => {
+      if (cl.sheets.length === 1) {
+        defaultSelected.push(cl.sheets[0]);
+      } else {
+        let bestSn = cl.sheets[0];
+        let bestScore = getSheetScore(bestSn);
+        for (let i = 1; i < cl.sheets.length; i++) {
+          const sc = getSheetScore(cl.sheets[i]);
+          if (sc > bestScore) {
+            bestScore = sc;
+            bestSn = cl.sheets[i];
+          }
+        }
+        defaultSelected.push(bestSn);
+      }
+    });
 
     let selectedSheets;
     if (forcedSheetName) {
@@ -1932,6 +2240,7 @@
       availableSheets,
       selectedSheets,
       sheetsData,
+      pureReqSheets,
       expectedCompany: targetCompany,
       activePeople: 0,
       cnActive: 0,
@@ -1944,7 +2253,10 @@
       itemMap: {},
       people: [],
       issues: [],
-      details: []
+      details: [],
+      qtySource: '人员表累加',
+      qtyDiffNote: '',
+      reqMetaMap: {}
     };
     return applySelectedSheets(workshop);
   }
@@ -2363,6 +2675,91 @@
 
     const dedActivePeople = perWsDed.reduce((s, x) => s + x.actualPeople, 0);
 
+    function buildOutboundTables(perWsDedList, cats) {
+      const hjfOutHeaders = [
+        '车间', '领料人', '仓库', '物料编码', '物资名称', '数量', '单位',
+        '实际项目号', '生产线', '使用位置', '收支项目', '备注', '是否配送', '黄单是否回收'
+      ];
+      const ostOutHeaders = [
+        '日期', '领用部门', '领料人', '物料编码', '物资名称', '数量', '单位',
+        '用途/类别', '仓库', '备注', '子项号', '用途编码', '货位编码'
+      ];
+      const hjfOutRows = [];
+      const ostOutRows = [];
+
+      perWsDedList.forEach(wsObj => {
+        const w = wsObj.w;
+        const label = wsObj.label;
+        const isOst = (w.expectedCompany || 'HJF') === 'OST';
+        const isLogistics = /行政|人事|财务|后勤|食堂|宿舍|诊所|医疗|IT|信息|安环|安全|环境|总经办|翻译|消防|接待|综合部|法务|审计/i.test(label);
+        const isPower = /电厂|动力/i.test(label);
+        const reqMetaMap = w.reqMetaMap || {};
+
+        cats.forEach(cat => {
+          const dedQty = roundQty(wsObj.dedWsCatQty.get(cat) || 0);
+          if (dedQty <= 0) return;
+          const origQty = roundQty(wsObj.rec.wsCatQty.get(cat) || 0);
+          const reqMeta = reqMetaMap[cat] || {};
+          const unit = reqMeta.unit || (/手套/.test(cat) ? '双' : '个');
+          const code = reqMeta.code || '';
+          const person = reqMeta.person || '';
+          const noteParts = [isOst ? 'OST劳保出库' : '劳保出库'];
+          if (wsObj.deductCnt > 0 && Math.abs(origQty - dedQty) > 0.001) {
+            noteParts.push(`原${U.fmtNum(origQty)}，扣${wsObj.deductCnt}人，实发${U.fmtNum(dedQty)}`);
+          }
+          if (w.qtyDiffNote) {
+            noteParts.push(`[${w.qtyDiffNote}]`);
+          }
+          const remark = noteParts.join('；');
+
+          if (isOst) {
+            ostOutRows.push([
+              '',
+              label,
+              person,
+              code,
+              cat,
+              U.fmtNum(dedQty),
+              unit,
+              '劳保用品',
+              '通用仓',
+              remark,
+              '',
+              '',
+              ''
+            ]);
+          } else {
+            const projCode = isPower ? 'HF999999999DC9999' : (isLogistics ? '' : 'HF999999999NT9999');
+            const prodLine = isPower ? '电厂共用' : (isLogistics ? '无生产线' : '镍铁冶炼共用');
+            const revExpCode = isLogistics ? '660224' : '510129';
+            hjfOutRows.push([
+              label,
+              person,
+              '通用仓',
+              code,
+              cat,
+              U.fmtNum(dedQty),
+              unit,
+              projCode,
+              prodLine,
+              '劳保用品',
+              revExpCode,
+              remark,
+              '',
+              ''
+            ]);
+          }
+        });
+      });
+
+      return { hjfOutHeaders, hjfOutRows, ostOutHeaders, ostOutRows };
+    }
+
+    const { hjfOutHeaders, hjfOutRows, ostOutHeaders, ostOutRows } = buildOutboundTables(perWsDed, allCats);
+    const qtySourceNotes = scoped
+      .filter(w => w.qtyDiffNote || (w.qtySource && w.qtySource !== '人员表累加'))
+      .map(w => `${extractWorkshopLabel(w.fileName)}：${w.qtySource || '人员表累加'}${w.qtyDiffNote ? `（${w.qtyDiffNote}）` : ''}`);
+
     const wsRows = scoped.map(w => [
       w.fileName,
       w.sheetName + (w.groupCount > 1 ? ` (${w.groupCount}栏并排)` : ''),
@@ -2370,7 +2767,8 @@
       w.activePeople,
       `${w.cnActive} / ${w.idActive}`,
       w.leaveSkipped,
-      (w.issues || []).length
+      (w.issues || []).length,
+      (w.qtySource || '人员表累加') + (w.qtyDiffNote ? `（${w.qtyDiffNote}）` : '')
     ]);
 
     return {
@@ -2383,6 +2781,9 @@
       deductUniqueCount: deductTargets.length,
       dedActivePeople,
       hasOldWsWithoutPpeMap,
+      hjfOutHeaders, hjfOutRows,
+      ostOutHeaders, ostOutRows,
+      qtySourceNotes,
       scopedCount: scoped.length
     };
   }
@@ -2558,12 +2959,21 @@
           <button class="btn ${state.viewMode === 'issues' ? 'btn-primary' : ''}" id="l-v-issues">⚠️ 问题人员核对 (${agg.allIssues.length})</button>
           <button class="btn ${state.viewMode === 'workshops' ? 'btn-primary' : ''}" id="l-v-ws">🏭 已导入车间清单 (${agg.scopedCount}${isAllMode ? '' : `/${state.workshops.length}`})</button>
           <button class="btn ${state.viewMode === 'detail' ? 'btn-primary' : ''}" id="l-v-detail">📑 未休假发放明细</button>
+          <button class="btn ${state.viewMode === 'out_hjf' ? 'btn-primary' : ''}" id="l-v-out-hjf" style="${state.viewMode === 'out_hjf' ? '' : 'border-color:#93c5fd;color:#1d4ed8;background:#eff6ff;'}">📤 HJF劳保出库 (${agg.hjfOutRows.length})</button>
+          <button class="btn ${state.viewMode === 'out_ost' ? 'btn-primary' : ''}" id="l-v-out-ost" style="${state.viewMode === 'out_ost' ? '' : 'border-color:#5eead4;color:#0f766e;background:#f0fdfa;'}">📤 OST劳保出库 (${agg.ostOutRows.length})</button>
           ${state.viewMode === 'matrix' && agg.matrixRows.length > 0 ? `<span style="flex:1"></span><button class="btn" id="l-copy-matrix" style="border-color:#93c5fd;color:#1d4ed8;background:#eff6ff;">📋 复制总表到剪贴板</button>` : ''}
           ${state.viewMode === 'deducted' && agg.dedMatrixRows.length > 0 ? `<span style="flex:1"></span><button class="btn" id="l-copy-deducted" style="border-color:#5eead4;color:#0f766e;background:#f0fdfa;">📋 复制扣减后总表</button>` : ''}
+          ${state.viewMode === 'out_hjf' && agg.hjfOutRows.length > 0 ? `<span style="flex:1"></span><button class="btn" id="l-copy-out-hjf" style="border-color:#93c5fd;color:#1d4ed8;background:#eff6ff;">📋 复制HJF出库表</button>` : ''}
+          ${state.viewMode === 'out_ost' && agg.ostOutRows.length > 0 ? `<span style="flex:1"></span><button class="btn" id="l-copy-out-ost" style="border-color:#5eead4;color:#0f766e;background:#f0fdfa;">📋 复制OST出库表</button>` : ''}
         </div>
       </div>
 
       <div class="panel">
+        ${state.viewMode === 'deducted' && agg.qtySourceNotes && agg.qtySourceNotes.length > 0 ? `
+          <div style="background:#eff6ff;border:1px solid #93c5fd;color:#1e40af;border-radius:8px;padding:9px 12px;margin-bottom:10px;font-size:12.5px;">
+            ℹ️ 数量口径说明：${U.escHtml(agg.qtySourceNotes.join(' ｜ '))}
+          </div>
+        ` : ''}
         ${state.workshops.length > 0 && missingParts.length > 0 ? `
           <div style="background:#fffbeb;border:1px solid #f59e0b;color:#92400e;border-radius:8px;padding:9px 12px;margin-bottom:10px;font-size:12.5px;">
             ⚠️ 尚未导入${missingParts.join('、')}，对应侧的问题人员无法核对！请点右上「⚙️ 名单与工具」点击或拖入名单。
@@ -2929,6 +3339,8 @@
     root.querySelector('#l-v-issues').onclick = () => { state.viewMode = 'issues'; state.page = 1; persistState(); renderModule(root); };
     root.querySelector('#l-v-ws').onclick = () => { state.viewMode = 'workshops'; state.page = 1; persistState(); renderModule(root); };
     root.querySelector('#l-v-detail').onclick = () => { state.viewMode = 'detail'; state.page = 1; persistState(); renderModule(root); };
+    root.querySelector('#l-v-out-hjf').onclick = () => { state.viewMode = 'out_hjf'; state.page = 1; persistState(); renderModule(root); };
+    root.querySelector('#l-v-out-ost').onclick = () => { state.viewMode = 'out_ost'; state.page = 1; persistState(); renderModule(root); };
 
     const copyMatrixRows = async (headers, rows, toastMsg) => {
       const lines = [
@@ -2958,6 +3370,22 @@
         agg.dedMatrixHeaders,
         agg.dedMatrixRows,
         `已复制扣减后劳保总表（已扣 ${agg.deductTotalMatched} 人），可直接粘贴至 Excel`
+      );
+    }
+    const btnCopyOutHjf = root.querySelector('#l-copy-out-hjf');
+    if (btnCopyOutHjf) {
+      btnCopyOutHjf.onclick = () => copyMatrixRows(
+        agg.hjfOutHeaders,
+        agg.hjfOutRows,
+        `已复制 HJF 劳保出库表（${agg.hjfOutRows.length} 行），可直接粘贴至 Excel`
+      );
+    }
+    const btnCopyOutOst = root.querySelector('#l-copy-out-ost');
+    if (btnCopyOutOst) {
+      btnCopyOutOst.onclick = () => copyMatrixRows(
+        agg.ostOutHeaders,
+        agg.ostOutRows,
+        `已复制 OST 劳保出库表（${agg.ostOutRows.length} 行），可直接粘贴至 Excel`
       );
     }
 
@@ -3047,7 +3475,8 @@
             return w;
           };
           const getTheme = name => {
-            if (/扣减后/.test(name)) return { hdrBg: 'FF0F5257', tabColor: 'FF0F5257', totalBg: 'FFCCFBF1' };
+            if (/OST劳保出库|扣减后/.test(name)) return { hdrBg: 'FF0F5257', tabColor: 'FF0F5257', totalBg: 'FFCCFBF1' };
+            if (/HJF劳保出库/.test(name)) return { hdrBg: 'FF1E3A5F', tabColor: 'FF1E3A5F', totalBg: 'FFDBEAFE' };
             if (/扣减人员及数量明细|扣减明细/.test(name)) return { hdrBg: 'FF92400E', tabColor: 'FFB45309', totalBg: 'FFFEF3C7' };
             if (/问题人员/.test(name)) return { hdrBg: 'FF7F1D1D', tabColor: 'FF991B1B', totalBg: 'FFFEE2E2' };
             return { hdrBg: 'FF1E3A5F', tabColor: 'FF1E3A5F', totalBg: 'FFDBEAFE' };
@@ -3218,7 +3647,13 @@
       if (agg.deductTotalMatched > 0) {
         sheets.push({ name: '纯劳保物资汇总(扣减后)', headers: ['标准劳保分类', '原未扣减总数', '扣减数量', '扣减后实发总数'], rows: agg.dedItemRows, numCols: [1, 2, 3] });
       }
-      sheets.push({ name: '各车间汇总对比', headers: ['来源文件', '工作表', '识别公司', '未休假人数', '中方/印方', '跳过休假人数', '问题人数'], rows: agg.wsRows, numCols: [3, 5, 6] });
+      if (agg.hjfOutRows.length) {
+        sheets.push({ name: 'HJF劳保出库表(14列)', headers: agg.hjfOutHeaders, rows: agg.hjfOutRows, textCols: [3], numCols: [5] });
+      }
+      if (agg.ostOutRows.length) {
+        sheets.push({ name: 'OST劳保出库表', headers: agg.ostOutHeaders, rows: agg.ostOutRows, textCols: [3, 12], numCols: [5] });
+      }
+      sheets.push({ name: '各车间汇总对比', headers: ['来源文件', '工作表', '识别公司', '未休假人数', '中方/印方', '跳过休假人数', '问题人数', '数量来源与差额说明'], rows: agg.wsRows, numCols: [3, 5, 6] });
       if (agg.allIssues.length) {
         sheets.push({ name: '问题人员核对清单', headers: ['来源车间表', '序号', '岗位/部门', '姓名', 'ID卡号', '中/印方', '问题类型', '核对说明'], rows: agg.allIssues, textCols: [4] });
       }
@@ -3343,9 +3778,25 @@
       const btnNext = box.querySelector('#l-iss-next');
       if (btnPrev) btnPrev.onclick = () => { state.page = Math.max(1, curPage - 1); renderModule(root); };
       if (btnNext) btnNext.onclick = () => { state.page = Math.min(totalPages, curPage + 1); renderModule(root); };
+    } else if (state.viewMode === 'out_hjf') {
+      U.renderPagedTable(box, {
+        headers: agg.hjfOutHeaders,
+        rows: agg.hjfOutRows,
+        page: state.page,
+        pageSize: 100,
+        onPageChange: pg => { state.page = pg; renderModule(root); }
+      });
+    } else if (state.viewMode === 'out_ost') {
+      U.renderPagedTable(box, {
+        headers: agg.ostOutHeaders,
+        rows: agg.ostOutRows,
+        page: state.page,
+        pageSize: 100,
+        onPageChange: pg => { state.page = pg; renderModule(root); }
+      });
     } else if (state.viewMode === 'workshops') {
       U.renderPagedTable(box, {
-        headers: ['来源车间表', '读取工作表', '归属公司', '未休假人数', '中方 / 印方', '跳过休假人数', '问题人数'],
+        headers: ['来源车间表', '读取工作表', '归属公司', '未休假人数', '中方 / 印方', '跳过休假人数', '问题人数', '数量来源与差额说明'],
         rows: agg.wsRows,
         page: state.page,
         pageSize: 100,
