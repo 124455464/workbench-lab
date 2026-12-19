@@ -83,6 +83,99 @@
     return target;
   }
 
+  const MASK_BOX_PACK_RE = /^(?:盒|包|box|pack|pak|bag|kotak)$/i;
+  function convertMaskQtyByUnit(catOrName, qty, rawUnit, rawQtyCell = '') {
+    const cat = normalizePpeCategory(catOrName);
+    const n = roundQty(qty);
+    if (cat !== '一次性口罩' && cat !== '3M防尘口罩') {
+      return { qty: n, unit: U.cleanStr(rawUnit), converted: false, origQty: n, origUnit: U.cleanStr(rawUnit), note: '' };
+    }
+    const uStr = U.cleanStr(rawUnit);
+    const qStr = U.cleanStr(rawQtyCell);
+    const uMatch = uStr.match(/(?:盒|包|box|pack|pak|bag|kotak)/i);
+    const qMatch = qStr.match(/(?:盒|包|box|pack|pak|bag|kotak)$/i);
+    const hitUnit = uMatch ? uMatch[0] : (qMatch ? qMatch[0] : '');
+    if (!hitUnit) {
+      return { qty: n, unit: '个', converted: false, origQty: n, origUnit: uStr, note: '' };
+    }
+    const mult = cat === '3M防尘口罩' ? 25 : 30;
+    const newQty = roundQty(n * mult);
+    return {
+      qty: newQty,
+      unit: '个',
+      converted: true,
+      origQty: n,
+      origUnit: hitUnit,
+      note: `原${U.fmtNum(n)}${hitUnit}→${U.fmtNum(newQty)}个`
+    };
+  }
+
+  function migrateItemMapMaskUnits(itemMap, reqMetaMap) {
+    if (!itemMap || typeof itemMap !== 'object') return false;
+    let changed = false;
+    Object.entries(itemMap).forEach(([k, info]) => {
+      if (!info || typeof info !== 'object' || info._unitConverted) return;
+      const cat = normalizePpeCategory(k);
+      if (cat !== '一次性口罩' && cat !== '3M防尘口罩') {
+        info._unitConverted = true;
+        return;
+      }
+      const rawUnit = U.cleanStr(info.unit);
+      if (rawUnit && (MASK_BOX_PACK_RE.test(rawUnit) || /(?:盒|包|box|pack|pak|bag|kotak)/i.test(rawUnit))) {
+        const conv = convertMaskQtyByUnit(k, info.qty || 0, rawUnit);
+        if (conv.converted) {
+          info.qty = conv.qty;
+          info.unit = '个';
+          info.origQty = conv.origQty;
+          info.origUnit = conv.origUnit;
+          info.unitNote = conv.note;
+          changed = true;
+          if (reqMetaMap && typeof reqMetaMap === 'object') {
+            if (!reqMetaMap[cat]) reqMetaMap[cat] = { code: '', unit: '', spec: '', person: '', remark: '', unitNote: '' };
+            reqMetaMap[cat].unit = '个';
+            reqMetaMap[cat].unitNote = conv.note;
+          }
+        }
+      }
+      info._unitConverted = true;
+    });
+    return changed;
+  }
+
+  function migrateWorkshopMaskUnits(w) {
+    if (!w || typeof w !== 'object') return false;
+    let changed = false;
+    if (migrateItemMapMaskUnits(w.itemMap, w.reqMetaMap)) changed = true;
+    if (w.externalReq && w.externalReq.items) {
+      if (migrateItemMapMaskUnits(w.externalReq.items, w.externalReq.reqMetaMap)) changed = true;
+    }
+    if (Array.isArray(w.pureReqSheets)) {
+      w.pureReqSheets.forEach(pr => {
+        if (pr && pr.items && migrateItemMapMaskUnits(pr.items, null)) changed = true;
+      });
+    }
+    if (w.sheetsData && typeof w.sheetsData === 'object') {
+      Object.values(w.sheetsData).forEach(part => {
+        if (!part || typeof part !== 'object') return;
+        if (migrateItemMapMaskUnits(part.itemMap, part.reqMetaMap)) changed = true;
+        if (part.externalReq && part.externalReq.items) {
+          if (migrateItemMapMaskUnits(part.externalReq.items, part.externalReq.reqMetaMap)) changed = true;
+        }
+      });
+    }
+    if (changed && w.reqMetaMap && typeof w.reqMetaMap === 'object') {
+      Object.entries(w.itemMap || {}).forEach(([k, info]) => {
+        const cat = normalizePpeCategory(k);
+        if ((cat === '一次性口罩' || cat === '3M防尘口罩') && info && info.unitNote) {
+          if (!w.reqMetaMap[cat]) w.reqMetaMap[cat] = { code: '', unit: '', spec: '', person: '', remark: '', unitNote: '' };
+          w.reqMetaMap[cat].unit = '个';
+          w.reqMetaMap[cat].unitNote = info.unitNote;
+        }
+      });
+    }
+    return changed;
+  }
+
   /** 从车间文件名提取简洁车间/部门名称 */
   function extractWorkshopLabel(fileName) {
     let s = String(fileName || '').replace(/\.[^.]+$/, '').trim();
@@ -288,6 +381,14 @@
       } else {
         state.selectedWorkshops = [];
       }
+      let migrated = false;
+      state.workshops.forEach(w => {
+        if (migrateWorkshopMaskUnits(w)) {
+          migrated = true;
+          if (w.sheetsData && typeof w.sheetsData === 'object') applySelectedSheets(w);
+        }
+      });
+      if (migrated) persistState();
       syncWorkshopFilter();
     } else {
       state.workshops = [];
@@ -1635,14 +1736,22 @@
       if (/^(?:合计|总计|小计|汇总|total|jumlah|存货名称|物资名称|物料名称|品名|物品名称)$/i.test(name)) continue;
       if (isTissueName(name)) { excludedTissue++; continue; }
       const code = iSumCode >= 0 ? U.cleanStr(r[iSumCode]) : '';
-      const unit = iSumUnit >= 0 ? U.cleanStr(r[iSumUnit]) : '';
+      const rawUnit = iSumUnit >= 0 ? U.cleanStr(r[iSumUnit]) : '';
+      const conv = convertMaskQtyByUnit(name, qty, rawUnit, rawQtyCell);
+      const unit = conv.unit || rawUnit;
       const person = iSumUser >= 0 ? U.cleanStr(r[iSumUser]) : '';
       const remark = iSumRemark >= 0 ? U.cleanStr(r[iSumRemark]) : '';
       const cleanName = name.replace(/\s+/g, ' ').trim();
       if (!items[cleanName]) {
-        items[cleanName] = { qty: 0, people: 0, code: '', spec: '', unit: '', person: '', remark: '' };
+        items[cleanName] = { qty: 0, people: 0, code: '', spec: '', unit: '', person: '', remark: '', origQty: 0, origUnit: '', unitNote: '', _unitConverted: true };
       }
-      items[cleanName].qty = roundQty(items[cleanName].qty + qty);
+      items[cleanName].qty = roundQty(items[cleanName].qty + conv.qty);
+      items[cleanName]._unitConverted = true;
+      if (conv.converted) {
+        items[cleanName].origQty = roundQty((items[cleanName].origQty || 0) + conv.origQty);
+        if (!items[cleanName].origUnit) items[cleanName].origUnit = conv.origUnit;
+        items[cleanName].unitNote = `原${U.fmtNum(items[cleanName].origQty)}${items[cleanName].origUnit}→${U.fmtNum(items[cleanName].qty)}个`;
+      }
       if (code && !items[cleanName].code) items[cleanName].code = code;
       if (spec && !items[cleanName].spec) items[cleanName].spec = spec;
       if (unit && !items[cleanName].unit) items[cleanName].unit = unit;
@@ -1717,7 +1826,7 @@
         const t1 = hRow1[c] || '';
         const t0 = hRow0[c] || '';
         let colName = '';
-        if (t0 && t1 && !GENERIC_GROUP_RE.test(t0) && t0 !== t1 && /^(手套|口罩|面罩|过滤棉|数量|双|个|只|盒|副|pasang|pcs)$/i.test(t1)) {
+        if (t0 && t1 && !GENERIC_GROUP_RE.test(t0) && t0 !== t1 && /^(手套|口罩|面罩|过滤棉|数量|双|个|只|盒|包|副|pasang|pcs|box|pack|pak|bag|kotak)$/i.test(t1)) {
           colName = `${t0}${t1}`;
         } else if (t1 && /^(双|个|只|盒|副|pasang|pcs|数量|qty)$/i.test(t1) && t0) {
           colName = t0;
@@ -1745,7 +1854,13 @@
           else textOnlyHits++;
         }
         if (numHits > 0 && numHits >= textOnlyHits) {
-          g.ppeCols.push({ idx: c, name: colName.replace(/\n+/g, '') });
+          const cleanColName = colName.replace(/\n+/g, '');
+          let colUnit = '';
+          if (!/滤毒盒|滤盒/i.test(cleanColName)) {
+            const um = cleanColName.match(/(?:盒|包|box|pack|pak|bag|kotak)/i);
+            if (um) colUnit = um[0];
+          }
+          g.ppeCols.push({ idx: c, name: cleanColName, unit: colUnit });
         }
       }
       totalPpeColsFound += g.ppeCols.length;
@@ -1825,7 +1940,7 @@
 
         const gPpeCols = g.ppeCols || [];
         const rowPpeSum = gPpeCols.length > 0
-          ? gPpeCols.reduce((acc, col) => acc + Math.max(0, U.parseNum(row[col.idx]) || 0), 0)
+          ? gPpeCols.reduce((acc, col) => acc + Math.max(0, parseReqQty(row[col.idx]) || 0), 0)
           : 0;
 
         // 休假判定：① 状态列或劳保格出现 休/休假/请假/休息/Cuti/离职/是；② 单元格红色底纹标休假（检查工号/姓名/序号/状态格）
@@ -1856,12 +1971,22 @@
           }
           const ppeMap = {};
           gPpeCols.forEach(col => {
-            const qty = U.parseNum(row[col.idx]);
-            if (qty > 0) {
-              if (!itemMap[col.name]) itemMap[col.name] = { qty: 0, people: 0 };
-              itemMap[col.name].qty += qty;
+            const rawQty = parseReqQty(row[col.idx]);
+            if (rawQty > 0) {
+              const conv = convertMaskQtyByUnit(col.name, rawQty, col.unit || '', row[col.idx]);
+              const qty = conv.qty;
+              if (!itemMap[col.name]) {
+                itemMap[col.name] = { qty: 0, people: 0, unit: conv.unit || col.unit || '', origQty: 0, origUnit: '', unitNote: '', _unitConverted: true };
+              }
+              itemMap[col.name].qty = roundQty(itemMap[col.name].qty + qty);
               itemMap[col.name].people += 1;
-              ppeMap[col.name] = (ppeMap[col.name] || 0) + qty;
+              itemMap[col.name]._unitConverted = true;
+              if (conv.converted) {
+                itemMap[col.name].origQty = roundQty((itemMap[col.name].origQty || 0) + conv.origQty);
+                if (!itemMap[col.name].origUnit) itemMap[col.name].origUnit = conv.origUnit;
+                itemMap[col.name].unitNote = `原${U.fmtNum(itemMap[col.name].origQty)}${itemMap[col.name].origUnit}→${U.fmtNum(itemMap[col.name].qty)}个`;
+              }
+              ppeMap[col.name] = roundQty((ppeMap[col.name] || 0) + qty);
               details.push([fileName, dept, `${name || idRaw}(${leaveCellTxt || '休假折算'})`, col.name, qty]);
             }
           });
@@ -1881,12 +2006,22 @@
         const ppeMap = {};
         if (gPpeCols.length > 0) {
           gPpeCols.forEach(col => {
-            const qty = U.parseNum(row[col.idx]);
-            if (qty > 0) {
-              if (!itemMap[col.name]) itemMap[col.name] = { qty: 0, people: 0 };
-              itemMap[col.name].qty += qty;
+            const rawQty = parseReqQty(row[col.idx]);
+            if (rawQty > 0) {
+              const conv = convertMaskQtyByUnit(col.name, rawQty, col.unit || '', row[col.idx]);
+              const qty = conv.qty;
+              if (!itemMap[col.name]) {
+                itemMap[col.name] = { qty: 0, people: 0, unit: conv.unit || col.unit || '', origQty: 0, origUnit: '', unitNote: '', _unitConverted: true };
+              }
+              itemMap[col.name].qty = roundQty(itemMap[col.name].qty + qty);
               itemMap[col.name].people += 1;
-              ppeMap[col.name] = (ppeMap[col.name] || 0) + qty;
+              itemMap[col.name]._unitConverted = true;
+              if (conv.converted) {
+                itemMap[col.name].origQty = roundQty((itemMap[col.name].origQty || 0) + conv.origQty);
+                if (!itemMap[col.name].origUnit) itemMap[col.name].origUnit = conv.origUnit;
+                itemMap[col.name].unitNote = `原${U.fmtNum(itemMap[col.name].origQty)}${itemMap[col.name].origUnit}→${U.fmtNum(itemMap[col.name].qty)}个`;
+              }
+              ppeMap[col.name] = roundQty((ppeMap[col.name] || 0) + qty);
               details.push([fileName, dept, name || idRaw, col.name, qty]);
             }
           });
@@ -1927,19 +2062,24 @@
           unit: v.unit || '',
           spec: v.spec || '',
           person: v.person || '',
-          remark: v.remark || ''
+          remark: v.remark || '',
+          origQty: v.origQty || 0,
+          origUnit: v.origUnit || '',
+          unitNote: v.unitNote || '',
+          _unitConverted: Boolean(v._unitConverted)
         };
         const cat = normalizePpeCategory(k);
         if (cat) {
           reqSumByCat.set(cat, roundQty((reqSumByCat.get(cat) || 0) + (v.qty || 0)));
           if (!reqMetaMap[cat]) {
-            reqMetaMap[cat] = { code: '', unit: '', spec: '', person: '', remark: '' };
+            reqMetaMap[cat] = { code: '', unit: '', spec: '', person: '', remark: '', unitNote: '' };
           }
           if (v.code && !reqMetaMap[cat].code) reqMetaMap[cat].code = v.code;
           if (v.unit && !reqMetaMap[cat].unit) reqMetaMap[cat].unit = v.unit;
           if (v.spec && !reqMetaMap[cat].spec) reqMetaMap[cat].spec = v.spec;
           if (v.person && !reqMetaMap[cat].person) reqMetaMap[cat].person = v.person;
           if (v.remark && !reqMetaMap[cat].remark) reqMetaMap[cat].remark = v.remark;
+          if (v.unitNote) reqMetaMap[cat].unitNote = reqMetaMap[cat].unitNote ? `${reqMetaMap[cat].unitNote}，${v.unitNote}` : v.unitNote;
         }
       });
       Object.keys(itemMap).forEach(k => delete itemMap[k]);
@@ -1960,6 +2100,14 @@
           qtyDiffNote = `${diffs.join('；')}，已按申请表口径`;
         }
       }
+    } else {
+      Object.entries(itemMap).forEach(([rawName, info]) => {
+        const cat = normalizePpeCategory(rawName);
+        if (!cat || !info) return;
+        if (!reqMetaMap[cat]) reqMetaMap[cat] = { code: '', unit: '', spec: '', person: '', remark: '', unitNote: '' };
+        if (info.unit && !reqMetaMap[cat].unit) reqMetaMap[cat].unit = info.unit;
+        if (info.unitNote) reqMetaMap[cat].unitNote = reqMetaMap[cat].unitNote ? `${reqMetaMap[cat].unitNote}，${info.unitNote}` : info.unitNote;
+      });
     }
 
     if (activePeople === 0 && leaveSkipped === 0) return null;
@@ -1988,6 +2136,7 @@
   /** 按 w.selectedSheets 实时合并各子表(Sheet)数据，刷新页面后依然可随时勾选/取消子表重算 */
   function applySelectedSheets(w) {
     if (!w || !w.sheetsData || typeof w.sheetsData !== 'object') return w;
+    migrateWorkshopMaskUnits(w);
     const order = Array.isArray(w.availableSheets) && w.availableSheets.length
       ? w.availableSheets
       : Object.keys(w.sheetsData);
@@ -2031,9 +2180,13 @@
       w.excludedTissueCols += p.excludedTissueCols || 0;
       w.groupCount = Math.max(w.groupCount, p.groupCount || 1);
       Object.entries(p.itemMap || {}).forEach(([k, v]) => {
-        if (!w.itemMap[k]) w.itemMap[k] = { qty: 0, people: 0, code: '', unit: '', spec: '', person: '', remark: '' };
+        if (!w.itemMap[k]) w.itemMap[k] = { qty: 0, people: 0, code: '', unit: '', spec: '', person: '', remark: '', origQty: 0, origUnit: '', unitNote: '', _unitConverted: Boolean(v._unitConverted) };
         w.itemMap[k].qty = roundQty(w.itemMap[k].qty + (v.qty || 0));
         w.itemMap[k].people += v.people || 0;
+        if (v.origQty) w.itemMap[k].origQty = roundQty((w.itemMap[k].origQty || 0) + v.origQty);
+        if (v.origUnit && !w.itemMap[k].origUnit) w.itemMap[k].origUnit = v.origUnit;
+        if (v.unitNote) w.itemMap[k].unitNote = w.itemMap[k].unitNote ? `${w.itemMap[k].unitNote}，${v.unitNote}` : v.unitNote;
+        if (v._unitConverted) w.itemMap[k]._unitConverted = true;
         if (v.code && !w.itemMap[k].code) w.itemMap[k].code = v.code;
         if (v.unit && !w.itemMap[k].unit) w.itemMap[k].unit = v.unit;
         if (v.spec && !w.itemMap[k].spec) w.itemMap[k].spec = v.spec;
@@ -2041,12 +2194,13 @@
         if (v.remark && !w.itemMap[k].remark) w.itemMap[k].remark = v.remark;
       });
       Object.entries(p.reqMetaMap || {}).forEach(([cat, meta]) => {
-        if (!w.reqMetaMap[cat]) w.reqMetaMap[cat] = { code: '', unit: '', spec: '', person: '', remark: '' };
+        if (!w.reqMetaMap[cat]) w.reqMetaMap[cat] = { code: '', unit: '', spec: '', person: '', remark: '', unitNote: '' };
         if (meta && meta.code && !w.reqMetaMap[cat].code) w.reqMetaMap[cat].code = meta.code;
         if (meta && meta.unit && !w.reqMetaMap[cat].unit) w.reqMetaMap[cat].unit = meta.unit;
         if (meta && meta.spec && !w.reqMetaMap[cat].spec) w.reqMetaMap[cat].spec = meta.spec;
         if (meta && meta.person && !w.reqMetaMap[cat].person) w.reqMetaMap[cat].person = meta.person;
         if (meta && meta.remark && !w.reqMetaMap[cat].remark) w.reqMetaMap[cat].remark = meta.remark;
+        if (meta && meta.unitNote) w.reqMetaMap[cat].unitNote = w.reqMetaMap[cat].unitNote ? `${w.reqMetaMap[cat].unitNote}，${meta.unitNote}` : meta.unitNote;
       });
       if (p.qtySource === '申请表' || p.qtySource === '独立申请子表') hasInlineReq = true;
       if (p.qtyDiffNote) diffNotes.push(chosen.length > 1 ? `[${sn}] ${p.qtyDiffNote}` : p.qtyDiffNote);
@@ -2100,27 +2254,33 @@
           unit: v.unit || '',
           spec: v.spec || '',
           person: v.person || '',
-          remark: v.remark || ''
+          remark: v.remark || '',
+          origQty: v.origQty || 0,
+          origUnit: v.origUnit || '',
+          unitNote: v.unitNote || '',
+          _unitConverted: Boolean(v._unitConverted)
         };
         const cat = normalizePpeCategory(k);
         if (cat) {
           reqSumByCat.set(cat, roundQty((reqSumByCat.get(cat) || 0) + (v.qty || 0)));
-          if (!w.reqMetaMap[cat]) w.reqMetaMap[cat] = { code: '', unit: '', spec: '', person: '', remark: '' };
+          if (!w.reqMetaMap[cat]) w.reqMetaMap[cat] = { code: '', unit: '', spec: '', person: '', remark: '', unitNote: '' };
           if (v.code && !w.reqMetaMap[cat].code) w.reqMetaMap[cat].code = v.code;
           if (v.unit && !w.reqMetaMap[cat].unit) w.reqMetaMap[cat].unit = v.unit;
           if (v.spec && !w.reqMetaMap[cat].spec) w.reqMetaMap[cat].spec = v.spec;
           if (v.person && !w.reqMetaMap[cat].person) w.reqMetaMap[cat].person = v.person;
           if (v.remark && !w.reqMetaMap[cat].remark) w.reqMetaMap[cat].remark = v.remark;
+          if (v.unitNote && !w.reqMetaMap[cat].unitNote) w.reqMetaMap[cat].unitNote = v.unitNote;
         }
       });
       if (activeExternalReq.reqMetaMap) {
         Object.entries(activeExternalReq.reqMetaMap).forEach(([cat, meta]) => {
-          if (!w.reqMetaMap[cat]) w.reqMetaMap[cat] = { code: '', unit: '', spec: '', person: '', remark: '' };
+          if (!w.reqMetaMap[cat]) w.reqMetaMap[cat] = { code: '', unit: '', spec: '', person: '', remark: '', unitNote: '' };
           if (meta && meta.code && !w.reqMetaMap[cat].code) w.reqMetaMap[cat].code = meta.code;
           if (meta && meta.unit && !w.reqMetaMap[cat].unit) w.reqMetaMap[cat].unit = meta.unit;
           if (meta && meta.spec && !w.reqMetaMap[cat].spec) w.reqMetaMap[cat].spec = meta.spec;
           if (meta && meta.person && !w.reqMetaMap[cat].person) w.reqMetaMap[cat].person = meta.person;
           if (meta && meta.remark && !w.reqMetaMap[cat].remark) w.reqMetaMap[cat].remark = meta.remark;
+          if (meta && meta.unitNote && !w.reqMetaMap[cat].unitNote) w.reqMetaMap[cat].unitNote = meta.unitNote;
         });
       }
       w.itemMap = nextItemMap;
@@ -2218,16 +2378,21 @@
           unit: v.unit || '',
           spec: v.spec || '',
           person: v.person || '',
-          remark: v.remark || ''
+          remark: v.remark || '',
+          origQty: v.origQty || 0,
+          origUnit: v.origUnit || '',
+          unitNote: v.unitNote || '',
+          _unitConverted: Boolean(v._unitConverted)
         };
         const cat = normalizePpeCategory(k);
         if (cat) {
-          if (!reqMetaMap[cat]) reqMetaMap[cat] = { code: '', unit: '', spec: '', person: '', remark: '' };
+          if (!reqMetaMap[cat]) reqMetaMap[cat] = { code: '', unit: '', spec: '', person: '', remark: '', unitNote: '' };
           if (v.code && !reqMetaMap[cat].code) reqMetaMap[cat].code = v.code;
           if (v.unit && !reqMetaMap[cat].unit) reqMetaMap[cat].unit = v.unit;
           if (v.spec && !reqMetaMap[cat].spec) reqMetaMap[cat].spec = v.spec;
           if (v.person && !reqMetaMap[cat].person) reqMetaMap[cat].person = v.person;
           if (v.remark && !reqMetaMap[cat].remark) reqMetaMap[cat].remark = v.remark;
+          if (v.unitNote) reqMetaMap[cat].unitNote = reqMetaMap[cat].unitNote ? `${reqMetaMap[cat].unitNote}，${v.unitNote}` : v.unitNote;
         }
       });
       sheetsData[pr.sheetName] = {
@@ -2336,12 +2501,13 @@
       Object.entries(bestPure.items || {}).forEach(([k, v]) => {
         const cat = normalizePpeCategory(k);
         if (!cat) return;
-        if (!extMetaMap[cat]) extMetaMap[cat] = { code: '', unit: '', spec: '', person: '', remark: '' };
+        if (!extMetaMap[cat]) extMetaMap[cat] = { code: '', unit: '', spec: '', person: '', remark: '', unitNote: '' };
         if (v.code && !extMetaMap[cat].code) extMetaMap[cat].code = v.code;
         if (v.unit && !extMetaMap[cat].unit) extMetaMap[cat].unit = v.unit;
         if (v.spec && !extMetaMap[cat].spec) extMetaMap[cat].spec = v.spec;
         if (v.person && !extMetaMap[cat].person) extMetaMap[cat].person = v.person;
         if (v.remark && !extMetaMap[cat].remark) extMetaMap[cat].remark = v.remark;
+        if (v.unitNote) extMetaMap[cat].unitNote = extMetaMap[cat].unitNote ? `${extMetaMap[cat].unitNote}，${v.unitNote}` : v.unitNote;
       });
       externalReq = {
         sheetName: bestPure.sheetName,
@@ -2823,10 +2989,13 @@
           if (dedQty <= 0) return;
           const origQty = roundQty(wsObj.rec.wsCatQty.get(cat) || 0);
           const reqMeta = reqMetaMap[cat] || {};
-          const unit = reqMeta.unit || (/手套/.test(cat) ? '双' : '个');
+          const unit = (cat === '一次性口罩' || cat === '3M防尘口罩') ? '个' : (reqMeta.unit || (/手套/.test(cat) ? '双' : '个'));
           const code = reqMeta.code || '';
           const person = reqMeta.person || '';
           const noteParts = [isOst ? 'OST劳保出库' : '劳保出库'];
+          if (reqMeta.unitNote) {
+            noteParts.push(reqMeta.unitNote);
+          }
           if (wsObj.deductCnt > 0 && Math.abs(origQty - dedQty) > 0.001) {
             noteParts.push(`原${U.fmtNum(origQty)}，扣${wsObj.deductCnt}人，实发${U.fmtNum(dedQty)}`);
           }
