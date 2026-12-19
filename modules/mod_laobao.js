@@ -3016,13 +3016,203 @@
       btnDedClear.onclick = () => clearAllDeductions(root);
     }
 
-        root.querySelector('#l-exp').onclick = () => {
+            function exportLaobaoStyledWorkbook(sheetConfigs, fileName) {
+      const ExcelJS = window.ExcelJS;
+      if (!ExcelJS) {
+        U.exportWorkbook(sheetConfigs, fileName);
+        return;
+      }
+      (async () => {
+        try {
+          const ejWb = new ExcelJS.Workbook();
+          ejWb.creator = 'HJF/OST Workbench';
+          ejWb.created = new Date();
+          const FONT_NAME = 'Microsoft YaHei';
+          const thinBorder = {
+            top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+            bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+            left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+            right: { style: 'thin', color: { argb: 'FFCBD5E1' } }
+          };
+          const totalBorder = {
+            top: { style: 'medium', color: { argb: 'FF64748B' } },
+            bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+            left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+            right: { style: 'thin', color: { argb: 'FFCBD5E1' } }
+          };
+          const visLen = s => {
+            let w = 0;
+            const str = String(s ?? '');
+            for (let i = 0; i < str.length; i++) w += str.charCodeAt(i) > 127 ? 2.1 : 1.1;
+            return w;
+          };
+          const getTheme = name => {
+            if (/扣减后/.test(name)) return { hdrBg: 'FF0F5257', tabColor: 'FF0F5257', totalBg: 'FFCCFBF1' };
+            if (/扣减人员及数量明细|扣减明细/.test(name)) return { hdrBg: 'FF92400E', tabColor: 'FFB45309', totalBg: 'FFFEF3C7' };
+            if (/问题人员/.test(name)) return { hdrBg: 'FF7F1D1D', tabColor: 'FF991B1B', totalBg: 'FFFEE2E2' };
+            return { hdrBg: 'FF1E3A5F', tabColor: 'FF1E3A5F', totalBg: 'FFDBEAFE' };
+          };
+
+          sheetConfigs.forEach(cfg => {
+            const sheetName = String(cfg.name || 'Sheet1').slice(0, 31);
+            const theme = getTheme(sheetName);
+            const isMatrix = sheetName === '各车间劳保总表(原未扣减)' || sheetName === '扣减后劳保总表(实发)';
+            const ws = ejWb.addWorksheet(sheetName, {
+              properties: { tabColor: { argb: theme.tabColor } },
+              views: [isMatrix ? { state: 'frozen', xSplit: 1, ySplit: 1 } : { state: 'frozen', ySplit: 1 }],
+              pageSetup: {
+                orientation: 'landscape',
+                fitToPage: true,
+                fitToWidth: 1,
+                fitToHeight: 0,
+                printTitlesRow: '1:1',
+                margins: { left: 0.35, right: 0.35, top: 0.45, bottom: 0.45, header: 0.2, footer: 0.2 }
+              }
+            });
+
+            const headers = Array.isArray(cfg.headers) ? cfg.headers : [];
+            const rows = Array.isArray(cfg.rows) ? cfg.rows : [];
+            const textCols = new Set(cfg.textCols || []);
+            const numCols = new Set(cfg.numCols || []);
+            const centerCols = new Set(cfg.centerCols || []);
+            const colCount = headers.length;
+
+            const colWidths = headers.map((h, c) => {
+              const hdr = String(h ?? '');
+              let maxW = visLen(hdr);
+              const scanN = Math.min(rows.length, 300);
+              for (let r = 0; r < scanN; r++) {
+                const v = (rows[r] || [])[c];
+                if (v !== undefined && v !== null && v !== '') {
+                  const l = visLen(v);
+                  if (l > maxW) maxW = l;
+                }
+              }
+              let w = maxW + 5;
+              if (cfg.colWidths && cfg.colWidths[c]) w = cfg.colWidths[c];
+              if (numCols.has(c)) return Math.max(11, Math.min(w, 32));
+              if (c === 0) return Math.max(16, Math.min(w, 38));
+              if (/核对说明/.test(hdr)) return Math.max(14, Math.min(w, 48));
+              return Math.max(10, Math.min(w, 32));
+            });
+            ws.columns = colWidths.map(w => ({ width: w }));
+
+            const hdrRow = ws.addRow(headers.map(h => String(h ?? '')));
+            hdrRow.height = 30;
+            for (let c = 0; c < colCount; c++) {
+              const cell = hdrRow.getCell(c + 1);
+              cell.font = { name: FONT_NAME, size: 10.5, bold: true, color: { argb: 'FFFFFFFF' } };
+              cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+              cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: theme.hdrBg } };
+              cell.border = thinBorder;
+            }
+
+            if (colCount > 0) {
+              ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: colCount } };
+            }
+
+            for (let r = 0; r < rows.length; r++) {
+              const rawRow = rows[r] || [];
+              const firstCell = String(rawRow[0] ?? '').trim();
+              const isTotalRow = firstCell === '合计' || firstCell === '扣减合计';
+              const vals = [];
+              for (let c = 0; c < colCount; c++) {
+                const v = rawRow[c] ?? '';
+                const s = String(v).trim();
+                const numCand = s.replace(/,/g, '');
+                if (textCols.has(c) || /^0\d+$/.test(s)) {
+                  vals.push(String(v));
+                } else if (numCols.has(c) && numCand !== '' && /^-?\d+(?:\.\d+)?$/.test(numCand)) {
+                  vals.push(Number(numCand));
+                } else {
+                  vals.push(v);
+                }
+              }
+              const exRow = ws.addRow(vals);
+              let rowH = isTotalRow ? 26 : 23;
+              const zebraBg = r % 2 === 0 ? 'FFFFFFFF' : 'FFF8FAFC';
+
+              for (let c = 0; c < colCount; c++) {
+                const hdr = String(headers[c] ?? '').trim();
+                const cell = exRow.getCell(c + 1);
+                const sVal = String(rawRow[c] ?? '').trim();
+                const isTextLocked = textCols.has(c) || /^0\d+$/.test(sVal);
+                const isNum = numCols.has(c) && !isTextLocked;
+                const isCenter = centerCols.has(c) || /^(序号|中\/印|中\/印方|识别公司|归属公司|问题类型|匹配状态|ID卡号)$/.test(hdr);
+                const isWrapCol = /核对说明/.test(hdr);
+                const isStatusCol = /^(?:问题类型|匹配状态)$/.test(hdr);
+
+                if (isWrapCol && sVal) {
+                  const lines = Math.max(1, Math.ceil(visLen(sVal) / Math.max(colWidths[c] - 3, 12)));
+                  if (!isTotalRow && lines > 1) rowH = Math.max(rowH, Math.min(46, lines * 15 + 8));
+                }
+
+                let fontObj = isTotalRow
+                  ? { name: FONT_NAME, size: 10.5, bold: true, color: { argb: 'FF0F172A' } }
+                  : { name: FONT_NAME, size: 10, color: { argb: 'FF1E293B' } };
+                let fillColor = isTotalRow ? theme.totalBg : zebraBg;
+
+                if (!isTotalRow && isStatusCol && sVal) {
+                  if (/离职|串公司|ID与姓名不符/.test(sVal)) {
+                    fillColor = 'FFFEE2E2';
+                    fontObj = { name: FONT_NAME, size: 10, bold: true, color: { argb: 'FF991B1B' } };
+                  } else if (/未匹配\/未找到|近似|缺失/.test(sVal)) {
+                    fillColor = 'FFFEF3C7';
+                    fontObj = { name: FONT_NAME, size: 10, bold: true, color: { argb: 'FF92400E' } };
+                  } else if (/^已扣减$/.test(sVal)) {
+                    fillColor = 'FFDCFCE7';
+                    fontObj = { name: FONT_NAME, size: 10, bold: true, color: { argb: 'FF166534' } };
+                  }
+                }
+
+                cell.font = fontObj;
+                cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fillColor } };
+                cell.border = isTotalRow ? totalBorder : thinBorder;
+
+                if (isNum) {
+                  cell.alignment = { horizontal: 'center', vertical: 'middle' };
+                  const numCand = sVal.replace(/,/g, '');
+                  if (numCand !== '' && /^-?\d+(?:\.\d+)?$/.test(numCand)) {
+                    cell.numFmt = '#,##0.###';
+                  }
+                } else if (isCenter) {
+                  cell.alignment = { horizontal: 'center', vertical: 'middle' };
+                } else {
+                  cell.alignment = { horizontal: 'left', vertical: 'middle', indent: 1, wrapText: isWrapCol };
+                }
+
+                if (isTextLocked) {
+                  cell.numFmt = '@';
+                }
+              }
+              exRow.height = rowH;
+            }
+          });
+
+          const outBuf = await ejWb.xlsx.writeBuffer();
+          const blob = new Blob([outBuf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = fileName;
+          document.body.appendChild(a);
+          a.click();
+          setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 1500);
+        } catch (err) {
+          console.warn('[Laobao ExcelJS export fallback]', err);
+          U.exportWorkbook(sheetConfigs, fileName);
+        }
+      })();
+    }
+
+    root.querySelector('#l-exp').onclick = () => {
       const sheets = [
         { name: '各车间劳保总表(原未扣减)', headers: agg.matrixHeaders, rows: agg.matrixRows, numCols: agg.matrixNumCols },
         { name: '扣减后劳保总表(实发)', headers: agg.dedMatrixHeaders, rows: agg.dedMatrixRows, numCols: agg.dedMatrixNumCols }
       ];
       if (agg.dedDetailRows.length) {
-        sheets.push({ name: '扣减人员及数量明细', headers: agg.dedDetailHeaders, rows: agg.dedDetailRows, textCols: [4] });
+        const dedNumCols = agg.dedDetailHeaders.map((_, idx) => idx).filter(idx => idx >= 8);
+        sheets.push({ name: '扣减人员及数量明细', headers: agg.dedDetailHeaders, rows: agg.dedDetailRows, textCols: [4], numCols: dedNumCols });
       }
       sheets.push({ name: '纯劳保物资汇总(原未扣减)', headers: ['标准劳保分类（已归并停用与别名）', '未休假申领总数', '申领人数'], rows: agg.itemRows, numCols: [1, 2] });
       if (agg.deductTotalMatched > 0) {
@@ -3035,7 +3225,7 @@
       const expName = isAllMode
         ? '纯劳保批量核对与汇总.xlsx'
         : `纯劳保筛选汇总(已选${selList.length}份).xlsx`;
-      U.exportWorkbook(sheets, expName);
+      exportLaobaoStyledWorkbook(sheets, expName);
       U.toast(`已导出：${expName}`, 'success');
     };
 
