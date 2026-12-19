@@ -130,7 +130,10 @@
     workshops: [],           // [{ fileName, sheetName, availableSheets, selectedSheets, sheetsData, expectedCompany, activePeople, cnActive, idActive, leaveSkipped, groupCount, itemMap, people, issues, details }]
     workshopFilter: 'ALL',   // 'ALL' | 'MULTI' | <single fileName>
     selectedWorkshops: [],   // 多选筛选的车间表 fileName 列表（空数组 = 全部汇总）
-    sheetConfigFile: '',     // 当前展开子表(Sheet)多选栏的文件名
+        sheetConfigFile: '',     // 当前展开子表(Sheet)多选栏的文件名
+    deductEntries: [],       // [{ fileName, seq, dept, name, idRaw, side, reason, source }]
+    deductManualKeys: [],    // 手动勾选 key 数组（格式：${fileName}||${normId(idRaw)}||${U.cleanStr(name)}）
+    deductFileName: '',
     page: 1
   };
 
@@ -147,7 +150,23 @@
     state.selectedWorkshops = uniq;
     if (uniq.length === 0) state.workshopFilter = 'ALL';
     else if (uniq.length === 1) state.workshopFilter = uniq[0];
-    else state.workshopFilter = 'MULTI';
+        else state.workshopFilter = 'MULTI';
+  }
+
+  function roundQty(n) {
+    return Math.round((Number(n) || 0) * 1000) / 1000;
+  }
+
+  function makePersonDeductKey(fileName, idRaw, name) {
+    return `${fileName || ''}||${normId(idRaw)}||${U.cleanStr(name)}`;
+  }
+
+  function normDeductName(name) {
+    return U.cleanStr(name).replace(/\s+/g, ' ').trim().toUpperCase();
+  }
+
+  function normDeductLatinCompact(name) {
+    return U.cleanStr(name).replace(/[\u4e00-\u9fa5\s.\-_()（）,，/\\]+/g, '').toUpperCase();
   }
 
   /* ==================== 本地 IndexedDB 花名册持久化 ==================== */
@@ -244,7 +263,10 @@
       idResignFileName: state.idResignFileName,
       workshops: state.workshops,
       workshopFilter: state.workshopFilter,
-      selectedWorkshops: state.selectedWorkshops
+            selectedWorkshops: state.selectedWorkshops,
+      deductEntries: state.deductEntries,
+      deductManualKeys: state.deductManualKeys,
+      deductFileName: state.deductFileName
     });
   }
 
@@ -252,7 +274,10 @@
     const saved = await WB.Store.load('mod_laobao');
     // 严格校验 schemaVer，彻底清除旧版本所有错误残留缓存
     if (saved && saved.schemaVer === SCHEMA_VER) {
-      state.viewMode = saved.viewMode || 'items';
+            state.viewMode = saved.viewMode || 'items';
+      state.deductEntries = Array.isArray(saved.deductEntries) ? saved.deductEntries : [];
+      state.deductManualKeys = Array.isArray(saved.deductManualKeys) ? saved.deductManualKeys : [];
+      state.deductFileName = saved.deductFileName || '';
       state.workshops = Array.isArray(saved.workshops) ? saved.workshops : [];
       if (Array.isArray(saved.selectedWorkshops)) {
         state.selectedWorkshops = saved.selectedWorkshops;
@@ -265,7 +290,10 @@
     } else {
       state.workshops = [];
       state.selectedWorkshops = [];
-      state.workshopFilter = 'ALL';
+            state.workshopFilter = 'ALL';
+      state.deductEntries = [];
+      state.deductManualKeys = [];
+      state.deductFileName = '';
       persistState();
     }
 
@@ -1139,7 +1167,84 @@
     await saveLocalRosters();
     persistState();
     if (root) renderModule(root);
-    U.toast('已清空印方离职名单', 'info');
+        U.toast('已清空印方离职名单', 'info');
+  }
+
+  async function loadDeductFile(file) {
+    const parsed = await U.readSpreadsheet(file);
+    const existingKeys = new Set(
+      (state.deductEntries || []).map(e =>
+        `${String(e.fileName || '').toLowerCase()}||${normId(e.idRaw)}||${normDeductName(e.name)}`
+      )
+    );
+    const nextList = Array.isArray(state.deductEntries) ? state.deductEntries.slice() : [];
+    let added = 0;
+    let totalSeen = 0;
+
+    parsed.sheetNames.forEach(sn => {
+      const aoa = parsed.sheets[sn] || [];
+      if (aoa.length < 2) return;
+      let hdrIdx = -1;
+      let iFile = -1, iSeq = -1, iDept = -1, iName = -1, iId = -1, iSide = -1, iReason = -1, iDesc = -1;
+      for (let i = 0; i < Math.min(12, aoa.length); i++) {
+        const h = (aoa[i] || []).map(v => U.cleanStr(v));
+        const fIdx = h.findIndex(x => /来源车间表|来源文件|车间表|^file$/i.test(x));
+        const sIdx = h.findIndex(x => /^(?:序号|no\.?)$/i.test(x));
+        const dIdx = h.findIndex(x => !/来源/i.test(x) && /岗位|部门|车间|班组|dept|departemen|jabatan/i.test(x));
+        const nIdx = h.findIndex(x => /^(?:姓名|员工姓名|中文名|印方姓名|nama|name)$/i.test(x) || /(?:^|[\s/_\-])(?:姓名|nama|name)(?:$|[\s/_\-])/i.test(x));
+        const idIdx = h.findIndex(x => /^(?:id卡号|id号|nik|工号|卡号|id)$/i.test(x) || /(?:id卡号|id号|nik|工号)/i.test(x));
+        const sdIdx = h.findIndex(x => /中\/印|印方|中方|side/i.test(x));
+        const rIdx = h.findIndex(x => /问题类型|扣减原因|原因|reason/i.test(x));
+        const descIdx = h.findIndex(x => /核对说明|说明|备注|keterangan/i.test(x));
+        if (idIdx >= 0 || nIdx >= 0) {
+          hdrIdx = i;
+          iFile = fIdx; iSeq = sIdx; iDept = dIdx; iName = nIdx; iId = idIdx; iSide = sdIdx; iReason = rIdx; iDesc = descIdx;
+          break;
+        }
+      }
+      if (hdrIdx < 0) return;
+
+      for (let i = hdrIdx + 1; i < aoa.length; i++) {
+        const r = aoa[i] || [];
+        if (r.every(v => !U.cleanStr(v))) continue;
+        const fileName = iFile >= 0 ? U.cleanStr(r[iFile]) : '';
+        const seq = iSeq >= 0 ? U.cleanStr(r[iSeq]) : '';
+        const dept = iDept >= 0 ? U.cleanStr(r[iDept]) : '';
+        let name = iName >= 0 ? U.cleanStr(r[iName]) : '';
+        if (name === '(缺姓名)') name = '';
+        const idRaw = iId >= 0 ? normId(r[iId]) : '';
+        const side = iSide >= 0 ? U.cleanStr(r[iSide]) : '';
+        const reasonMain = iReason >= 0 ? U.cleanStr(r[iReason]) : '';
+        const reasonDesc = iDesc >= 0 ? U.cleanStr(r[iDesc]) : '';
+        const reason = reasonMain || reasonDesc || '导入扣减名单';
+
+        if ([fileName, seq, dept, name].some(v => /^(?:合计|总计|小计|扣减合计|汇总)$/.test(v))) continue;
+        if (!idRaw && !name) continue;
+        totalSeen++;
+
+        const dk = `${fileName.toLowerCase()}||${idRaw}||${normDeductName(name)}`;
+        if (existingKeys.has(dk)) continue;
+        existingKeys.add(dk);
+        nextList.push({ fileName, seq, dept, name, idRaw, side, reason, source: '导入名单' });
+        added++;
+      }
+    });
+
+    if (totalSeen === 0) throw new Error('未在扣减名单中识别到有效人员（ID卡号 / NIK / 姓名）');
+    state.deductEntries = nextList;
+    state.deductFileName = file.name;
+    persistState();
+    U.toast(`已导入扣减名单 ${added} 人（当前共 ${state.deductEntries.length} 条）`, 'success');
+  }
+
+  function clearAllDeductions(root) {
+    state.deductEntries = [];
+    state.deductManualKeys = [];
+    state.deductFileName = '';
+    state.page = 1;
+    persistState();
+    if (root) renderModule(root);
+    U.toast('已清空全部扣减名单与勾选记录', 'info');
   }
 
   /* ==================== 核心引擎：按工号/ID特征全表直扫（免模板） ==================== */
@@ -1639,19 +1744,21 @@
           if (isCnLeave) cnLeave++;
           else idLeave++;
           // 铁律：① 纯红色底纹标休假直接整行剔除不计物资；② 文本休假且数量为 0/空 → 跳过；③ 文本休假且明确填了 >0 折算数量（如半月在岗折算）→ 计入物资总数并同步核对花名册
-          if ((colorLeave && !textLeave) || gPpeCols.length === 0 || rowPpeSum <= 0) {
+                    if ((colorLeave && !textLeave) || gPpeCols.length === 0 || rowPpeSum <= 0) {
             continue;
           }
+          const ppeMap = {};
           gPpeCols.forEach(col => {
             const qty = U.parseNum(row[col.idx]);
             if (qty > 0) {
               if (!itemMap[col.name]) itemMap[col.name] = { qty: 0, people: 0 };
               itemMap[col.name].qty += qty;
               itemMap[col.name].people += 1;
+              ppeMap[col.name] = (ppeMap[col.name] || 0) + qty;
               details.push([fileName, dept, `${name || idRaw}(${leaveCellTxt || '休假折算'})`, col.name, qty]);
             }
           });
-          const personRec = { seq, dept, name, idRaw, rem: leaveCellTxt || '休假折算', swappedNote };
+          const personRec = { seq, dept, name, idRaw, rem: leaveCellTxt || '休假折算', swappedNote, isCn: isCnLeave, ppeMap };
           people.push(personRec);
           const issueRow = auditSinglePerson(personRec, fileName, expectedCompany);
           if (issueRow) issues.push(issueRow);
@@ -1663,7 +1770,8 @@
         if (isCn) cnActive++;
         else idActive++;
 
-        // 规则 ①：逐人劳保列累加（仅保留 >0 的有效物资种类）
+                // 规则 ①：逐人劳保列累加（仅保留 >0 的有效物资种类）
+        const ppeMap = {};
         if (gPpeCols.length > 0) {
           gPpeCols.forEach(col => {
             const qty = U.parseNum(row[col.idx]);
@@ -1671,12 +1779,13 @@
               if (!itemMap[col.name]) itemMap[col.name] = { qty: 0, people: 0 };
               itemMap[col.name].qty += qty;
               itemMap[col.name].people += 1;
+              ppeMap[col.name] = (ppeMap[col.name] || 0) + qty;
               details.push([fileName, dept, name || idRaw, col.name, qty]);
             }
           });
         }
 
-        const personRec = { seq, dept, name, idRaw, rem: '', swappedNote };
+        const personRec = { seq, dept, name, idRaw, rem: '', swappedNote, isCn, ppeMap };
         people.push(personRec);
         const issueRow = auditSinglePerson(personRec, fileName, expectedCompany);
         if (issueRow) issues.push(issueRow);
@@ -2012,6 +2121,248 @@
       matrixRows.push(totalRow);
     }
 
+        // ==================== 独立扣减引擎（绝不改写原未扣减数据） ====================
+    let hasOldWsWithoutPpeMap = false;
+    const perWsDed = perWsNormalized.map(rec => {
+      const dedWsCatQty = new Map();
+      rec.wsCatQty.forEach((q, cat) => dedWsCatQty.set(cat, roundQty(q)));
+      return {
+        rec,
+        w: rec.w,
+        label: rec.label,
+        dedWsCatQty,
+        deductCnt: 0,
+        actualPeople: rec.w.activePeople || 0,
+        actualCn: rec.w.cnActive || 0,
+        actualId: rec.w.idActive || 0
+      };
+    });
+
+    const getFallbackPpeMap = (w, p) => {
+      const map = {};
+      const pName = U.cleanStr(p.name);
+      const pId = normId(p.idRaw);
+      (w.details || []).forEach(r => {
+        const disp = U.cleanStr(r[2]);
+        const match = (pName && (disp === pName || disp.startsWith(pName + '(')))
+          || (!pName && pId && (disp === pId || disp.startsWith(pId + '(')));
+        if (match && r[3] && Number(r[4]) > 0) {
+          map[r[3]] = (map[r[3]] || 0) + Number(r[4]);
+        }
+      });
+      return map;
+    };
+
+    const wsPeopleEntries = [];
+    perWsDed.forEach(wsObj => {
+      const w = wsObj.w;
+      const fileLower = String(w.fileName || '').toLowerCase();
+      const labelLower = String(wsObj.label || '').toLowerCase();
+      (w.people || []).forEach((p, pIdx) => {
+        if (p && p.ppeMap === undefined) hasOldWsWithoutPpeMap = true;
+        wsPeopleEntries.push({
+          wsObj,
+          w,
+          fileLower,
+          labelLower,
+          p,
+          pIdx,
+          pKey: `${w.fileName}#${pIdx}`,
+          pId: normId(p.idRaw),
+          pNameNorm: normDeductName(p.name),
+          pLatinCompact: normDeductLatinCompact(p.name)
+        });
+      });
+    });
+
+    const deductTargets = [];
+    const seenTargetKeys = new Set();
+    (state.deductEntries || []).forEach(e => {
+      const tFile = String(e.fileName || '').trim();
+      const tId = normId(e.idRaw);
+      let tName = U.cleanStr(e.name);
+      if (tName === '(缺姓名)') tName = '';
+      if (!tId && !tName) return;
+      const tk = `${tFile.toLowerCase()}||${tId}||${normDeductName(tName)}`;
+      if (seenTargetKeys.has(tk)) return;
+      seenTargetKeys.add(tk);
+      deductTargets.push({
+        fileName: tFile,
+        seq: e.seq || '',
+        dept: e.dept || '',
+        name: tName,
+        idRaw: tId,
+        side: e.side || '',
+        reason: e.reason || e.source || '导入名单',
+        source: e.source || '导入名单'
+      });
+    });
+    (state.deductManualKeys || []).forEach(k => {
+      const parts = String(k || '').split('||');
+      const tFile = String(parts[0] || '').trim();
+      const tId = normId(parts[1] || '');
+      let tName = U.cleanStr(parts[2] || '');
+      if (tName === '(缺姓名)') tName = '';
+      if (!tId && !tName) return;
+      const tk = `${tFile.toLowerCase()}||${tId}||${normDeductName(tName)}`;
+      if (seenTargetKeys.has(tk)) return;
+      seenTargetKeys.add(tk);
+      deductTargets.push({
+        fileName: tFile,
+        seq: '',
+        dept: '',
+        name: tName,
+        idRaw: tId,
+        side: '',
+        reason: '手动勾选不提供',
+        source: '手动勾选'
+      });
+    });
+
+    const deductedSet = new Set();
+    const dedTotalCatQty = new Map();
+    const dedDetailRows = [];
+    let deductTotalMatched = 0;
+    let deductTotalUnmatched = 0;
+
+    deductTargets.forEach(d => {
+      const dFileLower = d.fileName.toLowerCase();
+      const dId = d.idRaw;
+      const dNameNorm = normDeductName(d.name);
+      const dLatinCompact = normDeductLatinCompact(d.name);
+      const fileMatches = e => Boolean(dFileLower) && (e.fileLower === dFileLower || e.labelLower === dFileLower);
+      const nameMatches = e => Boolean(
+        (dNameNorm && e.pNameNorm === dNameNorm)
+        || (dLatinCompact.length >= 5 && e.pLatinCompact === dLatinCompact)
+      );
+
+      let matched = null;
+      if (dFileLower && dId) {
+        matched = wsPeopleEntries.find(e => !deductedSet.has(e.pKey) && fileMatches(e) && e.pId === dId) || null;
+      }
+      if (!matched && dId) {
+        matched = wsPeopleEntries.find(e => !deductedSet.has(e.pKey) && e.pId === dId) || null;
+      }
+      if (!matched) {
+        if (dFileLower) {
+          matched = wsPeopleEntries.find(e => !deductedSet.has(e.pKey) && fileMatches(e) && (!dId || !e.pId) && nameMatches(e)) || null;
+        }
+        if (!matched) {
+          matched = wsPeopleEntries.find(e => !deductedSet.has(e.pKey) && (!dId || !e.pId) && nameMatches(e)) || null;
+        }
+      }
+
+      if (matched) {
+        deductedSet.add(matched.pKey);
+        deductTotalMatched++;
+        const rawPpeMap = matched.p.ppeMap !== undefined ? matched.p.ppeMap : getFallbackPpeMap(matched.w, matched.p);
+        const personCatQty = new Map();
+        Object.entries(rawPpeMap || {}).forEach(([rawName, qty]) => {
+          const cat = normalizePpeCategory(rawName);
+          const q = Number(qty) || 0;
+          if (!cat || q <= 0) return;
+          personCatQty.set(cat, roundQty((personCatQty.get(cat) || 0) + q));
+        });
+
+        const wsObj = matched.wsObj;
+        const pIsCn = matched.p.isCn !== undefined ? matched.p.isCn : detectIsChinese(matched.p.name, matched.p.idRaw);
+        wsObj.deductCnt += 1;
+        wsObj.actualPeople = Math.max(0, wsObj.actualPeople - 1);
+        if (pIsCn) wsObj.actualCn = Math.max(0, wsObj.actualCn - 1);
+        else wsObj.actualId = Math.max(0, wsObj.actualId - 1);
+
+        personCatQty.forEach((q, cat) => {
+          const curWsQ = wsObj.dedWsCatQty.get(cat) || 0;
+          wsObj.dedWsCatQty.set(cat, Math.max(0, roundQty(curWsQ - q)));
+          dedTotalCatQty.set(cat, roundQty((dedTotalCatQty.get(cat) || 0) + q));
+        });
+
+        dedDetailRows.push([
+          matched.w.fileName,
+          matched.p.seq || '',
+          matched.p.dept || '',
+          matched.p.name || '',
+          matched.p.idRaw || '',
+          pIsCn ? '中方' : '印方',
+          d.reason || d.source,
+          '已扣减',
+          ...allCats.map(c => {
+            const q = personCatQty.get(c) || 0;
+            return q > 0 ? U.fmtNum(q) : '';
+          })
+        ]);
+      } else {
+        const alreadyDeducted = wsPeopleEntries.some(e =>
+          deductedSet.has(e.pKey) && (
+            (dId && e.pId === dId)
+            || (!dId && (!dFileLower || fileMatches(e)) && nameMatches(e))
+          )
+        );
+        if (alreadyDeducted) return;
+        deductTotalUnmatched++;
+        dedDetailRows.push([
+          d.fileName || '',
+          d.seq || '',
+          d.dept || '',
+          d.name || '',
+          d.idRaw || '',
+          d.side || '',
+          d.reason || d.source,
+          '未匹配/未找到',
+          ...allCats.map(() => '')
+        ]);
+      }
+    });
+
+    const dedDetailHeaders = ['来源车间表', '序号', '岗位/部门', '姓名', 'ID卡号', '中/印方', '扣减原因/来源', '匹配状态', ...allCats];
+    if (dedDetailRows.length > 0) {
+      dedDetailRows.push([
+        '扣减合计', '', '',
+        `已扣${deductTotalMatched}人${deductTotalUnmatched ? ` / 未匹配${deductTotalUnmatched}人` : ''}`,
+        '', '', '', '',
+        ...allCats.map(c => {
+          const q = dedTotalCatQty.get(c) || 0;
+          return q > 0 ? U.fmtNum(roundQty(q)) : '';
+        })
+      ]);
+    }
+
+    const dedMatrixHeaders = [firstColTitle, '原总人数', '扣减人数', '实发人数', '原中方', '原印方', '实发中方', '实发印方', ...allCats];
+    const dedMatrixNumCols = [];
+    for (let i = 1; i < dedMatrixHeaders.length; i++) dedMatrixNumCols.push(i);
+    const dedTotalsVec = new Array(dedMatrixHeaders.length).fill(0);
+    const dedMatrixRows = perWsDed.map(wsObj => {
+      const { w, label, dedWsCatQty, deductCnt, actualPeople, actualCn, actualId } = wsObj;
+      const baseNums = [w.activePeople || 0, deductCnt, actualPeople, w.cnActive || 0, w.idActive || 0, actualCn, actualId];
+      const row = [label, ...baseNums];
+      baseNums.forEach((v, idx) => { dedTotalsVec[idx + 1] += v; });
+      allCats.forEach((cat, cIdx) => {
+        const q = roundQty(dedWsCatQty.get(cat) || 0);
+        dedTotalsVec[8 + cIdx] = roundQty(dedTotalsVec[8 + cIdx] + q);
+        row.push(q > 0 ? U.fmtNum(q) : '');
+      });
+      return row;
+    });
+    if (dedMatrixRows.length > 0) {
+      const totalRow = ['合计'];
+      for (let i = 1; i < dedMatrixHeaders.length; i++) {
+        totalRow.push(i >= 8 ? (dedTotalsVec[i] > 0 ? U.fmtNum(roundQty(dedTotalsVec[i])) : '') : dedTotalsVec[i]);
+      }
+      dedMatrixRows.push(totalRow);
+    }
+
+    const dedItemRows = allCats
+      .map(cat => {
+        const origQty = roundQty((itemTotals.get(cat) && itemTotals.get(cat).qty) || 0);
+        const dedQty = roundQty(dedTotalCatQty.get(cat) || 0);
+        const actualQty = Math.max(0, roundQty(origQty - dedQty));
+        return { cat, origQty, dedQty, actualQty };
+      })
+      .filter(x => x.origQty > 0 || x.dedQty > 0)
+      .map(x => [x.cat, U.fmtNum(x.origQty), U.fmtNum(x.dedQty), U.fmtNum(x.actualQty)]);
+
+    const dedActivePeople = perWsDed.reduce((s, x) => s + x.actualPeople, 0);
+
     const wsRows = scoped.map(w => [
       w.fileName,
       w.sheetName + (w.groupCount > 1 ? ` (${w.groupCount}栏并排)` : ''),
@@ -2026,6 +2377,12 @@
       activePeople, cnActive, idActive, leaveSkipped,
       itemRows, allIssues, allDetails, wsRows,
       matrixHeaders, matrixRows, matrixNumCols,
+      dedMatrixHeaders, dedMatrixRows, dedMatrixNumCols,
+      dedItemRows, dedDetailHeaders, dedDetailRows,
+      deductTotalMatched, deductTotalUnmatched,
+      deductUniqueCount: deductTargets.length,
+      dedActivePeople,
+      hasOldWsWithoutPpeMap,
       scopedCount: scoped.length
     };
   }
@@ -2065,7 +2422,7 @@
           </div>
         </div>
         <div class="kpi-grid">
-          <div class="kpi-card blue"><div class="kpi-label">在岗人数 (中/印)</div><div class="kpi-val">${agg.activePeople} (${agg.cnActive}/${agg.idActive})</div></div>
+                    <div class="kpi-card blue"><div class="kpi-label">在岗人数 (中/印)</div><div class="kpi-val">${agg.activePeople} (${agg.cnActive}/${agg.idActive})</div>${agg.deductTotalMatched > 0 ? `<div style="font-size:11.5px;color:#0f766e;font-weight:700;margin-top:2px;">实发 ${agg.dedActivePeople} (已扣 ${agg.deductTotalMatched})</div>` : ''}</div>
           <div class="kpi-card"><div class="kpi-label">休假人数</div><div class="kpi-val">${agg.leaveSkipped}</div></div>
           <div class="kpi-card ${agg.allIssues.length ? 'red' : 'green'}"><div class="kpi-label">问题人员</div><div class="kpi-val">${agg.allIssues.length}</div></div>
           <div class="kpi-card green"><div class="kpi-label">劳保种类</div><div class="kpi-val">${agg.itemRows.length}</div></div>
@@ -2193,13 +2550,16 @@
           })() : ''}
         ` : ''}
 
-        <div class="toolbar" style="margin-bottom:0;">
-          <button class="btn ${state.viewMode === 'matrix' ? 'btn-primary' : ''}" id="l-v-matrix">📋 各车间劳保总表 (${agg.scopedCount})</button>
+                <div class="toolbar" style="margin-bottom:0;">
+          <button class="btn ${state.viewMode === 'matrix' ? 'btn-primary' : ''}" id="l-v-matrix">📋 原总表(未扣减) (${agg.scopedCount})</button>
+          <button class="btn ${state.viewMode === 'deducted' ? 'btn-primary' : ''}" id="l-v-deducted" style="${state.viewMode === 'deducted' ? '' : 'border-color:#5eead4;color:#0f766e;background:#f0fdfa;'}">✂️ 扣减后总表(实发) (${agg.deductTotalMatched})</button>
+          <button class="btn ${state.viewMode === 'deduct_detail' ? 'btn-primary' : ''}" id="l-v-deduct-detail">🧾 扣减人员明细 (${agg.deductTotalMatched + agg.deductTotalUnmatched})</button>
           <button class="btn ${state.viewMode === 'items' ? 'btn-primary' : ''}" id="l-v-items">📊 纯劳保物资汇总</button>
           <button class="btn ${state.viewMode === 'issues' ? 'btn-primary' : ''}" id="l-v-issues">⚠️ 问题人员核对 (${agg.allIssues.length})</button>
           <button class="btn ${state.viewMode === 'workshops' ? 'btn-primary' : ''}" id="l-v-ws">🏭 已导入车间清单 (${agg.scopedCount}${isAllMode ? '' : `/${state.workshops.length}`})</button>
           <button class="btn ${state.viewMode === 'detail' ? 'btn-primary' : ''}" id="l-v-detail">📑 未休假发放明细</button>
           ${state.viewMode === 'matrix' && agg.matrixRows.length > 0 ? `<span style="flex:1"></span><button class="btn" id="l-copy-matrix" style="border-color:#93c5fd;color:#1d4ed8;background:#eff6ff;">📋 复制总表到剪贴板</button>` : ''}
+          ${state.viewMode === 'deducted' && agg.dedMatrixRows.length > 0 ? `<span style="flex:1"></span><button class="btn" id="l-copy-deducted" style="border-color:#5eead4;color:#0f766e;background:#f0fdfa;">📋 复制扣减后总表</button>` : ''}
         </div>
       </div>
 
@@ -2207,6 +2567,25 @@
         ${state.workshops.length > 0 && missingParts.length > 0 ? `
           <div style="background:#fffbeb;border:1px solid #f59e0b;color:#92400e;border-radius:8px;padding:9px 12px;margin-bottom:10px;font-size:12.5px;">
             ⚠️ 尚未导入${missingParts.join('、')}，对应侧的问题人员无法核对！请点右上「⚙️ 名单与工具」点击或拖入名单。
+          </div>
+        ` : ''}
+        ${(state.viewMode === 'deducted' || state.viewMode === 'deduct_detail') && agg.hasOldWsWithoutPpeMap ? `
+          <div style="background:#fffbeb;border:1px solid #f59e0b;color:#92400e;border-radius:8px;padding:9px 12px;margin-bottom:10px;font-size:12.5px;">
+            ⚠️ 部分已缓存车间表缺少逐人劳保数量，已尝试按明细回推；如需最精准核减请重新拖入该车间表。
+          </div>
+        ` : ''}
+        ${(state.viewMode === 'issues' || state.viewMode === 'deducted' || state.viewMode === 'deduct_detail') ? `
+          <div id="l-deduct-bar" class="toolbar" style="padding:8px 10px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;margin-bottom:10px;">
+            <button class="btn" id="l-up-deduct" style="border-color:#5eead4;color:#0f766e;background:#f0fdfa;" title="点击选择或拖入扣减名单（支持直接上传导出的问题人员核对清单）">📥 导入扣减名单 (.xlsx)</button>
+            <input type="file" id="l-in-deduct" accept=".xlsx,.xls,.csv" multiple class="hidden-input" />
+            ${state.viewMode === 'issues' && agg.allIssues.length > 0 ? `
+              <button class="btn" id="l-ded-check-all">☑️ 勾选当前全部</button>
+              <button class="btn" id="l-ded-check-preset">⚡ 勾选离职+查无此人</button>
+            ` : ''}
+            ${agg.deductUniqueCount > 0 ? `<button class="btn btn-danger" id="l-ded-clear">🗑️ 清空扣减 (${agg.deductUniqueCount})</button>` : ''}
+            <span class="pill ${agg.deductTotalMatched > 0 ? 'pill-green' : 'pill-blue'}">已扣减 ${agg.deductTotalMatched} 人</span>
+            ${agg.deductTotalUnmatched > 0 ? `<span class="pill pill-orange">未匹配 ${agg.deductTotalUnmatched} 人</span>` : ''}
+            ${state.deductFileName ? `<span class="pill pill-blue">扣减文件：${U.escHtml(state.deductFileName)}</span>` : ''}
           </div>
         ` : ''}
         <div id="l-table-box"></div>
@@ -2543,36 +2922,113 @@
       };
     }
 
-    root.querySelector('#l-v-matrix').onclick = () => { state.viewMode = 'matrix'; state.page = 1; persistState(); renderModule(root); };
+        root.querySelector('#l-v-matrix').onclick = () => { state.viewMode = 'matrix'; state.page = 1; persistState(); renderModule(root); };
+    root.querySelector('#l-v-deducted').onclick = () => { state.viewMode = 'deducted'; state.page = 1; persistState(); renderModule(root); };
+    root.querySelector('#l-v-deduct-detail').onclick = () => { state.viewMode = 'deduct_detail'; state.page = 1; persistState(); renderModule(root); };
     root.querySelector('#l-v-items').onclick = () => { state.viewMode = 'items'; state.page = 1; persistState(); renderModule(root); };
     root.querySelector('#l-v-issues').onclick = () => { state.viewMode = 'issues'; state.page = 1; persistState(); renderModule(root); };
     root.querySelector('#l-v-ws').onclick = () => { state.viewMode = 'workshops'; state.page = 1; persistState(); renderModule(root); };
     root.querySelector('#l-v-detail').onclick = () => { state.viewMode = 'detail'; state.page = 1; persistState(); renderModule(root); };
 
+    const copyMatrixRows = async (headers, rows, toastMsg) => {
+      const lines = [
+        headers.join('\t'),
+        ...rows.map(r => r.map(v => (v === null || v === undefined ? '' : String(v))).join('\t'))
+      ];
+      const tsv = lines.join('\n');
+      try {
+        if (typeof U.copyText === 'function') await U.copyText(tsv);
+        else await navigator.clipboard.writeText(tsv);
+        U.toast(toastMsg, 'success');
+      } catch (err) {
+        U.toast('复制失败：' + (err && err.message ? err.message : '请检查剪贴板权限'), 'error');
+      }
+    };
     const btnCopyMatrix = root.querySelector('#l-copy-matrix');
     if (btnCopyMatrix) {
-      btnCopyMatrix.onclick = async () => {
-        const lines = [
-          agg.matrixHeaders.join('\t'),
-          ...agg.matrixRows.map(r => r.map(v => (v === null || v === undefined ? '' : String(v))).join('\t'))
-        ];
-        const tsv = lines.join('\n');
-        try {
-          if (typeof U.copyText === 'function') await U.copyText(tsv);
-          else await navigator.clipboard.writeText(tsv);
-          U.toast(`已复制各车间劳保总表（${agg.scopedCount} 个车间），可直接粘贴至 Excel`, 'success');
-        } catch (err) {
-          U.toast('复制失败：' + (err && err.message ? err.message : '请检查剪贴板权限'), 'error');
-        }
-      };
+      btnCopyMatrix.onclick = () => copyMatrixRows(
+        agg.matrixHeaders,
+        agg.matrixRows,
+        `已复制各车间劳保总表（${agg.scopedCount} 个车间），可直接粘贴至 Excel`
+      );
+    }
+    const btnCopyDeducted = root.querySelector('#l-copy-deducted');
+    if (btnCopyDeducted) {
+      btnCopyDeducted.onclick = () => copyMatrixRows(
+        agg.dedMatrixHeaders,
+        agg.dedMatrixRows,
+        `已复制扣减后劳保总表（已扣 ${agg.deductTotalMatched} 人），可直接粘贴至 Excel`
+      );
     }
 
-    root.querySelector('#l-exp').onclick = () => {
+    const btnUpDeduct = root.querySelector('#l-up-deduct');
+    const inDeduct = root.querySelector('#l-in-deduct');
+    const handleDeductFiles = async (files) => {
+      for (const f of files) {
+        try { await loadDeductFile(f); }
+        catch (err) { U.toast('扣减名单导入失败：' + err.message, 'error'); }
+      }
+      state.page = 1;
+      renderModule(root);
+    };
+    if (btnUpDeduct && inDeduct) {
+      btnUpDeduct.onclick = () => inDeduct.click();
+      bindDropOnBtn(btnUpDeduct, handleDeductFiles);
+      const deductBar = root.querySelector('#l-deduct-bar');
+      if (deductBar) bindDropOnBtn(deductBar, handleDeductFiles);
+      inDeduct.onchange = async e => {
+        if (e.target.files && e.target.files.length) await handleDeductFiles(Array.from(e.target.files));
+        e.target.value = '';
+      };
+    }
+    const btnDedAll = root.querySelector('#l-ded-check-all');
+    if (btnDedAll) {
+      btnDedAll.onclick = () => {
+        const next = new Set(state.deductManualKeys || []);
+        agg.allIssues.forEach(r => {
+          next.add(makePersonDeductKey(r[0], r[4], r[3] === '(缺姓名)' ? '' : r[3]));
+        });
+        state.deductManualKeys = Array.from(next);
+        persistState();
+        renderModule(root);
+        U.toast(`已勾选全部问题人员（共 ${agg.allIssues.length} 人）`, 'info');
+      };
+    }
+    const btnDedPreset = root.querySelector('#l-ded-check-preset');
+    if (btnDedPreset) {
+      btnDedPreset.onclick = () => {
+        const next = new Set(state.deductManualKeys || []);
+        let cnt = 0;
+        agg.allIssues.forEach(r => {
+          if (/离职|查无此/.test(r[6] || '')) {
+            next.add(makePersonDeductKey(r[0], r[4], r[3] === '(缺姓名)' ? '' : r[3]));
+            cnt++;
+          }
+        });
+        state.deductManualKeys = Array.from(next);
+        persistState();
+        renderModule(root);
+        U.toast(`已自动勾选「离职 / 查无此人」共 ${cnt} 人`, 'info');
+      };
+    }
+    const btnDedClear = root.querySelector('#l-ded-clear');
+    if (btnDedClear) {
+      btnDedClear.onclick = () => clearAllDeductions(root);
+    }
+
+        root.querySelector('#l-exp').onclick = () => {
       const sheets = [
-        { name: '各车间劳保总表', headers: agg.matrixHeaders, rows: agg.matrixRows, numCols: agg.matrixNumCols },
-        { name: '纯劳保物资汇总', headers: ['标准劳保分类（已归并停用与别名）', '未休假申领总数', '申领人数'], rows: agg.itemRows, numCols: [1, 2] },
-        { name: '各车间汇总对比', headers: ['来源文件', '工作表', '识别公司', '未休假人数', '中方/印方', '跳过休假人数', '问题人数'], rows: agg.wsRows, numCols: [3, 5, 6] }
+        { name: '各车间劳保总表(原未扣减)', headers: agg.matrixHeaders, rows: agg.matrixRows, numCols: agg.matrixNumCols },
+        { name: '扣减后劳保总表(实发)', headers: agg.dedMatrixHeaders, rows: agg.dedMatrixRows, numCols: agg.dedMatrixNumCols }
       ];
+      if (agg.dedDetailRows.length) {
+        sheets.push({ name: '扣减人员及数量明细', headers: agg.dedDetailHeaders, rows: agg.dedDetailRows, textCols: [4] });
+      }
+      sheets.push({ name: '纯劳保物资汇总(原未扣减)', headers: ['标准劳保分类（已归并停用与别名）', '未休假申领总数', '申领人数'], rows: agg.itemRows, numCols: [1, 2] });
+      if (agg.deductTotalMatched > 0) {
+        sheets.push({ name: '纯劳保物资汇总(扣减后)', headers: ['标准劳保分类', '原未扣减总数', '扣减数量', '扣减后实发总数'], rows: agg.dedItemRows, numCols: [1, 2, 3] });
+      }
+      sheets.push({ name: '各车间汇总对比', headers: ['来源文件', '工作表', '识别公司', '未休假人数', '中方/印方', '跳过休假人数', '问题人数'], rows: agg.wsRows, numCols: [3, 5, 6] });
       if (agg.allIssues.length) {
         sheets.push({ name: '问题人员核对清单', headers: ['来源车间表', '序号', '岗位/部门', '姓名', 'ID卡号', '中/印方', '问题类型', '核对说明'], rows: agg.allIssues, textCols: [4] });
       }
@@ -2583,7 +3039,7 @@
       U.toast(`已导出：${expName}`, 'success');
     };
 
-    const box = root.querySelector('#l-table-box');
+        const box = root.querySelector('#l-table-box');
     if (state.viewMode === 'matrix') {
       U.renderPagedTable(box, {
         headers: agg.matrixHeaders,
@@ -2593,15 +3049,110 @@
         rowClassFn: r => r[0] === '合计' ? 'row-ok' : '',
         onPageChange: pg => { state.page = pg; renderModule(root); }
       });
-    } else if (state.viewMode === 'issues') {
+    } else if (state.viewMode === 'deducted') {
       U.renderPagedTable(box, {
-        headers: ['来源车间表', '序号', '岗位/部门', '姓名', 'ID卡号', '中/印方', '问题类型', '核对说明'],
-        rows: agg.allIssues,
+        headers: agg.dedMatrixHeaders,
+        rows: agg.dedMatrixRows,
         page: state.page,
         pageSize: 100,
-        rowClassFn: r => (r[6].includes('离职') || r[6].includes('串公司') || r[6].includes('ID与姓名不符')) ? 'row-err' : 'row-warn',
+        rowClassFn: r => r[0] === '合计' ? 'row-ok' : '',
         onPageChange: pg => { state.page = pg; renderModule(root); }
       });
+    } else if (state.viewMode === 'deduct_detail') {
+      U.renderPagedTable(box, {
+        headers: agg.dedDetailHeaders,
+        rows: agg.dedDetailRows,
+        page: state.page,
+        pageSize: 100,
+        rowClassFn: r => r[0] === '扣减合计' ? 'row-ok' : (r[7] === '未匹配/未找到' ? 'row-warn' : ''),
+        onPageChange: pg => { state.page = pg; renderModule(root); }
+      });
+    } else if (state.viewMode === 'issues') {
+      const pageSize = 100;
+      const total = agg.allIssues.length;
+      const totalPages = Math.max(1, Math.ceil(total / pageSize));
+      const curPage = Math.min(Math.max(1, state.page || 1), totalPages);
+      const start = (curPage - 1) * pageSize;
+      const slice = agg.allIssues.slice(start, start + pageSize);
+      const manualSet = new Set(state.deductManualKeys || []);
+      const importedKeySet = new Set(
+        (state.deductEntries || []).map(e => `${String(e.fileName || '').toLowerCase()}||${normId(e.idRaw)}||${normDeductName(e.name === '(缺姓名)' ? '' : e.name)}`)
+      );
+      const importedIdSet = new Set(
+        (state.deductEntries || []).map(e => normId(e.idRaw)).filter(Boolean)
+      );
+      const tbodyHtml = slice.length === 0
+        ? `<tr><td colspan="10" class="empty-cell">暂无问题人员记录</td></tr>`
+        : slice.map((r, idx) => {
+            const pName = r[3] === '(缺姓名)' ? '' : r[3];
+            const dKey = makePersonDeductKey(r[0], r[4], pName);
+            const isManual = manualSet.has(dKey);
+            const impKey = `${String(r[0] || '').toLowerCase()}||${normId(r[4])}||${normDeductName(pName)}`;
+            const isImported = importedKeySet.has(impKey) || (normId(r[4]) && importedIdSet.has(normId(r[4])));
+            const rowCls = (r[6].includes('离职') || r[6].includes('串公司') || r[6].includes('ID与姓名不符')) ? 'row-err' : 'row-warn';
+            return `<tr class="${rowCls}">
+              <td style="text-align:center;">
+                <label style="display:inline-flex;align-items:center;justify-content:center;gap:3px;cursor:pointer;">
+                  <input type="checkbox" class="l-ded-chk" data-dkey="${U.escHtml(dKey)}" ${isManual ? 'checked' : ''} style="cursor:pointer;width:15px;height:15px;" />
+                  ${isImported ? '<span style="font-size:10px;color:#0f766e;font-weight:700;">已导</span>' : ''}
+                </label>
+              </td>
+              <td class="col-idx">${start + idx + 1}</td>
+              <td>${U.escHtml(r[0])}</td>
+              <td>${U.escHtml(r[1])}</td>
+              <td>${U.escHtml(r[2])}</td>
+              <td>${U.escHtml(r[3])}</td>
+              <td>${U.escHtml(r[4])}</td>
+              <td>${U.escHtml(r[5])}</td>
+              <td>${U.escHtml(r[6])}</td>
+              <td>${U.escHtml(r[7])}</td>
+            </tr>`;
+          }).join('');
+      box.innerHTML = `
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="width:68px;text-align:center;">不提供</th>
+                <th class="col-idx">#</th>
+                <th>来源车间表</th>
+                <th>序号</th>
+                <th>岗位/部门</th>
+                <th>姓名</th>
+                <th>ID卡号</th>
+                <th>中/印方</th>
+                <th>问题类型</th>
+                <th>核对说明</th>
+              </tr>
+            </thead>
+            <tbody>${tbodyHtml}</tbody>
+          </table>
+        </div>
+        ${total > pageSize ? `
+          <div class="pager-bar">
+            <span>共 ${total} 条，第 ${curPage} / ${totalPages} 页</span>
+            <div class="pager-btns">
+              <button type="button" class="btn-sm" id="l-iss-prev" ${curPage <= 1 ? 'disabled' : ''}>上一页</button>
+              <button type="button" class="btn-sm" id="l-iss-next" ${curPage >= totalPages ? 'disabled' : ''}>下一页</button>
+            </div>
+          </div>
+        ` : `<div class="pager-bar"><span>共 ${total} 条</span></div>`}
+      `;
+      box.querySelectorAll('.l-ded-chk').forEach(chk => {
+        chk.onchange = () => {
+          const dk = chk.dataset.dkey || '';
+          const next = new Set(state.deductManualKeys || []);
+          if (chk.checked) next.add(dk);
+          else next.delete(dk);
+          state.deductManualKeys = Array.from(next);
+          persistState();
+          renderModule(root);
+        };
+      });
+      const btnPrev = box.querySelector('#l-iss-prev');
+      const btnNext = box.querySelector('#l-iss-next');
+      if (btnPrev) btnPrev.onclick = () => { state.page = Math.max(1, curPage - 1); renderModule(root); };
+      if (btnNext) btnNext.onclick = () => { state.page = Math.min(totalPages, curPage + 1); renderModule(root); };
     } else if (state.viewMode === 'workshops') {
       U.renderPagedTable(box, {
         headers: ['来源车间表', '读取工作表', '归属公司', '未休假人数', '中方 / 印方', '跳过休假人数', '问题人数'],
