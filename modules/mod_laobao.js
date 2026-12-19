@@ -250,6 +250,13 @@
     return state.outOverrides;
   }
 
+  /** 默认备注：统一为下月劳保发放（如当前12月 -> 一月劳保发放） */
+  function getNextMonthLaobaoRemark() {
+    const CN_MONTHS = ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一', '十二'];
+    const nextIdx = (new Date().getMonth() + 1) % 12;
+    return `${CN_MONTHS[nextIdx]}月劳保发放`;
+  }
+
   /* ==================== 只读外部缓存：HJF领料人 & HJF/OST现存量编码 ==================== */
   const extCache = {
     loaded: false,
@@ -274,6 +281,7 @@
     const s = U.cleanStr(label);
     if (!s) return '';
     const rules = [
+      [/氧气站|空压站/i, 'OXYGEN '],
       [/电炉[一1]/i, 'FURNACE 1 '],
       [/电炉[二2]/i, 'FURNACE 2 '],
       [/电炉[三3]/i, 'FURNACE 3 '],
@@ -306,7 +314,6 @@
       [/信息|IT/i, 'IT '],
       [/诊所|医疗/i, 'CLINIC '],
       [/采购/i, 'PROCUREMENT '],
-      [/氧气站/i, 'OXYGEN '],
       [/设备/i, 'EQUIPMENT '],
       [/精益/i, 'LEAN ']
     ];
@@ -314,6 +321,17 @@
       if (re.test(s)) return en;
     }
     return '';
+  }
+
+  /** 为领料人补齐车间英文前缀（仓储物流部按规则保留纯中文姓名，不加英文前缀） */
+  function formatPersonWithWorkshopEn(label, rawPerson) {
+    const p = U.cleanStr(rawPerson);
+    const isWarehouseDept = /仓储|物流/.test(label) || /^(?:郑发友|周磊|苏效军|亓文星|韩延伟)$/.test(p);
+    if (isWarehouseDept) return p;
+    const enPrefix = getWorkshopEnglishDefault(label);
+    if (!p) return enPrefix;
+    if (/^[A-Za-z]{2,}/.test(p)) return p;
+    return enPrefix ? `${enPrefix}${p}` : p;
   }
 
   function readIdbKvKeys(dbName, keys) {
@@ -3302,6 +3320,7 @@
       const hjfOutMeta = [];
       const ostOutRows = [];
       const ostOutMeta = [];
+      const defaultNextMonthRemark = getNextMonthLaobaoRemark();
 
       perWsDedList.forEach(wsObj => {
         const w = wsObj.w;
@@ -3310,6 +3329,7 @@
         const co = isOst ? 'OST' : 'HJF';
         const isLogistics = /行政|人事|财务|后勤|食堂|宿舍|诊所|医疗|IT|信息|安环|安全|环境|总经办|翻译|消防|接待|综合部|法务|审计/i.test(label);
         const isPower = /电厂|动力/i.test(label);
+        const isOxygen = /氧气站/i.test(label);
         const reqMetaMap = w.reqMetaMap || {};
 
         cats.forEach(cat => {
@@ -3332,24 +3352,12 @@
             : (reqMeta.code || resolveCachedCode(co, cat) || '');
 
           const personKey = `${co}||${label}`;
+          const rawPerson = reqMeta.person || resolveCachedPerson(label) || '';
           const person = Object.prototype.hasOwnProperty.call(ov.personByWs, personKey)
             ? ov.personByWs[personKey]
-            : (reqMeta.person || resolveCachedPerson(label) || getWorkshopEnglishDefault(label));
+            : formatPersonWithWorkshopEn(label, rawPerson);
 
-          const noteParts = [isOst ? 'OST劳保出库' : '劳保出库'];
-          if (reqMeta.unitNote) {
-            noteParts.push(reqMeta.unitNote);
-          }
-          if (hasQtyOv && Math.abs(origQty - dedQty) > 0.001) {
-            noteParts.push(`原${U.fmtNum(origQty)}，手动改实发${U.fmtNum(dedQty)}`);
-          } else if (wsObj.deductCnt > 0 && Math.abs(origQty - dedQty) > 0.001) {
-            noteParts.push(`原${U.fmtNum(origQty)}，扣${wsObj.deductCnt}人，实发${U.fmtNum(dedQty)}`);
-          }
-          if (w.qtyDiffNote) {
-            noteParts.push(`[${w.qtyDiffNote}]`);
-          }
-          const defaultRemark = noteParts.join('；');
-          const remark = rf.remark !== undefined ? rf.remark : defaultRemark;
+          const remark = rf.remark !== undefined ? rf.remark : defaultNextMonthRemark;
           const wh = rf.wh !== undefined ? rf.wh : '通用仓';
 
           const meta = { co, label, cat, rowKey, codeKey, personKey, origQty };
@@ -3372,7 +3380,10 @@
             ]);
             ostOutMeta.push(meta);
           } else {
-            const projCode = rf.proj !== undefined ? rf.proj : (isPower ? 'HF999999999DC9999' : (isLogistics ? '' : 'HF999999999NT9999'));
+            const defaultProj = isOxygen
+              ? 'HF999999999YQ9999'
+              : (isPower ? 'HF999999999DC9999' : (isLogistics ? '' : 'HF999999999NT9999'));
+            const projCode = rf.proj !== undefined ? rf.proj : defaultProj;
             const prodLine = rf.line !== undefined ? rf.line : (isPower ? '电厂共用' : (isLogistics ? '无生产线' : '镍铁冶炼共用'));
             const revExpCode = rf.subject !== undefined ? rf.subject : (isLogistics ? '660224' : '510129');
             hjfOutRows.push([
