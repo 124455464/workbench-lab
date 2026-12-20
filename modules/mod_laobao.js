@@ -236,6 +236,7 @@
       qtyByKey: {},          // `${co}||${label}||${cat}` -> 实发数量（联动扣减后总表与纯劳保汇总）
       rowFields: {}          // `${co}||${label}||${cat}` -> { wh, unit, proj, line, usage, subject, remark, date, subItem, usageCode, locCode, delivery, yellowSlip }
     },
+    outFilter: 'ALL',        // 'ALL' | 'missing_code' | 'missing_person' | 'low_stock'
     page: 1
   };
 
@@ -257,16 +258,75 @@
     return `${CN_MONTHS[nextIdx]}月劳保发放`;
   }
 
-  /* ==================== 只读外部缓存：HJF领料人 & HJF/OST现存量编码 ==================== */
+  /* ==================== 只读外部缓存：HJF领料人 & HJF/OST现存量编码/仓库/货位/库存 ==================== */
   const extCache = {
     loaded: false,
     hjfPersonMap: {},        // normDept -> person string
     hjfPersonCount: 0,
     hjfCodeByCat: {},        // cat -> code string (优先非[停用])
+    hjfStockByCat: {},       // cat -> { code, wh, loc, qty }
+    hjfStockByCode: {},      // code -> totalQty
     hjfCodeCount: 0,
     ostCodeByCat: {},        // cat -> code string (优先非[停用])
+    ostStockByCat: {},       // cat -> { code, wh, loc, qty }
+    ostStockByCode: {},      // code -> totalQty
     ostCodeCount: 0
   };
+
+  /** 与 hjf_lab_embed.html DEPT_MAPS 1:1 同步的 HJF 部门标准预设（项目号/产线/收支项目/英文前缀/默认领料人/排序） */
+  const HJF_DEPT_PRESETS = [
+    { keys: ['电炉一车间', '电炉一', '1#电炉', '2#电炉', '3#电炉', '4#电炉', 'FURNACE 1'], person: '李广', std: '电炉一车间', prefix: 'FURNACE 1', project: 'HF999999999NT9999', line: '镍铁冶炼共用', subject: '510129', rank: 10 },
+    { keys: ['电炉二车间', '电炉二', '5#电炉', '6#电炉', '7#电炉', '8#电炉', '电路二车间', 'FURNACE 2'], person: '葛继伟', std: '电炉二车间', prefix: 'FURNACE 2', project: 'HF999999999NT9999', line: '镍铁冶炼共用', subject: '510129', rank: 20 },
+    { keys: ['回转窑一车间', '回转窑一', '窑一', 'ROTARY KILN 1', 'KILN 1'], person: '卫豪', std: '回转窑一车间', prefix: 'ROTARY KILN 1', project: 'HF999999999NT9999', line: '镍铁冶炼共用', subject: '510129', rank: 30 },
+    { keys: ['回转窑二车间', '回转窑二', '窑二', 'ROTARY KILN 2', 'KILN 2'], person: '蒋洪建', std: '回转窑二车间', prefix: 'ROTARY KILN 2', project: 'HF999999999NT9999', line: '镍铁冶炼共用', subject: '510129', rank: 40 },
+    { keys: ['机修车间', '机修', '检修车间', 'FABRIKASI'], person: '席国梁', std: '机修车间', prefix: 'FABRIKASI', project: 'HF999999999NT9999', line: '镍铁冶炼共用', subject: '510129', rank: 50 },
+    { keys: ['维修车间', '综合维修', '维修部', 'MAINTENANCE'], person: '荣统和', std: '维修车间', prefix: 'MAINTENANCE', project: 'HF999999999NT9999', line: '镍铁冶炼共用', subject: '510129', rank: 60 },
+    { keys: ['煤气站一车间', '煤气站一', '煤气一', 'GAS STATION 1'], person: '孙向阳', std: '煤气站一车间', prefix: 'GAS STATION 1', project: 'HF999999999NT9999', line: '镍铁冶炼共用', subject: '510129', rank: 70 },
+    { keys: ['煤气站二车间', '煤气站二', '煤气二', 'GAS STATION 2'], person: '李勋世', std: '煤气站二车间', prefix: 'GAS STATION 2', project: 'HF999999999NT9999', line: '镍铁冶炼共用', subject: '510129', rank: 80 },
+    { keys: ['原料一车间', '原料一', 'RAW MATRIAL 1', 'RAW MATERIAL 1'], person: '陈宝州', std: '原料一车间', prefix: 'RAW MATRIAL 1', project: 'HF999999999NT9999', line: '镍铁冶炼共用', subject: '510129', rank: 90 },
+    { keys: ['原料二车间', '原料二', 'RAW MATEIAL 2', 'RAW MATERIAL 2'], person: '赵鹏辉', std: '原料二车间', prefix: 'RAW MATEIAL 2', project: 'HF999999999NT9999', line: '镍铁冶炼共用', subject: '510129', rank: 100 },
+    { keys: ['施工管理部', '土建', 'CIVIL ENGINEERING'], person: '', std: '施工管理部', prefix: 'CIVIL ENGINEERING', project: 'HF999999999NT9999', line: '镍铁冶炼共用', subject: '510129', rank: 110 },
+    { keys: ['质检部', '化验室', '质检中心', '检化验', '实验室', 'LABOLATORIUM', 'LABORATORIUM'], person: '赵丽红', std: '质检部', prefix: 'LABOLATORIUM', project: 'HF999999999NT9999', line: '镍铁冶炼共用', subject: '510129', rank: 120 },
+    { keys: ['火法码头', '码头运营中心', '码头', 'JETTY HJF', 'JETTY'], person: '李国胜', std: '火法码头', prefix: 'JETTY HJF', project: 'HF999999999NT9999', line: '镍铁冶炼共用', subject: '510129', rank: 130 },
+    { keys: ['设备部', '设备科', 'EQUIPMENT'], person: '', std: '设备部', prefix: 'EQUIPMENT', project: 'HF999999999NT9999', line: '镍铁冶炼共用', subject: '510129', rank: 140 },
+    { keys: ['氧气站', '空压站', '制氧站', '制氧车间', '制氧', 'OXYGEN STATION', 'OXYGEN'], person: '', std: '氧气站', prefix: 'OXYGEN STATION', project: 'HF999999999YQ9999', line: '镍铁冶炼共用', subject: '510129', rank: 150 },
+    { keys: ['电仪部', '电力服务中心', '变电站', '供电车间', '电气车间', '电仪', 'ELEKTRIK', 'ELECTRICAL'], person: '刘善森', std: '电仪部', prefix: 'ELEKTRIK', project: 'HF999999999NT9999', line: '镍铁冶炼共用', subject: '510129', rank: 160 },
+    { keys: ['调度中心', '技术调度室', '调度室', '调度', 'DISPATCH'], person: '李留震', std: '调度中心', prefix: 'DISPATCH', project: 'HF999999999NT9999', line: '镍铁冶炼共用', subject: '510129', rank: 170 },
+    { keys: ['汽修厂', 'P2汽修', '运输汽修部', '汽修车间', '汽修班', '汽修', 'WORKSHOP'], person: '王龙', std: '汽修厂', prefix: 'WORKSHOP', project: 'HF999999999NT9999', line: '镍铁冶炼共用', subject: '510129', rank: 180 },
+    { keys: ['电厂', '发电厂', '动力', 'POWERPLANT', 'POWER PLANT'], person: '王冲', std: '电厂', prefix: 'POWERPLANT', project: 'HF999999999DC9999', line: '电厂共用', subject: '510129', rank: 190 },
+    { keys: ['水系统', '水泵房', '水处理车间', '水处理', '循环水', '净水站', 'POMPA AIR'], person: '卢亚楠', std: '水系统', prefix: 'POMPA AIR', project: 'HF999999999NT9999', line: '镍铁冶炼共用', subject: '510129', rank: 200 },
+    { keys: ['安全部', '安全科', '安环', 'SAFETY'], person: 'SIRILA', std: '安全部', prefix: 'SAFETY', project: 'HF999999999NT9999', line: '镍铁冶炼共用', subject: '510129', rank: 210 },
+    { keys: ['环境部', '环保部', 'ENVIRONMENT'], person: 'Susi', std: '环境部', prefix: 'ENVIRONMENT', project: 'HF999999999NT9999', line: '镍铁冶炼共用', subject: '510129', rank: 220 },
+    { keys: ['仓储物流部', '仓储物流', '仓储部', '物流部', '物流', '仓储'], person: '郑发友', std: '仓储物流部', prefix: '', noPrefix: true, project: 'HF999999999NT9999', line: '镍铁冶炼共用', subject: '510129', rank: 230 },
+    { keys: ['诊所', '医务室', '卫生所', '医疗', 'KLINIK'], person: 'Sugianto', std: '诊所', prefix: 'KLINIK', project: 'HF999999999NT9999', line: '镍铁冶炼共用', subject: '510129', rank: 240 },
+    { keys: ['中方食堂', '食堂', 'HJF KITCHEN', 'KITCHEN'], person: '阳国友', std: '中方食堂', prefix: 'HJF KITCHEN', project: 'HF99999999999SSRS', line: '无生产线', subject: '660224', rank: 250 },
+    { keys: ['生产部', '生产部公共', 'PRODUKSI'], person: 'Dandy', std: '生产部', prefix: 'PRODUKSI', project: 'HF99999999999SSRS', line: '无生产线', subject: '660224', rank: 260 },
+    { keys: ['中方行政', '现场人事行政', '行政部', 'ADM TKA'], person: '张流', std: '中方行政', prefix: 'ADM TKA', project: 'HF99999999999SSRS', line: '无生产线', subject: '660224', rank: 270 },
+    { keys: ['印方后勤服务', '后勤服务部', '后勤服务', 'GA SERVICE TKI'], person: 'Tiwin', std: '印方后勤服务', prefix: 'GA SERVICE TKI', project: 'HF99999999999SSRS', line: '无生产线', subject: '660224', rank: 280 },
+    { keys: ['印方后勤维修', '后勤维修部', '后勤维修', 'GA MTC TKI'], person: 'Stevaldo', std: '印方后勤维修', prefix: 'GA MTC TKI', project: 'HF99999999999SSRS', line: '无生产线', subject: '660224', rank: 290 },
+    { keys: ['后勤运输', '后勤运输部', '运输部', 'GA Transport'], person: 'Nurlina', std: '后勤运输', prefix: 'GA Transport', project: 'HF99999999999SSRS', line: '无生产线', subject: '660224', rank: 300 },
+    { keys: ['印方人事', 'HR TKI', '人事部', '人事'], person: 'Ryan', std: '印方人事', prefix: 'HR TKI', project: 'HF99999999999SSRS', line: '无生产线', subject: '660224', rank: 310 },
+    { keys: ['IT部门', '信息部', '信息管理', 'IT'], person: '', std: 'IT', prefix: 'IT', project: 'HF99999999999SSIG', line: '无生产线', subject: '660224', rank: 320 }
+  ];
+
+  function matchHjfDeptPreset(label) {
+    const s = U.cleanStr(label);
+    if (!s) return null;
+    const up = s.toUpperCase();
+    // 优先匹配更具体的关键字（如「后勤运输」优先于「后勤」、「电炉一车间」优先于「电炉」）
+    let best = null;
+    let bestLen = 0;
+    for (const d of HJF_DEPT_PRESETS) {
+      for (const k of d.keys) {
+        const ku = k.toUpperCase();
+        if (up.includes(ku) && ku.length > bestLen) {
+          best = d;
+          bestLen = ku.length;
+        }
+      }
+    }
+    return best;
+  }
 
   function normDeptKey(s) {
     return U.cleanStr(s)
@@ -276,48 +336,25 @@
       .toUpperCase();
   }
 
-  /** 缓存未命中领料人时，默认写入车间英文前缀，方便直接补人名 */
+  /** 缓存未命中领料人时，默认写入车间英文前缀（与 HJF DEPT_MAPS 1:1 一致） */
   function getWorkshopEnglishDefault(label) {
+    const preset = matchHjfDeptPreset(label);
+    if (preset) return preset.noPrefix ? '' : (preset.prefix ? `${preset.prefix} ` : '');
     const s = U.cleanStr(label);
     if (!s) return '';
-    const rules = [
-      [/氧气站|空压站/i, 'OXYGEN '],
-      [/电炉[一1]/i, 'FURNACE 1 '],
-      [/电炉[二2]/i, 'FURNACE 2 '],
+    const extraRules = [
       [/电炉[三3]/i, 'FURNACE 3 '],
       [/电炉[四4]/i, 'FURNACE 4 '],
       [/电炉[五5]/i, 'FURNACE 5 '],
-      [/回转窑[一1]/i, 'ROTARY KILN 1 '],
-      [/回转窑[二2]/i, 'ROTARY KILN 2 '],
       [/回转窑[三3]/i, 'ROTARY KILN 3 '],
       [/回转窑[四4]/i, 'ROTARY KILN 4 '],
-      [/煤气站[一1]/i, 'GAS STATION 1 '],
-      [/煤气站[二2]/i, 'GAS STATION 2 '],
       [/煤气站[三3]/i, 'GAS STATION 3 '],
-      [/原料[一1]/i, 'RAW MATERIAL 1 '],
-      [/原料[二2]/i, 'RAW MATERIAL 2 '],
       [/原料[三3]/i, 'RAW MATERIAL 3 '],
-      [/综合维修|维修车间/i, 'MAINTENANCE '],
-      [/机修/i, 'MECHANICAL '],
-      [/电仪/i, 'ELECTRICAL '],
-      [/电力|电厂|动力/i, 'POWERPLANT '],
-      [/汽修|运输/i, 'WORKSHOP '],
-      [/调度/i, 'DISPATCH '],
-      [/仓储|物流/i, 'WAREHOUSE '],
-      [/码头|港口/i, 'PORT '],
-      [/施工|工程|土建/i, 'CONSTRUCTION '],
-      [/安环|安全|环保/i, 'HSE '],
-      [/质检|化验/i, 'QC '],
-      [/生产部|生产技术/i, 'PRODUKSI '],
-      [/食堂|宿舍|后勤|人事|行政|综合部/i, 'GA '],
       [/财务/i, 'FINANCE '],
-      [/信息|IT/i, 'IT '],
-      [/诊所|医疗/i, 'CLINIC '],
       [/采购/i, 'PROCUREMENT '],
-      [/设备/i, 'EQUIPMENT '],
       [/精益/i, 'LEAN ']
     ];
-    for (const [re, en] of rules) {
+    for (const [re, en] of extraRules) {
       if (re.test(s)) return en;
     }
     return '';
@@ -330,7 +367,8 @@
     if (isWarehouseDept) return p;
     const enPrefix = getWorkshopEnglishDefault(label);
     if (!p) return enPrefix;
-    if (/^[A-Za-z]{2,}/.test(p)) return p;
+    const enTrim = enPrefix.trim();
+    if (enTrim && p.toUpperCase().startsWith(enTrim.toUpperCase())) return p;
     return enPrefix ? `${enPrefix}${p}` : p;
   }
 
@@ -420,30 +458,55 @@
   }
 
   function buildStockCodeMap(items) {
-    // 优先级：1) 名称完全匹配且非[停用] 2) 归并分类匹配且非[停用] 3) 含[停用]兜底；同级优先现存量更高
-    const best = {}; // cat -> { code, score }
-    const consider = (rawCode, rawName, rawQty) => {
+    // 优先级：1) 非[停用] 2) 名称完全匹配 3) 正库存 4) 通用仓/现存量更高；同时累计每个编码总现存量
+    const best = {}; // cat -> { code, wh, loc, qty, score }
+    const stockByCode = {}; // code -> totalQty
+    const consider = (rawCode, rawName, rawQty, rawWh, rawLoc) => {
       const code = U.cleanStr(rawCode);
       const name = U.cleanStr(rawName);
-      if (!code || !name) return;
+      if (!code) return;
+      const qtyNum = Number(rawQty) || 0;
+      if (qtyNum > 0) {
+        stockByCode[code] = roundQty((stockByCode[code] || 0) + qtyNum);
+      } else if (stockByCode[code] === undefined) {
+        stockByCode[code] = 0;
+      }
+      if (!name) return;
       const cat = normalizePpeCategory(name);
       if (!cat) return;
       const isDisabled = /停用/.test(name);
       const cleanName = name.replace(/[\[【(（]\s*停用\s*[\]】)）]/g, '').trim();
       const exact = cleanName === cat;
-      const qtyNum = Number(rawQty) || 0;
-      const score = (isDisabled ? 0 : 10000) + (exact ? 1000 : 0) + (qtyNum > 0 ? 100 : 0) + Math.min(99, Math.max(0, qtyNum) * 0.001);
+      const wh = U.cleanStr(rawWh);
+      const loc = U.cleanStr(rawLoc);
+      const isGeneralWh = /通用仓/.test(wh);
+      const score = (isDisabled ? 0 : 10000) + (exact ? 1000 : 0) + (qtyNum > 0 ? 200 : 0) + (isGeneralWh ? 50 : 0) + Math.min(49, Math.max(0, qtyNum) * 0.001);
       if (!best[cat] || score > best[cat].score) {
-        best[cat] = { code, score };
+        best[cat] = { code, wh, loc, qty: qtyNum, score };
       }
     };
     (items || []).forEach(it => {
       if (!it || typeof it !== 'object') return;
-      consider(it.code || it.matCode || it.materialCode, it.name || it.matName || it.materialName, it.baseQty ?? it.qty ?? it.stock ?? 0);
+      consider(
+        it.code || it.matCode || it.materialCode,
+        it.name || it.matName || it.materialName,
+        it.baseQty ?? it.qty ?? it.stock ?? 0,
+        it.wh || it.warehouse || it.whName || '',
+        it.loc || it.locCode || it.bin || ''
+      );
     });
-    const out = {};
-    Object.entries(best).forEach(([cat, rec]) => { out[cat] = rec.code; });
-    return out;
+    const codeByCat = {};
+    const stockByCat = {};
+    Object.entries(best).forEach(([cat, rec]) => {
+      codeByCat[cat] = rec.code;
+      stockByCat[cat] = {
+        code: rec.code,
+        wh: rec.wh,
+        loc: rec.loc,
+        qty: stockByCode[rec.code] ?? rec.qty
+      };
+    });
+    return { codeByCat, stockByCat, stockByCode };
   }
 
   async function refreshExternalCaches(silent = true) {
@@ -478,9 +541,11 @@
       extCache.hjfPersonMap = pm.map;
       extCache.hjfPersonCount = pm.cnt;
 
-      const hjfCodes = buildStockCodeMap([...hjfStockBase, ...hjfOffStock]);
-      extCache.hjfCodeByCat = hjfCodes;
-      extCache.hjfCodeCount = Object.keys(hjfCodes).length;
+      const hjfRes = buildStockCodeMap([...hjfStockBase, ...hjfOffStock]);
+      extCache.hjfCodeByCat = hjfRes.codeByCat;
+      extCache.hjfStockByCat = hjfRes.stockByCat;
+      extCache.hjfStockByCode = hjfRes.stockByCode;
+      extCache.hjfCodeCount = Object.keys(hjfRes.codeByCat).length;
 
       // OST 现存量缓存 (mod_ost -> stockEntries)
       const ostItems = [];
@@ -490,18 +555,26 @@
           mOst.stockEntries.forEach(([codeKey, arr]) => {
             (arr || []).forEach(rec => {
               if (!rec) return;
-              ostItems.push({ code: rec.code || codeKey || '', name: rec.name || '', qty: rec.qty ?? 0 });
+              ostItems.push({
+                code: rec.code || codeKey || '',
+                name: rec.name || '',
+                qty: rec.qty ?? 0,
+                wh: rec.wh || rec.warehouse || '',
+                loc: rec.loc || rec.locCode || ''
+              });
             });
           });
         }
       } catch (_) {}
-      const ostCodes = buildStockCodeMap(ostItems);
-      extCache.ostCodeByCat = ostCodes;
-      extCache.ostCodeCount = Object.keys(ostCodes).length;
+      const ostRes = buildStockCodeMap(ostItems);
+      extCache.ostCodeByCat = ostRes.codeByCat;
+      extCache.ostStockByCat = ostRes.stockByCat;
+      extCache.ostStockByCode = ostRes.stockByCode;
+      extCache.ostCodeCount = Object.keys(ostRes.codeByCat).length;
       extCache.loaded = true;
 
       if (!silent) {
-        U.toast(`缓存已刷新：领料人 ${extCache.hjfPersonCount} 条 / HJF劳保编码 ${extCache.hjfCodeCount} 类 / OST劳保编码 ${extCache.ostCodeCount} 类`, 'success');
+        U.toast(`缓存已刷新：自定义领料人 ${extCache.hjfPersonCount} 条(+内置${HJF_DEPT_PRESETS.length}车间) / HJF劳保编码 ${extCache.hjfCodeCount} 类 / OST劳保编码 ${extCache.ostCodeCount} 类`, 'success');
       }
     } catch (err) {
       if (!silent) U.toast('刷新缓存失败：' + (err && err.message || err), 'warn');
@@ -514,7 +587,6 @@
     if (extCache.hjfPersonMap[clean]) return extCache.hjfPersonMap[clean];
     const nk = normDeptKey(clean);
     if (nk && extCache.hjfPersonMap[nk]) return extCache.hjfPersonMap[nk];
-    // 模糊包含兜底（仅当长度 >= 2 且唯一匹配）
     if (nk.length >= 2) {
       const hits = [];
       Object.entries(extCache.hjfPersonMap).forEach(([k, v]) => {
@@ -523,7 +595,8 @@
       const uniq = Array.from(new Set(hits));
       if (uniq.length === 1) return uniq[0];
     }
-    return '';
+    const preset = matchHjfDeptPreset(clean);
+    return (preset && preset.person) || '';
   }
 
   function resolveCachedCode(co, cat) {
@@ -531,6 +604,18 @@
       return extCache.ostCodeByCat[cat] || extCache.hjfCodeByCat[cat] || '';
     }
     return extCache.hjfCodeByCat[cat] || extCache.ostCodeByCat[cat] || '';
+  }
+
+  function resolveCachedStockInfo(co, cat, code) {
+    const stockByCode = co === 'OST' ? extCache.ostStockByCode : extCache.hjfStockByCode;
+    const stockByCat = co === 'OST' ? extCache.ostStockByCat : extCache.hjfStockByCat;
+    const catRec = stockByCat[cat] || null;
+    const hasCodeStock = Boolean(code && Object.prototype.hasOwnProperty.call(stockByCode, code));
+    return {
+      wh: (catRec && catRec.wh) || '',
+      loc: (catRec && catRec.loc) || '',
+      stockQty: hasCodeStock ? stockByCode[code] : (catRec ? catRec.qty : null)
+    };
   }
 
   function syncWorkshopFilter() {
@@ -3310,7 +3395,7 @@
     function buildOutboundTables(perWsDedList, cats) {
       const hjfOutHeaders = [
         '车间', '领料人', '仓库', '物料编码', '物资名称', '数量', '单位',
-        '实际项目号', '生产线', '使用位置', '收支项目', '备注', '是否配送', '黄单是否回收'
+        '实际项目号', '生产线', '使用位置', '收支项目', '备注', '自取/补单', '特殊情况'
       ];
       const ostOutHeaders = [
         '日期', '领用部门', '领料人', '物料编码', '物资名称', '数量', '单位',
@@ -3322,14 +3407,22 @@
       const ostOutMeta = [];
       const defaultNextMonthRemark = getNextMonthLaobaoRemark();
 
-      perWsDedList.forEach(wsObj => {
+      // 按 HJF 标准车间顺序排序（未命中的排在末尾），保证出库表顺序与 HJF 核算面板一致
+      const orderedList = perWsDedList.slice().sort((a, b) => {
+        const ra = (matchHjfDeptPreset(a.label)?.rank) ?? 999;
+        const rb = (matchHjfDeptPreset(b.label)?.rank) ?? 999;
+        return ra - rb;
+      });
+
+      orderedList.forEach(wsObj => {
         const w = wsObj.w;
         const label = wsObj.label;
         const isOst = (w.expectedCompany || 'HJF') === 'OST';
         const co = isOst ? 'OST' : 'HJF';
-        const isLogistics = /行政|人事|财务|后勤|食堂|宿舍|诊所|医疗|IT|信息|安环|安全|环境|总经办|翻译|消防|接待|综合部|法务|审计/i.test(label);
+        const preset = !isOst ? matchHjfDeptPreset(label) : null;
+        const isLogistics = /行政|人事|财务|后勤|食堂|宿舍|IT|信息|总经办|翻译|接待|综合部|法务|审计/i.test(label);
         const isPower = /电厂|动力/i.test(label);
-        const isOxygen = /氧气站/i.test(label);
+        const isOxygen = /氧气站|空压站/i.test(label);
         const reqMetaMap = w.reqMetaMap || {};
 
         cats.forEach(cat => {
@@ -3351,6 +3444,8 @@
             ? ov.codeByCat[codeKey]
             : (reqMeta.code || resolveCachedCode(co, cat) || '');
 
+          const stockInfo = resolveCachedStockInfo(co, cat, code);
+
           const personKey = `${co}||${label}`;
           const rawPerson = reqMeta.person || resolveCachedPerson(label) || '';
           const person = Object.prototype.hasOwnProperty.call(ov.personByWs, personKey)
@@ -3358,9 +3453,16 @@
             : formatPersonWithWorkshopEn(label, rawPerson);
 
           const remark = rf.remark !== undefined ? rf.remark : defaultNextMonthRemark;
-          const wh = rf.wh !== undefined ? rf.wh : '通用仓';
+          const defaultWh = (isOst && stockInfo.wh) ? stockInfo.wh : '通用仓';
+          const wh = rf.wh !== undefined ? rf.wh : defaultWh;
 
-          const meta = { co, label, cat, rowKey, codeKey, personKey, origQty };
+          const missingCode = !U.cleanStr(code);
+          const missingPerson = !U.cleanStr(person) || /^[A-Za-z0-9\s]+$/.test(U.cleanStr(person)) && !rawPerson && !Object.prototype.hasOwnProperty.call(ov.personByWs, personKey);
+          const meta = {
+            co, label, cat, rowKey, codeKey, personKey, origQty, dedQty,
+            code, stockQty: stockInfo.stockQty, missingCode, missingPerson,
+            totalDemand: 0, lowStock: false
+          };
 
           if (isOst) {
             ostOutRows.push([
@@ -3375,17 +3477,23 @@
               wh,
               remark,
               rf.subItem !== undefined ? rf.subItem : '',
-              rf.usageCode !== undefined ? rf.usageCode : '',
-              rf.locCode !== undefined ? rf.locCode : ''
+              rf.usageCode !== undefined ? rf.usageCode : 'SC013',
+              rf.locCode !== undefined ? rf.locCode : (stockInfo.loc || '')
             ]);
             ostOutMeta.push(meta);
           } else {
-            const defaultProj = isOxygen
-              ? 'HF999999999YQ9999'
-              : (isPower ? 'HF999999999DC9999' : (isLogistics ? '' : 'HF999999999NT9999'));
+            const defaultProj = preset
+              ? preset.project
+              : (isOxygen ? 'HF999999999YQ9999' : (isPower ? 'HF999999999DC9999' : (isLogistics ? 'HF99999999999SSRS' : 'HF999999999NT9999')));
+            const defaultLine = preset
+              ? preset.line
+              : (isPower ? '电厂共用' : (isLogistics ? '无生产线' : '镍铁冶炼共用'));
+            const defaultSubject = preset
+              ? preset.subject
+              : (isLogistics ? '660224' : '510129');
             const projCode = rf.proj !== undefined ? rf.proj : defaultProj;
-            const prodLine = rf.line !== undefined ? rf.line : (isPower ? '电厂共用' : (isLogistics ? '无生产线' : '镍铁冶炼共用'));
-            const revExpCode = rf.subject !== undefined ? rf.subject : (isLogistics ? '660224' : '510129');
+            const prodLine = rf.line !== undefined ? rf.line : defaultLine;
+            const revExpCode = rf.subject !== undefined ? rf.subject : defaultSubject;
             hjfOutRows.push([
               label,
               person,
@@ -3407,10 +3515,34 @@
         });
       });
 
-      return { hjfOutHeaders, hjfOutRows, hjfOutMeta, ostOutHeaders, ostOutRows, ostOutMeta };
+      // 按公司汇总同物料编码总需求，实时比对现存量标记库存不足
+      const finalizeStats = (metaList) => {
+        const demandByKey = new Map();
+        metaList.forEach(m => {
+          const dk = m.code || `CAT:${m.cat}`;
+          demandByKey.set(dk, roundQty((demandByKey.get(dk) || 0) + (m.dedQty || 0)));
+        });
+        let missingCodeCnt = 0, missingPersonCnt = 0, lowStockCnt = 0;
+        metaList.forEach(m => {
+          const dk = m.code || `CAT:${m.cat}`;
+          m.totalDemand = demandByKey.get(dk) || m.dedQty || 0;
+          if (m.stockQty !== null && m.stockQty !== undefined && m.totalDemand > m.stockQty) {
+            m.lowStock = true;
+            lowStockCnt++;
+          }
+          if (m.missingCode) missingCodeCnt++;
+          if (m.missingPerson) missingPersonCnt++;
+        });
+        return { total: metaList.length, missingCodeCnt, missingPersonCnt, lowStockCnt };
+      };
+
+      const hjfOutStats = finalizeStats(hjfOutMeta);
+      const ostOutStats = finalizeStats(ostOutMeta);
+
+      return { hjfOutHeaders, hjfOutRows, hjfOutMeta, hjfOutStats, ostOutHeaders, ostOutRows, ostOutMeta, ostOutStats };
     }
 
-    const { hjfOutHeaders, hjfOutRows, hjfOutMeta, ostOutHeaders, ostOutRows, ostOutMeta } = buildOutboundTables(perWsDed, allCats);
+    const { hjfOutHeaders, hjfOutRows, hjfOutMeta, hjfOutStats, ostOutHeaders, ostOutRows, ostOutMeta, ostOutStats } = buildOutboundTables(perWsDed, allCats);
     const overrideCount = Object.keys(ov.codeByCat).length + Object.keys(ov.personByWs).length + Object.keys(ov.qtyByKey).length + Object.keys(ov.rowFields).length;
     const qtySourceNotes = scoped
       .filter(w => w.qtyDiffNote || (w.qtySource && w.qtySource !== '人员表累加'))
@@ -3440,8 +3572,8 @@
       itemRowsLinked,
       qtyOverrideCount,
       overrideCount,
-      hjfOutHeaders, hjfOutRows, hjfOutMeta,
-      ostOutHeaders, ostOutRows, ostOutMeta,
+      hjfOutHeaders, hjfOutRows, hjfOutMeta, hjfOutStats,
+      ostOutHeaders, ostOutRows, ostOutMeta, ostOutStats,
       qtySourceNotes,
       scopedCount: scoped.length
     };
@@ -3657,16 +3789,35 @@
             ${state.deductFileName ? `<span class="pill pill-blue">扣减文件：${U.escHtml(state.deductFileName)}</span>` : ''}
           </div>
         ` : ''}
-        ${(state.viewMode === 'out_hjf' || state.viewMode === 'out_ost') ? `
-          <div id="l-out-bar" class="toolbar" style="padding:8px 10px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;margin-bottom:10px;">
-            <button class="btn" id="l-up-out-edit" style="border-color:#93c5fd;color:#1d4ed8;background:#eff6ff;" title="在 Excel 里改完编码/领料人/数量后拖回或点击导入，一键重新生成并联动扣减后总表">📥 导入已修改出库表 (.xlsx)</button>
-            <input type="file" id="l-in-out-edit" accept=".xlsx,.xls,.csv" class="hidden-input" />
-            <button class="btn" id="l-refresh-cache" title="只读刷新 HJF 领料人缓存与 HJF/OST 现存量编码缓存">🔄 刷新缓存</button>
-            <button class="btn btn-danger" id="l-reset-out-edit" ${agg.overrideCount === 0 ? 'disabled' : ''} title="清空劳保出库表的手动与回导修改，恢复默认计算结果">↺ 重置修改${agg.overrideCount > 0 ? ` (${agg.overrideCount})` : ''}</button>
-            <span class="pill pill-blue" style="font-size:11.5px;">缓存：领料人 ${extCache.hjfPersonCount} / HJF编码 ${extCache.hjfCodeCount} / OST编码 ${extCache.ostCodeCount}</span>
-            <span style="font-size:11.5px;color:#475569;">💡 改编码→同类全同步；改领料人→同车间同步；改数量→联动扣减后总表与汇总（仅限劳保模块）</span>
-          </div>
-        ` : ''}
+        ${(state.viewMode === 'out_hjf' || state.viewMode === 'out_ost') ? (() => {
+          const isOstBar = state.viewMode === 'out_ost';
+          const st = isOstBar ? agg.ostOutStats : agg.hjfOutStats;
+          const curF = state.outFilter || 'ALL';
+          const mkBtn = (key, text, warnStyle) => {
+            const on = curF === key;
+            return `<button type="button" class="l-out-flt" data-flt="${key}" style="padding:3px 9px;border-radius:999px;border:1px solid ${on ? '#2563eb' : (warnStyle ? '#fca5a5' : '#cbd5e1')};background:${on ? '#2563eb' : (warnStyle ? '#fef2f2' : '#fff')};color:${on ? '#fff' : (warnStyle ? '#b91c1c' : '#334155')};font-weight:${on ? '700' : '600'};cursor:pointer;font-size:11.5px;">${text}</button>`;
+          };
+          return `
+          <div id="l-out-bar" style="display:flex;flex-direction:column;gap:7px;padding:9px 10px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;margin-bottom:10px;">
+            <div class="toolbar" style="margin-bottom:0;gap:6px;">
+              <button class="btn" id="l-up-out-edit" style="border-color:#93c5fd;color:#1d4ed8;background:#eff6ff;" title="在 Excel 里改完编码/领料人/数量后拖回或点击导入，一键重新生成并联动扣减后总表">📥 导入已修改出库表 (.xlsx)</button>
+              <input type="file" id="l-in-out-edit" accept=".xlsx,.xls,.csv" class="hidden-input" />
+              <button class="btn" id="l-batch-remark" title="一键统一设置当前公司全部出库行的备注">✏️ 批量改备注</button>
+              ${isOstBar ? `<button class="btn" id="l-batch-date" title="一键统一设置当前 OST 全部出库行的日期（如 2026-12-20）">📅 批量填日期</button>` : ''}
+              <button class="btn" id="l-refresh-cache" title="只读刷新 HJF 领料人缓存与 HJF/OST 现存量编码/货位/库存缓存">🔄 刷新缓存</button>
+              <button class="btn btn-danger" id="l-reset-out-edit" ${agg.overrideCount === 0 ? 'disabled' : ''} title="清空劳保出库表的手动与回导修改，恢复默认计算结果">↺ 重置修改${agg.overrideCount > 0 ? ` (${agg.overrideCount})` : ''}</button>
+              <span class="pill pill-blue" style="font-size:11.5px;">缓存：自定义领料人 ${extCache.hjfPersonCount}+内置${HJF_DEPT_PRESETS.length} / HJF编码 ${extCache.hjfCodeCount} / OST编码 ${extCache.ostCodeCount}</span>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:11.5px;">
+              <span style="color:#475569;font-weight:700;">快速排查：</span>
+              ${mkBtn('ALL', `全部 (${st.total})`, false)}
+              ${mkBtn('missing_code', `缺编码 (${st.missingCodeCnt})`, st.missingCodeCnt > 0)}
+              ${mkBtn('missing_person', `缺领料人 (${st.missingPersonCnt})`, st.missingPersonCnt > 0)}
+              ${mkBtn('low_stock', `库存不足 (${st.lowStockCnt})`, st.lowStockCnt > 0)}
+              <span style="margin-left:auto;color:#64748b;">💡 改编码→同类全同步；改领料人→同车间同步；改数量→联动扣减后总表与汇总</span>
+            </div>
+          </div>`;
+        })() : ''}
         <div id="l-table-box"></div>
       </div>
     `;
@@ -4157,8 +4308,8 @@
               usage: h.findIndex(x => /^(?:使用位置|用途\/类别|用途)$/.test(x)),
               subject: h.findIndex(x => /^收支项目$/.test(x)),
               remark: h.findIndex(x => /^备注$/.test(x)),
-              delivery: h.findIndex(x => /^是否配送$/.test(x)),
-              yellowSlip: h.findIndex(x => /^黄单是否回收$/.test(x)),
+              delivery: h.findIndex(x => /^(?:是否配送|自取\/补单|自取)$/.test(x)),
+              yellowSlip: h.findIndex(x => /^(?:黄单是否回收|特殊情况)$/.test(x)),
               date: h.findIndex(x => /^日期$/.test(x)),
               subItem: h.findIndex(x => /^子项号$/.test(x)),
               usageCode: h.findIndex(x => /^用途编码$/.test(x)),
@@ -4193,7 +4344,7 @@
         const rowKey = `${targetCo}||${label}||${cat}`;
 
         if (colMap.code >= 0) {
-          const cVal = U.cleanStr(row[colMap.code]);
+          const cVal = typeof U.formatCode === 'function' ? U.formatCode(row[colMap.code]) : U.cleanStr(row[colMap.code]);
           if (cVal) {
             ov.codeByCat[`${targetCo}||${cat}`] = cVal;
             codesUpdated++;
@@ -4624,12 +4775,64 @@
       const headers = isOstView ? agg.ostOutHeaders : agg.hjfOutHeaders;
       const rows = isOstView ? agg.ostOutRows : agg.hjfOutRows;
       const metas = isOstView ? agg.ostOutMeta : agg.hjfOutMeta;
+
+      root.querySelectorAll('.l-out-flt').forEach(btn => {
+        btn.onclick = () => {
+          state.outFilter = btn.dataset.flt || 'ALL';
+          state.page = 1;
+          renderModule(root);
+        };
+      });
+      const btnBatchRemark = root.querySelector('#l-batch-remark');
+      if (btnBatchRemark) {
+        btnBatchRemark.onclick = () => {
+          const curDefault = getNextMonthLaobaoRemark();
+          const val = window.prompt(`批量修改当前 ${isOstView ? 'OST' : 'HJF'} 全部 ${metas.length} 行备注为：`, curDefault);
+          if (val === null) return;
+          const cleanVal = U.cleanStr(val);
+          const ov = ensureOutOverrides();
+          metas.forEach(m => {
+            if (!ov.rowFields[m.rowKey]) ov.rowFields[m.rowKey] = {};
+            ov.rowFields[m.rowKey].remark = cleanVal;
+          });
+          persistState();
+          renderModule(root);
+          U.toast(`已批量更新 ${metas.length} 行备注为：${cleanVal || '(空)'}`, 'success');
+        };
+      }
+      const btnBatchDate = root.querySelector('#l-batch-date');
+      if (btnBatchDate && isOstView) {
+        btnBatchDate.onclick = () => {
+          const val = window.prompt(`批量填入当前 OST 全部 ${metas.length} 行出库日期（如 2026-12-20）：`, '');
+          if (val === null) return;
+          const cleanVal = U.cleanStr(val);
+          const ov = ensureOutOverrides();
+          metas.forEach(m => {
+            if (!ov.rowFields[m.rowKey]) ov.rowFields[m.rowKey] = {};
+            ov.rowFields[m.rowKey].date = cleanVal;
+          });
+          persistState();
+          renderModule(root);
+          U.toast(`已批量更新 ${metas.length} 行 OST 日期为：${cleanVal || '(空)'}`, 'success');
+        };
+      }
+
+      const flt = state.outFilter || 'ALL';
+      const indexedRows = [];
+      for (let i = 0; i < rows.length; i++) {
+        const m = metas[i] || {};
+        if (flt === 'missing_code' && !m.missingCode) continue;
+        if (flt === 'missing_person' && !m.missingPerson) continue;
+        if (flt === 'low_stock' && !m.lowStock) continue;
+        indexedRows.push({ absIdx: i, row: rows[i], meta: m });
+      }
+
       const pageSize = 100;
-      const total = rows.length;
+      const total = indexedRows.length;
       const totalPages = Math.max(1, Math.ceil(total / pageSize));
       const curPage = Math.min(Math.max(1, state.page || 1), totalPages);
       const start = (curPage - 1) * pageSize;
-      const slice = rows.slice(start, start + pageSize);
+      const slice = indexedRows.slice(start, start + pageSize);
 
       // 每列字段定义：{ field, editable, width, align }
       const colDefs = isOstView
@@ -4661,23 +4864,40 @@
             { field: 'usage', editable: true, width: '84px' },
             { field: 'subject', editable: true, width: '78px', align: 'center' },
             { field: 'remark', editable: true, width: '210px' },
-            { field: 'delivery', editable: true, width: '68px', align: 'center' },
-            { field: 'yellowSlip', editable: true, width: '76px', align: 'center' }
+            { field: 'delivery', editable: true, width: '72px', align: 'center' },
+            { field: 'yellowSlip', editable: true, width: '80px', align: 'center' }
           ];
 
       const tbodyHtml = slice.length === 0
-        ? `<tr><td colspan="${headers.length + 1}" class="empty-cell">暂无${isOstView ? ' OST ' : ' HJF '}劳保出库数据</td></tr>`
-        : slice.map((r, idx) => {
-            const absIdx = start + idx;
+        ? `<tr><td colspan="${headers.length + 1}" class="empty-cell">${flt === 'ALL' ? `暂无${isOstView ? ' OST ' : ' HJF '}劳保出库数据` : '当前筛选条件下无异常行 🎉'}</td></tr>`
+        : slice.map(item => {
+            const { absIdx, row: r, meta: m } = item;
             const cellsHtml = colDefs.map((cd, cIdx) => {
               const val = r[cIdx] ?? '';
               if (!cd.editable) {
                 return `<td style="font-weight:600;white-space:nowrap;">${U.escHtml(val)}</td>`;
               }
               const isHighlightCol = cd.field === 'code' || cd.field === 'person' || cd.field === 'qty';
-              const bg = isHighlightCol ? 'background:#f8fafc;' : 'background:transparent;';
+              let borderColor = '#e2e8f0';
+              let bg = isHighlightCol ? 'background:#f8fafc;' : 'background:transparent;';
+              let titleAttr = '';
+              if (cd.field === 'code' && m.missingCode) {
+                borderColor = '#f87171';
+                bg = 'background:#fef2f2;';
+                titleAttr = ' title="缺少物料编码，填入后同类劳保将自动同步"';
+              } else if (cd.field === 'person' && m.missingPerson) {
+                borderColor = '#fb923c';
+                bg = 'background:#fff7ed;';
+                titleAttr = ' title="仅含英文前缀或为空，请补齐领料人姓名（同车间自动同步）"';
+              } else if (cd.field === 'qty' && m.lowStock) {
+                borderColor = '#ef4444';
+                bg = 'background:#fee2e2;color:#b91c1c;font-weight:700;';
+                titleAttr = ` title="库存不足：缓存现存量 ${U.fmtNum(m.stockQty)}，本批同编码合计需求 ${U.fmtNum(m.totalDemand)}"`;
+              } else if (cd.field === 'qty' && m.stockQty !== null && m.stockQty !== undefined) {
+                titleAttr = ` title="缓存现存量 ${U.fmtNum(m.stockQty)}，本批同编码合计需求 ${U.fmtNum(m.totalDemand)}"`;
+              }
               const align = cd.align ? `text-align:${cd.align};` : '';
-              return `<td style="padding:3px 4px;"><input type="text" class="l-out-inp" data-ridx="${absIdx}" data-field="${cd.field}" value="${U.escHtml(val)}" style="width:100%;min-width:${cd.width};padding:4px 6px;font-size:12px;border:1px solid #e2e8f0;border-radius:5px;${bg}${align}" /></td>`;
+              return `<td style="padding:3px 4px;"><input type="text" class="l-out-inp" data-ridx="${absIdx}" data-field="${cd.field}" value="${U.escHtml(val)}"${titleAttr} style="width:100%;min-width:${cd.width};padding:4px 6px;font-size:12px;border:1px solid ${borderColor};border-radius:5px;${bg}${align}" /></td>`;
             }).join('');
             return `<tr><td class="col-idx">${absIdx + 1}</td>${cellsHtml}</tr>`;
           }).join('');
@@ -4696,13 +4916,13 @@
         </div>
         ${total > pageSize ? `
           <div class="pager-bar">
-            <span>共 ${total} 行，第 ${curPage} / ${totalPages} 页（点击任意可编辑格修改，按回车或失焦立即联动生效）</span>
+            <span>共 ${total} 行${flt !== 'ALL' ? `（总计 ${rows.length} 行）` : ''}，第 ${curPage} / ${totalPages} 页（点击任意可编辑格修改，按回车或失焦立即联动生效）</span>
             <div class="pager-btns">
               <button type="button" class="btn-sm" id="l-out-prev" ${curPage <= 1 ? 'disabled' : ''}>上一页</button>
               <button type="button" class="btn-sm" id="l-out-next" ${curPage >= totalPages ? 'disabled' : ''}>下一页</button>
             </div>
           </div>
-        ` : `<div class="pager-bar"><span>共 ${total} 行（点击单元格直接修改，按回车或失焦自动同步）</span></div>`}
+        ` : `<div class="pager-bar"><span>共 ${total} 行${flt !== 'ALL' ? `（总计 ${rows.length} 行）` : ''}（点击单元格直接修改，按回车或失焦自动同步）</span></div>`}
       `;
 
       box.querySelectorAll('.l-out-inp').forEach(inp => {
