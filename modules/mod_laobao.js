@@ -178,7 +178,10 @@
 
   /** 从车间文件名提取简洁车间/部门名称 */
   function extractWorkshopLabel(fileName) {
-    let s = String(fileName || '').replace(/\.[^.]+$/, '').trim();
+    let s = String(fileName || '')
+      .replace(/\.xlsx?\.?[0-9A-Fa-f]{6,}$/i, '')
+      .replace(/\.[^.]+$/, '')
+      .trim();
     s = s
       .replace(/^[\s._-]+/, '')
       .replace(/^\d{1,2}\s*[.\-_、]\s*/, '')
@@ -3193,8 +3196,9 @@
       .map(cat => [cat, U.fmtNum(itemTotals.get(cat).qty), itemTotals.get(cat).people]);
 
     // 确定矩阵首列表头（全部是 HJF 显示 HJF，全部是 OST 显示 OST，混合显示 车间/部门）
-    const coSet = new Set(scoped.map(w => w.expectedCompany || 'HJF'));
-    const firstColTitle = coSet.size === 1 ? Array.from(coSet)[0] : '车间/部门';
+    const coSet = new Set(scoped.map(w => (w.expectedCompany || 'HJF') === 'OST' ? 'OST' : 'HJF'));
+    const isMixedCo = coSet.size > 1;
+    const firstColTitle = !isMixedCo ? Array.from(coSet)[0] : '公司 / 车间';
     const matrixHeaders = [
       firstColTitle, '总人数', '中方总人数', '印方总人数',
       '印方请假', '中方请假', '中方离职', '印方离职',
@@ -3204,9 +3208,10 @@
     const matrixNumCols = [];
     for (let i = 1; i < matrixHeaders.length; i++) matrixNumCols.push(i);
 
-    const totalsVec = new Array(matrixHeaders.length).fill(0);
-    const matrixRows = perWsNormalized.map(rec => {
+    const buildMatrixRowFromRec = (rec, vecAcc) => {
       const { w, label, cnLeaveVal, idLeaveVal, cnResign, idResign, cnIssues, idIssues, wsCatQty } = rec;
+      const co = (w.expectedCompany || 'HJF') === 'OST' ? 'OST' : 'HJF';
+      const dispLabel = isMixedCo ? `[${co}] ${label}` : label;
       const baseNums = [
         w.activePeople || 0,
         w.cnActive || 0,
@@ -3218,22 +3223,39 @@
         cnIssues,
         idIssues
       ];
-      const row = [label, ...baseNums];
-      baseNums.forEach((v, idx) => { totalsVec[idx + 1] += v; });
+      const row = [dispLabel, ...baseNums];
+      baseNums.forEach((v, idx) => { vecAcc[idx + 1] += v; });
       allCats.forEach((cat, cIdx) => {
         const q = wsCatQty.get(cat) || 0;
-        totalsVec[10 + cIdx] += q;
+        vecAcc[10 + cIdx] = roundQty(vecAcc[10 + cIdx] + q);
         row.push(q > 0 ? U.fmtNum(q) : '');
       });
       return row;
-    });
-
-    if (matrixRows.length > 0) {
-      const totalRow = ['合计'];
+    };
+    const makeSumRow = (title, vec) => {
+      const r = [title];
       for (let i = 1; i < matrixHeaders.length; i++) {
-        totalRow.push(i >= 10 ? (totalsVec[i] > 0 ? U.fmtNum(totalsVec[i]) : '') : totalsVec[i]);
+        r.push(i >= 10 ? (vec[i] > 0 ? U.fmtNum(roundQty(vec[i])) : '') : vec[i]);
       }
-      matrixRows.push(totalRow);
+      return r;
+    };
+
+    const totalsVec = new Array(matrixHeaders.length).fill(0);
+    const matrixRows = [];
+    if (isMixedCo) {
+      const hjfRecs = perWsNormalized.filter(rec => (rec.w.expectedCompany || 'HJF') !== 'OST');
+      const ostRecs = perWsNormalized.filter(rec => (rec.w.expectedCompany || 'HJF') === 'OST');
+      const hjfVec = new Array(matrixHeaders.length).fill(0);
+      const ostVec = new Array(matrixHeaders.length).fill(0);
+      hjfRecs.forEach(rec => matrixRows.push(buildMatrixRowFromRec(rec, hjfVec)));
+      if (hjfRecs.length > 0) matrixRows.push(makeSumRow('HJF 小计', hjfVec));
+      ostRecs.forEach(rec => matrixRows.push(buildMatrixRowFromRec(rec, ostVec)));
+      if (ostRecs.length > 0) matrixRows.push(makeSumRow('OST 小计', ostVec));
+      for (let i = 1; i < matrixHeaders.length; i++) totalsVec[i] = roundQty(hjfVec[i] + ostVec[i]);
+      if (matrixRows.length > 0) matrixRows.push(makeSumRow('总合计', totalsVec));
+    } else {
+      perWsNormalized.forEach(rec => matrixRows.push(buildMatrixRowFromRec(rec, totalsVec)));
+      if (matrixRows.length > 0) matrixRows.push(makeSumRow('合计', totalsVec));
     }
 
         // ==================== 独立扣减引擎（绝不改写原未扣减数据） ====================
@@ -3460,25 +3482,45 @@
     const dedMatrixHeaders = [firstColTitle, '原总人数', '扣减人数', '实发人数', '原中方', '原印方', '实发中方', '实发印方', ...allCats];
     const dedMatrixNumCols = [];
     for (let i = 1; i < dedMatrixHeaders.length; i++) dedMatrixNumCols.push(i);
-    const dedTotalsVec = new Array(dedMatrixHeaders.length).fill(0);
-    const dedMatrixRows = perWsDed.map(wsObj => {
+
+    const buildDedRowFromWs = (wsObj, vecAcc) => {
       const { w, label, dedWsCatQty, deductCnt, actualPeople, actualCn, actualId } = wsObj;
+      const co = (w.expectedCompany || 'HJF') === 'OST' ? 'OST' : 'HJF';
+      const dispLabel = isMixedCo ? `[${co}] ${label}` : label;
       const baseNums = [w.activePeople || 0, deductCnt, actualPeople, w.cnActive || 0, w.idActive || 0, actualCn, actualId];
-      const row = [label, ...baseNums];
-      baseNums.forEach((v, idx) => { dedTotalsVec[idx + 1] += v; });
+      const row = [dispLabel, ...baseNums];
+      baseNums.forEach((v, idx) => { vecAcc[idx + 1] += v; });
       allCats.forEach((cat, cIdx) => {
         const q = roundQty(dedWsCatQty.get(cat) || 0);
-        dedTotalsVec[8 + cIdx] = roundQty(dedTotalsVec[8 + cIdx] + q);
+        vecAcc[8 + cIdx] = roundQty(vecAcc[8 + cIdx] + q);
         row.push(q > 0 ? U.fmtNum(q) : '');
       });
       return row;
-    });
-    if (dedMatrixRows.length > 0) {
-      const totalRow = ['合计'];
+    };
+    const makeDedSumRow = (title, vec) => {
+      const r = [title];
       for (let i = 1; i < dedMatrixHeaders.length; i++) {
-        totalRow.push(i >= 8 ? (dedTotalsVec[i] > 0 ? U.fmtNum(roundQty(dedTotalsVec[i])) : '') : dedTotalsVec[i]);
+        r.push(i >= 8 ? (vec[i] > 0 ? U.fmtNum(roundQty(vec[i])) : '') : vec[i]);
       }
-      dedMatrixRows.push(totalRow);
+      return r;
+    };
+
+    const dedTotalsVec = new Array(dedMatrixHeaders.length).fill(0);
+    const dedMatrixRows = [];
+    if (isMixedCo) {
+      const hjfDed = perWsDed.filter(wsObj => (wsObj.w.expectedCompany || 'HJF') !== 'OST');
+      const ostDed = perWsDed.filter(wsObj => (wsObj.w.expectedCompany || 'HJF') === 'OST');
+      const hjfVec = new Array(dedMatrixHeaders.length).fill(0);
+      const ostVec = new Array(dedMatrixHeaders.length).fill(0);
+      hjfDed.forEach(wsObj => dedMatrixRows.push(buildDedRowFromWs(wsObj, hjfVec)));
+      if (hjfDed.length > 0) dedMatrixRows.push(makeDedSumRow('HJF 小计', hjfVec));
+      ostDed.forEach(wsObj => dedMatrixRows.push(buildDedRowFromWs(wsObj, ostVec)));
+      if (ostDed.length > 0) dedMatrixRows.push(makeDedSumRow('OST 小计', ostVec));
+      for (let i = 1; i < dedMatrixHeaders.length; i++) dedTotalsVec[i] = roundQty(hjfVec[i] + ostVec[i]);
+      if (dedMatrixRows.length > 0) dedMatrixRows.push(makeDedSumRow('总合计', dedTotalsVec));
+    } else {
+      perWsDed.forEach(wsObj => dedMatrixRows.push(buildDedRowFromWs(wsObj, dedTotalsVec)));
+      if (dedMatrixRows.length > 0) dedMatrixRows.push(makeDedSumRow('合计', dedTotalsVec));
     }
 
     const actualCatTotalMap = new Map();
@@ -4653,7 +4695,10 @@
             for (let r = 0; r < rows.length; r++) {
               const rawRow = rows[r] || [];
               const firstCell = String(rawRow[0] ?? '').trim();
-              const isTotalRow = firstCell === '合计' || firstCell === '扣减合计';
+              const isTotalRow = firstCell === '合计' || firstCell === '总合计' || firstCell === '扣减合计' || /小计$/.test(firstCell);
+              const isOstRow = /^\[OST\]/.test(firstCell);
+              const isOstSub = firstCell === 'OST 小计';
+              const isHjfSub = firstCell === 'HJF 小计';
               const vals = [];
               for (let c = 0; c < colCount; c++) {
                 const v = rawRow[c] ?? '';
@@ -4669,7 +4714,7 @@
               }
               const exRow = ws.addRow(vals);
               let rowH = isTotalRow ? 26 : 23;
-              const zebraBg = r % 2 === 0 ? 'FFFFFFFF' : 'FFF8FAFC';
+              const zebraBg = isOstRow ? 'FFF0FDFA' : (r % 2 === 0 ? 'FFFFFFFF' : 'FFF8FAFC');
 
               for (let c = 0; c < colCount; c++) {
                 const hdr = String(headers[c] ?? '').trim();
@@ -4687,9 +4732,11 @@
                 }
 
                 let fontObj = isTotalRow
-                  ? { name: FONT_NAME, size: 10.5, bold: true, color: { argb: 'FF0F172A' } }
+                  ? { name: FONT_NAME, size: 10.5, bold: true, color: { argb: isOstSub ? 'FF0F5257' : 'FF0F172A' } }
                   : { name: FONT_NAME, size: 10, color: { argb: 'FF1E293B' } };
-                let fillColor = isTotalRow ? theme.totalBg : zebraBg;
+                let fillColor = isTotalRow
+                  ? (isOstSub ? 'FFCCFBF1' : (isHjfSub ? 'FFDBEAFE' : theme.totalBg))
+                  : zebraBg;
 
                 if (!isTotalRow && isStatusCol && sVal) {
                   if (/离职|串公司|ID与姓名不符/.test(sVal)) {
@@ -4712,7 +4759,7 @@
                   cell.alignment = { horizontal: 'center', vertical: 'middle' };
                   const numCand = sVal.replace(/,/g, '');
                   if (numCand !== '' && /^-?\d+(?:\.\d+)?$/.test(numCand)) {
-                    cell.numFmt = '#,##0.###';
+                    cell.numFmt = Number.isInteger(Number(numCand)) ? '#,##0' : '#,##0.##';
                   }
                 } else if (isCenter) {
                   cell.alignment = { horizontal: 'center', vertical: 'middle' };
