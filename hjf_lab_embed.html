@@ -2984,9 +2984,9 @@ const DEPT_MAPS = [
   { keys: ["IT部门", "信息部", "IT"], persons: [], std: "IT", prefix: "IT", project: "HF99999999999SSIG", line: "无生产线", type: "admin", rank: 320 }
 ];
 
-// 明确排除的非 HJF 人员或部门
-const EXCLUDED_PERSONS = ["王雷"];
-const EXCLUDED_DEPTS = ["FINANCE TKI", "印方财务", "KPS", "OST"];
+// 已取消人员与部门自动过滤（全部正常放行核算）
+const EXCLUDED_PERSONS = [];
+const EXCLUDED_DEPTS = [];
 
 // 广义办公用品（办公室/教室日常文具、纸品、桌面收纳、打印耗材、白板教具等）
 const OFFICE_KW = [
