@@ -183,10 +183,11 @@
       .replace(/^[\s._-]+/, '')
       .replace(/^\d{1,2}\s*[.\-_、]\s*/, '')
       .replace(/20\d{2}[.\-/年]\d{1,2}(?:[.\-/月]\d{1,2}日?|月份?)?/g, '')
+      .replace(/20\d{2}年?/g, '')
       .replace(/(?:元|正|\d{1,2})月份?的?/g, '')
       .replace(/\(\d+\)|（\d+）/g, '')
-      .replace(/领?劳保(?:用品|人员|领用|发放|物资)?(?:名单|申报单|申请单|统计表|领用表|清单)?/g, '')
-      .replace(/物资申报单|领用名单|人员名单|申报单|申请单|名单|APD/gi, '')
+      .replace(/领?劳保(?:用品|人员|领用|发放|物资)?(?:名单|申报单|申请单|领用单|统计表|领用表|清单)?/g, '')
+      .replace(/物资申报单|领用名单|人员名单|申报单|申请单|领用单|名单|APD/gi, '')
       .replace(/^(?:HJF|OST)[\s\-_]+/i, '')
       .replace(/[\s\-_]+(?:HJF|OST)$/i, '')
       .replace(/^\s*(?:HJF|OST)(?=[\u4e00-\u9fa5])/i, '')
@@ -249,6 +250,87 @@
     if (!state.outOverrides.qtyByKey || typeof state.outOverrides.qtyByKey !== 'object') state.outOverrides.qtyByKey = {};
     if (!state.outOverrides.rowFields || typeof state.outOverrides.rowFields !== 'object') state.outOverrides.rowFields = {};
     return state.outOverrides;
+  }
+
+  /* ==================== HJF 同款 Excel 选格/拖拽填充/富文本复制引擎（用于 HJF/OST 劳保出库面板） ==================== */
+  const outUndoStack = [];
+  const outGridState = {
+    viewKey: '',
+    active: false,
+    dragging: false,
+    filling: false,
+    editing: false,
+    r0: -1, c0: -1, r1: -1, c1: -1,
+    fillR: -1, fillC: -1,
+    ctx: null, // 当前渲染帧上下文 { root, tbody, bar, info, bulkInput, headers, colDefs, gridItems, isOstView }
+    globalBound: false
+  };
+
+  function pushOutUndo() {
+    try {
+      outUndoStack.push(JSON.stringify(ensureOutOverrides()));
+      if (outUndoStack.length > 30) outUndoStack.shift();
+    } catch (_) {}
+  }
+
+  function popOutUndo(root) {
+    if (!outUndoStack.length) {
+      U.toast('没有可撤回的出库表修改', 'info');
+      return;
+    }
+    try {
+      state.outOverrides = JSON.parse(outUndoStack.pop());
+      persistState();
+      renderModule(root);
+      U.toast(`已撤回上一步出库表修改（剩余可撤回 ${outUndoStack.length} 步）`, 'info');
+    } catch (_) {}
+  }
+
+  function ensureOutGridStyles() {
+    if (typeof document === 'undefined' || document.getElementById('lb-excel-grid-style')) return;
+    const style = document.createElement('style');
+    style.id = 'lb-excel-grid-style';
+    style.textContent = `
+      .lb-excel-wrap { overflow: auto; max-height: 62vh; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; }
+      .lb-excel-grid { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 12.5px; color: #0f172a; }
+      .lb-excel-grid th, .lb-excel-grid td { border-right: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; white-space: nowrap; padding: 5px 8px; }
+      .lb-excel-grid thead th { position: sticky; top: 0; z-index: 20; background: #1e293b; color: #f8fafc; font-weight: 700; text-align: left; user-select: none; }
+      .lb-excel-grid thead th[data-col] { cursor: pointer; }
+      .lb-excel-grid thead th[data-col]:hover { background: #334155; }
+      .lb-excel-grid th:first-child, .lb-excel-grid td:first-child { position: sticky; left: 0; z-index: 15; border-right: 1px solid #94a3b8; text-align: center; min-width: 38px; }
+      .lb-excel-grid thead th:first-child { z-index: 30; background: #1e293b; cursor: pointer; }
+      .lb-excel-grid td.row-idx-cell { cursor: pointer; background: #f8fafc; color: #64748b; font-size: 11.5px; font-weight: 600; user-select: none; }
+      .lb-excel-grid td.row-idx-cell:hover { background: #e2e8f0; color: #1e293b; }
+      .lb-excel-grid td[data-r] { cursor: cell; position: relative; user-select: none; -webkit-user-select: none; }
+      .lb-excel-grid tbody tr:not(.blank-sep-row):hover td:not(.row-idx-cell) { background: #f8fafc; }
+      .lb-excel-grid tr.blank-sep-row td { background: #f1f5f9 !important; height: 22px; padding: 0 8px; color: #94a3b8; font-size: 11px; }
+      .lb-excel-grid td.lb-cell-warn-code { background: #fef2f2 !important; color: #b91c1c; }
+      .lb-excel-grid td.lb-cell-warn-person { background: #fff7ed !important; color: #c2410c; }
+      .lb-excel-grid td.lb-cell-warn-stock { background: #fee2e2 !important; color: #b91c1c; font-weight: 700; }
+      .lb-excel-grid td.excel-cell-selected { background-color: rgba(37, 99, 235, 0.13) !important; }
+      .lb-excel-grid td.excel-cell-active { background-color: rgba(37, 99, 235, 0.06) !important; box-shadow: inset 0 0 0 2px #1d4ed8; z-index: 8; }
+      .lb-excel-grid td.sel-top { border-top: 2px solid #2563eb !important; }
+      .lb-excel-grid td.sel-bottom { border-bottom: 2px solid #2563eb !important; }
+      .lb-excel-grid td.sel-left { border-left: 2px solid #2563eb !important; }
+      .lb-excel-grid td.sel-right { border-right: 2px solid #2563eb !important; }
+      .lb-excel-grid td.fill-preview { background-color: rgba(16, 185, 129, 0.16) !important; outline: 1px dashed #059669; }
+      .lb-excel-grid .excel-fill-handle {
+        position: absolute; right: -4px; bottom: -4px; width: 9px; height: 9px;
+        background: #1d4ed8; border: 1.5px solid #fff; border-radius: 1px;
+        cursor: crosshair; z-index: 25; box-shadow: 0 1px 2px rgba(0,0,0,0.25);
+      }
+      .lb-excel-selbar {
+        display: none; flex-wrap: wrap; align-items: center; gap: 6px;
+        padding: 7px 10px; margin-bottom: 8px;
+        background: #eff6ff; border: 1px solid #93c5fd; border-radius: 8px; font-size: 12px; color: #1e3a8a;
+      }
+      .lb-excel-selbar.show { display: flex; }
+      .lb-excel-inline-inp {
+        width: 100%; min-width: 72px; padding: 2px 5px; font-size: 12.5px;
+        border: 2px solid #2563eb; border-radius: 3px; outline: none; background: #fff; color: #0f172a;
+      }
+    `;
+    document.head.appendChild(style);
   }
 
   /** 默认备注：统一为下月劳保发放（如当前12月 -> 一月劳保发放） */
@@ -4771,7 +4853,11 @@
       if (btnPrev) btnPrev.onclick = () => { state.page = Math.max(1, curPage - 1); renderModule(root); };
       if (btnNext) btnNext.onclick = () => { state.page = Math.min(totalPages, curPage + 1); renderModule(root); };
     } else if (state.viewMode === 'out_hjf' || state.viewMode === 'out_ost') {
+      ensureOutGridStyles();
       const isOstView = state.viewMode === 'out_ost';
+      if (typeof WB.setActiveFmtSub === 'function') {
+        WB.setActiveFmtSub(isOstView ? 'out_ost' : 'out_hjf', isOstView ? 'OST劳保出库' : 'HJF劳保出库');
+      }
       const headers = isOstView ? agg.ostOutHeaders : agg.hjfOutHeaders;
       const rows = isOstView ? agg.ostOutRows : agg.hjfOutRows;
       const metas = isOstView ? agg.ostOutMeta : agg.hjfOutMeta;
@@ -4780,6 +4866,7 @@
         btn.onclick = () => {
           state.outFilter = btn.dataset.flt || 'ALL';
           state.page = 1;
+          outGridState.active = false;
           renderModule(root);
         };
       });
@@ -4789,6 +4876,7 @@
           const curDefault = getNextMonthLaobaoRemark();
           const val = window.prompt(`批量修改当前 ${isOstView ? 'OST' : 'HJF'} 全部 ${metas.length} 行备注为：`, curDefault);
           if (val === null) return;
+          pushOutUndo();
           const cleanVal = U.cleanStr(val);
           const ov = ensureOutOverrides();
           metas.forEach(m => {
@@ -4805,6 +4893,7 @@
         btnBatchDate.onclick = () => {
           const val = window.prompt(`批量填入当前 OST 全部 ${metas.length} 行出库日期（如 2026-12-20）：`, '');
           if (val === null) return;
+          pushOutUndo();
           const cleanVal = U.cleanStr(val);
           const ov = ensureOutOverrides();
           metas.forEach(m => {
@@ -4827,148 +4916,611 @@
         indexedRows.push({ absIdx: i, row: rows[i], meta: m });
       }
 
-      const pageSize = 100;
-      const total = indexedRows.length;
-      const totalPages = Math.max(1, Math.ceil(total / pageSize));
-      const curPage = Math.min(Math.max(1, state.page || 1), totalPages);
-      const start = (curPage - 1) * pageSize;
-      const slice = indexedRows.slice(start, start + pageSize);
+      // 与 HJF 出库面板一致：不同车间之间插入分组空行（方便肉眼核对与整表复制粘贴进 ERP）
+      const gridItems = [];
+      let prevLabel = '';
+      indexedRows.forEach(item => {
+        const curLabel = item.meta.label || '';
+        if (prevLabel && curLabel && curLabel !== prevLabel) {
+          gridItems.push({ isBlank: true, row: new Array(headers.length).fill(''), meta: null, dataSeq: '' });
+        }
+        gridItems.push({ isBlank: false, absIdx: item.absIdx, row: item.row, meta: item.meta, dataSeq: item.absIdx + 1 });
+        prevLabel = curLabel;
+      });
 
-      // 每列字段定义：{ field, editable, width, align }
       const colDefs = isOstView
         ? [
-            { field: 'date', editable: true, width: '96px' },
-            { field: 'dept', editable: false, width: '120px' },
-            { field: 'person', editable: true, width: '130px' },
-            { field: 'code', editable: true, width: '120px' },
-            { field: 'name', editable: false, width: '105px' },
-            { field: 'qty', editable: true, width: '76px', align: 'center' },
-            { field: 'unit', editable: true, width: '56px', align: 'center' },
-            { field: 'usage', editable: true, width: '88px' },
-            { field: 'wh', editable: true, width: '78px' },
-            { field: 'remark', editable: true, width: '210px' },
-            { field: 'subItem', editable: true, width: '80px' },
-            { field: 'usageCode', editable: true, width: '80px' },
-            { field: 'locCode', editable: true, width: '90px' }
+            { field: 'date', editable: true },
+            { field: 'dept', editable: false },
+            { field: 'person', editable: true },
+            { field: 'code', editable: true },
+            { field: 'name', editable: false },
+            { field: 'qty', editable: true, align: 'center' },
+            { field: 'unit', editable: true, align: 'center' },
+            { field: 'usage', editable: true },
+            { field: 'wh', editable: true },
+            { field: 'remark', editable: true },
+            { field: 'subItem', editable: true },
+            { field: 'usageCode', editable: true },
+            { field: 'locCode', editable: true }
           ]
         : [
-            { field: 'dept', editable: false, width: '120px' },
-            { field: 'person', editable: true, width: '135px' },
-            { field: 'wh', editable: true, width: '78px' },
-            { field: 'code', editable: true, width: '120px' },
-            { field: 'name', editable: false, width: '105px' },
-            { field: 'qty', editable: true, width: '76px', align: 'center' },
-            { field: 'unit', editable: true, width: '56px', align: 'center' },
-            { field: 'proj', editable: true, width: '150px' },
-            { field: 'line', editable: true, width: '105px' },
-            { field: 'usage', editable: true, width: '84px' },
-            { field: 'subject', editable: true, width: '78px', align: 'center' },
-            { field: 'remark', editable: true, width: '210px' },
-            { field: 'delivery', editable: true, width: '72px', align: 'center' },
-            { field: 'yellowSlip', editable: true, width: '80px', align: 'center' }
+            { field: 'dept', editable: false },
+            { field: 'person', editable: true },
+            { field: 'wh', editable: true },
+            { field: 'code', editable: true },
+            { field: 'name', editable: false },
+            { field: 'qty', editable: true, align: 'center' },
+            { field: 'unit', editable: true, align: 'center' },
+            { field: 'proj', editable: true },
+            { field: 'line', editable: true },
+            { field: 'usage', editable: true },
+            { field: 'subject', editable: true, align: 'center' },
+            { field: 'remark', editable: true },
+            { field: 'delivery', editable: true, align: 'center' },
+            { field: 'yellowSlip', editable: true, align: 'center' }
           ];
 
-      const tbodyHtml = slice.length === 0
+      const viewKey = `${state.viewMode}|${flt}`;
+      if (outGridState.viewKey !== viewKey) {
+        outGridState.viewKey = viewKey;
+        outGridState.active = false;
+        outGridState.r0 = -1; outGridState.c0 = -1; outGridState.r1 = -1; outGridState.c1 = -1;
+      }
+
+      const tbodyHtml = gridItems.length === 0
         ? `<tr><td colspan="${headers.length + 1}" class="empty-cell">${flt === 'ALL' ? `暂无${isOstView ? ' OST ' : ' HJF '}劳保出库数据` : '当前筛选条件下无异常行 🎉'}</td></tr>`
-        : slice.map(item => {
-            const { absIdx, row: r, meta: m } = item;
+        : gridItems.map((it, rIdx) => {
+            if (it.isBlank) {
+              return `<tr class="blank-sep-row" data-gr="${rIdx}"><td class="row-idx-cell" data-ridx="${rIdx}"></td>${headers.map((_, cIdx) => `<td data-r="${rIdx}" data-c="${cIdx}"></td>`).join('')}</tr>`;
+            }
+            const r = it.row;
+            const m = it.meta || {};
             const cellsHtml = colDefs.map((cd, cIdx) => {
               const val = r[cIdx] ?? '';
-              if (!cd.editable) {
-                return `<td style="font-weight:600;white-space:nowrap;">${U.escHtml(val)}</td>`;
-              }
-              const isHighlightCol = cd.field === 'code' || cd.field === 'person' || cd.field === 'qty';
-              let borderColor = '#e2e8f0';
-              let bg = isHighlightCol ? 'background:#f8fafc;' : 'background:transparent;';
+              const classes = [];
               let titleAttr = '';
               if (cd.field === 'code' && m.missingCode) {
-                borderColor = '#f87171';
-                bg = 'background:#fef2f2;';
-                titleAttr = ' title="缺少物料编码，填入后同类劳保将自动同步"';
+                classes.push('lb-cell-warn-code');
+                titleAttr = ' title="缺少物料编码，双击填入后同类劳保将自动同步"';
               } else if (cd.field === 'person' && m.missingPerson) {
-                borderColor = '#fb923c';
-                bg = 'background:#fff7ed;';
-                titleAttr = ' title="仅含英文前缀或为空，请补齐领料人姓名（同车间自动同步）"';
+                classes.push('lb-cell-warn-person');
+                titleAttr = ' title="仅含英文前缀或为空，双击补齐领料人姓名（同车间自动同步）"';
               } else if (cd.field === 'qty' && m.lowStock) {
-                borderColor = '#ef4444';
-                bg = 'background:#fee2e2;color:#b91c1c;font-weight:700;';
+                classes.push('lb-cell-warn-stock');
                 titleAttr = ` title="库存不足：缓存现存量 ${U.fmtNum(m.stockQty)}，本批同编码合计需求 ${U.fmtNum(m.totalDemand)}"`;
               } else if (cd.field === 'qty' && m.stockQty !== null && m.stockQty !== undefined) {
                 titleAttr = ` title="缓存现存量 ${U.fmtNum(m.stockQty)}，本批同编码合计需求 ${U.fmtNum(m.totalDemand)}"`;
               }
-              const align = cd.align ? `text-align:${cd.align};` : '';
-              return `<td style="padding:3px 4px;"><input type="text" class="l-out-inp" data-ridx="${absIdx}" data-field="${cd.field}" value="${U.escHtml(val)}"${titleAttr} style="width:100%;min-width:${cd.width};padding:4px 6px;font-size:12px;border:1px solid ${borderColor};border-radius:5px;${bg}${align}" /></td>`;
+              const styleParts = [];
+              if (!cd.editable) styleParts.push('font-weight:600');
+              if (cd.align) styleParts.push(`text-align:${cd.align}`);
+              const clsAttr = classes.length ? ` class="${classes.join(' ')}"` : '';
+              const stAttr = styleParts.length ? ` style="${styleParts.join(';')}"` : '';
+              return `<td data-r="${rIdx}" data-c="${cIdx}"${clsAttr}${stAttr}${titleAttr}>${U.escHtml(val)}</td>`;
             }).join('');
-            return `<tr><td class="col-idx">${absIdx + 1}</td>${cellsHtml}</tr>`;
+            return `<tr data-gr="${rIdx}"><td class="row-idx-cell" data-ridx="${rIdx}" title="点击选中整行">${it.dataSeq}</td>${cellsHtml}</tr>`;
           }).join('');
 
       box.innerHTML = `
-        <div class="table-wrap">
-          <table class="data-table">
+        <div id="lb-out-selbar" class="lb-excel-selbar">
+          <span id="lb-out-selinfo" style="font-weight:700;"></span>
+          <input type="text" id="lb-out-bulk-inp" placeholder="输入值批量填入选中格..." style="padding:3px 8px;border:1px solid #93c5fd;border-radius:6px;font-size:12px;width:190px;background:#fff;" />
+          <button type="button" class="btn-sm" id="lb-out-bulk-btn" style="background:#2563eb;color:#fff;border-color:#2563eb;">✏️ 批量填入</button>
+          <button type="button" class="btn-sm" id="lb-out-copy-sel">📋 复制选区 (Ctrl+C)</button>
+          <button type="button" class="btn-sm" id="lb-out-del-sel">🗑️ 清空 (Del)</button>
+          <button type="button" class="btn-sm" id="lb-out-sel-all">全选 (Ctrl+A)</button>
+          <button type="button" class="btn-sm" id="lb-out-undo" ${outUndoStack.length === 0 ? 'disabled' : ''}>↩ 撤回 (${outUndoStack.length})</button>
+          <button type="button" class="btn-sm" id="lb-out-clear-sel">取消</button>
+        </div>
+        <div class="lb-excel-wrap">
+          <table class="lb-excel-grid" id="lb-out-grid">
             <thead>
               <tr>
-                <th class="col-idx">#</th>
-                ${headers.map(h => `<th>${U.escHtml(h)}</th>`).join('')}
+                <th id="lb-out-corner" title="点击全选表格">#</th>
+                ${headers.map((h, cIdx) => `<th data-col="${cIdx}" title="点击选中整列">${U.escHtml(h)}</th>`).join('')}
               </tr>
             </thead>
-            <tbody>${tbodyHtml}</tbody>
+            <tbody id="lb-out-tbody">${tbodyHtml}</tbody>
           </table>
         </div>
-        ${total > pageSize ? `
-          <div class="pager-bar">
-            <span>共 ${total} 行${flt !== 'ALL' ? `（总计 ${rows.length} 行）` : ''}，第 ${curPage} / ${totalPages} 页（点击任意可编辑格修改，按回车或失焦立即联动生效）</span>
-            <div class="pager-btns">
-              <button type="button" class="btn-sm" id="l-out-prev" ${curPage <= 1 ? 'disabled' : ''}>上一页</button>
-              <button type="button" class="btn-sm" id="l-out-next" ${curPage >= totalPages ? 'disabled' : ''}>下一页</button>
-            </div>
-          </div>
-        ` : `<div class="pager-bar"><span>共 ${total} 行${flt !== 'ALL' ? `（总计 ${rows.length} 行）` : ''}（点击单元格直接修改，按回车或失焦自动同步）</span></div>`}
+        <div class="pager-bar">
+          <span>共 ${indexedRows.length} 条有效出库行${flt !== 'ALL' ? `（总计 ${rows.length} 条）` : ''} ｜ <b>操作与 HJF 面板一致</b>：单击/拖框选格、点列头选整列、点行号选整行、双击/F2 编辑、右下蓝点拖拽填充、Ctrl+C 富文本保 0 复制、Ctrl+V 粘贴、Ctrl+Z 撤回</span>
+        </div>
       `;
 
-      box.querySelectorAll('.l-out-inp').forEach(inp => {
-        inp.addEventListener('keydown', e => {
-          if (e.key === 'Enter') {
-            e.preventDefault();
-            inp.blur();
-          }
-        });
-        inp.onchange = () => {
-          const absIdx = Number(inp.dataset.ridx);
-          const field = inp.dataset.field;
-          const meta = metas[absIdx];
-          if (!meta) return;
-          const val = U.cleanStr(inp.value);
-          const ov = ensureOutOverrides();
+      const tbody = box.querySelector('#lb-out-tbody');
+      const bar = box.querySelector('#lb-out-selbar');
+      const info = box.querySelector('#lb-out-selinfo');
+      const bulkInput = box.querySelector('#lb-out-bulk-inp');
+      const gridCtx = { root, tbody, bar, info, bulkInput, headers, colDefs, gridItems, isOstView };
+      outGridState.ctx = gridCtx;
 
-          if (field === 'code') {
-            ov.codeByCat[meta.codeKey] = val;
-            persistState();
-            renderModule(root);
-            U.toast(`已同步所有「${meta.cat}」物料编码为：${val || '(空)'}（仅限劳保模块）`, 'success');
-          } else if (field === 'person') {
-            ov.personByWs[meta.personKey] = val;
-            persistState();
-            renderModule(root);
-            U.toast(`已同步「${meta.label}」全部行的领料人为：${val || '(空)'}`, 'success');
-          } else if (field === 'qty') {
-            const num = Math.max(0, parseReqQty(val));
-            ov.qtyByKey[meta.rowKey] = num;
-            persistState();
-            renderModule(root);
-            U.toast(`已修改「${meta.label} · ${meta.cat}」数量为 ${U.fmtNum(num)}，并联动更新扣减后总表与汇总`, 'success');
-          } else {
-            if (!ov.rowFields[meta.rowKey]) ov.rowFields[meta.rowKey] = {};
-            ov.rowFields[meta.rowKey][field] = val;
-            persistState();
-            renderModule(root);
+      const getBounds = () => {
+        if (!outGridState.active || outGridState.r0 < 0 || outGridState.c0 < 0) return null;
+        const maxR = gridItems.length - 1;
+        const maxC = colDefs.length - 1;
+        if (maxR < 0 || maxC < 0) return null;
+        return {
+          rMin: Math.max(0, Math.min(maxR, Math.min(outGridState.r0, outGridState.r1))),
+          rMax: Math.max(0, Math.min(maxR, Math.max(outGridState.r0, outGridState.r1))),
+          cMin: Math.max(0, Math.min(maxC, Math.min(outGridState.c0, outGridState.c1))),
+          cMax: Math.max(0, Math.min(maxC, Math.max(outGridState.c0, outGridState.c1)))
+        };
+      };
+
+      const applySelStyles = () => {
+        if (!tbody) return;
+        tbody.querySelectorAll('td.excel-cell-selected, td.excel-cell-active, td.sel-top, td.sel-bottom, td.sel-left, td.sel-right, td.fill-preview').forEach(td => {
+          td.classList.remove('excel-cell-selected', 'excel-cell-active', 'sel-top', 'sel-bottom', 'sel-left', 'sel-right', 'fill-preview');
+        });
+        tbody.querySelectorAll('.excel-fill-handle').forEach(el => el.remove());
+
+        const b = getBounds();
+        if (!b) {
+          if (bar) bar.classList.remove('show');
+          return;
+        }
+        let cnt = 0;
+        for (let r = b.rMin; r <= b.rMax; r++) {
+          const tr = tbody.children[r];
+          if (!tr) continue;
+          for (let c = b.cMin; c <= b.cMax; c++) {
+            const td = tr.children[c + 1];
+            if (!td) continue;
+            td.classList.add('excel-cell-selected');
+            if (r === b.rMin) td.classList.add('sel-top');
+            if (r === b.rMax) td.classList.add('sel-bottom');
+            if (c === b.cMin) td.classList.add('sel-left');
+            if (c === b.cMax) td.classList.add('sel-right');
+            if (r === outGridState.r0 && c === outGridState.c0) td.classList.add('excel-cell-active');
+            if (r === b.rMax && c === b.cMax) {
+              const handle = document.createElement('div');
+              handle.className = 'excel-fill-handle';
+              handle.title = '拖动填充选中内容';
+              td.appendChild(handle);
+            }
+            cnt++;
           }
+        }
+        if (bar && info) {
+          bar.classList.add('show');
+          info.textContent = `已选中 ${b.rMax - b.rMin + 1} 行 × ${b.cMax - b.cMin + 1} 列（共 ${cnt} 格）`;
+        }
+      };
+
+      const mutateOutCell = (meta, field, rawVal) => {
+        if (!meta) return false;
+        const val = U.cleanStr(rawVal);
+        const ov = ensureOutOverrides();
+        if (field === 'code') {
+          ov.codeByCat[meta.codeKey] = val;
+        } else if (field === 'person') {
+          ov.personByWs[meta.personKey] = val;
+        } else if (field === 'qty') {
+          ov.qtyByKey[meta.rowKey] = Math.max(0, parseReqQty(val));
+        } else {
+          if (!ov.rowFields[meta.rowKey]) ov.rowFields[meta.rowKey] = {};
+          ov.rowFields[meta.rowKey][field] = val;
+        }
+        return true;
+      };
+
+      const startInlineEdit = (r, c, initialChar = '') => {
+        if (outGridState.editing) return;
+        const it = gridItems[r];
+        const cd = colDefs[c];
+        if (!it || it.isBlank || !cd || !cd.editable) {
+          if (it && !it.isBlank && cd && !cd.editable) {
+            U.toast(`「${headers[c]}」为自动关联列，不可直接修改`, 'info');
+          }
+          return;
+        }
+        const tr = tbody && tbody.children[r];
+        const td = tr && tr.children[c + 1];
+        if (!td) return;
+        outGridState.editing = true;
+        const origVal = it.row[c] ?? '';
+        const inp = document.createElement('input');
+        inp.type = 'text';
+        inp.className = 'lb-excel-inline-inp';
+        inp.value = initialChar !== '' ? initialChar : origVal;
+        td.textContent = '';
+        td.appendChild(inp);
+        inp.focus();
+        if (initialChar === '') inp.select();
+
+        let done = false;
+        const finish = (commit, moveDir = '') => {
+          if (done) return;
+          done = true;
+          outGridState.editing = false;
+          const nextVal = U.cleanStr(inp.value);
+          if (commit && nextVal !== U.cleanStr(origVal)) {
+            pushOutUndo();
+            mutateOutCell(it.meta, cd.field, nextVal);
+            persistState();
+            if (moveDir === 'down') {
+              let nr = r + 1;
+              while (nr < gridItems.length && gridItems[nr].isBlank) nr++;
+              if (nr < gridItems.length) { outGridState.r0 = nr; outGridState.r1 = nr; }
+            } else if (moveDir === 'right' && c + 1 < colDefs.length) {
+              outGridState.c0 = c + 1; outGridState.c1 = c + 1;
+            }
+            renderModule(root);
+            if (cd.field === 'code') U.toast(`已同步所有「${it.meta.cat}」物料编码为：${nextVal || '(空)'}`, 'success');
+            else if (cd.field === 'person') U.toast(`已同步「${it.meta.label}」领料人为：${nextVal || '(空)'}`, 'success');
+            else if (cd.field === 'qty') U.toast(`已修改「${it.meta.label} · ${it.meta.cat}」数量为 ${U.fmtNum(Math.max(0, parseReqQty(nextVal)))}，并联动更新总表`, 'success');
+            return;
+          }
+          td.textContent = origVal;
+          if (moveDir === 'down') {
+            let nr = r + 1;
+            while (nr < gridItems.length && gridItems[nr].isBlank) nr++;
+            if (nr < gridItems.length) { outGridState.r0 = nr; outGridState.r1 = nr; }
+          } else if (moveDir === 'right' && c + 1 < colDefs.length) {
+            outGridState.c0 = c + 1; outGridState.c1 = c + 1;
+          }
+          applySelStyles();
+        };
+
+        inp.addEventListener('keydown', e => {
+          e.stopPropagation();
+          if (e.key === 'Enter') { e.preventDefault(); finish(true, 'down'); }
+          else if (e.key === 'Tab') { e.preventDefault(); finish(true, 'right'); }
+          else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+        });
+        inp.addEventListener('blur', () => finish(true));
+      };
+
+      const copySelectedRange = async () => {
+        const b = getBounds();
+        if (!b) return;
+        const subHeaders = headers.slice(b.cMin, b.cMax + 1);
+        const matrix = [];
+        for (let r = b.rMin; r <= b.rMax; r++) {
+          const it = gridItems[r];
+          if (!it) continue;
+          const line = [];
+          for (let c = b.cMin; c <= b.cMax; c++) {
+            line.push(it.isBlank ? '' : (it.row[c] ?? ''));
+          }
+          matrix.push(line);
+        }
+        await U.copyAsTSV(subHeaders, matrix, false, b.cMin);
+        U.toast(`已复制 ${b.rMax - b.rMin + 1} 行 × ${b.cMax - b.cMin + 1} 列（保前导 0 + 格式刷生效）`, 'success');
+      };
+
+      const applyBulkFillValue = (newVal, silentMsg = '') => {
+        const b = getBounds();
+        if (!b) return;
+        let touched = 0;
+        pushOutUndo();
+        for (let r = b.rMin; r <= b.rMax; r++) {
+          const it = gridItems[r];
+          if (!it || it.isBlank) continue;
+          for (let c = b.cMin; c <= b.cMax; c++) {
+            const cd = colDefs[c];
+            if (!cd || !cd.editable) continue;
+            if (mutateOutCell(it.meta, cd.field, newVal)) touched++;
+          }
+        }
+        if (touched > 0) {
+          persistState();
+          renderModule(root);
+          U.toast(silentMsg || `已批量修改 ${touched} 个单元格`, 'success');
+        } else {
+          outUndoStack.pop();
+          U.toast('选区中没有可编辑的单元格', 'info');
+        }
+      };
+
+      const pasteTextToGrid = (rawText) => {
+        const b = getBounds();
+        if (!b || !rawText) return;
+        const cleanLines = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n$/, '').split('\n');
+        const matrix = cleanLines.map(ln => ln.split('\t'));
+        let touched = 0;
+        pushOutUndo();
+        if (matrix.length === 1 && matrix[0].length === 1) {
+          const singleVal = matrix[0][0];
+          for (let r = b.rMin; r <= b.rMax; r++) {
+            const it = gridItems[r];
+            if (!it || it.isBlank) continue;
+            for (let c = b.cMin; c <= b.cMax; c++) {
+              const cd = colDefs[c];
+              if (!cd || !cd.editable) continue;
+              if (mutateOutCell(it.meta, cd.field, singleVal)) touched++;
+            }
+          }
+        } else {
+          for (let dr = 0; dr < matrix.length; dr++) {
+            const r = b.rMin + dr;
+            const it = gridItems[r];
+            if (!it || it.isBlank) continue;
+            for (let dc = 0; dc < matrix[dr].length; dc++) {
+              const c = b.cMin + dc;
+              const cd = colDefs[c];
+              if (!cd || !cd.editable) continue;
+              if (mutateOutCell(it.meta, cd.field, matrix[dr][dc])) touched++;
+            }
+          }
+        }
+        if (touched > 0) {
+          persistState();
+          renderModule(root);
+          U.toast(`已粘贴写入 ${touched} 个单元格并自动同步联动`, 'success');
+        } else {
+          outUndoStack.pop();
+        }
+      };
+
+      // 挂到当前上下文供全局单次绑定的键盘/粘贴/mouseup 监听调用
+      gridCtx.getBounds = getBounds;
+      gridCtx.applySelStyles = applySelStyles;
+      gridCtx.startInlineEdit = startInlineEdit;
+      gridCtx.copySelectedRange = copySelectedRange;
+      gridCtx.applyBulkFillValue = applyBulkFillValue;
+      gridCtx.pasteTextToGrid = pasteTextToGrid;
+      gridCtx.mutateOutCell = mutateOutCell;
+
+      // 选区操作栏按钮
+      const btnBulk = box.querySelector('#lb-out-bulk-btn');
+      if (btnBulk) btnBulk.onclick = () => applyBulkFillValue(bulkInput ? bulkInput.value : '');
+      if (bulkInput) {
+        bulkInput.addEventListener('keydown', e => {
+          e.stopPropagation();
+          if (e.key === 'Enter') { e.preventDefault(); applyBulkFillValue(bulkInput.value); }
+        });
+      }
+      const btnCopySel = box.querySelector('#lb-out-copy-sel');
+      if (btnCopySel) btnCopySel.onclick = () => copySelectedRange();
+      const btnDelSel = box.querySelector('#lb-out-del-sel');
+      if (btnDelSel) btnDelSel.onclick = () => applyBulkFillValue('', '已清空选中单元格');
+      const btnSelAll = box.querySelector('#lb-out-sel-all');
+      if (btnSelAll) {
+        btnSelAll.onclick = () => {
+          if (!gridItems.length) return;
+          outGridState.active = true;
+          outGridState.r0 = 0; outGridState.c0 = 0;
+          outGridState.r1 = gridItems.length - 1; outGridState.c1 = colDefs.length - 1;
+          applySelStyles();
+        };
+      }
+      const btnUndo = box.querySelector('#lb-out-undo');
+      if (btnUndo) btnUndo.onclick = () => popOutUndo(root);
+      const btnClearSel = box.querySelector('#lb-out-clear-sel');
+      if (btnClearSel) {
+        btnClearSel.onclick = () => { outGridState.active = false; applySelStyles(); };
+      }
+
+      // 表头点击选整列 / 左上角 # 全选
+      const cornerTh = box.querySelector('#lb-out-corner');
+      if (cornerTh) {
+        cornerTh.onclick = () => {
+          if (!gridItems.length) return;
+          outGridState.active = true;
+          outGridState.r0 = 0; outGridState.c0 = 0;
+          outGridState.r1 = gridItems.length - 1; outGridState.c1 = colDefs.length - 1;
+          applySelStyles();
+        };
+      }
+      box.querySelectorAll('#lb-out-grid thead th[data-col]').forEach(th => {
+        th.onclick = () => {
+          if (!gridItems.length) return;
+          const c = Number(th.dataset.col);
+          outGridState.active = true;
+          outGridState.r0 = 0; outGridState.r1 = gridItems.length - 1;
+          outGridState.c0 = c; outGridState.c1 = c;
+          applySelStyles();
         };
       });
 
-      const btnPrev = box.querySelector('#l-out-prev');
-      const btnNext = box.querySelector('#l-out-next');
-      if (btnPrev) btnPrev.onclick = () => { state.page = Math.max(1, curPage - 1); renderModule(root); };
-      if (btnNext) btnNext.onclick = () => { state.page = Math.min(totalPages, curPage + 1); renderModule(root); };
+      // 单元格鼠标选区、行号选整行、蓝点拖拽填充、双击编辑
+      if (tbody) {
+        tbody.addEventListener('mousedown', e => {
+          if (outGridState.editing) return;
+          if (e.target.classList && e.target.classList.contains('excel-fill-handle')) {
+            e.preventDefault();
+            e.stopPropagation();
+            outGridState.filling = true;
+            const b = getBounds();
+            if (b) { outGridState.fillR = b.rMax; outGridState.fillC = b.cMax; }
+            return;
+          }
+          const rowIdxTd = e.target.closest('td.row-idx-cell');
+          if (rowIdxTd) {
+            const r = Number(rowIdxTd.dataset.ridx);
+            outGridState.active = true;
+            outGridState.r0 = r; outGridState.r1 = r;
+            outGridState.c0 = 0; outGridState.c1 = colDefs.length - 1;
+            applySelStyles();
+            return;
+          }
+          const td = e.target.closest('td[data-r]');
+          if (!td) return;
+          const r = Number(td.dataset.r);
+          const c = Number(td.dataset.c);
+          if (e.shiftKey && outGridState.active && outGridState.r0 >= 0) {
+            outGridState.r1 = r; outGridState.c1 = c;
+          } else {
+            outGridState.active = true;
+            outGridState.r0 = r; outGridState.c0 = c;
+            outGridState.r1 = r; outGridState.c1 = c;
+            outGridState.dragging = true;
+          }
+          applySelStyles();
+        });
+
+        tbody.addEventListener('mouseover', e => {
+          const td = e.target.closest('td[data-r]');
+          if (!td) return;
+          const r = Number(td.dataset.r);
+          const c = Number(td.dataset.c);
+          if (outGridState.filling) {
+            outGridState.fillR = r;
+            outGridState.fillC = c;
+            const b = getBounds();
+            if (!b) return;
+            tbody.querySelectorAll('td.fill-preview').forEach(el => el.classList.remove('fill-preview'));
+            const rStart = Math.min(b.rMin, r);
+            const rEnd = Math.max(b.rMax, r);
+            const cStart = Math.min(b.cMin, c);
+            const cEnd = Math.max(b.cMax, c);
+            for (let rr = rStart; rr <= rEnd; rr++) {
+              const tr = tbody.children[rr];
+              if (!tr) continue;
+              for (let cc = cStart; cc <= cEnd; cc++) {
+                if (rr >= b.rMin && rr <= b.rMax && cc >= b.cMin && cc <= b.cMax) continue;
+                const cell = tr.children[cc + 1];
+                if (cell) cell.classList.add('fill-preview');
+              }
+            }
+          } else if (outGridState.dragging) {
+            outGridState.r1 = r;
+            outGridState.c1 = c;
+            applySelStyles();
+          }
+        });
+
+        tbody.addEventListener('dblclick', e => {
+          const td = e.target.closest('td[data-r]');
+          if (!td) return;
+          const r = Number(td.dataset.r);
+          const c = Number(td.dataset.c);
+          outGridState.active = true;
+          outGridState.r0 = r; outGridState.c0 = c; outGridState.r1 = r; outGridState.c1 = c;
+          applySelStyles();
+          startInlineEdit(r, c);
+        });
+      }
+
+      // 全局单次绑定 mouseup / keydown / paste（仅在当前模块处于 out_hjf/out_ost 且有选区时响应）
+      if (!outGridState.globalBound && typeof document !== 'undefined') {
+        outGridState.globalBound = true;
+        document.addEventListener('mouseup', () => {
+          const ctx = outGridState.ctx;
+          if (outGridState.dragging) outGridState.dragging = false;
+          if (outGridState.filling && ctx) {
+            outGridState.filling = false;
+            const b = ctx.getBounds();
+            if (b) {
+              const rStart = Math.min(b.rMin, outGridState.fillR);
+              const rEnd = Math.max(b.rMax, outGridState.fillR);
+              const cStart = Math.min(b.cMin, outGridState.fillC);
+              const cEnd = Math.max(b.cMax, outGridState.fillC);
+              const srcH = b.rMax - b.rMin + 1;
+              const srcW = b.cMax - b.cMin + 1;
+              let touched = 0;
+              pushOutUndo();
+              for (let rr = rStart; rr <= rEnd; rr++) {
+                const it = ctx.gridItems[rr];
+                if (!it || it.isBlank) continue;
+                for (let cc = cStart; cc <= cEnd; cc++) {
+                  if (rr >= b.rMin && rr <= b.rMax && cc >= b.cMin && cc <= b.cMax) continue;
+                  const cd = ctx.colDefs[cc];
+                  if (!cd || !cd.editable) continue;
+                  const srcR = b.rMin + (((rr - b.rMin) % srcH) + srcH) % srcH;
+                  const srcC = b.cMin + (((cc - b.cMin) % srcW) + srcW) % srcW;
+                  const srcIt = ctx.gridItems[srcR];
+                  if (!srcIt || srcIt.isBlank) continue;
+                  if (ctx.mutateOutCell(it.meta, cd.field, srcIt.row[srcC] ?? '')) touched++;
+                }
+              }
+              outGridState.r0 = rStart; outGridState.r1 = rEnd;
+              outGridState.c0 = cStart; outGridState.c1 = cEnd;
+              if (touched > 0) {
+                persistState();
+                renderModule(ctx.root);
+                U.toast(`已拖拽填充 ${touched} 个单元格`, 'success');
+              } else {
+                outUndoStack.pop();
+                ctx.applySelStyles();
+              }
+            }
+          }
+        });
+
+        document.addEventListener('keydown', e => {
+          if (WB.activeModId !== 'mod_laobao') return;
+          if (state.viewMode !== 'out_hjf' && state.viewMode !== 'out_ost') return;
+          const ctx = outGridState.ctx;
+          if (!ctx || outGridState.editing) return;
+          const ae = document.activeElement;
+          if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable)) return;
+
+          const mod = e.ctrlKey || e.metaKey;
+          if (mod && e.key.toLowerCase() === 'z') {
+            e.preventDefault();
+            popOutUndo(ctx.root);
+            return;
+          }
+          if (mod && e.key.toLowerCase() === 'a') {
+            if (!ctx.gridItems.length) return;
+            e.preventDefault();
+            outGridState.active = true;
+            outGridState.r0 = 0; outGridState.c0 = 0;
+            outGridState.r1 = ctx.gridItems.length - 1; outGridState.c1 = ctx.colDefs.length - 1;
+            ctx.applySelStyles();
+            return;
+          }
+          if (!outGridState.active) return;
+
+          if (mod && e.key.toLowerCase() === 'c') {
+            e.preventDefault();
+            ctx.copySelectedRange();
+            return;
+          }
+          if (e.key === 'Escape') {
+            outGridState.active = false;
+            ctx.applySelStyles();
+            return;
+          }
+          if (e.key === 'Delete' || e.key === 'Backspace') {
+            e.preventDefault();
+            ctx.applyBulkFillValue('', '已清空选中单元格');
+            return;
+          }
+          if (e.key === 'F2' || e.key === 'Enter') {
+            e.preventDefault();
+            ctx.startInlineEdit(outGridState.r0, outGridState.c0);
+            return;
+          }
+          const navMap = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
+          if (navMap[e.key]) {
+            e.preventDefault();
+            const [dr, dc] = navMap[e.key];
+            const maxR = ctx.gridItems.length - 1;
+            const maxC = ctx.colDefs.length - 1;
+            if (e.shiftKey) {
+              outGridState.r1 = Math.max(0, Math.min(maxR, outGridState.r1 + dr));
+              outGridState.c1 = Math.max(0, Math.min(maxC, outGridState.c1 + dc));
+            } else {
+              const nr = Math.max(0, Math.min(maxR, outGridState.r0 + dr));
+              const nc = Math.max(0, Math.min(maxC, outGridState.c0 + dc));
+              outGridState.r0 = nr; outGridState.r1 = nr;
+              outGridState.c0 = nc; outGridState.c1 = nc;
+            }
+            ctx.applySelStyles();
+          }
+        });
+
+        document.addEventListener('paste', e => {
+          if (WB.activeModId !== 'mod_laobao') return;
+          if (state.viewMode !== 'out_hjf' && state.viewMode !== 'out_ost') return;
+          const ctx = outGridState.ctx;
+          if (!ctx || outGridState.editing || !outGridState.active) return;
+          const ae = document.activeElement;
+          if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable)) return;
+          const txt = (e.clipboardData || window.clipboardData)?.getData('text/plain');
+          if (!txt) return;
+          e.preventDefault();
+          ctx.pasteTextToGrid(txt);
+        });
+      }
+
+      // 若之前已有选区则恢复高亮
+      if (outGridState.active) applySelStyles();
     } else if (state.viewMode === 'workshops') {
       U.renderPagedTable(box, {
         headers: ['来源车间表', '读取工作表', '归属公司', '未休假人数', '中方 / 印方', '跳过休假人数', '问题人数', '数量来源与差额说明'],
