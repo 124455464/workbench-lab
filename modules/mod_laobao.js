@@ -2136,13 +2136,14 @@
     return Number.isFinite(n) ? roundQty(n) : 0;
   }
 
-  /** 规则 ②：从人员名单上方/下方「通用物资领料申报单」或独立申请表提取纯劳保汇总（兼容有编码+无编码混写、多表头别名、重复数量列及元数据） */
-  function extractTopRequisitionItems(aoa, beforeRowIdx, startRowIdx = 0) {
+  /** 规则 ②：从人员名单上方/下方/右侧「通用物资领料申报单」或独立申请表提取纯劳保汇总（兼容有编码+无编码混写、多表头别名、重复数量列及元数据） */
+  function extractTopRequisitionItems(aoa, beforeRowIdx, startRowIdx = 0, minColIdx = 0, excludedCols = null) {
     const items = {};
     let excludedTissue = 0;
     const minRow = Math.max(0, startRowIdx || 0);
     const maxRow = beforeRowIdx > 0 ? Math.min(beforeRowIdx, aoa.length) : aoa.length;
-    if (minRow >= maxRow) return { items, excludedTissue };
+    const minCol = Math.max(0, minColIdx || 0);
+    if (minRow >= maxRow) return { items, excludedTissue, startCol: -1 };
     let sumHdrIdx = -1;
     let iSumCode = -1;
     let iSumName = -1;
@@ -2152,12 +2153,21 @@
     let iSumUser = -1;
     let iSumRemark = -1;
     const reqQtyColRe = /申请领用数量|领用数量|申领数量|申请数量|实发数量|应发数量|领料数量|发放数量|需求数量|计划数量|本月数量|数量|qty|quantity|jumlah/i;
+    const isSkipCol = (c) => Boolean(excludedCols && excludedCols.has(c));
+    const findColFrom = (row, re) => {
+      for (let c = minCol; c < row.length; c++) {
+        if (isSkipCol(c)) continue;
+        if (re.test(row[c])) return c;
+      }
+      return -1;
+    };
 
     for (let i = minRow; i < maxRow; i++) {
       const row = (aoa[i] || []).map(v => U.cleanStr(v));
-      const idxName = row.findIndex(x => /存货名称|物资名称|物料名称|劳保名称|物品名称|商品名称|品名|nama\s*barang|nama\s*material|^名称$|^物资$|^物料$/i.test(x));
+      const idxName = findColFrom(row, /存货名称|物资名称|物料名称|劳保名称|物品名称|商品名称|品名|nama\s*barang|nama\s*material|^名称$|^物资$|^物料$/i);
       const qtyCandidates = [];
-      for (let c = 0; c < row.length; c++) {
+      for (let c = minCol; c < row.length; c++) {
+        if (isSkipCol(c)) continue;
         if (c !== idxName && reqQtyColRe.test(row[c])) qtyCandidates.push(c);
       }
       if (idxName >= 0 && qtyCandidates.length > 0) {
@@ -2187,20 +2197,28 @@
           iSumQty = bestQc;
           if (fallbackUnitCol >= 0 && fallbackUnitCol !== iSumQty) iSumUnit = fallbackUnitCol;
         }
-        iSumCode = row.findIndex(x => /物料编码|存货编码|物资编码|商品编码|编码|kode\s*barang|code/i.test(x));
-        iSumSpec = row.findIndex(x => /规格型号|规格|型号|spec/i.test(x));
-        const explicitUnitCol = row.findIndex(x => /计量单位|主计量单位|单位|satuan|unit/i.test(x));
+        iSumCode = findColFrom(row, /物料编码|存货编码|物资编码|商品编码|编码|kode\s*barang|code/i);
+        iSumSpec = findColFrom(row, /规格型号|规格|型号|spec/i);
+        const explicitUnitCol = findColFrom(row, /计量单位|主计量单位|单位|satuan|unit/i);
         if (explicitUnitCol >= 0) iSumUnit = explicitUnitCol;
-        iSumUser = row.findIndex(x => /领用人|领料人|申领人|申请人/i.test(x));
-        iSumRemark = row.findIndex(x => /备注|说明|keterangan|ket/i.test(x));
+        iSumUser = findColFrom(row, /领用人|领料人|申领人|申请人/i);
+        iSumRemark = findColFrom(row, /备注|说明|keterangan|ket/i);
         break;
       }
     }
-    if (sumHdrIdx < 0) return { items, excludedTissue };
+    if (sumHdrIdx < 0) return { items, excludedTissue, startCol: -1 };
+
+    const activeCols = [iSumCode, iSumName, iSumSpec, iSumUnit, iSumQty, iSumUser, iSumRemark].filter(c => c >= 0);
+    const reqStartCol = activeCols.length ? Math.min(...activeCols) : minCol;
 
     for (let i = sumHdrIdx + 1; i < maxRow; i++) {
       const r = aoa[i] || [];
-      if (/^(?:合计|总计|小计|汇总|total|jumlah)$/i.test(U.cleanStr(r[0])) || /^(?:合计|总计|小计|汇总|total|jumlah)$/i.test(U.cleanStr(r[1]))) continue;
+      if (minCol === 0) {
+        if (/^(?:合计|总计|小计|汇总|total|jumlah)$/i.test(U.cleanStr(r[0])) || /^(?:合计|总计|小计|汇总|total|jumlah)$/i.test(U.cleanStr(r[1]))) continue;
+      } else {
+        const leftCheck = Math.max(minCol, reqStartCol - 1);
+        if (/^(?:合计|总计|小计|汇总|total|jumlah)$/i.test(U.cleanStr(r[leftCheck]))) continue;
+      }
       const rawName = U.cleanStr(r[iSumName]) || (iSumName + 1 < r.length && iSumName + 1 !== iSumCode && iSumName + 1 !== iSumSpec && iSumName + 1 !== iSumUnit && iSumName + 1 !== iSumQty && iSumName + 1 !== iSumUser && iSumName + 1 !== iSumRemark ? U.cleanStr(r[iSumName + 1]) : '');
       const spec = iSumSpec >= 0 ? U.cleanStr(r[iSumSpec]) : '';
       let name = rawName;
@@ -2236,7 +2254,7 @@
       if (person && !items[cleanName].person) items[cleanName].person = person;
       if (remark && !items[cleanName].remark) items[cleanName].remark = remark;
     }
-    return { items, excludedTissue };
+    return { items, excludedTissue, startCol: reqStartCol };
   }
 
   /** 解析指定工作表（100% 免模板：工号直扫 + 支持单栏/中印双栏并排/三栏逐人劳保列 + 顶部申报单兜底） */
@@ -2421,12 +2439,23 @@
           ? gPpeCols.reduce((acc, col) => acc + Math.max(0, parseReqQty(row[col.idx]) || 0), 0)
           : 0;
 
-        // 休假判定：① 状态列或劳保格出现 休/休假/请假/休息/Cuti/离职/是；② 单元格红色底纹标休假（检查工号/姓名/序号/状态格）
+        // 休假判定：① 状态列或劳保格出现 休/休假/请假/休息/Cuti/离职/是；② 无状态列且无数值劳保列时检查同行文本描述格（如「物品 Barang」填「休假 Cuti」）；③ 单元格红色底纹标休假
         const leaveCellTxt = g.iLeave >= 0 ? U.cleanStr(row[g.iLeave]) : '';
         const ppeLeaveHit = rowPpeSum <= 0
           ? (gPpeCols.map(col => U.cleanStr(row[col.idx])).find(txt => LEAVE_TEXT_RE.test(txt)) || '')
           : '';
-        const textLeave = /^(是|yes|y)$/i.test(leaveCellTxt) || LEAVE_TEXT_RE.test(leaveCellTxt) || Boolean(ppeLeaveHit);
+        let extraLeaveHit = '';
+        if (!leaveCellTxt && !ppeLeaveHit && g.iLeave < 0 && gPpeCols.length === 0) {
+          const baseRight = Math.max(g.iId, g.iName >= 0 ? g.iName : g.iId, g.iDept >= 0 ? g.iDept : g.iId);
+          for (let ec = baseRight + 1; ec <= Math.min(g.rightLimit, baseRight + 3); ec++) {
+            const cellTxt = U.cleanStr(row[ec]);
+            if (cellTxt && cellTxt.length <= 28 && LEAVE_TEXT_RE.test(cellTxt)) {
+              extraLeaveHit = cellTxt;
+              break;
+            }
+          }
+        }
+        const textLeave = /^(是|yes|y)$/i.test(leaveCellTxt) || LEAVE_TEXT_RE.test(leaveCellTxt) || Boolean(ppeLeaveHit) || Boolean(extraLeaveHit);
         const colorLeave = rawWs && (
           isRedFillCell(rawWs, wsRowIdx, wsRange.s.c + g.iId) ||
           (g.iName >= 0 && isRedFillCell(rawWs, wsRowIdx, wsRange.s.c + g.iName)) ||
@@ -2512,11 +2541,18 @@
       }
     }
 
-    // 规则 ②：始终扫描上方（若无则扫人员表下方）「通用物资领料申报单」，若存在有效申领明细则以申请表口径为准（并核对与人员累加的差额，绝不重复相加）
-    let topSum = minFirstRow > 0 ? extractTopRequisitionItems(aoa, minFirstRow, 0) : { items: {}, excludedTissue: 0 };
+    // 规则 ②：依次扫描人员表上方 -> 下方 -> 右侧并排的「通用物资领料申报单」，若存在有效申领明细则以申请表口径为准（并核对与人员累加的差额，绝不重复相加）
+    let topSum = minFirstRow > 0 ? extractTopRequisitionItems(aoa, minFirstRow, 0, 0, stdExcludedCols) : { items: {}, excludedTissue: 0 };
     if (Object.keys(topSum.items).length === 0 && lastPersonRow >= 0 && lastPersonRow + 1 < aoa.length) {
-      const bottomSum = extractTopRequisitionItems(aoa, aoa.length, lastPersonRow + 1);
+      const bottomSum = extractTopRequisitionItems(aoa, aoa.length, lastPersonRow + 1, 0, stdExcludedCols);
       if (Object.keys(bottomSum.items).length > 0) topSum = bottomSum;
+    }
+    if (Object.keys(topSum.items).length === 0) {
+      const rightStartCol = Math.max(
+        ...groups.map(g => Math.max(g.iId, g.iName, g.iDept, g.iLeave, ...(g.ppeCols || []).map(p => p.idx)))
+      ) + 1;
+      const rightSum = extractTopRequisitionItems(aoa, aoa.length, 0, rightStartCol, stdExcludedCols);
+      if (Object.keys(rightSum.items).length > 0) topSum = rightSum;
     }
     excludedTissueCols += topSum.excludedTissue;
     let qtySource = '人员表累加';
