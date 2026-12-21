@@ -448,12 +448,12 @@
           <div class="kpi-card orange"><div class="kpi-label">本期消耗量</div><div class="kpi-val">${state.consumeLog.length}</div></div>
         </div>
         <div class="toolbar" style="margin-bottom:0;">
-          ${!hasSavedBase ? `<button class="btn btn-primary" id="s-up-base" title="导入初始呆滞品底表 (.xlsx)">📂 导底表</button>` : ''}
+          ${!hasSavedBase ? `<button class="btn btn-primary" id="s-up-base" title="导入初始呆滞品底表 (.xlsx)">📂 导入底表</button>` : ''}
           <input type="text" id="s-period" value="${U.escHtml(state.periodLabel)}" placeholder="轮次名称" style="width:160px;" />
-          <button class="btn ${hasSavedBase ? 'btn-primary' : ''}" id="s-up-flow" title="导入材料出库单进行核扣">📥 导出库单</button>
+          <button class="btn ${hasSavedBase ? 'btn-primary' : ''}" id="s-up-flow" title="导入材料出库单进行核扣">📥 导入出库单</button>
           <input type="file" id="s-in-flow" accept=".xlsx,.xls,.csv" class="hidden-input" />
           <span style="flex:1"></span>
-          <button class="btn" id="s-copy-consume" ${!state.consumeLog.length ? 'disabled' : ''} title="复制本期消耗量统计">📋 复消耗</button>
+          <button class="btn" id="s-copy-consume" ${!state.consumeLog.length ? 'disabled' : ''} title="复制本期消耗量统计">📋 复制消耗量</button>
           <button class="btn btn-success" id="s-exp" ${!state.sheetNames.length ? 'disabled' : ''} title="导出呆滞品核扣总表 (.xlsx)">💾 导出</button>
           <button class="btn" id="s-tools-btn" title="更换底表、还原底表与清空设置">⚙️ 更多</button>
         </div>

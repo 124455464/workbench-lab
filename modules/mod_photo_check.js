@@ -1446,9 +1446,9 @@
           <div class="kpi-card" id="p-kpi-notissued" style="cursor:pointer;border-color:#cbd5e1;"><div class="kpi-label">🚫 已标不开</div><div class="kpi-val" style="color:#475569;">${notIssuedDone}</div></div>
           <div class="kpi-card ${missing.length ? 'red' : 'green'}" id="p-kpi-unmatched" style="cursor:pointer;"><div class="kpi-label">🔴 待核对</div><div class="kpi-val">${missing.length}</div></div>
         </div>
-        <div class="toolbar" style="margin-bottom:4px;">
+        <div class="toolbar" style="margin-bottom:6px;">
           <button class="btn btn-primary" id="p-sync-hjf" title="同步 ${brand} 历史出库底表">🔄 同步${brand}</button>
-          <button class="btn btn-warning" id="p-up-pdf" title="导入出库单扫描 PDF">📄 导PDF</button>
+          <button class="btn btn-warning" id="p-up-pdf" title="导入出库单扫描 PDF">📄 导入PDF</button>
           <input type="file" id="p-in-pdf" accept=".pdf" multiple class="hidden-input" />
           <select id="p-date-start" title="起始日期">
             <option value="">开始日期</option>
@@ -1460,7 +1460,7 @@
             ${state.availDates.map(d => `<option value="${d}" ${d === state.endDate ? 'selected' : ''}>${d}</option>`).join('')}
           </select>
           <span style="flex:1"></span>
-          <button class="btn btn-success" id="p-copy-missing" ${!missing.length ? 'disabled' : ''} title="复制缺单催办清单">📋 复缺单 (${missing.length})</button>
+          <button class="btn btn-success" id="p-copy-missing" ${!missing.length ? 'disabled' : ''} title="复制缺单催办清单">📋 复制缺单 (${missing.length})</button>
           <button class="btn" id="p-tools-btn" title="手动导入底表与清空数据">⚙️ 更多</button>
         </div>
         <div id="p-tools-vault" style="display:none;">

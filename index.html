@@ -295,11 +295,11 @@
       color: var(--text); letter-spacing: -0.01em;
     }
     .kpi-grid {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 10px; margin-bottom: 12px;
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 12px; margin-bottom: 16px;
     }
     .kpi-card {
       background: var(--surface-soft); border: 1px solid var(--border); border-radius: var(--radius-md);
-      padding: 11px 14px; transition: transform .15s ease, box-shadow .15s ease, border-color .15s ease;
+      padding: 12px 16px; transition: transform .15s ease, box-shadow .15s ease, border-color .15s ease;
       box-shadow: var(--shadow-xs);
     }
     .kpi-card:hover { transform: translateY(-1px); box-shadow: 0 4px 12px rgba(15, 23, 42, .07); border-color: var(--border-strong); }
@@ -310,7 +310,7 @@
     .kpi-card.red .kpi-val { color: var(--danger); }
     .kpi-card.blue .kpi-val { color: var(--primary); }
 
-    .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+    .toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
     .btn {
       border: 1px solid var(--border-strong); background: #fff; color: var(--text);
       padding: 7px 14px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 12.5px;
@@ -1069,15 +1069,15 @@
   <!-- 核心公共库 -->
   <script src="./core_utils.js?v=20261216d"></script>
   <!-- 8 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
-  <script src="./modules/mod_hjf_embed.js?v=20261220b"></script>
-  <script src="./modules/mod_kps_embed.js?v=20261220b"></script>
-  <script src="./modules/mod_16col_yellow.js?v=20261220a"></script>
-  <script src="./modules/mod_yellow_slip.js?v=20261220a"></script>
-  <script src="./modules/mod_photo_check.js?v=20261220a"></script>
-  <script src="./modules/mod_stagnant.js?v=20261220a"></script>
+  <script src="./modules/mod_hjf_embed.js?v=20261220c"></script>
+  <script src="./modules/mod_kps_embed.js?v=20261220c"></script>
+  <script src="./modules/mod_16col_yellow.js?v=20261220b"></script>
+  <script src="./modules/mod_yellow_slip.js?v=20261220b"></script>
+  <script src="./modules/mod_photo_check.js?v=20261220b"></script>
+  <script src="./modules/mod_stagnant.js?v=20261220b"></script>
   <script src="./modules/ost_ledger_v41.js?v=20261215d"></script>
-  <script src="./modules/mod_ost.js?v=20261220a"></script>
-  <script src="./modules/mod_laobao.js?v=20261220e"></script>
+  <script src="./modules/mod_ost.js?v=20261220b"></script>
+  <script src="./modules/mod_laobao.js?v=20261220f"></script>
 
   <script>
     window.addEventListener('error', function (ev) {

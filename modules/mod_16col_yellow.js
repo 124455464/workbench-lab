@@ -316,7 +316,7 @@
           <div class="kpi-card ${st.lastSkippedCount ? 'orange' : ''}"><div class="kpi-label">防重已跳过</div><div class="kpi-val">${st.lastSkippedCount}</div></div>
         </div>
         <div class="toolbar" style="margin-bottom:0;">
-          <button class="btn btn-primary" id="btn-up-xlsx" title="上传 ERP 74 列材料出库单">📂 传出库单</button>
+          <button class="btn btn-primary" id="btn-up-xlsx" title="上传 ERP 74 列材料出库单">📂 上传出库单</button>
           <input type="file" id="in-up-xlsx" accept=".xlsx,.xls,.csv" class="hidden-input" />
           <span class="pill ${st.dedupEnabled ? 'pill-green' : ''}" style="font-size:11.5px;">🛡️ ${isKps ? 'KPS' : 'HJF'}防重：${st.dedupEnabled ? '开' : '关'}</span>
           <span style="flex:1"></span>

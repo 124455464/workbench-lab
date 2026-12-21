@@ -3948,9 +3948,9 @@
             <input type="file" id="l-in-deduct" accept=".xlsx,.xls,.csv" multiple class="hidden-input" />
             ${state.viewMode === 'issues' && agg.allIssues.length > 0 ? `
               <button class="btn" id="l-ded-check-all" title="勾选当前全部问题人员">☑️ 全选</button>
-              <button class="btn" id="l-ded-check-preset" title="一键勾选离职+查无此人">⚡ 离职+查无</button>
+              <button class="btn" id="l-ded-check-preset" title="一键勾选离职+查无此人">⚡ 离职/查无</button>
             ` : ''}
-            ${agg.deductUniqueCount > 0 ? `<button class="btn btn-danger" id="l-ded-clear" title="清空已扣减名单">🗑️ 清扣减 (${agg.deductUniqueCount})</button>` : ''}
+            ${agg.deductUniqueCount > 0 ? `<button class="btn btn-danger" id="l-ded-clear" title="清空已扣减名单">🗑️ 清空扣减 (${agg.deductUniqueCount})</button>` : ''}
             <span class="pill ${agg.deductTotalMatched > 0 ? 'pill-green' : 'pill-blue'}">已扣 ${agg.deductTotalMatched}</span>
             ${agg.deductTotalUnmatched > 0 ? `<span class="pill pill-orange">未匹配 ${agg.deductTotalUnmatched}</span>` : ''}
             ${state.deductFileName ? `<span class="pill pill-blue">${U.escHtml(state.deductFileName)}</span>` : ''}
@@ -3965,22 +3965,22 @@
             return `<button type="button" class="l-out-flt" data-flt="${key}" style="padding:3px 9px;border-radius:999px;border:1px solid ${on ? '#2563eb' : (warnStyle ? '#fca5a5' : '#cbd5e1')};background:${on ? '#2563eb' : (warnStyle ? '#fef2f2' : '#fff')};color:${on ? '#fff' : (warnStyle ? '#b91c1c' : '#334155')};font-weight:${on ? '700' : '600'};cursor:pointer;font-size:11.5px;">${text}</button>`;
           };
           return `
-          <div id="l-out-bar" style="display:flex;flex-direction:column;gap:7px;padding:9px 10px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;margin-bottom:10px;">
-            <div class="toolbar" style="margin-bottom:0;gap:6px;">
-              <button class="btn" id="l-up-out-edit" style="border-color:#93c5fd;color:#1d4ed8;background:#eff6ff;" title="在 Excel 里改完编码/领料人/数量后拖回或点击导入，一键重新生成并联动扣减后总表">📥 回导</button>
+          <div id="l-out-bar" style="display:flex;flex-direction:column;gap:8px;padding:10px 12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;margin-bottom:12px;">
+            <div class="toolbar" style="margin-bottom:0;gap:8px;">
+              <button class="btn" id="l-up-out-edit" style="border-color:#93c5fd;color:#1d4ed8;background:#eff6ff;" title="在 Excel 里改完编码/领料人/数量后拖回或点击导入，一键重新生成并联动扣减后总表">📥 回导修改</button>
               <input type="file" id="l-in-out-edit" accept=".xlsx,.xls,.csv" class="hidden-input" />
-              <button class="btn" id="l-batch-remark" title="一键统一设置当前公司全部出库行的备注">✏️ 备注</button>
-              ${isOstBar ? `<button class="btn" id="l-batch-date" title="一键统一设置当前 OST 全部出库行的日期（如 2026-12-20）">📅 日期</button>` : ''}
+              <button class="btn" id="l-batch-remark" title="一键统一设置当前公司全部出库行的备注">✏️ 改备注</button>
+              ${isOstBar ? `<button class="btn" id="l-batch-date" title="一键统一设置当前 OST 全部出库行的日期（如 2026-12-20）">📅 填日期</button>` : ''}
               <button class="btn" id="l-refresh-cache" title="只读刷新 HJF 领料人缓存与 HJF/OST 现存量编码/货位/库存缓存">🔄 刷新</button>
               <button class="btn btn-danger" id="l-reset-out-edit" ${agg.overrideCount === 0 ? 'disabled' : ''} title="清空劳保出库表的手动与回导修改，恢复默认计算结果">↺ 重置${agg.overrideCount > 0 ? ` (${agg.overrideCount})` : ''}</button>
-              <span class="pill pill-blue" style="font-size:11.5px;" title="已加载外部编码与领料人缓存">领料人 ${extCache.hjfPersonCount}+${HJF_DEPT_PRESETS.length} / HJF码 ${extCache.hjfCodeCount} / OST码 ${extCache.ostCodeCount}</span>
+              <span class="pill pill-blue" style="font-size:11.5px;" title="已加载外部编码与领料人缓存">领料人 ${extCache.hjfPersonCount}+${HJF_DEPT_PRESETS.length} / HJF编码 ${extCache.hjfCodeCount} / OST编码 ${extCache.ostCodeCount}</span>
             </div>
-            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:11.5px;">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:11.5px;">
               <span style="color:#475569;font-weight:700;">排查：</span>
               ${mkBtn('ALL', `全部 (${st.total})`, false)}
-              ${mkBtn('missing_code', `缺码 (${st.missingCodeCnt})`, st.missingCodeCnt > 0)}
-              ${mkBtn('missing_person', `缺人 (${st.missingPersonCnt})`, st.missingPersonCnt > 0)}
-              ${mkBtn('low_stock', `缺货 (${st.lowStockCnt})`, st.lowStockCnt > 0)}
+              ${mkBtn('missing_code', `缺编码 (${st.missingCodeCnt})`, st.missingCodeCnt > 0)}
+              ${mkBtn('missing_person', `缺领料人 (${st.missingPersonCnt})`, st.missingPersonCnt > 0)}
+              ${mkBtn('low_stock', `库存不足 (${st.lowStockCnt})`, st.lowStockCnt > 0)}
             </div>
           </div>`;
         })() : ''}
