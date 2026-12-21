@@ -366,11 +366,13 @@
     hjfStockByCat: {},       // cat -> { code, wh, loc, qty }
     hjfStockByCode: {},      // code -> totalQty
     hjfCodeCount: 0,
-    ostCodeByCat: {},        // cat -> code string (优先非[停用])
+    ostCodeByCat: {},        // cat -> code string (优先非[停用]，严格仅查OST现存量)
     ostStockByCat: {},       // cat -> { code, wh, loc, qty }
     ostStockByCode: {},      // code -> totalQty
     ostHitsByCode: {},       // code -> [{ code, name, spec, wh, loc, locName, catCode, catName, qty }]
-    ostCodeCount: 0
+    ostCodeCount: 0,
+    ostPersonMap: {},        // dept -> OST 领料人（与 HJF 完全独立，与 mod_ost.js 双向共用）
+    ostPersonCount: 0
   };
 
   /** 与 hjf_lab_embed.html DEPT_MAPS 1:1 同步的 HJF 部门标准预设（项目号/产线/收支项目/英文前缀/默认领料人/排序） */
@@ -436,12 +438,15 @@
       .toUpperCase();
   }
 
-  /** 缓存未命中领料人时，默认写入车间英文前缀（与 HJF DEPT_MAPS 1:1 一致） */
-  function getWorkshopEnglishDefault(label) {
-    const preset = matchHjfDeptPreset(label);
-    if (preset) return preset.noPrefix ? '' : (preset.prefix ? `${preset.prefix} ` : '');
+  /** 缓存未命中领料人时，默认写入车间英文前缀（HJF 与 OST 车间一致，唯独 OST 安环为 HSE (SAFETY)） */
+  function getWorkshopEnglishDefault(label, co = 'HJF') {
     const s = U.cleanStr(label);
     if (!s) return '';
+    if (co === 'OST' && /安环|安全部|安全科|HSE|SAFETY/i.test(s)) {
+      return 'HSE (SAFETY) ';
+    }
+    const preset = matchHjfDeptPreset(s);
+    if (preset) return preset.noPrefix ? '' : (preset.prefix ? `${preset.prefix} ` : '');
     const extraRules = [
       [/电炉[三3]/i, 'FURNACE 3 '],
       [/电炉[四4]/i, 'FURNACE 4 '],
@@ -461,11 +466,11 @@
   }
 
   /** 为领料人补齐车间英文前缀（仓储物流部按规则保留纯中文姓名，不加英文前缀） */
-  function formatPersonWithWorkshopEn(label, rawPerson) {
+  function formatPersonWithWorkshopEn(label, rawPerson, co = 'HJF') {
     const p = U.cleanStr(rawPerson);
     const isWarehouseDept = /仓储|物流/.test(label) || /^(?:郑发友|周磊|苏效军|亓文星|韩延伟)$/.test(p);
     if (isWarehouseDept) return p;
-    const enPrefix = getWorkshopEnglishDefault(label);
+    const enPrefix = getWorkshopEnglishDefault(label, co);
     if (!p) return enPrefix;
     const enTrim = enPrefix.trim();
     if (enTrim && p.toUpperCase().startsWith(enTrim.toUpperCase())) return p;
@@ -691,10 +696,29 @@
       extCache.ostStockByCode = ostRes.stockByCode;
       extCache.ostHitsByCode = ostHitsByCode;
       extCache.ostCodeCount = Object.keys(ostHitsByCode).length || Object.keys(ostRes.codeByCat).length;
+
+      // OST 领料人缓存（独立于 HJF，与 OST 面板「👥 领料人维护」实时共用）
+      let ostPersonList = [];
+      try {
+        if (WB.OstDeptPersons && typeof WB.OstDeptPersons.load === 'function') {
+          ostPersonList = await WB.OstDeptPersons.load(true);
+        } else {
+          const rawLs = localStorage.getItem('wb_ost_dept_persons_v1');
+          const arrLs = rawLs ? JSON.parse(rawLs) : [];
+          if (Array.isArray(arrLs)) ostPersonList = arrLs;
+          const savedD1 = WB.Store && typeof WB.Store.load === 'function' ? await WB.Store.load('ost_dept_persons_v1') : null;
+          if (savedD1 && Array.isArray(savedD1.items) && savedD1.items.length) {
+            ostPersonList = savedD1.items;
+          }
+        }
+      } catch (_) {}
+      const ostPm = indexPersonMaps((ostPersonList || []).map(m => ({ dept: m.std || m.dept, person: m.person })));
+      extCache.ostPersonMap = ostPm.map;
+      extCache.ostPersonCount = (ostPersonList || []).length;
       extCache.loaded = true;
 
       if (!silent) {
-        U.toast(`缓存已刷新：领料人 ${extCache.hjfPersonCount}+${HJF_DEPT_PRESETS.length} / HJF编码 ${extCache.hjfCodeCount} / OST现存量 ${extCache.ostCodeCount} 编码`, 'success');
+        U.toast(`缓存已刷新：HJF领料人 ${extCache.hjfPersonCount}+${HJF_DEPT_PRESETS.length} / OST领料人 ${extCache.ostPersonCount} / HJF编码 ${extCache.hjfCodeCount} / OST现存量 ${extCache.ostCodeCount} 编码`, 'success');
       }
     } catch (err) {
       if (!silent) U.toast('刷新缓存失败：' + (err && err.message || err), 'warn');
@@ -718,10 +742,46 @@
     return 'SC016';
   }
 
-  /** 实时读取 OST 现存量（优先读内存 window.__wbOstStockMap，严格遵循 mod_ost.js 正库存优先 + 货位编码/名称分离规则） */
-  function resolveOstStockForRow(cat, code) {
+  /** 若 OST 面板刚刚导入了新的 window.__wbOstStockMap，即时同步进 extCache（严格仅查 OST 现存量） */
+  function syncLiveOstStockIfNeeded() {
     const liveMap = (typeof window !== 'undefined' && window.__wbOstStockMap instanceof Map && window.__wbOstStockMap.size > 0)
       ? window.__wbOstStockMap : null;
+    if (!liveMap || extCache.ostCodeCount === liveMap.size) return liveMap;
+    const ostItems = [];
+    const ostHitsByCode = {};
+    liveMap.forEach((arr, codeKey) => {
+      (arr || []).forEach(rec => {
+        if (!rec) return;
+        const c = U.formatCode ? U.formatCode(rec.code || codeKey || '') : U.cleanStr(rec.code || codeKey || '');
+        if (!c) return;
+        const hit = {
+          code: c,
+          name: U.cleanStr(rec.name || ''),
+          spec: U.cleanStr(rec.spec || ''),
+          qty: Number(rec.qty ?? 0) || 0,
+          wh: U.cleanStr(rec.wh || rec.warehouse || ''),
+          loc: U.cleanStr(rec.loc || rec.locCode || ''),
+          locName: U.cleanStr(rec.locName || ''),
+          catCode: U.cleanStr(rec.catCode || ''),
+          catName: U.cleanStr(rec.catName || '')
+        };
+        ostItems.push(hit);
+        if (!ostHitsByCode[c]) ostHitsByCode[c] = [];
+        ostHitsByCode[c].push(hit);
+      });
+    });
+    const ostRes = buildStockCodeMap(ostItems);
+    extCache.ostCodeByCat = ostRes.codeByCat;
+    extCache.ostStockByCat = ostRes.stockByCat;
+    extCache.ostStockByCode = ostRes.stockByCode;
+    extCache.ostHitsByCode = ostHitsByCode;
+    extCache.ostCodeCount = liveMap.size;
+    return liveMap;
+  }
+
+  /** 实时读取 OST 现存量（优先读内存 window.__wbOstStockMap，严格仅查 OST 现存量，绝不混查 HJF） */
+  function resolveOstStockForRow(cat, code) {
+    const liveMap = syncLiveOstStockIfNeeded();
     const fmtCode = U.formatCode ? U.formatCode(code) : U.cleanStr(code);
     let allHits = [];
     if (fmtCode) {
@@ -767,9 +827,19 @@
     };
   }
 
-  function resolveCachedPerson(label) {
+  function resolveCachedPerson(label, co = 'HJF') {
     const clean = U.cleanStr(label);
     if (!clean) return '';
+    if (co === 'OST') {
+      if (WB.OstDeptPersons && typeof WB.OstDeptPersons.resolveByDept === 'function') {
+        const hitList = WB.OstDeptPersons.resolveByDept(clean);
+        if (hitList && hitList.length) return hitList[0];
+      }
+      if (extCache.ostPersonMap[clean]) return extCache.ostPersonMap[clean];
+      const nk = normDeptKey(clean);
+      if (nk && extCache.ostPersonMap[nk]) return extCache.ostPersonMap[nk];
+      return '';
+    }
     if (extCache.hjfPersonMap[clean]) return extCache.hjfPersonMap[clean];
     const nk = normDeptKey(clean);
     if (nk && extCache.hjfPersonMap[nk]) return extCache.hjfPersonMap[nk];
@@ -787,9 +857,10 @@
 
   function resolveCachedCode(co, cat) {
     if (co === 'OST') {
-      return extCache.ostCodeByCat[cat] || extCache.hjfCodeByCat[cat] || '';
+      syncLiveOstStockIfNeeded();
+      return extCache.ostCodeByCat[cat] || '';
     }
-    return extCache.hjfCodeByCat[cat] || extCache.ostCodeByCat[cat] || '';
+    return extCache.hjfCodeByCat[cat] || '';
   }
 
   function resolveCachedStockInfo(co, cat, code) {
@@ -3692,6 +3763,8 @@
         return ra - rb;
       });
 
+      const ostLearnPairs = [];
+
       orderedList.forEach(wsObj => {
         const w = wsObj.w;
         const label = wsObj.label;
@@ -3703,6 +3776,13 @@
         const isOxygen = /氧气站|空压站/i.test(label);
         const reqMetaMap = w.reqMetaMap || {};
         const wsReqPerson = Object.values(reqMetaMap).map(m => sanitizePersonName(m && m.person)).find(Boolean) || '';
+        if (isOst) {
+          const pKey0 = `OST||${label}`;
+          const learnedP = sanitizePersonName(ov.personByWs[pKey0]) || wsReqPerson;
+          if (learnedP && learnedP !== label) {
+            ostLearnPairs.push({ dept: label, person: learnedP });
+          }
+        }
 
         cats.forEach(cat => {
           if (isNonPpeMetaCol(cat)) return;
@@ -3720,17 +3800,29 @@
           const unit = rf.unit !== undefined ? rf.unit : defaultUnit;
 
           const codeKey = `${co}||${cat}`;
-          const code = Object.prototype.hasOwnProperty.call(ov.codeByCat, codeKey)
-            ? ov.codeByCat[codeKey]
-            : (reqMeta.code || resolveCachedCode(co, cat) || '');
+          let code = '';
+          if (Object.prototype.hasOwnProperty.call(ov.codeByCat, codeKey)) {
+            code = ov.codeByCat[codeKey];
+          } else if (isOst) {
+            const liveOstMap = syncLiveOstStockIfNeeded();
+            const fmtReqCode = reqMeta.code ? (U.formatCode ? U.formatCode(reqMeta.code) : U.cleanStr(reqMeta.code)) : '';
+            const reqInOst = fmtReqCode && ((liveOstMap && liveOstMap.has(fmtReqCode)) || !!extCache.ostHitsByCode[fmtReqCode]);
+            code = reqInOst ? fmtReqCode : (resolveCachedCode('OST', cat) || fmtReqCode || '');
+          } else {
+            code = reqMeta.code || resolveCachedCode('HJF', cat) || '';
+          }
 
           const stockInfo = resolveCachedStockInfo(co, cat, code);
 
           const personKey = `${co}||${label}`;
-          const rawPerson = sanitizePersonName(reqMeta.person) || wsReqPerson || sanitizePersonName(resolveCachedPerson(label)) || '';
+          const sheetPerson = sanitizePersonName(reqMeta.person) || wsReqPerson;
+          const rawPerson = sheetPerson || sanitizePersonName(resolveCachedPerson(label, co)) || '';
+          if (isOst && sheetPerson && sheetPerson !== label) {
+            ostLearnPairs.push({ dept: label, person: sheetPerson });
+          }
           const person = Object.prototype.hasOwnProperty.call(ov.personByWs, personKey)
             ? ov.personByWs[personKey]
-            : (isOst ? (rawPerson || label) : formatPersonWithWorkshopEn(label, rawPerson));
+            : (isOst ? (rawPerson || label) : formatPersonWithWorkshopEn(label, rawPerson, co));
 
           const defaultRemark = isOst ? `${label} ${defaultNextMonthRemark}` : defaultNextMonthRemark;
           const remark = rf.remark !== undefined ? rf.remark : defaultRemark;
@@ -3800,6 +3892,10 @@
           }
         });
       });
+
+      if (ostLearnPairs.length && WB.OstDeptPersons && typeof WB.OstDeptPersons.batchLearnFromLaobao === 'function') {
+        try { WB.OstDeptPersons.batchLearnFromLaobao(ostLearnPairs); } catch (_) {}
+      }
 
       // 与 mod_ost.js 1:1 一致：综合仓置顶 (0) -> 其他仓居中 (1) -> P3/P7/P9/110105/110110/2105 沉底 (2)
       const getOstBucket = (item) => {
@@ -4675,6 +4771,9 @@
           const pVal = U.cleanStr(row[colMap.person]);
           if (pVal) {
             ov.personByWs[`${targetCo}||${label}`] = pVal;
+            if (targetCo === 'OST' && pVal !== label && WB.OstDeptPersons && typeof WB.OstDeptPersons.upsert === 'function') {
+              try { WB.OstDeptPersons.upsert(pVal, label, undefined, 'laobao'); } catch (_) {}
+            }
             personsUpdated++;
           }
         }
@@ -5344,6 +5443,9 @@
           ov.codeByCat[meta.codeKey] = val;
         } else if (field === 'person') {
           ov.personByWs[meta.personKey] = val;
+          if (meta.co === 'OST' && val && val !== meta.label && WB.OstDeptPersons && typeof WB.OstDeptPersons.upsert === 'function') {
+            try { WB.OstDeptPersons.upsert(val, meta.label, undefined, 'laobao'); } catch (_) {}
+          }
         } else if (field === 'qty') {
           ov.qtyByKey[meta.rowKey] = Math.max(0, parseReqQty(val));
         } else {

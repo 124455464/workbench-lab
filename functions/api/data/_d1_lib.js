@@ -58,6 +58,9 @@ export function canAccessModKey(session, modKey) {
   ) {
     return allowed.includes('mod_kps_embed');
   }
+  if (modKey === 'ost_dept_persons_v1') {
+    return allowed.includes('mod_ost') || allowed.includes('mod_laobao');
+  }
   if (modKey === 'mod_ost_ledger' || modKey === 'ost_ledger_v41') {
     return allowed.includes('mod_ost') || allowed.includes(modKey);
   }

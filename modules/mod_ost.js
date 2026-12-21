@@ -10,6 +10,416 @@
 
   const AUDIT_HEADERS = ['行号', '编码', '名称', '规格', '单位', '申领数量', '现存量总计', 'P9(2105)货位', '全部仓库货位', '核对状态'];
 
+  // OST 标准车间表：与 HJF 32 个车间 1:1 一致，唯独安环为 HSE (SAFETY)；领料人完全独立（不混用 HJF 默认人名）
+  const OST_DEPT_PRESETS = [
+    { keys: ['电炉一车间', '电炉一', '1#电炉', '2#电炉', '3#电炉', '4#电炉', 'FURNACE 1'], std: '电炉一车间', prefix: 'FURNACE 1', rank: 10 },
+    { keys: ['电炉二车间', '电炉二', '5#电炉', '6#电炉', '7#电炉', '8#电炉', '电路二车间', 'FURNACE 2'], std: '电炉二车间', prefix: 'FURNACE 2', rank: 20 },
+    { keys: ['回转窑一车间', '回转窑一', '窑一', 'ROTARY KILN 1', 'KILN 1'], std: '回转窑一车间', prefix: 'ROTARY KILN 1', rank: 30 },
+    { keys: ['回转窑二车间', '回转窑二', '窑二', 'ROTARY KILN 2', 'KILN 2'], std: '回转窑二车间', prefix: 'ROTARY KILN 2', rank: 40 },
+    { keys: ['机修车间', '机修', '检修车间', 'FABRIKASI'], std: '机修车间', prefix: 'FABRIKASI', rank: 50 },
+    { keys: ['维修车间', '综合维修', '维修部', 'MAINTENANCE'], std: '维修车间', prefix: 'MAINTENANCE', rank: 60 },
+    { keys: ['煤气站一车间', '煤气站一', '煤气一', 'GAS STATION 1'], std: '煤气站一车间', prefix: 'GAS STATION 1', rank: 70 },
+    { keys: ['煤气站二车间', '煤气站二', '煤气二', 'GAS STATION 2'], std: '煤气站二车间', prefix: 'GAS STATION 2', rank: 80 },
+    { keys: ['原料一车间', '原料一', 'RAW MATRIAL 1', 'RAW MATERIAL 1'], std: '原料一车间', prefix: 'RAW MATRIAL 1', rank: 90 },
+    { keys: ['原料二车间', '原料二', 'RAW MATEIAL 2', 'RAW MATERIAL 2'], std: '原料二车间', prefix: 'RAW MATEIAL 2', rank: 100 },
+    { keys: ['施工管理部', '土建', 'CIVIL ENGINEERING'], std: '施工管理部', prefix: 'CIVIL ENGINEERING', rank: 110 },
+    { keys: ['质检部', '化验室', '质检中心', '检化验', '实验室', 'LABOLATORIUM', 'LABORATORIUM'], std: '质检部', prefix: 'LABOLATORIUM', rank: 120 },
+    { keys: ['火法码头', '码头运营中心', '码头', 'JETTY HJF', 'JETTY'], std: '火法码头', prefix: 'JETTY HJF', rank: 130 },
+    { keys: ['设备部', '设备科', 'EQUIPMENT'], std: '设备部', prefix: 'EQUIPMENT', rank: 140 },
+    { keys: ['氧气站', '空压站', '制氧站', '制氧车间', '制氧', 'OXYGEN STATION', 'OXYGEN'], std: '氧气站', prefix: 'OXYGEN STATION', rank: 150 },
+    { keys: ['电仪部', '电力服务中心', '变电站', '供电车间', '电气车间', '电仪', 'ELEKTRIK', 'ELECTRICAL'], std: '电仪部', prefix: 'ELEKTRIK', rank: 160 },
+    { keys: ['调度中心', '技术调度室', '调度室', '调度', 'DISPATCH'], std: '调度中心', prefix: 'DISPATCH', rank: 170 },
+    { keys: ['汽修厂', 'P2汽修', '运输汽修部', '汽修车间', '汽修班', '汽修', 'WORKSHOP'], std: '汽修厂', prefix: 'WORKSHOP', rank: 180 },
+    { keys: ['电厂', '发电厂', '动力', 'POWERPLANT', 'POWER PLANT'], std: '电厂', prefix: 'POWERPLANT', rank: 190 },
+    { keys: ['水系统', '水泵房', '水处理车间', '水处理', '循环水', '净水站', 'POMPA AIR'], std: '水系统', prefix: 'POMPA AIR', rank: 200 },
+    { keys: ['安环部', '安全部', '安全科', '安环', 'HSE (SAFETY)', 'HSE(SAFETY)', 'HSE', 'SAFETY'], std: '安环部', prefix: 'HSE (SAFETY)', rank: 210 },
+    { keys: ['环境部', '环保部', 'ENVIRONMENT'], std: '环境部', prefix: 'ENVIRONMENT', rank: 220 },
+    { keys: ['仓储物流部', '仓储物流', '仓储部', '物流部', '物流', '仓储'], std: '仓储物流部', prefix: '', noPrefix: true, rank: 230 },
+    { keys: ['诊所', '医务室', '卫生所', '医疗', 'KLINIK'], std: '诊所', prefix: 'KLINIK', rank: 240 },
+    { keys: ['中方食堂', '食堂', 'HJF KITCHEN', 'KITCHEN'], std: '中方食堂', prefix: 'HJF KITCHEN', rank: 250 },
+    { keys: ['生产部', '生产部公共', 'PRODUKSI'], std: '生产部', prefix: 'PRODUKSI', rank: 260 },
+    { keys: ['中方行政', '现场人事行政', '行政部', 'ADM TKA'], std: '中方行政', prefix: 'ADM TKA', rank: 270 },
+    { keys: ['印方后勤服务', '后勤服务部', '后勤服务', 'GA SERVICE TKI'], std: '印方后勤服务', prefix: 'GA SERVICE TKI', rank: 280 },
+    { keys: ['印方后勤维修', '后勤维修部', '后勤维修', 'GA MTC TKI'], std: '印方后勤维修', prefix: 'GA MTC TKI', rank: 290 },
+    { keys: ['后勤运输', '后勤运输部', '运输部', 'GA Transport'], std: '后勤运输', prefix: 'GA Transport', rank: 300 },
+    { keys: ['印方人事', 'HR TKI', '人事部', '人事'], std: '印方人事', prefix: 'HR TKI', rank: 310 },
+    { keys: ['IT部门', '信息部', '信息管理', 'IT'], std: 'IT', prefix: 'IT', rank: 320 }
+  ];
+
+  const OST_PERSON_LS_KEY = 'wb_ost_dept_persons_v1';
+  const OST_PERSON_D1_KEY = 'ost_dept_persons_v1';
+
+  function normOstDeptKey(s) {
+    return U.cleanStr(s)
+      .replace(/[（(][^）)]*[）)]/g, '')
+      .replace(/(?:公共|车间|部门|中心|科|部)$/g, '')
+      .replace(/[\s\-_]+/g, '')
+      .toUpperCase();
+  }
+
+  function matchOstDeptPreset(label) {
+    const s = U.cleanStr(label);
+    if (!s) return null;
+    const up = s.toUpperCase();
+    let best = null;
+    let bestLen = 0;
+    for (const d of OST_DEPT_PRESETS) {
+      for (const k of d.keys) {
+        const ku = k.toUpperCase();
+        if (up.includes(ku) && ku.length > bestLen) {
+          best = d;
+          bestLen = ku.length;
+        }
+      }
+    }
+    return best;
+  }
+
+  // 全局共享 OST 车间↔领料人缓存服务（OST 面板与劳保面板双向实时同步 + 本地/云端 D1 持久化）
+  const ostDeptPersonStore = (() => {
+    let items = [];
+    let loaded = false;
+
+    const readLocal = () => {
+      try {
+        const raw = localStorage.getItem(OST_PERSON_LS_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (_) { return []; }
+    };
+
+    const normalizeEntry = (e) => {
+      if (!e || typeof e !== 'object') return null;
+      const person = U.cleanStr(e.person);
+      const rawStd = U.cleanStr(e.std || e.dept || e.workshop);
+      if (!person || !rawStd) return null;
+      const preset = matchOstDeptPreset(rawStd);
+      const std = preset ? preset.std : rawStd;
+      const prefix = e.prefix !== undefined ? U.cleanStr(e.prefix) : (preset ? (preset.prefix || '') : '');
+      return {
+        person,
+        std,
+        prefix,
+        source: e.source === 'laobao' || e.source === 'ost' ? e.source : 'manual',
+        updatedAt: Number(e.updatedAt) || Date.now()
+      };
+    };
+
+    const mergeLists = (a, b) => {
+      const map = new Map();
+      const feed = (arr) => {
+        (arr || []).forEach(raw => {
+          const item = normalizeEntry(raw);
+          if (!item) return;
+          const key = `${item.person.toUpperCase()}||${item.std.toUpperCase()}`;
+          const prev = map.get(key);
+          if (!prev) {
+            map.set(key, item);
+          } else if (item.source === 'manual' && prev.source !== 'manual') {
+            map.set(key, item);
+          } else if (prev.source === item.source && item.updatedAt > prev.updatedAt) {
+            map.set(key, item);
+          }
+        });
+      };
+      feed(a);
+      feed(b);
+      return Array.from(map.values());
+    };
+
+    const persist = (silentEvent = false) => {
+      try { localStorage.setItem(OST_PERSON_LS_KEY, JSON.stringify(items)); } catch (_) {}
+      try {
+        if (WB.Store && typeof WB.Store.save === 'function') {
+          WB.Store.save(OST_PERSON_D1_KEY, { items, updatedAt: Date.now() });
+        }
+      } catch (_) {}
+      if (!silentEvent && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+        try { window.dispatchEvent(new CustomEvent('wb-ost-persons-updated', { detail: { count: items.length, items: items.slice() } })); } catch (_) {}
+      }
+    };
+
+    items = mergeLists(readLocal(), []);
+
+    return {
+      presets: OST_DEPT_PRESETS,
+      matchDeptPreset: matchOstDeptPreset,
+      list() { return items.slice(); },
+      async load(force = false) {
+        if (loaded && !force) return items.slice();
+        const localArr = readLocal();
+        let remoteArr = [];
+        try {
+          if (WB.Store && typeof WB.Store.load === 'function') {
+            const saved = await WB.Store.load(OST_PERSON_D1_KEY);
+            if (saved && Array.isArray(saved.items)) remoteArr = saved.items;
+            else if (Array.isArray(saved)) remoteArr = saved;
+          }
+        } catch (_) {}
+        items = mergeLists(localArr, remoteArr);
+        loaded = true;
+        try { localStorage.setItem(OST_PERSON_LS_KEY, JSON.stringify(items)); } catch (_) {}
+        return items.slice();
+      },
+      upsert(person, deptLabel, prefixOverride, source = 'manual') {
+        const p = U.cleanStr(person);
+        const rawDept = U.cleanStr(deptLabel);
+        if (!p || !rawDept) return false;
+        const preset = matchOstDeptPreset(rawDept);
+        const std = preset ? preset.std : rawDept;
+        const prefix = prefixOverride !== undefined ? U.cleanStr(prefixOverride) : (preset ? (preset.prefix || '') : '');
+        const entry = { person: p, std, prefix, source, updatedAt: Date.now() };
+        const idx = items.findIndex(m => m.person.toUpperCase() === p.toUpperCase());
+        if (idx >= 0) {
+          if (items[idx].source === 'manual' && source !== 'manual' && items[idx].std === std) return false;
+          items[idx] = entry;
+        } else {
+          items.unshift(entry);
+        }
+        persist(false);
+        return true;
+      },
+      batchLearnFromLaobao(pairs) {
+        if (!Array.isArray(pairs) || !pairs.length) return 0;
+        let changed = 0;
+        pairs.forEach(pair => {
+          if (!pair) return;
+          const p = U.cleanStr(pair.person);
+          const rawDept = U.cleanStr(pair.dept);
+          if (!p || !rawDept) return;
+          if (/^(?:领料人|姓名|工号|序号|未知|暂无|-|—)$/.test(p)) return;
+          const preset = matchOstDeptPreset(rawDept);
+          const std = preset ? preset.std : rawDept;
+          const prefix = preset ? (preset.prefix || '') : '';
+          // 如果该领料人已是手动维护的记录，不覆盖其车间；否则新增或刷新
+          const exist = items.find(m => m.person.toUpperCase() === p.toUpperCase());
+          if (exist) {
+            if (exist.source === 'manual') return;
+            if (exist.std === std && exist.prefix === prefix) return;
+            exist.std = std;
+            exist.prefix = prefix;
+            exist.updatedAt = Date.now();
+            changed++;
+          } else {
+            items.push({ person: p, std, prefix, source: 'laobao', updatedAt: Date.now() });
+            changed++;
+          }
+        });
+        if (changed > 0) persist(false);
+        return changed;
+      },
+      remove(idx) {
+        if (idx < 0 || idx >= items.length) return false;
+        items.splice(idx, 1);
+        persist(false);
+        return true;
+      },
+      resolveByDept(deptLabel) {
+        const raw = U.cleanStr(deptLabel);
+        if (!raw) return [];
+        const preset = matchOstDeptPreset(raw);
+        const targetStd = preset ? preset.std : raw;
+        const targetNk = normOstDeptKey(targetStd);
+        const rawUp = raw.toUpperCase();
+        const scored = [];
+        items.forEach(m => {
+          const mStdUp = m.std.toUpperCase();
+          const mPrefixUp = (m.prefix || '').toUpperCase();
+          const mNk = normOstDeptKey(m.std);
+          let score = 0;
+          if (mStdUp === targetStd.toUpperCase() || mStdUp === rawUp) score = 100;
+          else if (mPrefixUp && (mPrefixUp === rawUp || rawUp.includes(mPrefixUp))) score = 90;
+          else if (targetNk && mNk && mNk === targetNk) score = 85;
+          else if (targetNk.length >= 2 && mNk.length >= 2 && (mNk.includes(targetNk) || targetNk.includes(mNk))) score = 60;
+          if (score > 0) {
+            scored.push({
+              person: m.person,
+              score: score + (m.source === 'manual' ? 10 : 0),
+              updatedAt: m.updatedAt || 0
+            });
+          }
+        });
+        scored.sort((a, b) => (b.score - a.score) || (b.updatedAt - a.updatedAt));
+        return Array.from(new Set(scored.map(s => s.person)));
+      },
+      resolveByPerson(personName) {
+        const p = U.cleanStr(personName).toUpperCase();
+        if (!p) return null;
+        return items.find(m => m.person.toUpperCase() === p) || null;
+      }
+    };
+  })();
+  WB.OstDeptPersons = ostDeptPersonStore;
+
+  function openOstDeptPersonModal(root, prefillPerson = '', prefillDept = '') {
+    const old = document.getElementById('wb-ost-dept-modal');
+    if (old) old.remove();
+
+    const mask = document.createElement('div');
+    mask.id = 'wb-ost-dept-modal';
+    mask.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(15,23,42,.52);backdrop-filter:blur(2px);display:flex;align-items:center;justify-content:center;padding:16px;';
+
+    const presetOpts = OST_DEPT_PRESETS.map(d =>
+      `<option value="${U.escHtml(d.std)}">${U.escHtml(d.std)}${d.prefix ? ` (${U.escHtml(d.prefix)})` : ' (无前缀)'}</option>`
+    ).join('') + `<option value="__CUSTOM__">+ 自定义新车间...</option>`;
+
+    mask.innerHTML = `
+      <div style="background:#fff;border-radius:14px;width:min(760px,96vw);max-height:88vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 60px rgba(15,23,42,.35);border:1px solid #cbd5e1;font-size:13px;">
+        <div style="background:#1e293b;color:#fff;padding:12px 16px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
+          <div>
+            <div style="font-size:15px;font-weight:800;">👥 OST 维护车间与领料人对应关系</div>
+            <div style="font-size:11.5px;color:#cbd5e1;margin-top:2px;">OST 车间与 HJF 一致（安环为 HSE (SAFETY)），领料人完全独立；劳保表格里的 OST 领料人也会自动记录到此缓存</div>
+          </div>
+          <button type="button" id="ost-dm-close" style="border:none;background:rgba(255,255,255,.14);color:#fff;border-radius:8px;padding:4px 10px;cursor:pointer;font-weight:700;">✕</button>
+        </div>
+        <div style="padding:14px 16px;overflow-y:auto;display:flex;flex-direction:column;gap:12px;">
+          <div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:10px;">
+            <div style="font-weight:800;color:#1e3a8a;">➕ 新增 / 覆盖 OST 领料人映射</div>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;">
+              <div>
+                <label style="display:block;color:#475569;font-size:12px;margin-bottom:4px;">领料人姓名（支持中文或英文名）</label>
+                <input type="text" id="ost-dm-person" value="${U.escHtml(prefillPerson)}" placeholder="如：张素根 / 吕志超（Andy Wijaya）" style="width:100%;height:34px;padding:0 10px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;box-sizing:border-box;" />
+              </div>
+              <div>
+                <label style="display:block;color:#475569;font-size:12px;margin-bottom:4px;">归属车间（选标准车间或自定义）</label>
+                <select id="ost-dm-dept" style="width:100%;height:34px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;box-sizing:border-box;">${presetOpts}</select>
+              </div>
+              <div>
+                <label style="display:block;color:#475569;font-size:12px;margin-bottom:4px;">英文前缀（安环默认 HSE (SAFETY)）</label>
+                <input type="text" id="ost-dm-prefix" placeholder="如：HSE (SAFETY)" style="width:100%;height:34px;padding:0 10px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;box-sizing:border-box;" />
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;">
+              <div id="ost-dm-custom-wrap" style="display:none;flex:1;min-width:180px;">
+                <label style="display:block;color:#475569;font-size:12px;margin-bottom:4px;">自定义新车间名称</label>
+                <input type="text" id="ost-dm-custom-dept" placeholder="输入新车间名" style="width:100%;height:34px;padding:0 10px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;box-sizing:border-box;" />
+              </div>
+              <button type="button" id="ost-dm-save" class="btn btn-primary" style="height:34px;padding:0 16px;">💾 保存并立即生效</button>
+            </div>
+          </div>
+
+          <div>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+              <span style="font-weight:800;color:#334155;">📌 已缓存的 OST 领料人映射（OST 与劳保共用）</span>
+              <span id="ost-dm-count" style="color:#64748b;font-size:12px;">0 条</span>
+            </div>
+            <div style="border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;max-height:320px;overflow-y:auto;">
+              <table style="width:100%;border-collapse:collapse;font-size:12.5px;">
+                <thead style="background:#f8fafc;position:sticky;top:0;">
+                  <tr>
+                    <th style="padding:7px 10px;text-align:left;border-bottom:1px solid #e2e8f0;">领料人</th>
+                    <th style="padding:7px 10px;text-align:left;border-bottom:1px solid #e2e8f0;">归属车间</th>
+                    <th style="padding:7px 10px;text-align:left;border-bottom:1px solid #e2e8f0;">英文前缀</th>
+                    <th style="padding:7px 10px;text-align:center;border-bottom:1px solid #e2e8f0;width:72px;">来源</th>
+                    <th style="padding:7px 10px;text-align:center;border-bottom:1px solid #e2e8f0;width:110px;">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="ost-dm-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    document.body.appendChild(mask);
+
+    const sel = mask.querySelector('#ost-dm-dept');
+    const customWrap = mask.querySelector('#ost-dm-custom-wrap');
+    const customInp = mask.querySelector('#ost-dm-custom-dept');
+    const prefixInp = mask.querySelector('#ost-dm-prefix');
+    const personInp = mask.querySelector('#ost-dm-person');
+    const tbody = mask.querySelector('#ost-dm-tbody');
+    const cntEl = mask.querySelector('#ost-dm-count');
+
+    const syncPrefix = () => {
+      if (sel.value === '__CUSTOM__') {
+        customWrap.style.display = '';
+        prefixInp.value = '';
+      } else {
+        customWrap.style.display = 'none';
+        const found = OST_DEPT_PRESETS.find(d => d.std === sel.value);
+        prefixInp.value = found ? (found.prefix || '') : '';
+      }
+    };
+
+    if (prefillDept) {
+      const p = matchOstDeptPreset(prefillDept);
+      if (p) sel.value = p.std;
+    }
+    syncPrefix();
+    sel.onchange = syncPrefix;
+
+    const renderList = () => {
+      const list = ostDeptPersonStore.list();
+      cntEl.textContent = `${list.length} 条`;
+      if (!list.length) {
+        tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:18px;color:#94a3b8;">暂无 OST 领料人缓存（可上方手动新增，或导入劳保表自动学习记录）</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = list.map((m, idx) => `
+        <tr style="border-bottom:1px solid #f1f5f9;">
+          <td style="padding:7px 10px;font-weight:700;color:#0f172a;">${U.escHtml(m.person)}</td>
+          <td style="padding:7px 10px;color:#1d4ed8;font-weight:600;">${U.escHtml(m.std)}</td>
+          <td style="padding:7px 10px;color:#475569;font-family:ui-monospace,monospace;">${U.escHtml(m.prefix || '(无)')}</td>
+          <td style="padding:7px 10px;text-align:center;">
+            <span style="display:inline-block;padding:1px 6px;border-radius:999px;font-size:11px;font-weight:700;${m.source === 'laobao' ? 'background:#fef3c7;color:#92400e;' : 'background:#dbeafe;color:#1d4ed8;'}">${m.source === 'laobao' ? '劳保自动' : '手动'}</span>
+          </td>
+          <td style="padding:7px 10px;text-align:center;">
+            <button type="button" data-edit="${idx}" style="border:none;background:#e0f2fe;color:#0369a1;border-radius:5px;padding:2px 7px;cursor:pointer;font-weight:700;margin-right:4px;">编辑</button>
+            <button type="button" data-del="${idx}" style="border:none;background:#ffe4e6;color:#be123c;border-radius:5px;padding:2px 7px;cursor:pointer;font-weight:700;">删除</button>
+          </td>
+        </tr>
+      `).join('');
+
+      tbody.querySelectorAll('[data-edit]').forEach(btn => {
+        btn.onclick = () => {
+          const rec = ostDeptPersonStore.list()[Number(btn.dataset.edit)];
+          if (!rec) return;
+          personInp.value = rec.person;
+          if (OST_DEPT_PRESETS.some(d => d.std === rec.std)) {
+            sel.value = rec.std;
+            customWrap.style.display = 'none';
+          } else {
+            sel.value = '__CUSTOM__';
+            customWrap.style.display = '';
+            customInp.value = rec.std;
+          }
+          prefixInp.value = rec.prefix || '';
+          personInp.focus();
+        };
+      });
+      tbody.querySelectorAll('[data-del]').forEach(btn => {
+        btn.onclick = () => {
+          ostDeptPersonStore.remove(Number(btn.dataset.del));
+          renderList();
+          U.toast('已删除该条 OST 领料人映射', 'info');
+        };
+      });
+    };
+
+    mask.querySelector('#ost-dm-save').onclick = () => {
+      const p = U.cleanStr(personInp.value);
+      const std = sel.value === '__CUSTOM__' ? U.cleanStr(customInp.value) : sel.value;
+      const prefix = U.cleanStr(prefixInp.value);
+      if (!p) return U.toast('请输入领料人姓名', 'warn');
+      if (!std) return U.toast('请选择或输入归属车间', 'warn');
+      ostDeptPersonStore.upsert(p, std, prefix, 'manual');
+      personInp.value = '';
+      renderList();
+      U.toast(`✅ 已保存 OST 领料人：${p} → ${std}${prefix ? ` (${prefix})` : ''}`, 'success');
+    };
+
+    const closeModal = () => {
+      mask.remove();
+      if (root && root.isConnected) renderModule(root);
+    };
+    mask.querySelector('#ost-dm-close').onclick = closeModal;
+    mask.onclick = e => { if (e.target === mask) closeModal(); };
+
+    renderList();
+  }
+
   let state = {
     subTab: 'daily',     // 'daily' | 'p9'
     stockMap: new Map(), // code -> [{ name, spec, wh, loc, qty }]
@@ -1270,9 +1680,19 @@
       U.toast('截图识别引擎未就绪，请 Ctrl+Shift+R 刷新页面', 'error');
       return;
     }
-    // 从已导入的 OST 申报单/筛选结果中自动提取「车间/部门 → 默认领料人」映射
+    // 合并 OST 领料人缓存 + OST 标准车间 + 已导入 OST 申报单，自动提取「车间/部门 → 默认领料人」映射
     const deptPersonMap = new Map();
     const allPersonSet = new Set();
+    const deptSet = new Set(OST_DEPT_PRESETS.map(d => d.std));
+    ostDeptPersonStore.list().forEach(m => {
+      if (m.std) deptSet.add(m.std);
+      if (m.person) allPersonSet.add(m.person);
+      if (m.std && m.person) {
+        if (!deptPersonMap.has(m.std)) deptPersonMap.set(m.std, []);
+        const arr = deptPersonMap.get(m.std);
+        if (!arr.includes(m.person)) arr.push(m.person);
+      }
+    });
     const rawH0 = state.dailyRawHeaders || [];
     const idxP0 = rawH0.findIndex(h => /领料人|领用人|申请人|姓名/.test(h));
     const idxD0 = rawH0.findIndex(h => /领料部门|部门|车间|班组|单位名称/.test(h));
@@ -1280,6 +1700,7 @@
       const p = idxP0 >= 0 ? U.cleanStr(r[idxP0]) : '';
       const d = idxD0 >= 0 ? U.cleanStr(r[idxD0]) : '';
       if (p) allPersonSet.add(p);
+      if (d) deptSet.add(d);
       if (d && p) {
         if (!deptPersonMap.has(d)) deptPersonMap.set(d, []);
         const arr = deptPersonMap.get(d);
@@ -1290,8 +1711,8 @@
       const p = U.cleanStr(r[1]);
       if (p) allPersonSet.add(p);
     });
-    const existingDepts = Array.from(deptPersonMap.keys()).slice(0, 40);
-    const existingPersons = Array.from(allPersonSet).slice(0, 40);
+    const existingDepts = Array.from(deptSet).slice(0, 60);
+    const existingPersons = Array.from(allPersonSet).slice(0, 60);
 
     WB.ScreenshotOcr.openTaskModal({
       module: 'ost',
@@ -1307,15 +1728,17 @@
       deptSuggestions: existingDepts,
       personSuggestions: existingPersons,
       resolveDeptPersons(rawDept) {
-        const q = U.cleanStr(rawDept).toUpperCase();
+        const q = U.cleanStr(rawDept);
         if (!q) return [];
+        const cached = ostDeptPersonStore.resolveByDept(q);
+        const out = [...cached];
+        const qu = q.toUpperCase();
         for (const [k, ps] of deptPersonMap.entries()) {
-          if (k.toUpperCase() === q) return ps;
+          if (k.toUpperCase() === qu || k.toUpperCase().includes(qu) || qu.includes(k.toUpperCase())) {
+            ps.forEach(p => { if (!out.includes(p)) out.push(p); });
+          }
         }
-        for (const [k, ps] of deptPersonMap.entries()) {
-          if (k.toUpperCase().includes(q) || q.includes(k.toUpperCase())) return ps;
-        }
-        return [];
+        return out;
       },
       initialFiles: initialFiles || [],
       lookupByCode: lookupOstStockByCode,
@@ -1748,6 +2171,7 @@
           <button class="btn" id="o-up-stock" title="导入 OST 现存量表 (.xls/.xlsx)">📚 导入库存</button>
           <input type="file" id="o-in-stock" accept=".xls,.xlsx,.csv" class="hidden-input" />
           <button class="btn" id="o-search-stock" ${!state.stockMap.size ? 'disabled' : ''} style="background:#eff6ff;color:#1d4ed8;border-color:#93c5fd;font-weight:700;" title="打开 OST 现存量实时搜索窗口（搜编码/名称/规格/仓库/货位）">🔍 查询库存</button>
+          <button class="btn" id="o-dept-persons" style="background:#f8fafc;color:#334155;border-color:#cbd5e1;font-weight:700;" title="维护 OST 车间与领料人对应关系（安环为 HSE (SAFETY)，与劳保面板共用缓存）">👥 领料人维护${ostDeptPersonStore.list().length ? ` (${ostDeptPersonStore.list().length})` : ''}</button>
           <span id="o-stock-pill" class="pill ${state.stockMap.size ? 'pill-green' : 'pill-orange'}" style="display:inline-flex;align-items:center;gap:5px;${state.stockMap.size ? 'cursor:pointer;' : ''}" title="${state.stockMap.size ? '点击直接打开 OST 现存量查询窗口' : ''}">
             ${state.stockMap.size ? `现存量：${state.stockCount} 条 / ${state.stockMap.size} 编码 <button id="o-clr-stock" type="button" title="清空现存量" style="border:none;background:none;color:inherit;cursor:pointer;font-weight:700;padding:0 2px;font-size:13px;">×</button>` : '未导入现存量'}
           </span>
@@ -1920,6 +2344,8 @@
 
     const btnSearchStock = root.querySelector('#o-search-stock');
     if (btnSearchStock) btnSearchStock.onclick = () => openOstStockModal();
+    const btnDeptPersons = root.querySelector('#o-dept-persons');
+    if (btnDeptPersons) btnDeptPersons.onclick = () => openOstDeptPersonModal(root);
     const btnRestockPill = root.querySelector('#o-restock-pill');
     if (btnRestockPill) btnRestockPill.onclick = () => openP9RestockModal(root);
     const btnP9RestockOpen = root.querySelector('#o-p9-restock-open');
@@ -2485,6 +2911,7 @@
       this._root = container;
       renderModule(container);
       await hydrateState();
+      await ostDeptPersonStore.load();
       await refreshP9RestockSummary();
       renderModule(container);
       if (!this._pasteBound) {
@@ -2575,6 +3002,14 @@
             renderModule(lastMountedRoot);
           }
         }).catch(() => {});
+      }
+    });
+    window.addEventListener('wb-ost-persons-updated', e => {
+      if (!lastMountedRoot || !lastMountedRoot.isConnected) return;
+      const btn = lastMountedRoot.querySelector('#o-dept-persons');
+      if (btn) {
+        const cnt = (e && e.detail && Number(e.detail.count)) || ostDeptPersonStore.list().length;
+        btn.textContent = cnt ? `👥 领料人维护 (${cnt})` : '👥 领料人维护';
       }
     });
   }
