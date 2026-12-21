@@ -75,6 +75,50 @@
     return best;
   }
 
+  function stripOstPrefix(rawPerson, explicitPrefix = '') {
+    let s = U.cleanStr(rawPerson);
+    if (!s) return '';
+    const prefixes = [];
+    if (explicitPrefix) prefixes.push(U.cleanStr(explicitPrefix));
+    OST_DEPT_PRESETS.forEach(d => { if (d.prefix) prefixes.push(d.prefix); });
+    prefixes.push('SAFETY', 'HSE(SAFETY)', 'HSE');
+    // 按长度降序剥离前缀，避免短前缀误截
+    const uniq = Array.from(new Set(prefixes.filter(Boolean))).sort((a, b) => b.length - a.length);
+    for (const pf of uniq) {
+      if (s.toUpperCase().startsWith(pf.toUpperCase() + ' ')) {
+        s = s.slice(pf.length).trim();
+        break;
+      }
+    }
+    return s;
+  }
+
+  function formatOstPersonWithPrefix(rawPerson, deptHint = '') {
+    const raw = U.cleanStr(rawPerson);
+    const hint = U.cleanStr(deptHint);
+    if (!raw && !hint) return '';
+    // 已有有效前缀（如 HSE (SAFETY) xxx 或 FURNACE 1 xxx）直接标准化保留
+    const stripped = stripOstPrefix(raw);
+    const cached = stripped ? ostDeptPersonStore.resolveByPerson(stripped) : null;
+    let std = cached ? cached.std : '';
+    let prefix = cached ? (cached.prefix || '') : '';
+    let noPrefix = std === '仓储物流部';
+    if (!cached && hint) {
+      const preset = matchOstDeptPreset(hint);
+      if (preset) {
+        std = preset.std;
+        prefix = preset.prefix || '';
+        noPrefix = !!preset.noPrefix;
+      }
+    }
+    if (noPrefix || /仓储|物流/.test(std || hint) || /^(?:郑发友|周磊|苏效军|亓文星|韩延伟)$/.test(stripped)) {
+      return stripped || raw;
+    }
+    if (!prefix) return raw;
+    if (raw.toUpperCase().startsWith(prefix.toUpperCase())) return raw;
+    return stripped ? `${prefix} ${stripped}` : `${prefix} `;
+  }
+
   // 全局共享 OST 车间↔领料人缓存服务（OST 面板与劳保面板双向实时同步 + 本地/云端 D1 持久化）
   const ostDeptPersonStore = (() => {
     let items = [];
@@ -162,12 +206,14 @@
         return items.slice();
       },
       upsert(person, deptLabel, prefixOverride, source = 'manual') {
-        const p = U.cleanStr(person);
+        const rawP = U.cleanStr(person);
         const rawDept = U.cleanStr(deptLabel);
-        if (!p || !rawDept) return false;
+        if (!rawP || !rawDept) return false;
         const preset = matchOstDeptPreset(rawDept);
         const std = preset ? preset.std : rawDept;
         const prefix = prefixOverride !== undefined ? U.cleanStr(prefixOverride) : (preset ? (preset.prefix || '') : '');
+        const p = stripOstPrefix(rawP, prefix);
+        if (!p) return false;
         const entry = { person: p, std, prefix, source, updatedAt: Date.now() };
         const idx = items.findIndex(m => m.person.toUpperCase() === p.toUpperCase());
         if (idx >= 0) {
@@ -184,13 +230,14 @@
         let changed = 0;
         pairs.forEach(pair => {
           if (!pair) return;
-          const p = U.cleanStr(pair.person);
+          const rawP = U.cleanStr(pair.person);
           const rawDept = U.cleanStr(pair.dept);
-          if (!p || !rawDept) return;
-          if (/^(?:领料人|姓名|工号|序号|未知|暂无|-|—)$/.test(p)) return;
+          if (!rawP || !rawDept) return;
           const preset = matchOstDeptPreset(rawDept);
           const std = preset ? preset.std : rawDept;
           const prefix = preset ? (preset.prefix || '') : '';
+          const p = stripOstPrefix(rawP, prefix);
+          if (!p || /^(?:领料人|姓名|工号|序号|未知|暂无|-|—)$/.test(p)) return;
           // 如果该领料人已是手动维护的记录，不覆盖其车间；否则新增或刷新
           const exist = items.find(m => m.person.toUpperCase() === p.toUpperCase());
           if (exist) {
@@ -392,6 +439,7 @@
       tbody.querySelectorAll('[data-del]').forEach(btn => {
         btn.onclick = () => {
           ostDeptPersonStore.remove(Number(btn.dataset.del));
+          if (state.dailyRawRows && state.dailyRawRows.length) rebuildDailyOutput();
           renderList();
           U.toast('已删除该条 OST 领料人映射', 'info');
         };
@@ -405,6 +453,7 @@
       if (!p) return U.toast('请输入领料人姓名', 'warn');
       if (!std) return U.toast('请选择或输入归属车间', 'warn');
       ostDeptPersonStore.upsert(p, std, prefix, 'manual');
+      if (state.dailyRawRows && state.dailyRawRows.length) rebuildDailyOutput();
       personInp.value = '';
       renderList();
       U.toast(`✅ 已保存 OST 领料人：${p} → ${std}${prefix ? ` (${prefix})` : ''}`, 'success');
@@ -1032,7 +1081,7 @@
       }
 
       const dateVal = iDate >= 0 ? (row[iDate] || '') : '';
-      const personVal = iPerson >= 0 ? (row[iPerson] || '') : '';
+      const rawPersonVal = iPerson >= 0 ? (row[iPerson] || '') : '';
       let whVal = iWh >= 0 ? (row[iWh] || '') : '';
       if (!whVal && stockHits.length && stockHits[0].wh) whVal = stockHits[0].wh;
       const codeVal = lookupCode || (iCode >= 0 ? U.formatCode(row[iCode]) : '');
@@ -1041,6 +1090,9 @@
       const unitVal = iUnit >= 0 ? (row[iUnit] || '') : '';
       const qtyVal = iQty >= 0 ? (row[iQty] || '') : '';
       const remVal = iRem >= 0 ? (row[iRem] || '') : '';
+      const iDeptCol = rawH.findIndex(h => /领料部门|部门|车间|班组|单位名称/.test(h));
+      const deptHint = (iDeptCol >= 0 ? (row[iDeptCol] || '') : '') || remVal || state.dailyFileName || '';
+      const personVal = formatOstPersonWithPrefix(rawPersonVal, deptHint);
       const projCat = '00';
       const usagePos = classifyUsagePos(codeVal, nameVal, stockHits);
 
@@ -1772,8 +1824,13 @@
         payload.rows.forEach(item => {
           const row = new Array(rawH.length).fill('');
           if (iDate >= 0) row[iDate] = payload.date || '';
-          if (iDept >= 0 && iDept !== iPerson) row[iDept] = item.dept || payload.dept || '';
-          if (iPerson >= 0) row[iPerson] = item.person || payload.person || item.dept || payload.dept || '';
+          const itemDept = U.cleanStr(item.dept || payload.dept || '');
+          const itemPerson = U.cleanStr(item.person || payload.person || '');
+          if (itemDept && itemPerson) {
+            try { ostDeptPersonStore.upsert(itemPerson, itemDept, undefined, 'ost'); } catch (_) {}
+          }
+          if (iDept >= 0 && iDept !== iPerson) row[iDept] = itemDept;
+          if (iPerson >= 0) row[iPerson] = formatOstPersonWithPrefix(itemPerson, itemDept) || itemDept;
           if (iWh >= 0) row[iWh] = item.warehouse || payload.warehouse || '';
           if (iCode >= 0) row[iCode] = U.formatCode(item.code || '');
           if (iName >= 0) row[iName] = item.name || '';

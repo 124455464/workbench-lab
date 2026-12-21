@@ -3822,7 +3822,7 @@
           }
           const person = Object.prototype.hasOwnProperty.call(ov.personByWs, personKey)
             ? ov.personByWs[personKey]
-            : (isOst ? (rawPerson || label) : formatPersonWithWorkshopEn(label, rawPerson, co));
+            : formatPersonWithWorkshopEn(label, rawPerson, co);
 
           const defaultRemark = isOst ? `${label} ${defaultNextMonthRemark}` : defaultNextMonthRemark;
           const remark = rf.remark !== undefined ? rf.remark : defaultRemark;
@@ -3830,7 +3830,7 @@
           const wh = rf.wh !== undefined ? rf.wh : defaultWh;
 
           const missingCode = !U.cleanStr(code);
-          const missingPerson = !U.cleanStr(person) || (!isOst && /^[A-Za-z0-9\s]+$/.test(U.cleanStr(person)) && !rawPerson && !Object.prototype.hasOwnProperty.call(ov.personByWs, personKey));
+          const missingPerson = !U.cleanStr(person) || (/^[A-Za-z0-9\s()]+$/.test(U.cleanStr(person)) && !rawPerson && !Object.prototype.hasOwnProperty.call(ov.personByWs, personKey));
           const meta = {
             co, label, cat, rowKey, codeKey, personKey, origQty, dedQty,
             code, stockQty: stockInfo.stockQty, missingCode, missingPerson,
@@ -4209,7 +4209,7 @@
               ${isOstBar ? `<button class="btn" id="l-batch-date" title="一键统一设置当前 OST 全部出库行的日期（如 2026-12-20）">📅 填日期</button>` : ''}
               <button class="btn" id="l-refresh-cache" title="只读刷新 HJF 领料人缓存与 HJF/OST 现存量编码/货位/库存缓存">🔄 刷新</button>
               <button class="btn btn-danger" id="l-reset-out-edit" ${agg.overrideCount === 0 ? 'disabled' : ''} title="清空劳保出库表的手动与回导修改，恢复默认计算结果">↺ 重置${agg.overrideCount > 0 ? ` (${agg.overrideCount})` : ''}</button>
-              <span class="pill pill-blue" style="font-size:11.5px;" title="已加载外部编码与领料人缓存">领料人 ${extCache.hjfPersonCount}+${HJF_DEPT_PRESETS.length} / HJF编码 ${extCache.hjfCodeCount} / OST编码 ${extCache.ostCodeCount}</span>
+              <span class="pill pill-blue" style="font-size:11.5px;" title="已加载外部编码与领料人缓存">HJF领料人 ${extCache.hjfPersonCount}+${HJF_DEPT_PRESETS.length} / OST领料人 ${extCache.ostPersonCount} / HJF编码 ${extCache.hjfCodeCount} / OST编码 ${extCache.ostCodeCount}</span>
             </div>
             <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:11.5px;">
               <span style="color:#475569;font-weight:700;">排查：</span>
