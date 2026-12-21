@@ -52,6 +52,17 @@
     return false;
   }
 
+  /** 过滤表头/元数据误读为领料人（如 工号、姓名、序号、领料人、ID、NIK、签字 等） */
+  const INVALID_PERSON_RE = /^(?:工号|员工工号|姓名|名字|员工姓名|中文名|印方姓名|领料人|领用人|领料人姓名|领用人姓名|序号|编号|部门|车间|班组|岗位|职位|工种|单位|数量|备注|说明|状态|休假|签字|签名|领用签字|日期|时间|合计|总计|小计|汇总|物料编码|物资编码|存货编码|物资名称|存货名称|物料名称|规格型号|仓库|货位|id|id卡号|id号|卡号|nik|nama|name|no\.?|dept|department|departemen|jabatan|posisi|status|ket|keterangan|remark|total|jumlah)$/i;
+  function sanitizePersonName(raw) {
+    const s = U.cleanStr(raw);
+    if (!s) return '';
+    if (/^\d+$/.test(s)) return '';
+    const stripped = s.replace(/[（(][^）)]*[）)]/g, '').trim();
+    if (!stripped || INVALID_PERSON_RE.test(s) || INVALID_PERSON_RE.test(stripped) || isNonPpeMetaCol(s) || isNonPpeMetaCol(stripped)) return '';
+    return s;
+  }
+
   /** 将各种带[停用]/数量/中印文别名的劳保品名归并到标准分类（杂列返回空串自动剔除） */
   function normalizePpeCategory(rawName) {
     let s = String(rawName || '')
@@ -2233,13 +2244,13 @@
       if (REQ_PURE_UNIT_RE.test(rawQtyCell)) continue;
       const qty = parseReqQty(r[iSumQty]);
       if (!name || qty <= 0) continue;
-      if (/^(?:合计|总计|小计|汇总|total|jumlah|存货名称|物资名称|物料名称|品名|物品名称)$/i.test(name)) continue;
+      if (/^(?:合计|总计|小计|汇总|total|jumlah|存货名称|物资名称|物料名称|品名|物品名称)$/i.test(name) || isNonPpeMetaCol(name)) continue;
       if (isTissueName(name)) { excludedTissue++; continue; }
       const code = iSumCode >= 0 ? U.cleanStr(r[iSumCode]) : '';
       const rawUnit = iSumUnit >= 0 ? U.cleanStr(r[iSumUnit]) : '';
       const conv = convertMaskQtyByUnit(name, qty, rawUnit, rawQtyCell);
       const unit = conv.unit || rawUnit;
-      const person = iSumUser >= 0 ? U.cleanStr(r[iSumUser]) : '';
+      const person = iSumUser >= 0 ? sanitizePersonName(r[iSumUser]) : '';
       const remark = iSumRemark >= 0 ? U.cleanStr(r[iSumRemark]) : '';
       const cleanName = name.replace(/\s+/g, ' ').trim();
       if (!items[cleanName]) {
@@ -3585,6 +3596,7 @@
         const isPower = /电厂|动力/i.test(label);
         const isOxygen = /氧气站|空压站/i.test(label);
         const reqMetaMap = w.reqMetaMap || {};
+        const wsReqPerson = Object.values(reqMetaMap).map(m => sanitizePersonName(m && m.person)).find(Boolean) || '';
 
         cats.forEach(cat => {
           const rowKey = `${co}||${label}||${cat}`;
@@ -3608,7 +3620,7 @@
           const stockInfo = resolveCachedStockInfo(co, cat, code);
 
           const personKey = `${co}||${label}`;
-          const rawPerson = reqMeta.person || resolveCachedPerson(label) || '';
+          const rawPerson = sanitizePersonName(reqMeta.person) || wsReqPerson || sanitizePersonName(resolveCachedPerson(label)) || '';
           const person = Object.prototype.hasOwnProperty.call(ov.personByWs, personKey)
             ? ov.personByWs[personKey]
             : formatPersonWithWorkshopEn(label, rawPerson);
