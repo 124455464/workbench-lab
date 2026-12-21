@@ -208,9 +208,12 @@
       max-width: var(--wb-max-w, 1680px);
       width: 100%;
       margin: 0 auto;
-      transform: translateX(var(--wb-offset-x, 0px));
+      position: relative;
+      left: var(--wb-offset-x, 0px);
       zoom: var(--wb-zoom, 1);
-      transition: transform .12s ease;
+    }
+    .hjf-iframe-shell {
+      zoom: calc(1 / var(--wb-zoom, 1));
     }
     body.wb-edit-mode .mod-pane.active > * {
       position: relative;
@@ -596,7 +599,6 @@
       position: relative;
       user-select: none;
       touch-action: none;
-      will-change: transform;
       cursor: pointer;
     }
     body.wb-edit-mode .wb-flip-tab {
@@ -1069,8 +1071,8 @@
   <!-- 核心公共库 -->
   <script src="./core_utils.js?v=20261216d"></script>
   <!-- 8 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
-  <script src="./modules/mod_hjf_embed.js?v=20261220c"></script>
-  <script src="./modules/mod_kps_embed.js?v=20261220c"></script>
+  <script src="./modules/mod_hjf_embed.js?v=20261220d"></script>
+  <script src="./modules/mod_kps_embed.js?v=20261220d"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261220b"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261220b"></script>
   <script src="./modules/mod_photo_check.js?v=20261220b"></script>
@@ -3248,7 +3250,7 @@
           inpFont.value = String(layout.fontSize);
 
           document.querySelectorAll('iframe').forEach(ifr => {
-            try { ifr.contentWindow && ifr.contentWindow.postMessage({ type: 'wb-layout', fontSize: layout.fontSize }, '*'); } catch {}
+            try { ifr.contentWindow && ifr.contentWindow.postMessage({ type: 'wb-layout', fontSize: layout.fontSize, zoom: layout.zoom }, '*'); } catch {}
           });
         };
 
