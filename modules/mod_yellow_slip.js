@@ -4229,17 +4229,17 @@
         </div>
 
         <div class="toolbar" style="margin-bottom:8px;">
-          <button class="btn btn-primary" id="y-up-xlsx">📂 导 ${primaryBrand} ${isKpsMode ? '14列表' : '表'}</button>
+          <button class="btn btn-primary" id="y-up-xlsx" title="导入 ${primaryBrand} ${isKpsMode ? '14列表' : '16列表'}">📂 导${primaryBrand}</button>
           <input type="file" id="y-in-xlsx" accept=".xlsx,.xls,.csv" class="hidden-input" />
-          <button class="btn" id="y-up-ost-xlsx">📂 导 OST 表</button>
+          <button class="btn" id="y-up-ost-xlsx" title="导入 OST 台账表">📂 导OST</button>
           <input type="file" id="y-in-ost-xlsx" accept=".xlsx,.xls,.csv" class="hidden-input" />
-          <button class="btn" id="y-up-off-xlsx">📂 导不在帐表</button>
+          <button class="btn" id="y-up-off-xlsx" title="导入不在帐台账表">📂 不在帐</button>
           <input type="file" id="y-in-off-xlsx" accept=".xlsx,.xls,.csv" class="hidden-input" />
-          <button class="btn btn-warning" id="y-up-pdf">📄 导入黄单 PDF</button>
+          <button class="btn btn-warning" id="y-up-pdf" title="导入黄单扫描 PDF">📄 导PDF</button>
           <input type="file" id="y-in-pdf" accept=".pdf" multiple class="hidden-input" />
-          <button class="btn btn-success" id="y-paste-table" title="在 WPS 金山文档按 Ctrl+A → Ctrl+C 后点此直接粘贴更新台账（或直接按 Ctrl+V）">📋 粘贴同步表格</button>
+          <button class="btn btn-success" id="y-paste-table" title="在 WPS 金山文档按 Ctrl+A → Ctrl+C 后点此直接粘贴更新台账（或直接按 Ctrl+V）">📋 粘贴表</button>
           <span style="flex:1"></span>
-          <button class="btn" id="y-tools-btn">⚙️ 工具</button>
+          <button class="btn" id="y-tools-btn" title="识别引擎、手动补录单号与清空数据">⚙️ 更多</button>
         </div>
         <div id="y-tools-vault" style="display:none;">
           <label style="font-size:12px;font-weight:600;color:#475569;">识别引擎：</label>
@@ -4258,8 +4258,8 @@
 
         ${(state.rows.length || state.ostRows.length || state.offTableRows.length) ? `
         <div class="toolbar" style="margin-bottom:6px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:6px 10px;">
-          <span style="font-weight:700;color:#1e40af;font-size:12px;">🔍 跨三表快查（后5位/单号/编码）：</span>
-          <input type="text" id="y-tail-search" value="${U.escHtml(state.tailSearch)}" placeholder="输入单号后5位、编码或物资名..." style="width:280px;max-width:100%;" />
+          <span style="font-weight:700;color:#1e40af;font-size:12px;">🔍 跨表快查：</span>
+          <input type="text" id="y-tail-search" value="${U.escHtml(state.tailSearch)}" placeholder="单号后5位 / 编码 / 物资名..." style="width:260px;max-width:100%;" />
           ${kw ? `<button class="btn-sm" id="y-tail-clear">清空</button><span style="font-size:12px;color:#475569;">命中 <b>${quickSearchHits.length}</b> 条</span>` : ''}
         </div>
         ${kw ? `
@@ -4292,13 +4292,13 @@
         ` : `<div id="y-pdf-status" style="display:none;"></div>`}
       </div>
 
-      <!-- 干净清爽的 5 页签切换栏：一次只专注一个台账或照片总览（支持左右丝滑拖拽换顺序） -->
-      <div id="y-subtab-bar" class="toolbar wb-flip-tabs" style="margin-bottom:10px;gap:8px;">
-        <button class="btn y-subtab" data-tab="hjf" style="${tabBtnStyle('hjf', '#2563eb')}">🟦 HJF 台账（${state.rows.length}行 · 已是${hjfRecRows} · 待填${hjfBlankCnt}）</button>
-        <button class="btn y-subtab" data-tab="ost" style="${tabBtnStyle('ost', '#0284c7')}">🟩 OST 台账（${state.ostRows.length}行 · 分离${state.ostRecoveredList.length}单 · 待填${ostBlankCnt}）</button>
-        <button class="btn y-subtab" data-tab="off" style="${tabBtnStyle('off', '#7c3aed')}">🟪 不在帐台账（${state.offTableRows.length}行 · 扫出${state.offLedgerList.length}张 · 待填${offBlankItems.length}）</button>
-        <button class="btn y-subtab" data-tab="photos" style="${tabBtnStyle('photos', '#0f766e')}">📷 照片总览（全${allUploadedPhotos.length} · 成${photoMatchedCnt} · 未核${photoUnmatchedCnt} · 异常${photoProblemCnt}）</button>
-        <button class="btn y-subtab" data-tab="review" style="${tabBtnStyle('review', reviewCount > 0 ? '#dc2626' : '#475569')}">🔍 未识别 / 人工确认（${reviewCount}）</button>
+      <!-- 5 页签切换栏（精简标签，支持左右拖拽换序） -->
+      <div id="y-subtab-bar" class="toolbar wb-flip-tabs" style="margin-bottom:10px;gap:6px;">
+        <button class="btn y-subtab" data-tab="hjf" style="${tabBtnStyle('hjf', '#2563eb')}" title="${primaryBrand} 台账：共${state.rows.length}行 · 已是${hjfRecRows} · 待填${hjfBlankCnt}">🟦 ${primaryBrand} (${state.rows.length}·待${hjfBlankCnt})</button>
+        <button class="btn y-subtab" data-tab="ost" style="${tabBtnStyle('ost', '#0284c7')}" title="OST 台账：共${state.ostRows.length}行 · 分离${state.ostRecoveredList.length}单 · 待填${ostBlankCnt}">🟩 OST (${state.ostRows.length}·待${ostBlankCnt})</button>
+        <button class="btn y-subtab" data-tab="off" style="${tabBtnStyle('off', '#7c3aed')}" title="不在帐台账：共${state.offTableRows.length}行 · 扫出${state.offLedgerList.length}张 · 待填${offBlankItems.length}">🟪 不在帐 (${state.offTableRows.length}·待${offBlankItems.length})</button>
+        <button class="btn y-subtab" data-tab="photos" style="${tabBtnStyle('photos', '#0f766e')}" title="照片总览：全${allUploadedPhotos.length} · 成${photoMatchedCnt} · 未核${photoUnmatchedCnt} · 异常${photoProblemCnt}">📷 照片 (${allUploadedPhotos.length}${photoProblemCnt ? `·异${photoProblemCnt}` : ''})</button>
+        <button class="btn y-subtab" data-tab="review" style="${tabBtnStyle('review', reviewCount > 0 ? '#dc2626' : '#475569')}" title="未识别 / 人工确认">🔍 待审 (${reviewCount})</button>
       </div>
 
       ${tabBodyHtml}

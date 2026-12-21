@@ -316,13 +316,13 @@
           <div class="kpi-card ${st.lastSkippedCount ? 'orange' : ''}"><div class="kpi-label">防重已跳过</div><div class="kpi-val">${st.lastSkippedCount}</div></div>
         </div>
         <div class="toolbar" style="margin-bottom:0;">
-          <button class="btn btn-primary" id="btn-up-xlsx">📂 上传 74 列材料出库单</button>
+          <button class="btn btn-primary" id="btn-up-xlsx" title="上传 ERP 74 列材料出库单">📂 传出库单</button>
           <input type="file" id="in-up-xlsx" accept=".xlsx,.xls,.csv" class="hidden-input" />
           <span class="pill ${st.dedupEnabled ? 'pill-green' : ''}" style="font-size:11.5px;">🛡️ ${isKps ? 'KPS' : 'HJF'}防重：${st.dedupEnabled ? '开' : '关'}</span>
           <span style="flex:1"></span>
-          <button class="btn btn-success" id="btn-copy-tsv" ${!mainRows.length ? 'disabled' : ''}>📋 复制当前表</button>
-          <button class="btn" id="btn-exp-xlsx" ${!mainRows.length ? 'disabled' : ''}>💾 ${isKps ? '导出 KPS 14列 (.xlsx)' : '导出双表 (.xlsx)'}</button>
-          <button class="btn" id="m1-tools-btn">⚙️ 工具</button>
+          <button class="btn btn-success" id="btn-copy-tsv" ${!mainRows.length ? 'disabled' : ''} title="复制当前表到剪贴板">📋 复制</button>
+          <button class="btn" id="btn-exp-xlsx" ${!mainRows.length ? 'disabled' : ''} title="${isKps ? '导出 KPS 14列 (.xlsx)' : '导出双表 (.xlsx)'}">💾 导出</button>
+          <button class="btn" id="m1-tools-btn" title="防重开关、重置防重与清空当前表">⚙️ 更多</button>
         </div>
         <div id="m1-tools-vault" style="display:none;">
           <button class="btn" id="btn-toggle-dedup" style="${st.dedupEnabled ? 'background:#0f766e;color:#fff;border-color:#0f766e;' : 'background:#f1f5f9;color:#475569;border-color:#cbd5e1;'}">
@@ -338,8 +338,8 @@
       <div class="panel">
         <div class="toolbar" style="justify-content:space-between;">
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <button class="btn ${st.activeView === 'main' ? 'btn-primary' : ''}" id="tab-main">${isKps ? 'KPS 材料出库单列表（14列）' : '材料出库单列表'} (${mainRows.length})</button>
-            ${isKps ? '' : `<button class="btn ${st.activeView === 'self' ? 'btn-primary' : ''}" id="tab-self">自取物资 (${st.selfRows.length})</button>`}
+            <button class="btn ${st.activeView === 'main' ? 'btn-primary' : ''}" id="tab-main" title="${isKps ? 'KPS 材料出库单列表（14列）' : '材料出库单列表'}">${isKps ? 'KPS 14列' : '出库单'} (${mainRows.length})</button>
+            ${isKps ? '' : `<button class="btn ${st.activeView === 'self' ? 'btn-primary' : ''}" id="tab-self" title="自取物资清单">自取 (${st.selfRows.length})</button>`}
           </div>
         </div>
         <div id="m1-table-box"></div>

@@ -1082,31 +1082,31 @@
     </div>
   </div>
 
-  <!-- 顶部三页面导航页签 + 精简主操作 -->
+  <!-- 顶部导航页签 + 精简主操作 -->
   <div id="hjfStickyTabBar" class="sticky top-0 z-30 bg-slate-100/95 backdrop-blur-xs border-b border-slate-300 shadow-xs px-3 sm:px-5 pt-1.5 flex flex-wrap items-center justify-between gap-2">
-    <div id="hjfTabNavGroup" class="flex items-center gap-1.5 flex-wrap" title="按住左右拖动可丝滑调换这 4 个页签顺序（自动记住）">
-      <button id="tabBtnWork" data-tab-id="work" onclick="switchPage('work')" class="hjf-tab-btn px-3 py-1.5 text-xs sm:text-sm font-bold rounded-t-lg border-t border-l border-r border-slate-200 bg-white text-blue-700 whitespace-nowrap flex items-center gap-1">
-        <span class="hjf-tab-num">1.</span><span>领料核算工作台</span>
+    <div id="hjfTabNavGroup" class="flex items-center gap-1 flex-wrap" title="按住左右拖动可调换 4 个页签顺序">
+      <button id="tabBtnWork" data-tab-id="work" onclick="switchPage('work')" class="hjf-tab-btn px-2.5 py-1.5 text-xs sm:text-sm font-bold rounded-t-lg border-t border-l border-r border-slate-200 bg-white text-blue-700 whitespace-nowrap flex items-center gap-1" title="领料核算工作台">
+        <span class="hjf-tab-num">1.</span><span>工作台</span>
       </button>
-      <button id="tabBtnToday" data-tab-id="today" onclick="switchPage('today')" class="hjf-tab-btn px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-t-lg text-slate-600 hover:text-slate-900 flex items-center gap-1.5 whitespace-nowrap" title="汇总近2天（今日与昨日）本机日期内提供的全部物资（含补录前几天日期的表格），超2天零点自动从今日表清除，历史出库底表永久保留不清除">
-        <span><span class="hjf-tab-num">2.</span> 📅 今日汇总表</span>
+      <button id="tabBtnToday" data-tab-id="today" onclick="switchPage('today')" class="hjf-tab-btn px-2.5 py-1.5 text-xs sm:text-sm font-semibold rounded-t-lg text-slate-600 hover:text-slate-900 flex items-center gap-1 whitespace-nowrap" title="今日汇总表：保留近2天本机日期内提供的全部物资，超2天零点自动清除，历史底表永久保留">
+        <span><span class="hjf-tab-num">2.</span>今日</span>
         <span id="todayCountBadge" class="px-1.5 py-0.5 text-[11px] rounded-full bg-emerald-100 text-emerald-700 font-bold">0</span>
       </button>
-      <button id="tabBtnMaster" data-tab-id="master" onclick="switchPage('master')" class="hjf-tab-btn px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-t-lg text-slate-600 hover:text-slate-900 flex items-center gap-1.5 whitespace-nowrap">
-        <span><span class="hjf-tab-num">3.</span> 历史出库底表</span>
+      <button id="tabBtnMaster" data-tab-id="master" onclick="switchPage('master')" class="hjf-tab-btn px-2.5 py-1.5 text-xs sm:text-sm font-semibold rounded-t-lg text-slate-600 hover:text-slate-900 flex items-center gap-1 whitespace-nowrap" title="历史出库底表（总账可编辑）">
+        <span><span class="hjf-tab-num">3.</span>底表</span>
         <span id="ledgerCountBadge" class="px-1.5 py-0.5 text-[11px] rounded-full bg-blue-100 text-blue-700 font-bold">0</span>
       </button>
-      <button id="tabBtnProc" data-tab-id="proc" onclick="switchPage('proc')" class="hjf-tab-btn px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-t-lg text-slate-600 hover:text-slate-900 flex items-center gap-1.5 whitespace-nowrap">
-        <span><span class="hjf-tab-num">4.</span> 请购审批 / 未开单</span>
+      <button id="tabBtnProc" data-tab-id="proc" onclick="switchPage('proc')" class="hjf-tab-btn px-2.5 py-1.5 text-xs sm:text-sm font-semibold rounded-t-lg text-slate-600 hover:text-slate-900 flex items-center gap-1 whitespace-nowrap" title="请购审批 / 未开单记录">
+        <span><span class="hjf-tab-num">4.</span>请购</span>
         <span id="procPendingBadge" class="px-1.5 py-0.5 text-[11px] rounded-full bg-amber-100 text-amber-800 font-bold">0</span>
       </button>
     </div>
     <div class="flex items-center gap-1.5 pb-1 text-xs">
-      <button onclick="triggerQuickPickAndAudit()" class="h-7 px-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg shadow-xs whitespace-nowrap">📂 选单自动核算</button>
-      <button onclick="openHjfScreenshotTaskModal()" class="h-7 px-2.5 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-300 font-bold rounded-lg whitespace-nowrap" title="粘贴/拖入物资截图自动识别编码、数量、备注、部门，弹窗补填缺失项并自动生成 14 列核算表">📷 截图识单</button>
-      <button onclick="openHjfStockModal()" class="h-7 px-2.5 bg-white hover:bg-indigo-50 text-indigo-800 border border-indigo-200 font-semibold rounded-lg whitespace-nowrap">🔍 现存量</button>
-      <button onclick="exportWorkbookWithLedger()" class="h-7 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg whitespace-nowrap">💾 导出总账</button>
-      <button onclick="toggleHjfToolsModal(true)" class="h-7 px-2.5 bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 font-semibold rounded-lg whitespace-nowrap">⚙️ 工具箱</button>
+      <button onclick="triggerQuickPickAndAudit()" class="h-7 px-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg shadow-xs whitespace-nowrap" title="选择车间领料申报单并自动核算">📂 选单</button>
+      <button onclick="openHjfScreenshotTaskModal()" class="h-7 px-2.5 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-300 font-semibold rounded-lg whitespace-nowrap" title="粘贴/拖入物资截图自动识别编码、数量、备注、部门">📷 识单</button>
+      <button onclick="openHjfStockModal()" class="h-7 px-2.5 bg-white hover:bg-indigo-50 text-indigo-800 border border-indigo-200 font-semibold rounded-lg whitespace-nowrap" title="查看/搜索在账与不在帐实时现存量">🔍 库存</button>
+      <button onclick="exportWorkbookWithLedger()" class="h-7 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg whitespace-nowrap" title="导出总账 .xlsx">💾 导出</button>
+      <button onclick="toggleHjfToolsModal(true)" class="h-7 px-2.5 bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 font-semibold rounded-lg whitespace-nowrap" title="工具箱：云同步、维护车间/领料人、总账续接、防重开关、现存量导入">⚙️ 更多</button>
     </div>
   </div>
 
@@ -1176,33 +1176,33 @@
   <!-- ==================== 页面 1：领料核算工作台 ==================== -->
   <div id="pageWork" class="p-3 sm:p-4 space-y-3">
     <!-- 导入与核算控制栏 -->
-    <div class="bg-white border border-slate-200 rounded-2xl p-5 space-y-3 shadow-xs">
-      <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3.5 text-xs items-end">
+    <div class="bg-white border border-slate-200 rounded-2xl p-4 space-y-2.5 shadow-xs">
+      <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3 text-xs items-end">
         <div>
-          <label class="block font-semibold text-slate-600 mb-1.5">车间领料申报单</label>
-          <input type="file" id="fileInput" multiple accept=".xlsx,.xls" class="w-full h-10 px-2.5 py-1.5 border border-slate-200 rounded-lg bg-slate-50 text-slate-700 file:mr-2.5 file:py-1 file:px-2.5 file:rounded-md file:border-0 file:text-xs file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100" />
+          <label class="block font-semibold text-slate-600 mb-1">申报单</label>
+          <input type="file" id="fileInput" multiple accept=".xlsx,.xls" class="w-full h-9 px-2 py-1 border border-slate-200 rounded-lg bg-slate-50 text-slate-700 file:mr-2 file:py-1 file:px-2 file:rounded-md file:border-0 file:text-xs file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100" />
         </div>
 
         <div>
-          <label class="block font-semibold text-slate-600 mb-1.5">工作表 (Sheet)</label>
-          <select id="sheetSelect" class="w-full h-10 px-3 border border-slate-200 rounded-lg bg-slate-50 text-slate-800">
-            <option value="">-- 请先选择申报单 --</option>
+          <label class="block font-semibold text-slate-600 mb-1">工作表</label>
+          <select id="sheetSelect" class="w-full h-9 px-2.5 border border-slate-200 rounded-lg bg-slate-50 text-slate-800">
+            <option value="">-- 请先选单 --</option>
           </select>
         </div>
 
         <div>
-          <label class="block font-semibold text-slate-600 mb-1.5">目标业务日期</label>
-          <input type="date" id="dateInput" class="w-full h-10 px-3 border border-slate-200 rounded-lg bg-slate-50 text-slate-800" />
+          <label class="block font-semibold text-slate-600 mb-1">业务日期</label>
+          <input type="date" id="dateInput" class="w-full h-9 px-2.5 border border-slate-200 rounded-lg bg-slate-50 text-slate-800" />
         </div>
 
         <div>
-          <label class="block font-semibold text-slate-600 mb-1.5">申报部门</label>
-          <input type="text" id="deptInput" placeholder="留空自动识别" class="w-full h-10 px-3 border border-slate-200 rounded-lg bg-slate-50 text-slate-800" />
+          <label class="block font-semibold text-slate-600 mb-1">部门</label>
+          <input type="text" id="deptInput" placeholder="留空自动识别" class="w-full h-9 px-2.5 border border-slate-200 rounded-lg bg-slate-50 text-slate-800" />
         </div>
 
         <div>
-          <button onclick="runAudit()" class="w-full h-10 bg-blue-700 hover:bg-blue-800 active:scale-[0.99] text-white font-bold rounded-lg shadow-sm flex items-center justify-center gap-1.5 text-sm">
-            <span>▶ 一键核算</span>
+          <button onclick="runAudit()" class="w-full h-9 bg-blue-700 hover:bg-blue-800 active:scale-[0.99] text-white font-bold rounded-lg shadow-sm flex items-center justify-center gap-1 text-sm">
+            <span>▶ 核算</span>
           </button>
         </div>
       </div>
@@ -1213,30 +1213,30 @@
     <!-- 状态反馈横幅 -->
     <div id="statusBox" class="hidden border rounded-xl px-4 py-3 text-xs leading-relaxed"></div>
 
-    <!-- 工作台表格工具栏与批量编辑栏（高频请购/未开单/不开按键集中左侧，选格模式靠最右侧防误触） -->
-    <div id="hjfWorkStickyBar" style="top: var(--hjf-tabbar-h, 44px);" class="sticky z-20 bg-white/95 backdrop-blur-xs py-2 -mx-4 px-4 sm:-mx-6 sm:px-6 border-b border-slate-200 shadow-2xs space-y-2">
+    <!-- 工作台表格工具栏（非吸顶，永不与顶部导航重叠） -->
+    <div id="hjfWorkStickyBar" class="bg-white border border-slate-200 rounded-xl px-3 py-2 shadow-2xs space-y-2">
       <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div class="flex flex-wrap items-center gap-1.5">
-          <button onclick="openSendSelectedToProcModal()" class="h-7 px-3 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-lg shadow-xs" title="将当前选中的行填写请购部门后转入第3页请购审批（暂不入底表不扣现存量）">📨 选中行询问请购</button>
-          <button onclick="markSelectedWorkRowsUnopened()" class="h-7 px-3 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg shadow-xs" title="将选中行记入第3页「未开单」，暂不入历史底表、不扣现存量，以后可再开">📌 标记未开单（之后开）</button>
-          <button onclick="cancelSelectedWorkRows()" class="h-7 px-2.5 bg-slate-700 hover:bg-slate-800 text-white font-semibold rounded-lg" title="选中行不开单直接去掉，不记录历史底表、不扣减现存量">🚫 不开/去掉</button>
+          <button onclick="openSendSelectedToProcModal()" class="h-7 px-2.5 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-lg shadow-xs" title="将当前选中行填写请购部门后转入请购审批（暂不入底表不扣现存量）">📨 请购</button>
+          <button onclick="markSelectedWorkRowsUnopened()" class="h-7 px-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg shadow-xs" title="将选中行记入「未开单」，暂不入历史底表、不扣现存量，以后可再开">📌 未开</button>
+          <button onclick="cancelSelectedWorkRows()" class="h-7 px-2.5 bg-slate-700 hover:bg-slate-800 text-white font-semibold rounded-lg" title="选中行不开单直接去掉，不记录历史底表、不扣减现存量">🚫 不开</button>
           <span class="text-slate-300 mx-0.5">|</span>
-          <button onclick="addBlankWorkRow()" class="h-7 px-2.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg">+ 新增一行</button>
-          <button onclick="deleteSelectedWorkRows()" class="h-7 px-2.5 bg-rose-100 hover:bg-rose-200 text-rose-800 font-semibold rounded-lg">- 删除选中行</button>
-          <button onclick="selectAllGrid('work')" class="h-7 px-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg">全选表格</button>
+          <button onclick="addBlankWorkRow()" class="h-7 px-2 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg" title="新增一行">+行</button>
+          <button onclick="deleteSelectedWorkRows()" class="h-7 px-2 bg-rose-100 hover:bg-rose-200 text-rose-800 font-semibold rounded-lg" title="删除选中行">-行</button>
+          <button onclick="selectAllGrid('work')" class="h-7 px-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg" title="全选表格">全选</button>
         </div>
-        <div class="flex items-center gap-2 ml-auto">
-          <button onclick="togglePanMode()" class="pan-mode-btn h-7 px-2.5 bg-slate-50 hover:bg-slate-200 text-slate-500 border border-slate-200 font-medium rounded-lg text-[11px]" title="切换拖拽平移模式">🖱️ Excel 选格模式</button>
+        <div class="flex items-center gap-1.5 ml-auto">
+          <button onclick="togglePanMode()" class="pan-mode-btn h-7 px-2.5 bg-slate-50 hover:bg-slate-200 text-slate-600 border border-slate-200 font-medium rounded-lg text-[11px]" title="切换 Excel 选格 / 拖拽平移模式">🖱️ 选格</button>
         </div>
       </div>
 
       <div id="workBulkBar" class="hidden bg-blue-50 border border-blue-200 rounded-lg px-3 py-1.5 flex flex-wrap items-center gap-2 text-xs">
         <span id="workSelInfo" class="font-bold text-blue-900">已选中 0 格</span>
-        <input type="text" id="workBulkInput" placeholder="输入批量填充内容（留空则清空选中格）..." class="h-7 px-2.5 border border-blue-300 rounded bg-white text-slate-800 w-52" />
-        <button onclick="applyBulkFill('work')" class="h-7 px-2.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded">批量填充选中格</button>
-        <button onclick="copySelectedRange('work')" class="h-7 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded">复制选中区域</button>
+        <input type="text" id="workBulkInput" placeholder="输入填充内容（留空则清空）" class="h-7 px-2.5 border border-blue-300 rounded bg-white text-slate-800 w-44" />
+        <button onclick="applyBulkFill('work')" class="h-7 px-2.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded" title="批量填充选中格">批量填</button>
+        <button onclick="copySelectedRange('work')" class="h-7 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded" title="复制选中区域">复制</button>
         <button onclick="undoHjfAction()" class="h-7 px-2.5 bg-slate-600 hover:bg-slate-700 text-white font-semibold rounded" title="撤回上一步修改 (Ctrl+Z)，Ctrl+Y 可重做">↩ 撤回</button>
-        <button onclick="clearSelection('work')" class="h-7 px-2 bg-white border border-slate-300 rounded text-slate-600">取消框选</button>
+        <button onclick="clearSelection('work')" class="h-7 px-2 bg-white border border-slate-300 rounded text-slate-600" title="取消框选">取消</button>
       </div>
     </div>
 
@@ -1373,24 +1373,24 @@
         <input type="text" id="todaySearchInput" oninput="renderTodayTable()" placeholder="搜索近2天车间 / 领料人 / 物料编码 / 物资名称 / 业务日期..." class="h-9 px-3 border border-slate-300 rounded-lg bg-white text-slate-800 sm:col-span-2" />
       </div>
 
-      <div class="flex flex-wrap items-center gap-2 text-xs pt-1">
-        <button onclick="addBlankTodayRow()" class="h-8 px-3 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg">+ 今日新增一行</button>
-        <button onclick="openSendSelectedToProcModal('today')" class="h-8 px-3 bg-amber-500 hover:bg-amber-600 text-white font-semibold rounded-lg">📨 选中行询问请购</button>
-        <button onclick="deleteSelectedTodayRows()" class="h-8 px-3 bg-rose-100 hover:bg-rose-200 text-rose-800 font-semibold rounded-lg">- 删除选中行（同步底表）</button>
-        <button onclick="selectAllGrid('today')" class="h-8 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg">全选今日表</button>
-        <button onclick="togglePanMode()" class="pan-mode-btn h-8 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 font-semibold rounded-lg">🖱️ Excel 选格模式</button>
-        <button onclick="copyTodayTable()" class="h-8 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg">📋 复制今日汇总 (14列)</button>
-        <button onclick="exportTodayWorkbook()" class="h-8 px-3 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg">📥 导出今日汇总 .xlsx</button>
+      <div class="flex flex-wrap items-center gap-1.5 text-xs pt-1">
+        <button onclick="addBlankTodayRow()" class="h-7 px-2.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg" title="今日新增一行">+行</button>
+        <button onclick="openSendSelectedToProcModal('today')" class="h-7 px-2.5 bg-amber-500 hover:bg-amber-600 text-white font-semibold rounded-lg" title="选中行转入请购审批">📨 请购</button>
+        <button onclick="deleteSelectedTodayRows()" class="h-7 px-2.5 bg-rose-100 hover:bg-rose-200 text-rose-800 font-semibold rounded-lg" title="删除选中行（同步底表）">-行</button>
+        <button onclick="selectAllGrid('today')" class="h-7 px-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg" title="全选今日表">全选</button>
+        <button onclick="togglePanMode()" class="pan-mode-btn h-7 px-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 font-semibold rounded-lg" title="切换 Excel 选格 / 拖拽平移模式">🖱️ 选格</button>
+        <button onclick="copyTodayTable()" class="h-7 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg" title="复制今日汇总 (14列)">📋 复制</button>
+        <button onclick="exportTodayWorkbook()" class="h-7 px-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg" title="导出今日汇总 .xlsx">📥 导出</button>
       </div>
     </div>
 
     <div id="todayBulkBar" class="hidden bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 flex flex-wrap items-center gap-2 text-xs">
       <span id="todaySelInfo" class="font-bold text-emerald-900">已选中 0 格</span>
-      <input type="text" id="todayBulkInput" placeholder="输入批量填充内容（留空则清空选中格，同步历史底表）..." class="h-7 px-2.5 border border-emerald-300 rounded bg-white text-slate-800 w-64" />
-      <button onclick="applyBulkFill('today')" class="h-7 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded">批量填充选中格</button>
-      <button onclick="openSendSelectedToProcModal('today')" class="h-7 px-2.5 bg-amber-500 hover:bg-amber-600 text-white font-semibold rounded">📨 选中行询问请购</button>
-      <button onclick="copySelectedRange('today')" class="h-7 px-2.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded">复制选中区域</button>
-      <button onclick="clearSelection('today')" class="h-7 px-2 bg-white border border-slate-300 rounded text-slate-600">取消框选</button>
+      <input type="text" id="todayBulkInput" placeholder="输入填充内容（同步底表）" class="h-7 px-2.5 border border-emerald-300 rounded bg-white text-slate-800 w-52" />
+      <button onclick="applyBulkFill('today')" class="h-7 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded" title="批量填充选中格">批量填</button>
+      <button onclick="openSendSelectedToProcModal('today')" class="h-7 px-2.5 bg-amber-500 hover:bg-amber-600 text-white font-semibold rounded" title="选中行询问请购">📨 请购</button>
+      <button onclick="copySelectedRange('today')" class="h-7 px-2.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded" title="复制选中区域">复制</button>
+      <button onclick="clearSelection('today')" class="h-7 px-2 bg-white border border-slate-300 rounded text-slate-600" title="取消框选">取消</button>
     </div>
 
     <div id="todayScrollWrap" class="grid-scroll border border-slate-300 rounded-xl overflow-auto max-h-[72vh] bg-white">
@@ -1434,28 +1434,28 @@
         <input type="text" id="masterSearchInput" oninput="renderMasterTable()" placeholder="搜索车间 / 领料人 / 物料编码 / 物资名称..." class="h-9 px-3 border border-slate-300 rounded-lg bg-white text-slate-800 sm:col-span-2" />
       </div>
 
-      <div class="flex flex-wrap items-center gap-2 text-xs pt-1">
-        <button onclick="addBlankMasterRow()" class="h-8 px-3 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg">+ 底表新增一行</button>
-        <button onclick="openSendSelectedToProcModal('master')" class="h-8 px-3 bg-amber-500 hover:bg-amber-600 text-white font-semibold rounded-lg">📨 选中行询问请购</button>
-        <button onclick="deleteSelectedMasterRows()" class="h-8 px-3 bg-rose-100 hover:bg-rose-200 text-rose-800 font-semibold rounded-lg">- 删除选中底表行</button>
-        <button onclick="selectAllGrid('master')" class="h-8 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg">全选底表</button>
-        <button onclick="togglePanMode()" class="pan-mode-btn h-8 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 font-semibold rounded-lg">🖱️ Excel 选格模式</button>
-        <button onclick="copyMasterTable()" class="h-8 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg">📋 复制当前底表 (14列)</button>
-        <button onclick="exportWorkbookWithLedger()" class="h-8 px-3 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg">📥 导出底表总账 .xlsx</button>
+      <div class="flex flex-wrap items-center gap-1.5 text-xs pt-1">
+        <button onclick="addBlankMasterRow()" class="h-7 px-2.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg" title="底表新增一行">+行</button>
+        <button onclick="openSendSelectedToProcModal('master')" class="h-7 px-2.5 bg-amber-500 hover:bg-amber-600 text-white font-semibold rounded-lg" title="选中行转入请购审批">📨 请购</button>
+        <button onclick="deleteSelectedMasterRows()" class="h-7 px-2.5 bg-rose-100 hover:bg-rose-200 text-rose-800 font-semibold rounded-lg" title="删除选中底表行">-行</button>
+        <button onclick="selectAllGrid('master')" class="h-7 px-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg" title="全选底表">全选</button>
+        <button onclick="togglePanMode()" class="pan-mode-btn h-7 px-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 font-semibold rounded-lg" title="切换 Excel 选格 / 拖拽平移模式">🖱️ 选格</button>
+        <button onclick="copyMasterTable()" class="h-7 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg" title="复制当前底表 (14列)">📋 复制</button>
+        <button onclick="exportWorkbookWithLedger()" class="h-7 px-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg" title="导出底表总账 .xlsx">📥 导出</button>
         <span class="text-slate-300">|</span>
-        <button onclick="clearMasterBySelectedDate()" class="h-8 px-2.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 font-semibold rounded-lg">🗑️ 清除所选日期数据</button>
-        <button onclick="pruneMasterKeepRecent7Days()" class="h-8 px-2.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 font-semibold rounded-lg">🧹 仅保留最近7天</button>
-        <button id="clearAllMasterBtn" onclick="clearAllMasterConfirm()" class="h-8 px-2.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 font-semibold rounded-lg">⚠️ 清空全部后台数据</button>
+        <button onclick="clearMasterBySelectedDate()" class="h-7 px-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 font-semibold rounded-lg" title="清除当前筛选日期的数据">🗑️ 删该日</button>
+        <button onclick="pruneMasterKeepRecent7Days()" class="h-7 px-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 font-semibold rounded-lg" title="仅保留最近7天数据">🧹 留7天</button>
+        <button id="clearAllMasterBtn" onclick="clearAllMasterConfirm()" class="h-7 px-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 font-semibold rounded-lg" title="清空全部后台底表数据">⚠️ 清空</button>
       </div>
     </div>
 
     <div id="masterBulkBar" class="hidden bg-blue-50 border border-blue-200 rounded-lg px-3 py-2 flex flex-wrap items-center gap-2 text-xs">
       <span id="masterSelInfo" class="font-bold text-blue-900">已选中 0 格</span>
-      <input type="text" id="masterBulkInput" placeholder="输入批量填充内容（留空则清空选中格）..." class="h-7 px-2.5 border border-blue-300 rounded bg-white text-slate-800 w-56" />
-      <button onclick="applyBulkFill('master')" class="h-7 px-3 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded">批量填充选中格</button>
-      <button onclick="openSendSelectedToProcModal('master')" class="h-7 px-2.5 bg-amber-500 hover:bg-amber-600 text-white font-semibold rounded">📨 选中行询问请购</button>
-      <button onclick="copySelectedRange('master')" class="h-7 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded">复制选中区域</button>
-      <button onclick="clearSelection('master')" class="h-7 px-2 bg-white border border-slate-300 rounded text-slate-600">取消框选</button>
+      <input type="text" id="masterBulkInput" placeholder="输入填充内容（留空则清空）" class="h-7 px-2.5 border border-blue-300 rounded bg-white text-slate-800 w-52" />
+      <button onclick="applyBulkFill('master')" class="h-7 px-2.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded" title="批量填充选中格">批量填</button>
+      <button onclick="openSendSelectedToProcModal('master')" class="h-7 px-2.5 bg-amber-500 hover:bg-amber-600 text-white font-semibold rounded" title="选中行询问请购">📨 请购</button>
+      <button onclick="copySelectedRange('master')" class="h-7 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded" title="复制选中区域">复制</button>
+      <button onclick="clearSelection('master')" class="h-7 px-2 bg-white border border-slate-300 rounded text-slate-600" title="取消框选">取消</button>
     </div>
 
     <div id="masterScrollWrap" class="grid-scroll border border-slate-300 rounded-xl overflow-auto max-h-[72vh] bg-white">
@@ -1502,31 +1502,30 @@
     <div class="bg-amber-50 border border-amber-200 rounded-xl p-4 space-y-3 text-xs">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 class="text-sm font-bold text-amber-900">📋 请购审批 / 未开单</h2>
+          <h2 class="text-sm font-bold text-amber-900">📋 请购 / 未开单</h2>
         </div>
-        <div class="flex flex-wrap items-center gap-2">
-          <button onclick="returnAllUnopenedToWorktable()" class="h-8 px-3 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg shadow-xs" title="将全部「未开单（之后开）」物资直接退回第1页核算工作台并覆盖当前内容，方便直接继续开单">↩ 全部未开单返回工作台（覆盖）</button>
-          <button onclick="approveAllPendingProc()" class="h-8 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg">✅ 一键全部同意待审</button>
-          <button onclick="clearApprovedProc()" class="h-8 px-3 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 font-semibold rounded-lg">🗑️ 清理已同意记录</button>
-          <button onclick="clearRejectedProc()" class="h-8 px-3 bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 font-semibold rounded-lg">🗑️ 清理已拒绝记录</button>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button onclick="returnAllUnopenedToWorktable()" class="h-7 px-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg shadow-xs" title="将全部「未开单」物资退回工作台并覆盖当前内容">↩ 退回工作台</button>
+          <button onclick="approveAllPendingProc()" class="h-7 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg" title="一键全部同意待审请购">✅ 全部同意</button>
+          <button onclick="clearApprovedProc()" class="h-7 px-2.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 font-semibold rounded-lg" title="清理已同意记录">🗑️ 清已同</button>
+          <button onclick="clearRejectedProc()" class="h-7 px-2.5 bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 font-semibold rounded-lg" title="清理已拒绝记录">🗑️ 清已拒</button>
         </div>
       </div>
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex flex-wrap items-center gap-2">
-          <button id="procFilterPending" onclick="setProcFilter('pending')" class="h-8 px-3 bg-amber-600 text-white font-bold rounded-lg">⏳ 待同意 (0)</button>
-          <button id="procFilterUnopened" onclick="setProcFilter('unopened')" class="h-8 px-3 bg-white border border-slate-300 text-slate-700 font-semibold rounded-lg">📌 未开单 (0)</button>
-          <button id="procFilterApproved" onclick="setProcFilter('approved')" class="h-8 px-3 bg-white border border-slate-300 text-slate-700 font-semibold rounded-lg">✅ 已同意/已开 (0)</button>
-          <button id="procFilterRejected" onclick="setProcFilter('rejected')" class="h-8 px-3 bg-white border border-slate-300 text-slate-700 font-semibold rounded-lg">❌ 已拒绝 (0)</button>
-          <button id="procFilterAll" onclick="setProcFilter('all')" class="h-8 px-3 bg-white border border-slate-300 text-slate-700 font-semibold rounded-lg">全部 (0)</button>
-          <span class="text-slate-400 mx-1">|</span>
-          <label class="text-slate-700 font-semibold">请购部门/分类：</label>
-          <select id="procAskDeptFilter" onchange="setProcDeptFilter(this.value)" class="h-8 px-2.5 border border-slate-300 rounded-lg bg-white text-slate-800">
-            <option value="ALL">全部</option>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button id="procFilterPending" onclick="setProcFilter('pending')" class="h-7 px-2.5 bg-amber-600 text-white font-bold rounded-lg">⏳ 待审 (0)</button>
+          <button id="procFilterUnopened" onclick="setProcFilter('unopened')" class="h-7 px-2.5 bg-white border border-slate-300 text-slate-700 font-semibold rounded-lg">📌 未开 (0)</button>
+          <button id="procFilterApproved" onclick="setProcFilter('approved')" class="h-7 px-2.5 bg-white border border-slate-300 text-slate-700 font-semibold rounded-lg">✅ 已同 (0)</button>
+          <button id="procFilterRejected" onclick="setProcFilter('rejected')" class="h-7 px-2.5 bg-white border border-slate-300 text-slate-700 font-semibold rounded-lg">❌ 已拒 (0)</button>
+          <button id="procFilterAll" onclick="setProcFilter('all')" class="h-7 px-2.5 bg-white border border-slate-300 text-slate-700 font-semibold rounded-lg">全部 (0)</button>
+          <span class="text-slate-400 mx-0.5">|</span>
+          <select id="procAskDeptFilter" onchange="setProcDeptFilter(this.value)" class="h-7 px-2 border border-slate-300 rounded-lg bg-white text-slate-800" title="按请购部门筛选">
+            <option value="ALL">全部部门</option>
           </select>
         </div>
         <div class="flex items-center gap-1 bg-white border border-slate-300 rounded-lg p-0.5">
-          <button id="procViewCardBtn" onclick="setProcViewMode('card')" class="h-7 px-2.5 rounded-md bg-slate-800 text-white font-bold">🃏 部门卡片视图</button>
-          <button id="procViewTableBtn" onclick="setProcViewMode('table')" class="h-7 px-2.5 rounded-md text-slate-600 hover:bg-slate-100 font-semibold">📋 表格视图</button>
+          <button id="procViewCardBtn" onclick="setProcViewMode('card')" class="h-6 px-2 rounded-md bg-slate-800 text-white font-bold" title="部门卡片视图">🃏 卡片</button>
+          <button id="procViewTableBtn" onclick="setProcViewMode('table')" class="h-6 px-2 rounded-md text-slate-600 hover:bg-slate-100 font-semibold" title="表格视图">📋 表格</button>
         </div>
       </div>
     </div>
@@ -1536,17 +1535,16 @@
       ondragover="event.preventDefault(); this.classList.add('ring-2','ring-blue-400');"
       ondragleave="this.classList.remove('ring-2','ring-blue-400');"
       ondrop="event.preventDefault(); this.classList.remove('ring-2','ring-blue-400'); handleProcScreenshotDrop(event);"
-      class="bg-white border border-blue-200 rounded-xl p-3.5 shadow-2xs space-y-2.5 text-xs transition">
+      class="bg-white border border-blue-200 rounded-xl p-3 shadow-2xs space-y-2 text-xs transition">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex flex-wrap items-center gap-2">
-          <span class="font-bold text-blue-900">➕ 手动新增请购 / 📷 放截图自动识别</span>
-          <span class="text-[11px] text-slate-500">本页按 <b>Ctrl+V 粘贴截图</b> 或直接把截图拖进此框，自动识别领用部门、物资、数量（请购部门自己填）</span>
+          <span class="font-bold text-blue-900">➕ 新增 / 📷 截图识单</span>
         </div>
         <div class="flex items-center gap-2">
           <img id="procOcrThumb" class="hidden h-7 w-12 object-cover rounded border border-slate-300 cursor-pointer" title="点击查看大图" onclick="window.open(this.src,'_blank')" />
           <span id="procOcrStatus" class="text-[11px] text-blue-700 font-semibold"></span>
-          <label class="h-7 px-2.5 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-300 font-bold rounded-lg cursor-pointer inline-flex items-center gap-1">
-            📷 选择截图识别
+          <label class="h-7 px-2.5 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-300 font-bold rounded-lg cursor-pointer inline-flex items-center gap-1" title="选择截图自动识别领用部门、物资、数量">
+            📷 识图
             <input type="file" id="procOcrFileInput" accept="image/*" onchange="handleProcScreenshotInput(event)" class="hidden" />
           </label>
         </div>
@@ -2285,11 +2283,11 @@ function togglePanMode() {
   });
   document.querySelectorAll(".pan-mode-btn").forEach(btn => {
     if (panModeEnabled) {
-      btn.textContent = "✋ 拖曳平移模式";
-      btn.className = "pan-mode-btn h-8 px-3 bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-400 font-semibold rounded-lg";
+      btn.textContent = "✋ 平移";
+      btn.className = "pan-mode-btn h-7 px-2.5 bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-400 font-semibold rounded-lg text-[11px]";
     } else {
-      btn.textContent = "🖱️ Excel 选格模式";
-      btn.className = "pan-mode-btn h-8 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 font-semibold rounded-lg";
+      btn.textContent = "🖱️ 选格";
+      btn.className = "pan-mode-btn h-7 px-2.5 bg-slate-50 hover:bg-slate-200 text-slate-600 border border-slate-200 font-medium rounded-lg text-[11px]";
     }
   });
   showToast(panModeEnabled ? "已切换为拖曳平移模式（左键按住即可拖动表格）" : "已恢复 Excel 选格模式（左键框选，按住空格或 Ctrl 拖动平移）");

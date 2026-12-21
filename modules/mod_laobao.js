@@ -230,7 +230,8 @@
     workshops: [],           // [{ fileName, sheetName, availableSheets, selectedSheets, sheetsData, expectedCompany, activePeople, cnActive, idActive, leaveSkipped, groupCount, itemMap, people, issues, details }]
     workshopFilter: 'ALL',   // 'ALL' | 'MULTI' | <single fileName>
     selectedWorkshops: [],   // 多选筛选的车间表 fileName 列表（空数组 = 全部汇总）
-        sheetConfigFile: '',     // 当前展开子表(Sheet)多选栏的文件名
+    filesExpanded: false,    // 已载入文件标签区默认折叠，点击「已载入 N 份 ▾」展开
+    sheetConfigFile: '',     // 当前展开子表(Sheet)多选栏的文件名
     deductEntries: [],       // [{ fileName, seq, dept, name, idRaw, side, reason, source }]
     deductManualKeys: [],    // 手动勾选 key 数组（格式：${fileName}||${normId(idRaw)}||${U.cleanStr(name)}）
     deductFileName: '',
@@ -3766,37 +3767,37 @@
       <div class="panel">
         <div class="panel-title" style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;">
           <span>🦺 劳保发放统计</span>
-          <span class="pill ${isAllMode ? 'pill-blue' : 'pill-orange'}">${isAllMode ? `${state.workshops.length} 份车间表` : `已筛选 ${selList.length} / ${state.workshops.length} 份`}</span>
+          <span class="pill ${isAllMode ? 'pill-blue' : 'pill-orange'}">${isAllMode ? `${state.workshops.length} 份` : `已选 ${selList.length}/${state.workshops.length} 份`}</span>
           <div style="display:inline-flex;align-items:center;gap:4px;margin-left:auto;background:#f1f5f9;padding:3px 4px;border-radius:9px;border:1px solid #cbd5e1;" title="选择拖入或导入的车间劳保表归属公司（用于核对对应公司花名册）">
-            <span style="font-size:11.5px;color:#475569;font-weight:600;padding:0 5px;">拖入/导入归属：</span>
+            <span style="font-size:11.5px;color:#475569;font-weight:600;padding:0 5px;">归属：</span>
             <button type="button" id="l-co-hjf" style="border:none;border-radius:6px;padding:3px 11px;font-size:12px;font-weight:700;cursor:pointer;background:${activeCo === 'HJF' ? '#2563eb' : 'transparent'};color:${activeCo === 'HJF' ? '#fff' : '#475569'};">HJF</button>
             <button type="button" id="l-co-ost" style="border:none;border-radius:6px;padding:3px 11px;font-size:12px;font-weight:700;cursor:pointer;background:${activeCo === 'OST' ? '#0f766e' : 'transparent'};color:${activeCo === 'OST' ? '#fff' : '#475569'};">OST</button>
           </div>
         </div>
         <div class="kpi-grid">
-                    <div class="kpi-card blue"><div class="kpi-label">在岗人数 (中/印)</div><div class="kpi-val">${agg.activePeople} (${agg.cnActive}/${agg.idActive})</div>${agg.deductTotalMatched > 0 ? `<div style="font-size:11.5px;color:#0f766e;font-weight:700;margin-top:2px;">实发 ${agg.dedActivePeople} (已扣 ${agg.deductTotalMatched})</div>` : ''}</div>
+          <div class="kpi-card blue"><div class="kpi-label">在岗人数 (中/印)</div><div class="kpi-val">${agg.activePeople} (${agg.cnActive}/${agg.idActive})</div>${agg.deductTotalMatched > 0 ? `<div style="font-size:11.5px;color:#0f766e;font-weight:700;margin-top:2px;">实发 ${agg.dedActivePeople} (已扣 ${agg.deductTotalMatched})</div>` : ''}</div>
           <div class="kpi-card"><div class="kpi-label">休假人数</div><div class="kpi-val">${agg.leaveSkipped}</div></div>
           <div class="kpi-card ${agg.allIssues.length ? 'red' : 'green'}"><div class="kpi-label">问题人员</div><div class="kpi-val">${agg.allIssues.length}</div></div>
           <div class="kpi-card green"><div class="kpi-label">劳保种类</div><div class="kpi-val">${agg.itemRows.length}</div></div>
         </div>
 
         <div class="toolbar">
-          <button class="btn btn-primary" id="l-up-ws" style="${activeCo === 'OST' ? 'background:#0f766e;border-color:#0f766e;' : ''}" title="点击选择或直接把 ${activeCo} 车间劳保表拖到此处">📂 拖入/导入 ${activeCo} 车间劳保表</button>
+          <button class="btn btn-primary" id="l-up-ws" style="${activeCo === 'OST' ? 'background:#0f766e;border-color:#0f766e;' : ''}" title="点击选择或直接把 ${activeCo} 车间劳保表拖到此处">📂 导入${activeCo}</button>
           <input type="file" id="l-in-ws" accept=".xlsx,.xls,.csv" multiple class="hidden-input" />
           ${state.workshops.length > 0 ? `
             <select id="l-ws-filter">
-              <option value="ALL" ${isAllMode ? 'selected' : ''}>全部汇总 (${state.workshops.length} 份)</option>
-              ${selList.length > 1 ? `<option value="MULTI" selected>✅ 已勾选汇总 (${selList.length} / ${state.workshops.length} 份)</option>` : ''}
+              <option value="ALL" ${isAllMode ? 'selected' : ''}>全部 (${state.workshops.length} 份)</option>
+              ${selList.length > 1 ? `<option value="MULTI" selected>✅ 已选 (${selList.length}/${state.workshops.length} 份)</option>` : ''}
               ${state.workshops.map(w => `<option value="${U.escHtml(w.fileName)}" ${selList.length === 1 && w.fileName === selList[0] ? 'selected' : ''}>[${U.escHtml(w.expectedCompany || 'HJF')}] ${U.escHtml(w.fileName)}</option>`).join('')}
             </select>
-            ${activeSingleWs ? `<button class="btn" id="l-del-cur-ws" style="color:#dc2626;border-color:#fca5a5;background:#fef2f2;">✕ 移除当前表</button>` : ''}
+            ${activeSingleWs ? `<button class="btn" id="l-del-cur-ws" style="color:#dc2626;border-color:#fca5a5;background:#fef2f2;" title="移除当前选中的车间表">✕ 移除</button>` : ''}
           ` : ''}
-          <span class="pill ${state.cnRosterCount && state.idRosterCount ? 'pill-green' : 'pill-orange'}" style="font-size:11.5px;">
-            名单：HJF中${state.cnRosterHjfCount || 0} / OST中${state.cnRosterOstCount || 0}${state.cnRosterOtherCount ? ` / 其他中${state.cnRosterOtherCount}` : ''} / HJF印${state.idRosterHjfCount || 0} / OST印${state.idRosterOstCount || 0}${state.idResignCount ? ` / 离${state.idResignCount}` : ''}
+          <span class="pill ${state.cnRosterCount && state.idRosterCount ? 'pill-green' : 'pill-orange'}" style="font-size:11.5px;" title="已导入中/印花名册人数">
+            名单：HJF中${state.cnRosterHjfCount || 0} / OST中${state.cnRosterOstCount || 0}${state.cnRosterOtherCount ? ` / 其他${state.cnRosterOtherCount}` : ''} / HJF印${state.idRosterHjfCount || 0} / OST印${state.idRosterOstCount || 0}${state.idResignCount ? ` / 离${state.idResignCount}` : ''}
           </span>
           <span style="flex:1"></span>
-          <button class="btn btn-success" id="l-exp" ${!state.workshops.length ? 'disabled' : ''}>${isAllMode ? '💾 导出汇总 (.xlsx)' : `💾 导出已选汇总 (${selList.length}份)`}</button>
-          <button class="btn" id="l-tools-btn">⚙️ 名单与工具</button>
+          <button class="btn btn-success" id="l-exp" ${!state.workshops.length ? 'disabled' : ''} title="${isAllMode ? '导出全部汇总 (.xlsx)' : `导出已选 ${selList.length} 份汇总 (.xlsx)`}">${isAllMode ? '💾 导出' : `💾 导出(${selList.length})`}</button>
+          <button class="btn" id="l-tools-btn" title="中/印花名册底库管理与工具箱">⚙️ 更多</button>
         </div>
 
         <div id="l-tools-vault" style="display:none;flex-direction:column;gap:10px;width:100%;">
@@ -3839,51 +3840,57 @@
           ${state.workshops.length > 0 ? `<div style="width:100%;display:flex;justify-content:flex-end;"><button class="btn btn-danger" id="l-clear-ws">全部清空车间表</button></div>` : ''}
         </div>
 
-        ${state.workshops.length > 0 ? `
-          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:${sheetConfigWs ? '6px' : '10px'};padding:8px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:12px;">
-            <span style="color:#475569;font-weight:700;">已载入文件（点文件名可多选文件，点 📑 可多选表内子表）：</span>
-            <button type="button" class="l-file-chip-all" style="padding:3px 9px;border-radius:999px;border:1px solid ${isAllMode ? '#2563eb' : '#cbd5e1'};background:${isAllMode ? '#2563eb' : '#fff'};color:${isAllMode ? '#fff' : '#334155'};font-weight:${isAllMode ? '700' : '500'};cursor:pointer;font-size:12px;">全部汇总 (${state.workshops.length})</button>
+        ${state.workshops.length > 0 ? (() => {
+          const showChips = Boolean(state.filesExpanded || state.sheetConfigFile);
+          return `
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:${showChips && sheetConfigWs ? '6px' : '10px'};padding:6px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:12px;">
+            <button type="button" id="l-files-toggle" style="display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:999px;border:1px solid #cbd5e1;background:#fff;color:#0f172a;font-weight:700;cursor:pointer;font-size:12px;" title="点击展开或收起已载入文件列表与表内子表筛选">
+              📂 ${isAllMode ? `已载入 ${state.workshops.length} 份` : `已选 ${selList.length}/${state.workshops.length} 份`} ${showChips ? '▴' : '▾'}
+            </button>
+            <button type="button" class="l-file-chip-all" style="padding:3px 9px;border-radius:999px;border:1px solid ${isAllMode ? '#2563eb' : '#cbd5e1'};background:${isAllMode ? '#2563eb' : '#fff'};color:${isAllMode ? '#fff' : '#334155'};font-weight:${isAllMode ? '700' : '500'};cursor:pointer;font-size:11.5px;">全部</button>
             ${hasHjfWs && hasOstWs ? `
-              <button type="button" class="l-file-chip-co" data-co="HJF" style="padding:3px 8px;border-radius:999px;border:1px solid #93c5fd;background:#eff6ff;color:#1d4ed8;font-weight:600;cursor:pointer;font-size:11.5px;">仅选 HJF (${hjfWsCnt})</button>
-              <button type="button" class="l-file-chip-co" data-co="OST" style="padding:3px 8px;border-radius:999px;border:1px solid #5eead4;background:#f0fdfa;color:#0f766e;font-weight:600;cursor:pointer;font-size:11.5px;">仅选 OST (${ostWsCnt})</button>
+              <button type="button" class="l-file-chip-co" data-co="HJF" style="padding:3px 8px;border-radius:999px;border:1px solid #93c5fd;background:#eff6ff;color:#1d4ed8;font-weight:600;cursor:pointer;font-size:11.5px;">仅HJF (${hjfWsCnt})</button>
+              <button type="button" class="l-file-chip-co" data-co="OST" style="padding:3px 8px;border-radius:999px;border:1px solid #5eead4;background:#f0fdfa;color:#0f766e;font-weight:600;cursor:pointer;font-size:11.5px;">仅OST (${ostWsCnt})</button>
             ` : ''}
-            ${!isAllMode && state.workshops.length > 1 ? `
+            ${showChips && !isAllMode && state.workshops.length > 1 ? `
               <button type="button" class="l-file-chip-invert" style="padding:3px 8px;border-radius:999px;border:1px solid #cbd5e1;background:#fff;color:#475569;font-weight:600;cursor:pointer;font-size:11.5px;">反选</button>
             ` : ''}
-            ${state.workshops.map((w, idx) => {
-              const checked = selSet.has(w.fileName);
-              const coTag = w.expectedCompany === 'OST' ? 'OST' : 'HJF';
-              const coBg = coTag === 'OST' ? '#ccfbf1' : '#dbeafe';
-              const coColor = coTag === 'OST' ? '#0f766e' : '#1d4ed8';
-              const multiSheet = isMultiSheetWs(w);
-              const validSheetCnt = w.sheetsData ? Object.keys(w.sheetsData).length : (w.availableSheets || []).length;
-              const chosenSheetCnt = Array.isArray(w.selectedSheets) ? w.selectedSheets.length : 1;
-              const isSheetOpen = sheetConfigWs && sheetConfigWs.fileName === w.fileName;
-              return `<span style="display:inline-flex;align-items:center;gap:4px;padding:2px 6px 2px 7px;border-radius:999px;border:1px solid ${checked ? '#2563eb' : (isSheetOpen ? '#d97706' : '#cbd5e1')};background:${checked ? '#eff6ff' : '#fff'};color:${checked ? '#1d4ed8' : '#334155'};font-weight:${checked ? '700' : '500'};max-width:360px;">
-                <span class="l-file-chip-sel" data-idx="${idx}" title="点击勾选/取消文件：${U.escHtml(w.fileName)}" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;overflow:hidden;min-width:0;">
-                  <span style="font-size:12px;line-height:1;color:${checked ? '#2563eb' : '#94a3b8'};flex-shrink:0;">${checked ? '☑' : '☐'}</span>
-                  <span style="font-size:10px;font-weight:700;padding:1px 5px;border-radius:999px;background:${coBg};color:${coColor};flex-shrink:0;">${coTag}</span>
-                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${U.escHtml(w.fileName)}</span>
-                </span>
-                ${multiSheet ? `<button type="button" class="l-file-chip-sheets" data-idx="${idx}" title="点击选择该文件内的单个或多个子表(Sheet)" style="border:1px solid ${isSheetOpen ? '#d97706' : '#cbd5e1'};background:${isSheetOpen ? '#fef3c7' : '#f1f5f9'};color:${isSheetOpen ? '#b45309' : '#475569'};border-radius:999px;padding:0 6px;font-size:10.5px;font-weight:700;cursor:pointer;flex-shrink:0;line-height:1.5;">📑 ${chosenSheetCnt}/${validSheetCnt}表</button>` : ''}
-                <button type="button" class="l-file-chip-del" data-idx="${idx}" title="仅移除：${U.escHtml(w.fileName)}" style="border:none;background:transparent;color:#94a3b8;cursor:pointer;font-weight:700;padding:0 3px;line-height:1;font-size:13px;" onmouseover="this.style.color='#dc2626'" onmouseout="this.style.color='#94a3b8'">×</button>
-              </span>`;
-            }).join('')}
+            ${showChips ? `<div style="width:100%;display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding-top:4px;border-top:1px dashed #e2e8f0;margin-top:2px;">
+              ${state.workshops.map((w, idx) => {
+                const checked = selSet.has(w.fileName);
+                const coTag = w.expectedCompany === 'OST' ? 'OST' : 'HJF';
+                const coBg = coTag === 'OST' ? '#ccfbf1' : '#dbeafe';
+                const coColor = coTag === 'OST' ? '#0f766e' : '#1d4ed8';
+                const multiSheet = isMultiSheetWs(w);
+                const validSheetCnt = w.sheetsData ? Object.keys(w.sheetsData).length : (w.availableSheets || []).length;
+                const chosenSheetCnt = Array.isArray(w.selectedSheets) ? w.selectedSheets.length : 1;
+                const isSheetOpen = sheetConfigWs && sheetConfigWs.fileName === w.fileName;
+                return `<span style="display:inline-flex;align-items:center;gap:4px;padding:2px 6px 2px 7px;border-radius:999px;border:1px solid ${checked ? '#2563eb' : (isSheetOpen ? '#d97706' : '#cbd5e1')};background:${checked ? '#eff6ff' : '#fff'};color:${checked ? '#1d4ed8' : '#334155'};font-weight:${checked ? '700' : '500'};max-width:340px;">
+                  <span class="l-file-chip-sel" data-idx="${idx}" title="点击勾选/取消文件：${U.escHtml(w.fileName)}" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;overflow:hidden;min-width:0;">
+                    <span style="font-size:12px;line-height:1;color:${checked ? '#2563eb' : '#94a3b8'};flex-shrink:0;">${checked ? '☑' : '☐'}</span>
+                    <span style="font-size:10px;font-weight:700;padding:1px 5px;border-radius:999px;background:${coBg};color:${coColor};flex-shrink:0;">${coTag}</span>
+                    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${U.escHtml(w.fileName)}</span>
+                  </span>
+                  ${multiSheet ? `<button type="button" class="l-file-chip-sheets" data-idx="${idx}" title="点击选择该文件内的单个或多个子表(Sheet)" style="border:1px solid ${isSheetOpen ? '#d97706' : '#cbd5e1'};background:${isSheetOpen ? '#fef3c7' : '#f1f5f9'};color:${isSheetOpen ? '#b45309' : '#475569'};border-radius:999px;padding:0 6px;font-size:10.5px;font-weight:700;cursor:pointer;flex-shrink:0;line-height:1.5;">📑 ${chosenSheetCnt}/${validSheetCnt}</button>` : ''}
+                  <button type="button" class="l-file-chip-del" data-idx="${idx}" title="仅移除：${U.escHtml(w.fileName)}" style="border:none;background:transparent;color:#94a3b8;cursor:pointer;font-weight:700;padding:0 3px;line-height:1;font-size:13px;" onmouseover="this.style.color='#dc2626'" onmouseout="this.style.color='#94a3b8'">×</button>
+                </span>`;
+              }).join('')}
+            </div>` : ''}
           </div>
-          ${sheetConfigWs ? (() => {
+          ${showChips && sheetConfigWs ? (() => {
             const sd = sheetConfigWs.sheetsData || null;
             const selShSet = new Set(sheetConfigWs.selectedSheets || []);
             const allSheets = sheetConfigWs.availableSheets || [];
             const validSheets = sd ? allSheets.filter(sn => Boolean(sd[sn])) : [];
             return `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:10px;padding:8px 10px;background:#fffbeb;border:1px solid #f59e0b;border-radius:8px;font-size:12px;">
-              <span style="color:#92400e;font-weight:700;">📑 子表筛选 [${U.escHtml(sheetConfigWs.fileName)}]（勾选单个或多个子表计入总表）：</span>
+              <span style="color:#92400e;font-weight:700;">📑 子表 [${U.escHtml(sheetConfigWs.fileName)}]：</span>
               ${sd ? `
-                <button type="button" id="l-sh-all" style="padding:2px 8px;border-radius:999px;border:1px solid #f59e0b;background:#fef3c7;color:#92400e;font-weight:700;cursor:pointer;font-size:11.5px;">全选有效 (${validSheets.length})</button>
-                <button type="button" id="l-sh-none" style="padding:2px 8px;border-radius:999px;border:1px solid #cbd5e1;background:#fff;color:#475569;font-weight:600;cursor:pointer;font-size:11.5px;">清空勾选</button>
+                <button type="button" id="l-sh-all" style="padding:2px 8px;border-radius:999px;border:1px solid #f59e0b;background:#fef3c7;color:#92400e;font-weight:700;cursor:pointer;font-size:11.5px;">全选 (${validSheets.length})</button>
+                <button type="button" id="l-sh-none" style="padding:2px 8px;border-radius:999px;border:1px solid #cbd5e1;background:#fff;color:#475569;font-weight:600;cursor:pointer;font-size:11.5px;">清空</button>
                 ${allSheets.map((sn, sIdx) => {
                   const part = sd[sn];
                   if (!part) {
-                    return `<span title="该子表未检测到人员工号记录" style="display:inline-flex;align-items:center;gap:3px;padding:2px 8px;border-radius:999px;border:1px dashed #cbd5e1;background:#f8fafc;color:#94a3b8;font-size:11.5px;">${U.escHtml(sn)} (无人员)</span>`;
+                    return `<span title="该子表未检测到人员工号记录" style="display:inline-flex;align-items:center;gap:3px;padding:2px 8px;border-radius:999px;border:1px dashed #cbd5e1;background:#f8fafc;color:#94a3b8;font-size:11.5px;">${U.escHtml(sn)} (无)</span>`;
                   }
                   const on = selShSet.has(sn);
                   const cnt = part.activePeople || 0;
@@ -3891,31 +3898,31 @@
                   return `<button type="button" class="l-sheet-chip" data-sidx="${sIdx}" style="display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:999px;border:1px solid ${on ? '#2563eb' : '#cbd5e1'};background:${on ? '#2563eb' : '#fff'};color:${on ? '#fff' : '#334155'};font-weight:${on ? '700' : '500'};cursor:pointer;font-size:12px;">
                     <span>${on ? '☑' : '☐'}</span>
                     <span>${U.escHtml(sn)}</span>
-                    <span style="font-size:10.5px;opacity:${on ? '0.9' : '0.7'};">(${cnt}在岗${lv ? `/休${lv}` : ''})</span>
+                    <span style="font-size:10.5px;opacity:${on ? '0.9' : '0.7'};">(${cnt}${lv ? `/休${lv}` : ''})</span>
                   </button>`;
                 }).join('')}
               ` : `
-                <span style="color:#b45309;">该文件为旧缓存，重新拖入导入一次即可开启表内子表多选。</span>
+                <span style="color:#b45309;">旧缓存，重新拖入导入即可开启子表多选。</span>
               `}
               ${state.sheetConfigFile ? `<button type="button" id="l-sh-close" style="margin-left:auto;border:none;background:transparent;color:#92400e;cursor:pointer;font-weight:700;font-size:12px;">✕ 收起</button>` : ''}
             </div>`;
-          })() : ''}
-        ` : ''}
+          })() : ''}`;
+        })() : ''}
 
-                <div class="toolbar" style="margin-bottom:0;">
-          <button class="btn ${state.viewMode === 'matrix' ? 'btn-primary' : ''}" id="l-v-matrix">📋 原总表(未扣减) (${agg.scopedCount})</button>
-          <button class="btn ${state.viewMode === 'deducted' ? 'btn-primary' : ''}" id="l-v-deducted" style="${state.viewMode === 'deducted' ? '' : 'border-color:#5eead4;color:#0f766e;background:#f0fdfa;'}">✂️ 扣减后总表(实发) (${agg.deductTotalMatched})</button>
-          <button class="btn ${state.viewMode === 'deduct_detail' ? 'btn-primary' : ''}" id="l-v-deduct-detail">🧾 扣减人员明细 (${agg.deductTotalMatched + agg.deductTotalUnmatched})</button>
-          <button class="btn ${state.viewMode === 'items' ? 'btn-primary' : ''}" id="l-v-items">📊 纯劳保物资汇总</button>
-          <button class="btn ${state.viewMode === 'issues' ? 'btn-primary' : ''}" id="l-v-issues">⚠️ 问题人员核对 (${agg.allIssues.length})</button>
-          <button class="btn ${state.viewMode === 'workshops' ? 'btn-primary' : ''}" id="l-v-ws">🏭 已导入车间清单 (${agg.scopedCount}${isAllMode ? '' : `/${state.workshops.length}`})</button>
-          <button class="btn ${state.viewMode === 'detail' ? 'btn-primary' : ''}" id="l-v-detail">📑 未休假发放明细</button>
-          <button class="btn ${state.viewMode === 'out_hjf' ? 'btn-primary' : ''}" id="l-v-out-hjf" style="${state.viewMode === 'out_hjf' ? '' : 'border-color:#93c5fd;color:#1d4ed8;background:#eff6ff;'}">📤 HJF劳保出库 (${agg.hjfOutRows.length})</button>
-          <button class="btn ${state.viewMode === 'out_ost' ? 'btn-primary' : ''}" id="l-v-out-ost" style="${state.viewMode === 'out_ost' ? '' : 'border-color:#5eead4;color:#0f766e;background:#f0fdfa;'}">📤 OST劳保出库 (${agg.ostOutRows.length})</button>
-          ${state.viewMode === 'matrix' && agg.matrixRows.length > 0 ? `<span style="flex:1"></span><button class="btn" id="l-copy-matrix" style="border-color:#93c5fd;color:#1d4ed8;background:#eff6ff;">📋 复制总表到剪贴板</button>` : ''}
-          ${state.viewMode === 'deducted' && agg.dedMatrixRows.length > 0 ? `<span style="flex:1"></span><button class="btn" id="l-copy-deducted" style="border-color:#5eead4;color:#0f766e;background:#f0fdfa;">📋 复制扣减后总表</button>` : ''}
-          ${state.viewMode === 'out_hjf' && agg.hjfOutRows.length > 0 ? `<span style="flex:1"></span><button class="btn" id="l-copy-out-hjf" style="border-color:#93c5fd;color:#1d4ed8;background:#eff6ff;">📋 复制HJF出库表</button>` : ''}
-          ${state.viewMode === 'out_ost' && agg.ostOutRows.length > 0 ? `<span style="flex:1"></span><button class="btn" id="l-copy-out-ost" style="border-color:#5eead4;color:#0f766e;background:#f0fdfa;">📋 复制OST出库表</button>` : ''}
+        <div class="toolbar" style="margin-bottom:0;gap:5px;">
+          <button class="btn ${state.viewMode === 'matrix' ? 'btn-primary' : ''}" id="l-v-matrix" title="原总表（未扣减）">原表 (${agg.scopedCount})</button>
+          <button class="btn ${state.viewMode === 'deducted' ? 'btn-primary' : ''}" id="l-v-deducted" style="${state.viewMode === 'deducted' ? '' : 'border-color:#5eead4;color:#0f766e;background:#f0fdfa;'}" title="扣减后总表（实发）">实发 (${agg.deductTotalMatched})</button>
+          <button class="btn ${state.viewMode === 'deduct_detail' ? 'btn-primary' : ''}" id="l-v-deduct-detail" title="扣减人员明细">扣减 (${agg.deductTotalMatched + agg.deductTotalUnmatched})</button>
+          <button class="btn ${state.viewMode === 'items' ? 'btn-primary' : ''}" id="l-v-items" title="纯劳保物资汇总">汇总</button>
+          <button class="btn ${state.viewMode === 'issues' ? 'btn-primary' : ''}" id="l-v-issues" title="问题人员核对">问题 (${agg.allIssues.length})</button>
+          <button class="btn ${state.viewMode === 'workshops' ? 'btn-primary' : ''}" id="l-v-ws" title="已导入车间清单">车间 (${agg.scopedCount}${isAllMode ? '' : `/${state.workshops.length}`})</button>
+          <button class="btn ${state.viewMode === 'detail' ? 'btn-primary' : ''}" id="l-v-detail" title="未休假发放明细">明细</button>
+          <button class="btn ${state.viewMode === 'out_hjf' ? 'btn-primary' : ''}" id="l-v-out-hjf" style="${state.viewMode === 'out_hjf' ? '' : 'border-color:#93c5fd;color:#1d4ed8;background:#eff6ff;'}" title="HJF 劳保出库表">HJF出库 (${agg.hjfOutRows.length})</button>
+          <button class="btn ${state.viewMode === 'out_ost' ? 'btn-primary' : ''}" id="l-v-out-ost" style="${state.viewMode === 'out_ost' ? '' : 'border-color:#5eead4;color:#0f766e;background:#f0fdfa;'}" title="OST 劳保出库表">OST出库 (${agg.ostOutRows.length})</button>
+          ${state.viewMode === 'matrix' && agg.matrixRows.length > 0 ? `<span style="flex:1"></span><button class="btn" id="l-copy-matrix" style="border-color:#93c5fd;color:#1d4ed8;background:#eff6ff;" title="复制原总表到剪贴板">📋 复制</button>` : ''}
+          ${state.viewMode === 'deducted' && agg.dedMatrixRows.length > 0 ? `<span style="flex:1"></span><button class="btn" id="l-copy-deducted" style="border-color:#5eead4;color:#0f766e;background:#f0fdfa;" title="复制扣减后总表到剪贴板">📋 复制</button>` : ''}
+          ${state.viewMode === 'out_hjf' && agg.hjfOutRows.length > 0 ? `<span style="flex:1"></span><button class="btn" id="l-copy-out-hjf" style="border-color:#93c5fd;color:#1d4ed8;background:#eff6ff;" title="复制 HJF 出库表到剪贴板">📋 复制</button>` : ''}
+          ${state.viewMode === 'out_ost' && agg.ostOutRows.length > 0 ? `<span style="flex:1"></span><button class="btn" id="l-copy-out-ost" style="border-color:#5eead4;color:#0f766e;background:#f0fdfa;" title="复制 OST 出库表到剪贴板">📋 复制</button>` : ''}
         </div>
       </div>
 
@@ -3927,7 +3934,7 @@
         ` : ''}
         ${state.workshops.length > 0 && missingParts.length > 0 ? `
           <div style="background:#fffbeb;border:1px solid #f59e0b;color:#92400e;border-radius:8px;padding:9px 12px;margin-bottom:10px;font-size:12.5px;">
-            ⚠️ 尚未导入${missingParts.join('、')}，对应侧的问题人员无法核对！请点右上「⚙️ 名单与工具」点击或拖入名单。
+            ⚠️ 尚未导入${missingParts.join('、')}，对应侧的问题人员无法核对！请点右上「⚙️ 更多」导入名单。
           </div>
         ` : ''}
         ${(state.viewMode === 'deducted' || state.viewMode === 'deduct_detail') && agg.hasOldWsWithoutPpeMap ? `
@@ -3937,16 +3944,16 @@
         ` : ''}
         ${(state.viewMode === 'issues' || state.viewMode === 'deducted' || state.viewMode === 'deduct_detail') ? `
           <div id="l-deduct-bar" class="toolbar" style="padding:8px 10px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;margin-bottom:10px;">
-            <button class="btn" id="l-up-deduct" style="border-color:#5eead4;color:#0f766e;background:#f0fdfa;" title="点击选择或拖入扣减名单（支持直接上传导出的问题人员核对清单）">📥 导入扣减名单 (.xlsx)</button>
+            <button class="btn" id="l-up-deduct" style="border-color:#5eead4;color:#0f766e;background:#f0fdfa;" title="点击选择或拖入扣减名单（支持直接上传导出的问题人员核对清单）">📥 导入扣减</button>
             <input type="file" id="l-in-deduct" accept=".xlsx,.xls,.csv" multiple class="hidden-input" />
             ${state.viewMode === 'issues' && agg.allIssues.length > 0 ? `
-              <button class="btn" id="l-ded-check-all">☑️ 勾选当前全部</button>
-              <button class="btn" id="l-ded-check-preset">⚡ 勾选离职+查无此人</button>
+              <button class="btn" id="l-ded-check-all" title="勾选当前全部问题人员">☑️ 全选</button>
+              <button class="btn" id="l-ded-check-preset" title="一键勾选离职+查无此人">⚡ 离职+查无</button>
             ` : ''}
-            ${agg.deductUniqueCount > 0 ? `<button class="btn btn-danger" id="l-ded-clear">🗑️ 清空扣减 (${agg.deductUniqueCount})</button>` : ''}
-            <span class="pill ${agg.deductTotalMatched > 0 ? 'pill-green' : 'pill-blue'}">已扣减 ${agg.deductTotalMatched} 人</span>
-            ${agg.deductTotalUnmatched > 0 ? `<span class="pill pill-orange">未匹配 ${agg.deductTotalUnmatched} 人</span>` : ''}
-            ${state.deductFileName ? `<span class="pill pill-blue">扣减文件：${U.escHtml(state.deductFileName)}</span>` : ''}
+            ${agg.deductUniqueCount > 0 ? `<button class="btn btn-danger" id="l-ded-clear" title="清空已扣减名单">🗑️ 清扣减 (${agg.deductUniqueCount})</button>` : ''}
+            <span class="pill ${agg.deductTotalMatched > 0 ? 'pill-green' : 'pill-blue'}">已扣 ${agg.deductTotalMatched}</span>
+            ${agg.deductTotalUnmatched > 0 ? `<span class="pill pill-orange">未匹配 ${agg.deductTotalUnmatched}</span>` : ''}
+            ${state.deductFileName ? `<span class="pill pill-blue">${U.escHtml(state.deductFileName)}</span>` : ''}
           </div>
         ` : ''}
         ${(state.viewMode === 'out_hjf' || state.viewMode === 'out_ost') ? (() => {
@@ -3960,21 +3967,20 @@
           return `
           <div id="l-out-bar" style="display:flex;flex-direction:column;gap:7px;padding:9px 10px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;margin-bottom:10px;">
             <div class="toolbar" style="margin-bottom:0;gap:6px;">
-              <button class="btn" id="l-up-out-edit" style="border-color:#93c5fd;color:#1d4ed8;background:#eff6ff;" title="在 Excel 里改完编码/领料人/数量后拖回或点击导入，一键重新生成并联动扣减后总表">📥 导入已修改出库表 (.xlsx)</button>
+              <button class="btn" id="l-up-out-edit" style="border-color:#93c5fd;color:#1d4ed8;background:#eff6ff;" title="在 Excel 里改完编码/领料人/数量后拖回或点击导入，一键重新生成并联动扣减后总表">📥 回导</button>
               <input type="file" id="l-in-out-edit" accept=".xlsx,.xls,.csv" class="hidden-input" />
-              <button class="btn" id="l-batch-remark" title="一键统一设置当前公司全部出库行的备注">✏️ 批量改备注</button>
-              ${isOstBar ? `<button class="btn" id="l-batch-date" title="一键统一设置当前 OST 全部出库行的日期（如 2026-12-20）">📅 批量填日期</button>` : ''}
-              <button class="btn" id="l-refresh-cache" title="只读刷新 HJF 领料人缓存与 HJF/OST 现存量编码/货位/库存缓存">🔄 刷新缓存</button>
-              <button class="btn btn-danger" id="l-reset-out-edit" ${agg.overrideCount === 0 ? 'disabled' : ''} title="清空劳保出库表的手动与回导修改，恢复默认计算结果">↺ 重置修改${agg.overrideCount > 0 ? ` (${agg.overrideCount})` : ''}</button>
-              <span class="pill pill-blue" style="font-size:11.5px;">缓存：自定义领料人 ${extCache.hjfPersonCount}+内置${HJF_DEPT_PRESETS.length} / HJF编码 ${extCache.hjfCodeCount} / OST编码 ${extCache.ostCodeCount}</span>
+              <button class="btn" id="l-batch-remark" title="一键统一设置当前公司全部出库行的备注">✏️ 备注</button>
+              ${isOstBar ? `<button class="btn" id="l-batch-date" title="一键统一设置当前 OST 全部出库行的日期（如 2026-12-20）">📅 日期</button>` : ''}
+              <button class="btn" id="l-refresh-cache" title="只读刷新 HJF 领料人缓存与 HJF/OST 现存量编码/货位/库存缓存">🔄 刷新</button>
+              <button class="btn btn-danger" id="l-reset-out-edit" ${agg.overrideCount === 0 ? 'disabled' : ''} title="清空劳保出库表的手动与回导修改，恢复默认计算结果">↺ 重置${agg.overrideCount > 0 ? ` (${agg.overrideCount})` : ''}</button>
+              <span class="pill pill-blue" style="font-size:11.5px;" title="已加载外部编码与领料人缓存">领料人 ${extCache.hjfPersonCount}+${HJF_DEPT_PRESETS.length} / HJF码 ${extCache.hjfCodeCount} / OST码 ${extCache.ostCodeCount}</span>
             </div>
             <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:11.5px;">
-              <span style="color:#475569;font-weight:700;">快速排查：</span>
+              <span style="color:#475569;font-weight:700;">排查：</span>
               ${mkBtn('ALL', `全部 (${st.total})`, false)}
-              ${mkBtn('missing_code', `缺编码 (${st.missingCodeCnt})`, st.missingCodeCnt > 0)}
-              ${mkBtn('missing_person', `缺领料人 (${st.missingPersonCnt})`, st.missingPersonCnt > 0)}
-              ${mkBtn('low_stock', `库存不足 (${st.lowStockCnt})`, st.lowStockCnt > 0)}
-              <span style="margin-left:auto;color:#64748b;">💡 改编码→同类全同步；改领料人→同车间同步；改数量→联动扣减后总表与汇总</span>
+              ${mkBtn('missing_code', `缺码 (${st.missingCodeCnt})`, st.missingCodeCnt > 0)}
+              ${mkBtn('missing_person', `缺人 (${st.missingPersonCnt})`, st.missingPersonCnt > 0)}
+              ${mkBtn('low_stock', `缺货 (${st.lowStockCnt})`, st.lowStockCnt > 0)}
             </div>
           </div>`;
         })() : ''}
@@ -4192,6 +4198,18 @@
     const btnDelCur = root.querySelector('#l-del-cur-ws');
     if (btnDelCur && activeSingleWs) {
       btnDelCur.onclick = () => removeWorkshopFile(activeSingleWs.fileName, root);
+    }
+    const btnFilesToggle = root.querySelector('#l-files-toggle');
+    if (btnFilesToggle) {
+      btnFilesToggle.onclick = () => {
+        if (state.filesExpanded || state.sheetConfigFile) {
+          state.filesExpanded = false;
+          state.sheetConfigFile = '';
+        } else {
+          state.filesExpanded = true;
+        }
+        renderModule(root);
+      };
     }
     const btnChipAll = root.querySelector('.l-file-chip-all');
     if (btnChipAll) {

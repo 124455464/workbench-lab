@@ -448,14 +448,14 @@
           <div class="kpi-card orange"><div class="kpi-label">本期消耗量</div><div class="kpi-val">${state.consumeLog.length}</div></div>
         </div>
         <div class="toolbar" style="margin-bottom:0;">
-          ${!hasSavedBase ? `<button class="btn btn-primary" id="s-up-base">📂 导入初始底表 (.xlsx)</button>` : ''}
-          <input type="text" id="s-period" value="${U.escHtml(state.periodLabel)}" placeholder="轮次名称" style="width:180px;" />
-          <button class="btn ${hasSavedBase ? 'btn-primary' : ''}" id="s-up-flow">📥 导入材料出库单</button>
+          ${!hasSavedBase ? `<button class="btn btn-primary" id="s-up-base" title="导入初始呆滞品底表 (.xlsx)">📂 导底表</button>` : ''}
+          <input type="text" id="s-period" value="${U.escHtml(state.periodLabel)}" placeholder="轮次名称" style="width:160px;" />
+          <button class="btn ${hasSavedBase ? 'btn-primary' : ''}" id="s-up-flow" title="导入材料出库单进行核扣">📥 导出库单</button>
           <input type="file" id="s-in-flow" accept=".xlsx,.xls,.csv" class="hidden-input" />
           <span style="flex:1"></span>
-          <button class="btn" id="s-copy-consume" ${!state.consumeLog.length ? 'disabled' : ''}>📋 复制消耗量</button>
-          <button class="btn btn-success" id="s-exp" ${!state.sheetNames.length ? 'disabled' : ''}>💾 导出核扣总表 (.xlsx)</button>
-          <button class="btn" id="s-tools-btn">⚙️ 工具</button>
+          <button class="btn" id="s-copy-consume" ${!state.consumeLog.length ? 'disabled' : ''} title="复制本期消耗量统计">📋 复消耗</button>
+          <button class="btn btn-success" id="s-exp" ${!state.sheetNames.length ? 'disabled' : ''} title="导出呆滞品核扣总表 (.xlsx)">💾 导出</button>
+          <button class="btn" id="s-tools-btn" title="更换底表、还原底表与清空设置">⚙️ 更多</button>
         </div>
         <div id="s-tools-vault" style="display:none;">
           ${hasSavedBase ? `<button class="btn" id="s-up-base">📂 更换呆滞品底表 (.xlsx)</button>` : ''}
@@ -472,7 +472,7 @@
       <div class="panel">
         <div class="toolbar">
           ${state.sheetNames.map(sn => `<button class="btn ${sn === state.activeSheet ? 'btn-primary' : ''}" data-sn="${U.escHtml(sn)}">${U.escHtml(sn)}</button>`).join('')}
-          ${state.consumeLog.length ? `<button class="btn ${isConsumeView ? 'btn-primary' : ''}" data-sn="__CONSUME__">📊 本期消耗量统计 (${state.consumeLog.length})</button>` : ''}
+          ${state.consumeLog.length ? `<button class="btn ${isConsumeView ? 'btn-primary' : ''}" data-sn="__CONSUME__" title="本期消耗量统计">📊 消耗 (${state.consumeLog.length})</button>` : ''}
         </div>
         <div id="s-table-box"></div>
       </div>
