@@ -315,7 +315,7 @@ function bootEmbedWithShared(htmlPath) {
 
   let html = '';
   await L.mount({ isConnected: true, set innerHTML(v) { html = v; }, get innerHTML() { return html; }, querySelector: () => noopEl(), querySelectorAll: () => [] });
-  assert.ok(html.includes('🟠 部分出库·混合箱(4)'));
+  assert.ok(html.includes('混合箱 (4)'));
   const realRows = capturedTable.rows.filter(r => r[0]);
   assert.ok(realRows.every(r => r[15] === '部分出库（同一唛头混合箱）'));
   console.log('[5/6] OST P9 + Permanent Ledger (部分出库 + no DUPLICATE + SHORTAGE kept) PASSED');

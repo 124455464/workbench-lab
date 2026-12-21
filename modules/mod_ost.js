@@ -1812,48 +1812,15 @@
           </div>
 
           ${restock ? `
-            <div id="o-p9-restock-banner" style="margin-bottom:10px;padding:10px 13px;border-radius:9px;border:1.5px solid #0d9488;background:linear-gradient(135deg,#f0fdfa,#eff6ff);font-size:12px;">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:7px;">
-                <div style="font-weight:800;color:#0f766e;font-size:12.5px;">
-                  💡 P9 现存量补单提示：历史未出库有 <b>${restock.count}</b> 项现已有库存可补开系统单（涉及 <b>${restock.docCount}</b> 份单据 · 全额可补 <b>${restock.fullCount}</b> / 部分可补 <b>${restock.partialCount}</b>）
-                </div>
-                <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                  <button type="button" class="btn-sm" id="o-p9-restock-open" style="background:#0f766e;color:#fff;border-color:#0f766e;font-weight:700;">🔍 查看全部可补明细 (${restock.count})</button>
-                  <button type="button" class="btn-sm" id="o-p9-restock-copy" style="background:#fff;color:#0f766e;border-color:#5eead4;font-weight:700;">📋 复制可补清单(含2105)</button>
-                  <button type="button" class="btn-sm" id="o-p9-restock-ledger" style="background:#fff;color:#1e40af;border-color:#93c5fd;font-weight:700;">📒 去总账筛选</button>
-                </div>
+            <div id="o-p9-restock-banner" style="margin-bottom:12px;padding:10px 14px;border-radius:10px;border:1px solid #5eead4;background:#f0fdfa;font-size:12.5px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+              <div style="font-weight:700;color:#0f766e;">
+                💡 可补系统单 <b>${restock.count}</b> 项（${restock.docCount} 单 · 全额 ${restock.fullCount} / 部分 ${restock.partialCount}）
               </div>
-              <div style="overflow:auto;border:1px solid #cbd5e1;border-radius:7px;background:#fff;">
-                <table style="width:100%;border-collapse:collapse;font-size:11.5px;">
-                  <thead style="background:#f8fafc;">
-                    <tr>
-                      <th style="padding:5px 8px;text-align:left;border-bottom:1px solid #e2e8f0;white-space:nowrap;">原日期</th>
-                      <th style="padding:5px 8px;text-align:left;border-bottom:1px solid #e2e8f0;white-space:nowrap;">类型</th>
-                      <th style="padding:5px 8px;text-align:left;border-bottom:1px solid #e2e8f0;white-space:nowrap;">物料编码</th>
-                      <th style="padding:5px 8px;text-align:left;border-bottom:1px solid #e2e8f0;">物资名称</th>
-                      <th style="padding:5px 8px;text-align:right;border-bottom:1px solid #e2e8f0;white-space:nowrap;">待补数</th>
-                      <th style="padding:5px 8px;text-align:right;border-bottom:1px solid #e2e8f0;white-space:nowrap;">现存量</th>
-                      <th style="padding:5px 8px;text-align:left;border-bottom:1px solid #e2e8f0;">货位</th>
-                      <th style="padding:5px 8px;text-align:left;border-bottom:1px solid #e2e8f0;">来源文件</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    ${restock.items.slice(0, 5).map(x => `
-                      <tr style="border-bottom:1px solid #f1f5f9;">
-                        <td style="padding:4px 8px;white-space:nowrap;font-family:monospace;">${U.escHtml(x.reqDate || '—')}</td>
-                        <td style="padding:4px 8px;white-space:nowrap;"><span style="padding:1px 5px;border-radius:4px;font-size:10.5px;font-weight:700;${x.kind === '手工单' ? 'background:#fee2e2;color:#991b1b;' : 'background:#ffedd5;color:#9a3412;'}">${U.escHtml(x.kind)}</span></td>
-                        <td style="padding:4px 8px;white-space:nowrap;font-family:monospace;font-weight:700;color:#1d4ed8;">${U.escHtml(x.code)}</td>
-                        <td style="padding:4px 8px;color:#0f172a;">${U.escHtml(x.name || '')}</td>
-                        <td style="padding:4px 8px;text-align:right;white-space:nowrap;font-weight:700;color:#b91c1c;">${U.fmtNum(x.unissued)}${U.escHtml(x.unit || '')}</td>
-                        <td style="padding:4px 8px;text-align:right;white-space:nowrap;font-weight:700;color:#047857;">${U.fmtNum(x.liveStockQty)}${x.canFullBackfill ? ' ✅' : ' 🟠'}</td>
-                        <td style="padding:4px 8px;color:#334155;">${U.escHtml(x.p9Locs || x.allWhLocs || '')}</td>
-                        <td style="padding:4px 8px;color:#64748b;">${U.escHtml(x.sourceFile || '')}</td>
-                      </tr>
-                    `).join('')}
-                  </tbody>
-                </table>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="button" class="btn-sm" id="o-p9-restock-open" style="background:#0f766e;color:#fff;border-color:#0f766e;font-weight:700;">查看明细</button>
+                <button type="button" class="btn-sm" id="o-p9-restock-copy" style="background:#fff;color:#0f766e;border-color:#5eead4;font-weight:700;">复制清单</button>
+                <button type="button" class="btn-sm" id="o-p9-restock-ledger" style="background:#fff;color:#1e40af;border-color:#93c5fd;font-weight:700;">去总账</button>
               </div>
-              ${restock.count > 5 ? `<div style="margin-top:4px;font-size:11px;color:#475569;text-align:right;">仅预览前 5 项，点击上方「查看全部可补明细 (${restock.count})」查看完整列表</div>` : ''}
             </div>
           ` : ''}
 
@@ -1870,24 +1837,24 @@
             const curReq = (meta.requester && meta.requester !== '未填') ? meta.requester : '';
             const needsCk = sysCnt > 0 && pendingCnt > 0;
             const cardBorder = needsCk ? '#3b82f6' : (sysCnt > 0 ? '#22c55e' : '#f59e0b');
-            const cardBg = needsCk ? 'linear-gradient(135deg,#eff6ff,#fefce8)' : (sysCnt > 0 ? '#f0fdf4' : '#fffbeb');
-            return `<div id="o-p9-ck-bar" style="margin-bottom:10px;padding:10px 13px;border-radius:9px;border:1.5px solid ${cardBorder};background:${cardBg};font-size:12px;">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:${sysCnt > 0 ? '8px' : '0'};">
-                <div style="font-weight:700;color:${needsCk ? '#1e3a8a' : (sysCnt > 0 ? '#166534' : '#92400e')};font-size:12.5px;">
+            const cardBg = needsCk ? '#eff6ff' : (sysCnt > 0 ? '#f0fdf4' : '#fffbeb');
+            return `<div id="o-p9-ck-bar" style="margin-bottom:12px;padding:12px 14px;border-radius:10px;border:1px solid ${cardBorder};background:${cardBg};font-size:12.5px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:${sysCnt > 0 ? '10px' : '0'};">
+                <div style="font-weight:700;color:${needsCk ? '#1e3a8a' : (sysCnt > 0 ? '#166534' : '#92400e')};">
                   ${needsCk
-                    ? `📝 提醒填写系统出库单号：本次 P9 识别出 <b>${sysCnt}</b> 项「有现存量」（已自动实时入总账，待填 <b>${pendingCnt}</b> 项${curCks ? ` · 已填 ${U.escHtml(curCks)}` : ''}），开完单请在下方直接填单号，关联总账立即更新！`
+                    ? `📝 待填 CK 单号：<b>${pendingCnt}</b> / ${sysCnt} 项${curCks ? `（已填 ${U.escHtml(curCks)}）` : ''}`
                     : (sysCnt > 0
-                      ? `🟢 本单已实时关联永久总账：系统出库单 <b>${filledCnt}</b> 项（单号：<b style="font-family:monospace;">${U.escHtml(curCks)}</b>） · 手工单 <b>${manualCnt}</b> 项（可随时改单号实时更新总账）`
-                      : `🟠 本单全部 <b>${manualCnt}</b> 项无现存量，已自动实时记入永久总账为「手工单」（后续到货补单后导入《材料出库单》自动补写系统单）`)}
+                      ? `🟢 已同步总账：系统单 <b>${filledCnt}</b> 项（<span style="font-family:monospace;">${U.escHtml(curCks)}</span>）· 手工单 <b>${manualCnt}</b> 项`
+                      : `🟠 全部 <b>${manualCnt}</b> 项无库存，已记入总账为手工单`)}
                 </div>
-                <button type="button" class="btn-sm" id="o-p9-jump-ledger" style="background:#fff;color:#1e40af;border-color:#93c5fd;font-weight:700;">📒 在总账中查看本单</button>
+                <button type="button" class="btn-sm" id="o-p9-jump-ledger" style="background:#fff;color:#1e40af;border-color:#93c5fd;font-weight:700;">📒 查看总账</button>
               </div>
               ${sysCnt > 0 ? `
-                <div style="display:flex;gap:7px;flex-wrap:wrap;align-items:center;">
-                  <input type="text" id="o-p9-live-ck" value="${U.escHtml(curCks)}" placeholder="开完单在此填 CK 单号（如 CK261207001，多单逗号隔开，回车保存）" style="flex:2;min-width:240px;height:33px;padding:0 10px;border:1.5px solid #2563eb;border-radius:7px;font-family:monospace;font-size:13px;background:#fff;" />
-                  <input type="text" id="o-p9-live-date" value="${U.escHtml(curDate)}" placeholder="日期 YYYY-MM-DD" style="width:120px;height:33px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;font-size:12px;" title="出库/领用日期" />
-                  <input type="text" id="o-p9-live-req" value="${U.escHtml(curReq)}" placeholder="领料人(选填)" style="width:110px;height:33px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;font-size:12px;" title="领料人" />
-                  <button type="button" class="btn btn-primary" id="o-p9-live-ck-save" style="height:33px;font-weight:700;">✅ 保存单号并实时更新总账</button>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                  <input type="text" id="o-p9-live-ck" value="${U.escHtml(curCks)}" placeholder="填写 CK 单号（多单逗号隔开，回车保存）" style="flex:2;min-width:220px;height:34px;padding:0 10px;border:1.5px solid #2563eb;border-radius:8px;font-family:monospace;font-size:13px;background:#fff;" />
+                  <input type="text" id="o-p9-live-date" value="${U.escHtml(curDate)}" placeholder="日期" style="width:120px;height:34px;padding:0 8px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;font-size:12px;" title="出库/领用日期" />
+                  <input type="text" id="o-p9-live-req" value="${U.escHtml(curReq)}" placeholder="领料人(选填)" style="width:110px;height:34px;padding:0 8px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;font-size:12px;" title="领料人" />
+                  <button type="button" class="btn btn-primary" id="o-p9-live-ck-save" style="height:34px;font-weight:700;">✅ 保存单号</button>
                 </div>
               ` : ''}
             </div>`;
@@ -1897,17 +1864,9 @@
             const alerts = state.p9Alerts || [];
             if (!alerts.length) return '';
             const hasErr = alerts.some(a => a.level === 'error');
-            return `<div id="o-p9-alerts-banner" style="margin-bottom:10px;padding:9px 13px;border-radius:9px;border:1.5px solid ${hasErr ? '#f87171' : '#fbbf24'};background:${hasErr ? '#fef2f2' : '#fffbeb'};font-size:12px;">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px;">
-                <b style="color:${hasErr ? '#991b1b' : '#92400e'};">🚨 P9 核对异常与错误及时提醒（共 ${alerts.length} 项）</b>
-                <button type="button" class="btn-sm o-p9-alert-view" style="background:#fff;color:#991b1b;border-color:#fca5a5;">🔍 切到 10列详单核查</button>
-              </div>
-              <div style="display:flex;flex-direction:column;gap:4px;">
-                ${alerts.map(a => `<div style="padding:4px 8px;border-radius:6px;background:rgba(255,255,255,.85);border:1px solid rgba(148,163,184,.25);line-height:1.45;">
-                  <b style="color:${a.level === 'error' ? '#991b1b' : '#92400e'};">${a.level === 'error' ? '🔴' : '🟠'} ${U.escHtml(a.title)}</b>
-                  <span style="color:#475569;margin-left:6px;">${U.escHtml(a.detail || '')}</span>
-                </div>`).join('')}
-              </div>
+            return `<div id="o-p9-alerts-banner" style="margin-bottom:12px;padding:9px 14px;border-radius:10px;border:1px solid ${hasErr ? '#f87171' : '#fbbf24'};background:${hasErr ? '#fef2f2' : '#fffbeb'};font-size:12px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+              <b style="color:${hasErr ? '#991b1b' : '#92400e'};">⚠️ 核对提醒（${alerts.length} 项）：${U.escHtml(alerts.map(a => a.title).join('；'))}</b>
+              <button type="button" class="btn-sm o-p9-alert-view" style="background:#fff;color:#991b1b;border-color:#fca5a5;">查看10列详单</button>
             </div>`;
           })()}
 
@@ -1940,15 +1899,7 @@
     const updateLedgerBadgeText = (ls) => {
       const b = root.querySelector('#ost-sub-ledger');
       if (!b || !ls) return;
-      if (ls.docCount > 0) {
-        const parts = [`${ls.docCount}单`];
-        if (ls.pendingCkRows) parts.push(`${ls.pendingCkRows}待填`);
-        if (ls.restockedRows) parts.push(`💡可补${ls.restockedRows}`);
-        if (ls.errorCount) parts.push(`🔴${ls.errorCount}错`);
-        b.textContent = `📒 永久领料总账 (${parts.join('·')})`;
-      } else {
-        b.textContent = '📒 永久领料总账';
-      }
+      b.textContent = ls.docCount > 0 ? `📒 总账 (${ls.docCount})` : '📒 总账';
     };
     if (window.OstLedgerV41 && typeof window.OstLedgerV41.getStats === 'function') {
       window.OstLedgerV41.getStats().then(updateLedgerBadgeText).catch(() => {});
@@ -2614,15 +2565,7 @@
       if (!ls || !lastMountedRoot || !lastMountedRoot.isConnected) return;
       const b = lastMountedRoot.querySelector('#ost-sub-ledger');
       if (b) {
-        if (ls.docCount > 0) {
-          const parts = [`${ls.docCount}单`];
-          if (ls.pendingCkRows) parts.push(`${ls.pendingCkRows}待填`);
-          if (ls.restockedRows) parts.push(`💡可补${ls.restockedRows}`);
-          if (ls.errorCount) parts.push(`🔴${ls.errorCount}错`);
-          b.textContent = `📒 永久领料总账 (${parts.join('·')})`;
-        } else {
-          b.textContent = '📒 永久领料总账';
-        }
+        b.textContent = ls.docCount > 0 ? `📒 总账 (${ls.docCount})` : '📒 总账';
       }
       const prevCnt = (state.p9RestockSummary && state.p9RestockSummary.count) || 0;
       const nextCnt = Number(ls.restockedRows) || 0;
