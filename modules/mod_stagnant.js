@@ -246,8 +246,74 @@
     state.priceByName = byName;
     state.priceFileName = file.name;
     state.priceCount = codeCount || Object.keys(byName).length;
+    refreshAmountsAfterPriceLoad();
     persistState();
     U.toast(`💰 已导入单价表：${file.name}（共 ${state.priceCount} 项，其中含有效单价 ${pricedCount} 项，金额将自动 ×${RATE_USD_CNY}×${RATE_MULTIPLIER}）`, 'success');
+  }
+
+  /** 导入/更新单价表后，即时重算「消耗量统计表」与「各仓库呆滞表」的金额列（无需重导流水） */
+  function refreshAmountsAfterPriceLoad() {
+    // 1. 刷新 consumeLog 第 10 列（金额）与单位
+    if (Array.isArray(state.consumeLog) && state.consumeLog.length) {
+      state.consumeLog = state.consumeLog.map(r => {
+        const row = [...r];
+        while (row.length < 10) row.push('');
+        const code = U.formatCode(row[4], true);
+        const name = U.cleanStr(row[5]);
+        const qty = U.parseNum(row[7]);
+        const info = lookupPriceAndUnit(code, name);
+        if (!U.cleanStr(row[6]) && info.unit) row[6] = info.unit;
+        row[9] = info.price != null ? roundMoney(qty * info.price * AMOUNT_FACTOR).toFixed(2) : '';
+        return row;
+      });
+    }
+    // 2. 刷新底表内「呆滞物资消耗量统计」末尾新增行的金额列
+    const statSn = state.sheetNames.find(sn => sn.includes('消耗') || sn.includes('统计'));
+    if (statSn && state.baseSheets[statSn]) {
+      const shStat = state.baseSheets[statSn];
+      if (!shStat.headers.some(h => h.includes('金额'))) {
+        shStat.headers.push('金额');
+      }
+      const amtCol = shStat.headers.findIndex(h => h.includes('金额'));
+      shStat.rows.forEach(r => {
+        while (r.length < shStat.headers.length) r.push('');
+      });
+      if (state.consumeLog.length && amtCol >= 0) {
+        const startIdx = Math.max(0, shStat.rows.length - state.consumeLog.length);
+        for (let i = 0; i < state.consumeLog.length; i++) {
+          const targetRow = shStat.rows[startIdx + i];
+          if (targetRow) {
+            targetRow[amtCol] = state.consumeLog[i][9] || '';
+            if (!U.cleanStr(targetRow[6]) && state.consumeLog[i][6]) targetRow[6] = state.consumeLog[i][6];
+          }
+        }
+      }
+    }
+    // 3. 刷新各仓库呆滞表本轮新增的金额列
+    state.sheetNames.forEach(sn => {
+      if (sn.includes('消耗') || sn.includes('统计')) return;
+      const sh = state.baseSheets[sn];
+      if (!sh || !sh.headers || sh.headers.length < 2) return;
+      const lastH = U.cleanStr(sh.headers[sh.headers.length - 1]);
+      const prevH = U.cleanStr(sh.headers[sh.headers.length - 2]);
+      if (!lastH.includes('金额') || !prevH.includes('出库数量')) return;
+      const { codeCol } = detectCols(sh.headers);
+      const nameCol = sh.headers.findIndex(h => /物料名称|存货名称|物资名称/.test(h));
+      const qtyColIdx = sh.headers.length - 2;
+      const amtColIdx = sh.headers.length - 1;
+      sh.rows.forEach(row => {
+        const txt = U.cleanStr(row[qtyColIdx]);
+        if (!txt) return;
+        const m = txt.match(/出库\s*([+-]?\d+(?:\.\d+)?)/);
+        if (!m) return;
+        const q = parseFloat(m[1]);
+        if (isNaN(q) || Math.abs(q) < 1e-9) return;
+        const code = U.formatCode(row[codeCol], true);
+        const name = nameCol >= 0 ? U.cleanStr(row[nameCol]) : '';
+        const info = lookupPriceAndUnit(code, name);
+        row[amtColIdx] = info.price != null ? roundMoney(q * info.price * AMOUNT_FACTOR).toFixed(2) : '';
+      });
+    });
   }
 
   function lookupPriceAndUnit(code, name) {
@@ -509,13 +575,16 @@
     const baseUnitByCode = new Map();
     let matched = 0;
     const matchedFlowKeys = new Set();
+    const amtColTitle = colTitle.includes('出库数量') ? colTitle.replace(/出库数量$/, '出库金额') : `${colTitle}金额`;
     state.sheetNames.forEach(sn => {
       if (sn.includes('消耗') || sn.includes('统计')) return;
       const sh = state.baseSheets[sn];
       const { codeCol, baseCol, histCols } = detectCols(sh.headers);
+      const nameCol = sh.headers.findIndex(h => /物料名称|存货名称|物资名称/.test(h));
       const unitCol = sh.headers.findIndex(h => /主单位|单位/.test(h));
-      sh.headers.push(colTitle);
-      const newColIdx = sh.headers.length - 1;
+      sh.headers.push(colTitle, amtColTitle);
+      const newColIdx = sh.headers.length - 2;
+      const amtColIdx = sh.headers.length - 1;
 
       // 按编码分组，优先扣减前轮有活动记录的行，退库直接按负数冲减
       const groups = new Map();
@@ -559,17 +628,21 @@
         for (const rIdx of sorted) {
           if (Math.abs(remainDelta) < 1e-9) break;
           const { qty: baseRem } = getBacktrackedBase(sh.rows[rIdx], baseCol, histCols);
+          const rowName = nameCol >= 0 ? U.cleanStr(sh.rows[rIdx][nameCol]) : '';
+          const pInfo = lookupPriceAndUnit(code, rowName);
           if (remainDelta > 0) {
             if (baseRem <= 0) continue;
             const take = Math.min(baseRem, remainDelta);
             const after = baseRem - take;
             sh.rows[rIdx][newColIdx] = after <= 1e-9 ? `出库${U.fmtNum(take)}，全部出库` : `出库${U.fmtNum(take)}，剩余${U.fmtNum(after)}`;
+            sh.rows[rIdx][amtColIdx] = pInfo.price != null ? roundMoney(take * pInfo.price * AMOUNT_FACTOR).toFixed(2) : '';
             remainDelta -= take;
           } else {
             // 红字退库冲减：直接写出负数，不另写退库记录
             const refund = Math.abs(remainDelta);
             const after = baseRem + refund;
             sh.rows[rIdx][newColIdx] = `出库-${U.fmtNum(refund)}，剩余${U.fmtNum(after)}`;
+            sh.rows[rIdx][amtColIdx] = pInfo.price != null ? roundMoney(-refund * pInfo.price * AMOUNT_FACTOR).toFixed(2) : '';
             remainDelta = 0;
           }
         }
@@ -592,7 +665,8 @@
       }
     }
 
-    // 严格按标准 9 列格式生成消耗量统计：序号 | 日期 | 姓名 | 公司(固定HJF) | 物资编码 | 物资名称 | 单位 | 消耗数量(退库为负数) | 备注
+    // 严格按标准 10 列格式生成消耗量统计（原 9 列末尾直接追加 1 列「金额」）：
+    // 序号 | 日期 | 姓名 | 公司(固定HJF) | 物资编码 | 物资名称 | 单位 | 消耗数量(退库为负数) | 备注 | 金额(×7.23×1.6)
     const matchedRawEntries = rawFlowEntries.filter(e => matchedFlowKeys.has(e.key));
     const matchedFlows = matchedRawEntries.map(e => {
       const pInfo = lookupPriceAndUnit(e.code, e.name);
@@ -607,22 +681,35 @@
       };
     });
 
-    const consumeLog = matchedFlows.map(e => [
-      nextSeq++,
-      e.date,
-      defaultPerson,
-      'HJF',
-      e.code,
-      e.name,
-      e.unit,
-      e.qty,
-      ''
-    ]);
+    const consumeLog = matchedFlows.map(e => {
+      const pInfo = lookupPriceAndUnit(e.code, e.name);
+      const calcAmt = pInfo.price != null ? roundMoney(e.qty * pInfo.price * AMOUNT_FACTOR).toFixed(2) : '';
+      return [
+        nextSeq++,
+        e.date,
+        defaultPerson,
+        'HJF',
+        e.code,
+        e.name,
+        e.unit,
+        e.qty,
+        '',
+        calcAmt
+      ];
+    });
 
-    // 若底表存在「呆滞物资消耗量统计」，同步顺延追加到该表末尾
+    // 若底表存在「呆滞物资消耗量统计」，自动确保表头末尾带「金额」列，并顺延追加到该表末尾
     if (statSn && state.baseSheets[statSn] && consumeLog.length) {
       const shStat = state.baseSheets[statSn];
-      consumeLog.forEach(r => shStat.rows.push(r.map(v => (v === null || v === undefined ? '' : String(v)))));
+      if (!shStat.headers.some(h => h.includes('金额'))) {
+        shStat.headers.push('金额');
+      }
+      shStat.rows.forEach(r => { while (r.length < shStat.headers.length) r.push(''); });
+      consumeLog.forEach(r => {
+        const padded = r.map(v => (v === null || v === undefined ? '' : String(v)));
+        while (padded.length < shStat.headers.length) padded.push('');
+        shStat.rows.push(padded);
+      });
     }
 
     state.hasPendingRun = true;
@@ -640,14 +727,14 @@
     U.toast(`核扣完成：流水 ${flowCount} 笔，命中呆滞品 ${matched} 项（明细 ${matchedFlows.length} 笔）`, 'success');
   }
 
-  const CONSUME_HEADERS_9 = ['序号', '日期', '姓名', '公司', '物资编码', '物资名称', '单位', '消耗数量', '备注'];
+  const CONSUME_HEADERS_10 = ['序号', '日期', '姓名', '公司', '物资编码', '物资名称', '单位', '消耗数量', '备注', '金额'];
   const DAILY_HEADERS_11 = ['序号', '日期', '仓库', '物资编码', '物资名称', '单位', '出库数量', '单价', '原币金额', '折算金额(×7.23×1.6)', '匹配方式'];
 
   function renderModule(root) {
     const isDailyMode = state.viewMode === 'daily';
     const isConsumeView = state.activeSheet === '__CONSUME__';
     const cur = isConsumeView
-      ? { headers: CONSUME_HEADERS_9, rows: state.consumeLog }
+      ? { headers: CONSUME_HEADERS_10, rows: state.consumeLog }
       : state.baseSheets[state.activeSheet];
     const hasSavedBase = state.savedSheetNames.length > 0;
     const hasPrice = state.priceCount > 0;
@@ -882,8 +969,8 @@
     });
 
     root.querySelector('#s-copy-consume').onclick = async () => {
-      const ok = await U.copyAsTSV(CONSUME_HEADERS_9, state.consumeLog, false);
-      U.toast(ok ? `已复制 ${state.consumeLog.length} 行标准 9 列消耗量（含单位、固定HJF、退库负数）` : '复制失败', ok ? 'success' : 'error');
+      const ok = await U.copyAsTSV(CONSUME_HEADERS_10, state.consumeLog, false);
+      U.toast(ok ? `已复制 ${state.consumeLog.length} 行 10 列消耗量（含单位、固定HJF、退库负数、金额）` : '复制失败', ok ? 'success' : 'error');
     };
 
     root.querySelector('#s-exp').onclick = async () => {
@@ -892,7 +979,7 @@
       let exportedInPlace = false;
       let nextRawBuf = null;
 
-      // 优先原表 100% 无损回填：直接加载原呆滞品底表 .xlsx，仅顺延追加本轮新列与新消耗行，原所有列样式/宽度/公式/配色 100% 不动
+      // 优先原表 100% 无损回填：直接加载原呆滞品底表 .xlsx，仅顺延追加本轮新列（含金额列）与新消耗行（末尾带金额列），原所有列样式/宽度/公式/配色 100% 不动
       if (window.ExcelJS && rawBaseXlsxBuf && state.sheetNames.length) {
         try {
           const wb = new window.ExcelJS.Workbook();
@@ -902,6 +989,19 @@
             const sh = state.baseSheets[sn];
             if (!ws || !sh) continue;
             if (sn.includes('消耗') || sn.includes('统计')) {
+              const origCols = rawBaseColCounts[sn] || sh.headers.length;
+              // 若原消耗统计表未带「金额」列，补齐表头样式与列宽
+              for (let cIdx = origCols; cIdx < sh.headers.length; cIdx++) {
+                const col1 = cIdx + 1;
+                const hdrRow = ws.getRow(1);
+                const hdrCell = hdrRow.getCell(col1);
+                hdrCell.value = sh.headers[cIdx];
+                if (col1 > 1) {
+                  const prevHdr = hdrRow.getCell(col1 - 1);
+                  if (prevHdr.style) hdrCell.style = JSON.parse(JSON.stringify(prevHdr.style));
+                }
+                ws.getColumn(col1).width = 15;
+              }
               const origRows = rawBaseRowCounts[sn] || 0;
               for (let rIdx = origRows; rIdx < sh.rows.length; rIdx++) {
                 const excelRowNum = rIdx + 2;
@@ -912,7 +1012,8 @@
                 for (let cIdx = 0; cIdx < sh.headers.length; cIdx++) {
                   const cell = rowObj.getCell(cIdx + 1);
                   const raw = rowVals[cIdx];
-                  if (cIdx === 0 || cIdx === 7) {
+                  const isAmtCol = (sh.headers[cIdx] || '').includes('金额');
+                  if (cIdx === 0 || cIdx === 7 || isAmtCol) {
                     const num = Number(raw);
                     cell.value = (raw !== '' && raw != null && !isNaN(num)) ? num : (raw ?? null);
                   } else {
@@ -920,9 +1021,10 @@
                     if (cIdx === 1 || cIdx === 4) cell.numFmt = '@';
                   }
                   if (prevRow) {
-                    const prevCell = prevRow.getCell(cIdx + 1);
+                    const prevCell = prevRow.getCell(Math.min(cIdx + 1, origCols));
                     if (prevCell.style) cell.style = JSON.parse(JSON.stringify(prevCell.style));
                     if (cIdx === 1 || cIdx === 4) cell.numFmt = '@';
+                    if (isAmtCol) cell.numFmt = '0.00';
                   }
                 }
               }
@@ -932,22 +1034,28 @@
                 const col1 = cIdx + 1;
                 const hdrRow = ws.getRow(1);
                 const hdrCell = hdrRow.getCell(col1);
+                const isAmtCol = (sh.headers[cIdx] || '').includes('金额');
                 hdrCell.value = sh.headers[cIdx];
                 if (col1 > 1) {
                   const prevHdr = hdrRow.getCell(col1 - 1);
                   if (prevHdr.style) hdrCell.style = JSON.parse(JSON.stringify(prevHdr.style));
                 }
                 const prevColW = col1 > 1 ? ws.getColumn(col1 - 1).width : 20;
-                ws.getColumn(col1).width = Math.max(20, prevColW || 20);
+                ws.getColumn(col1).width = isAmtCol ? 16 : Math.max(20, prevColW || 20);
                 for (let rIdx = 0; rIdx < sh.rows.length; rIdx++) {
                   const rowObj = ws.getRow(rIdx + 2);
                   const cell = rowObj.getCell(col1);
                   const val = U.cleanStr((sh.rows[rIdx] || [])[cIdx]);
-                  cell.value = val || null;
+                  if (isAmtCol && val !== '' && !isNaN(Number(val))) {
+                    cell.value = Number(val);
+                  } else {
+                    cell.value = val || null;
+                  }
                   if (col1 > 1) {
                     const prevCell = rowObj.getCell(col1 - 1);
                     if (prevCell.style) cell.style = JSON.parse(JSON.stringify(prevCell.style));
                   }
+                  if (isAmtCol) cell.numFmt = '0.00';
                 }
               }
             }
@@ -958,7 +1066,7 @@
             const cws = wb.addWorksheet('本期消耗量统计');
             const thin = { style: 'thin', color: { argb: 'FFD1D5DB' } };
             const border = { top: thin, left: thin, bottom: thin, right: thin };
-            const hdrRow = cws.addRow(CONSUME_HEADERS_9);
+            const hdrRow = cws.addRow(CONSUME_HEADERS_10);
             hdrRow.height = 24;
             hdrRow.eachCell(cell => {
               cell.font = { name: '微软雅黑', size: 10, bold: true, color: { argb: 'FF1E293B' } };
@@ -967,15 +1075,19 @@
               cell.border = border;
             });
             state.consumeLog.forEach(r => {
-              const dr = cws.addRow(r);
+              const rowOut = [...r];
+              while (rowOut.length < 10) rowOut.push('');
+              if (rowOut[9] !== '' && !isNaN(Number(rowOut[9]))) rowOut[9] = Number(rowOut[9]);
+              const dr = cws.addRow(rowOut);
               dr.height = 20;
               dr.eachCell({ includeEmpty: true }, (cell, colNumber) => {
                 cell.font = { name: '微软雅黑', size: 10 };
                 cell.border = border;
                 if (colNumber === 2 || colNumber === 5) cell.numFmt = '@';
+                if (colNumber === 10) cell.numFmt = '0.00';
               });
             });
-            [8, 12, 10, 8, 15, 28, 8, 12, 16].forEach((w, i) => { cws.getColumn(i + 1).width = w; });
+            [8, 12, 10, 8, 15, 28, 8, 12, 16, 15].forEach((w, i) => { cws.getColumn(i + 1).width = w; });
           }
           const outBuf = await wb.xlsx.writeBuffer();
           nextRawBuf = outBuf;
@@ -996,19 +1108,21 @@
         const cfgs = state.sheetNames.map(sn => {
           const sh = state.baseSheets[sn];
           if (sn.includes('消耗') || sn.includes('统计')) {
-            return { name: sn, headers: sh.headers, rows: sh.rows, textCols: [1, 4], numCols: [0, 7] };
+            const amtIdx = sh.headers.findIndex(h => h.includes('金额'));
+            return { name: sn, headers: sh.headers, rows: sh.rows, textCols: [1, 4], numCols: amtIdx >= 0 ? [0, 7, amtIdx] : [0, 7] };
           }
           const { codeCol } = detectCols(sh.headers);
-          return { name: sn, headers: sh.headers, rows: sh.rows, textCols: [codeCol] };
+          const amtCols = sh.headers.map((h, i) => (h.includes('金额') ? i : -1)).filter(i => i >= 0);
+          return { name: sn, headers: sh.headers, rows: sh.rows, textCols: [codeCol], numCols: amtCols };
         });
         if (state.consumeLog.length) {
           cfgs.push({
             name: '本期消耗量统计',
-            headers: CONSUME_HEADERS_9,
+            headers: CONSUME_HEADERS_10,
             rows: state.consumeLog,
             textCols: [1, 4],
-            numCols: [0, 7],
-            colWidths: [8, 12, 10, 8, 15, 28, 8, 12, 16]
+            numCols: [0, 7, 9],
+            colWidths: [8, 12, 10, 8, 15, 28, 8, 12, 16, 15]
           });
         }
         U.exportWorkbook(cfgs, outName);
