@@ -1362,20 +1362,20 @@
       </div>
     </div>
 
-    <!-- ==================== 气体 & 不在帐自动检出 → 推送「气体/不在帐领用单」模板 ==================== -->
+    <!-- ==================== 气体 & 不在帐推送面板 ==================== -->
     <div id="gasBorrowPanel" class="bg-sky-50/70 border border-sky-300 rounded-xl overflow-hidden text-xs shadow-2xs">
-      <div class="px-4 py-2.5 bg-sky-900 text-white flex flex-wrap items-center justify-between gap-2">
+      <div class="px-4 py-2 bg-sky-900 text-white flex flex-wrap items-center justify-between gap-2">
         <div class="flex flex-wrap items-center gap-2">
-          <span class="font-bold text-sm">⛽ 气体 &amp; 📋 不在帐自动检出（推送至领用单模板打印）</span>
+          <span class="font-bold text-sm">⛽ 气体 / 不在帐</span>
           <span id="gasBorrowBadge" class="px-2 py-0.5 rounded-full bg-sky-400/30 border border-sky-300/50 text-sky-100 font-semibold">气体 0 · 不在帐 0</span>
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          <label class="inline-flex items-center gap-1 text-sky-100 cursor-pointer select-none" title="默认自动识别气体 + 命中不在帐行；勾选后将工作台排除气体外的全部行都列为不在帐候选">
+          <label class="inline-flex items-center gap-1 text-sky-100 cursor-pointer select-none">
             <input type="checkbox" id="gasBorrowShowAllNonGas" onchange="refreshGasBorrowPanelFromWorktable(true)" class="accent-amber-400" />
-            <span>排除气体后全部列为不在帐</span>
+            <span>含全部非气体</span>
           </label>
-          <button type="button" onclick="refreshGasBorrowPanelFromWorktable(false)" class="h-7 px-2.5 bg-white/15 hover:bg-white/25 text-white font-semibold rounded-lg">🔄 重新检测</button>
-          <button type="button" onclick="pushSelectedGasToBorrowModule()" class="h-7 px-3 bg-emerald-500 hover:bg-emerald-600 text-white font-bold rounded-lg shadow-xs">🚀 推送选中项至领用单模板并打开</button>
+          <button type="button" onclick="refreshGasBorrowPanelFromWorktable(false)" class="h-7 px-2.5 bg-white/15 hover:bg-white/25 text-white font-semibold rounded-lg">🔄 检测</button>
+          <button type="button" onclick="pushSelectedGasToBorrowModule()" class="h-7 px-3 bg-emerald-500 hover:bg-emerald-600 text-white font-bold rounded-lg shadow-xs">🚀 推送</button>
           <button type="button" onclick="toggleGasBorrowPanelBody()" id="gasBorrowToggleBtn" class="h-7 px-2.5 bg-white/10 hover:bg-white/20 text-sky-100 rounded-lg font-semibold">▾ 收起</button>
         </div>
       </div>
@@ -1386,17 +1386,17 @@
               <tr>
                 <th class="px-2 py-2 text-center w-9"><input type="checkbox" id="gasBorrowChkAll" onchange="toggleAllGasBorrowChecks(this.checked)" checked /></th>
                 <th class="px-2 py-2 text-center w-20">类型</th>
-                <th class="px-2.5 py-2 text-left">领料部门</th>
+                <th class="px-2.5 py-2 text-left">部门</th>
                 <th class="px-2.5 py-2 text-left w-24">领料人</th>
-                <th class="px-2.5 py-2 text-left">物资/气体名称</th>
-                <th class="px-2.5 py-2 text-center w-24">原申领数</th>
-                <th class="px-2.5 py-2 text-center w-24">模板数量/单位</th>
-                <th class="px-2.5 py-2 text-left w-32">存货位置</th>
-                <th class="px-2.5 py-2 text-left">规格型号/备注</th>
+                <th class="px-2.5 py-2 text-left">名称</th>
+                <th class="px-2.5 py-2 text-center w-24">原数</th>
+                <th class="px-2.5 py-2 text-center w-24">模板数</th>
+                <th class="px-2.5 py-2 text-left w-32">货位</th>
+                <th class="px-2.5 py-2 text-left">备注</th>
               </tr>
             </thead>
             <tbody id="gasBorrowTbody">
-              <tr><td colspan="9" class="text-center py-5 text-slate-400">核算完成后，自动检出 <b>气体（氧气→kps氧气站、二氧化碳→P7、40升=1瓶）</b> 与 <b>排除气体后的不在帐物资</b>；勾选即可一键推送生成 A4 上下两联单并记入账单。</td></tr>
+              <tr><td colspan="9" class="text-center py-4 text-slate-400">暂无检出记录</td></tr>
             </tbody>
           </table>
         </div>
