@@ -64,6 +64,9 @@ export function canAccessModKey(session, modKey) {
   if (modKey === 'mod_ost_ledger' || modKey === 'ost_ledger_v41') {
     return allowed.includes('mod_ost') || allowed.includes(modKey);
   }
+  if (modKey === 'mod_gas_borrow') {
+    return allowed.includes('mod_gas_borrow') || allowed.includes('mod_hjf_embed');
+  }
   return allowed.includes(modKey);
 }
 

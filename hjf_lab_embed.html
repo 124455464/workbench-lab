@@ -1361,6 +1361,42 @@
         </div>
       </div>
     </div>
+
+    <!-- ==================== 氧气 / 二氧化碳自动检出 → 推送「气体/不在帐领用单」模板 ==================== -->
+    <div id="gasBorrowPanel" class="bg-sky-50/70 border border-sky-300 rounded-xl overflow-hidden text-xs shadow-2xs">
+      <div class="px-4 py-2.5 bg-sky-900 text-white flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="font-bold text-sm">⛽ 氧气 / 二氧化碳自动检出（推送至领用单模板打印）</span>
+          <span id="gasBorrowBadge" class="px-2 py-0.5 rounded-full bg-sky-400/30 border border-sky-300/50 text-sky-100 font-semibold">检测到：0 条</span>
+        </div>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button type="button" onclick="refreshGasBorrowPanelFromWorktable(false)" class="h-7 px-2.5 bg-white/15 hover:bg-white/25 text-white font-semibold rounded-lg">🔄 重新检测气体</button>
+          <button type="button" onclick="pushSelectedGasToBorrowModule()" class="h-7 px-3 bg-emerald-500 hover:bg-emerald-600 text-white font-bold rounded-lg shadow-xs">🚀 推送选中项至气体领用单并打开</button>
+          <button type="button" onclick="toggleGasBorrowPanelBody()" id="gasBorrowToggleBtn" class="h-7 px-2.5 bg-white/10 hover:bg-white/20 text-sky-100 rounded-lg font-semibold">▾ 收起</button>
+        </div>
+      </div>
+      <div id="gasBorrowPanelBody" class="p-3 space-y-2">
+        <div class="border border-sky-200 rounded-lg overflow-x-auto bg-white">
+          <table class="w-full min-w-[820px] text-[12.5px] border-collapse">
+            <thead class="bg-sky-800 text-white">
+              <tr>
+                <th class="px-2 py-2 text-center w-9"><input type="checkbox" id="gasBorrowChkAll" onchange="toggleAllGasBorrowChecks(this.checked)" checked /></th>
+                <th class="px-2.5 py-2 text-left">领料部门</th>
+                <th class="px-2.5 py-2 text-left w-24">领料人</th>
+                <th class="px-2.5 py-2 text-center w-24">气体名称</th>
+                <th class="px-2.5 py-2 text-center w-24">原申领数</th>
+                <th class="px-2.5 py-2 text-center w-24">模板瓶数(瓶)</th>
+                <th class="px-2.5 py-2 text-left w-32">存货位置</th>
+                <th class="px-2.5 py-2 text-left">规格型号/备注</th>
+              </tr>
+            </thead>
+            <tbody id="gasBorrowTbody">
+              <tr><td colspan="8" class="text-center py-5 text-slate-400">核算完成后，系统会自动识别上方工作台中的 <b>氧气（默认 kps氧气站）</b> 与 <b>二氧化碳（默认 P7，40升=1瓶自动换算）</b>，勾选即可一键推送生成 A4 上下两联打印单。</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- ==================== 页面 2：今日提供物资汇总表（保留近2天，超期零点自动清除，底表不清除） ==================== -->
@@ -5599,6 +5635,9 @@ function renderWorkTable() {
   }).join("");
   tbody.innerHTML = html;
   applySelectionStyles("work");
+  if (typeof refreshGasBorrowPanelFromWorktable === "function") {
+    try { refreshGasBorrowPanelFromWorktable(true); } catch (_) {}
+  }
 }
 
 function renderTodayTable() {
@@ -8666,6 +8705,137 @@ async function downloadProcurementImage() {
   a.click();
 }
 window.downloadProcurementImage = downloadProcurementImage;
+
+// ==================== 氧气 / 二氧化碳自动检出 & 推送气体领用单模块 ====================
+let gasBorrowDetectedRows = [];
+
+function detectGasBorrowType(row) {
+  if (!row || row._isBlank) return "";
+  const code = String(row.code || "").trim();
+  const rawName = String(row.name || "").replace(/^\[停用\]\s*/i, "").replace(/^（停用）\s*/i, "").trim();
+  const pure = rawName.split(/[\\\/\s(（]/)[0].trim().toUpperCase();
+  if (code === "05000120340" || ["氧气", "工业氧气", "瓶装氧气", "高纯氧气", "医用氧气", "OXYGEN", "OKSIGEN", "O2"].includes(pure)) return "氧气";
+  if (code === "05000119579" || ["二氧化碳", "工业二氧化碳", "液态二氧化碳", "二氧化碳气", "CO2", "KARBONDIOKSIDA"].includes(pure)) return "二氧化碳";
+  if (code === "05000084050" || ["乙炔", "工业乙炔", "溶解乙炔", "ACETYLENE", "ASETILEN"].includes(pure)) return "乙炔";
+  if (code === "05000121046" || ["氮气", "工业氮气", "高纯氮气", "NITROGEN", "N2"].includes(pure)) return "氮气";
+  if (code === "05000084051" || ["氩气", "工业氩气", "高纯氩气", "ARGON", "AR"].includes(pure)) return "氩气";
+  return "";
+}
+
+function calcGasBorrowBottles(qty, unit, remark, gasType) {
+  const rm = String(remark || "");
+  const mEx = rm.match(/空瓶换满瓶\s*(\d+(?:\.\d+)?)\s*瓶/);
+  if (mEx) return Math.max(1, Math.round(Number(mEx[1])));
+  const num = Number(String(qty ?? "").replace(/,/g, "").trim()) || 0;
+  const u = String(unit || "").trim().toLowerCase();
+  if (u === "升" || u === "l" || u === "公升" || u === "liter") {
+    return num > 0 ? Math.max(1, Math.round(num / 40)) : 1;
+  }
+  if (gasType === "二氧化碳" && num >= 40 && num % 40 === 0 && u !== "瓶" && u !== "个") {
+    return Math.round(num / 40);
+  }
+  return num > 0 ? Math.round(num * 100) / 100 : 1;
+}
+
+function refreshGasBorrowPanelFromWorktable(silent = true) {
+  const rows = Array.isArray(workRows) ? workRows : [];
+  const bizDate = (document.getElementById("dateInput")?.value || "").trim() || getLocalTodayDateStr();
+  const next = [];
+  rows.forEach((r, idx) => {
+    const gasType = detectGasBorrowType(r);
+    if (!gasType) return;
+    const bottles = calcGasBorrowBottles(r.qty, r.unit, r.remark, gasType);
+    const defaultLoc = gasType === "氧气" ? "kps氧气站" : (gasType === "二氧化碳" ? "P7" : (r.warehouse || "综合仓"));
+    const isPrimary = gasType === "氧气" || gasType === "二氧化碳";
+    next.push({
+      idx,
+      checked: isPrimary,
+      dept: String(r.dept || "").trim(),
+      person: String(r.person || "").trim(),
+      gasType,
+      rawQty: String(r.qty ?? "").trim(),
+      rawUnit: String(r.unit || "").trim(),
+      bottles,
+      loc: defaultLoc,
+      remark: `空瓶换满瓶${bottles}瓶`,
+      date: r.date || bizDate
+    });
+  });
+  gasBorrowDetectedRows = next;
+  renderGasBorrowPanel();
+  if (!silent) {
+    showToast(next.length ? `✅ 已从工作台检出 ${next.length} 条气体记录` : "当前工作台未检测到氧气/二氧化碳等气体记录");
+  }
+}
+window.refreshGasBorrowPanelFromWorktable = refreshGasBorrowPanelFromWorktable;
+
+function renderGasBorrowPanel() {
+  const badge = document.getElementById("gasBorrowBadge");
+  const tbody = document.getElementById("gasBorrowTbody");
+  if (badge) badge.textContent = `检测到：${gasBorrowDetectedRows.length} 条`;
+  if (!tbody) return;
+  if (!gasBorrowDetectedRows.length) {
+    tbody.innerHTML = `<tr><td colspan="8" class="text-center py-5 text-slate-400">核算完成后，系统会自动识别上方工作台中的 <b>氧气（默认 kps氧气站）</b> 与 <b>二氧化碳（默认 P7，40升=1瓶自动换算）</b>，勾选即可一键推送生成 A4 上下两联打印单。</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = gasBorrowDetectedRows.map((g, i) => `
+    <tr class="border-t border-slate-200 hover:bg-sky-50/50">
+      <td class="px-2 py-1.5 text-center"><input type="checkbox" ${g.checked ? "checked" : ""} onchange="gasBorrowDetectedRows[${i}].checked=this.checked" /></td>
+      <td class="px-2 py-1.5"><input type="text" value="${escapeHtml(g.dept)}" oninput="gasBorrowDetectedRows[${i}].dept=this.value" class="w-full px-1.5 py-0.5 border border-slate-300 rounded text-xs" /></td>
+      <td class="px-2 py-1.5"><input type="text" value="${escapeHtml(g.person)}" oninput="gasBorrowDetectedRows[${i}].person=this.value" class="w-full px-1.5 py-0.5 border border-slate-300 rounded text-xs" /></td>
+      <td class="px-2 py-1.5 text-center font-bold ${g.gasType === "氧气" ? "text-sky-700" : (g.gasType === "二氧化碳" ? "text-indigo-700" : "text-slate-700")}">${escapeHtml(g.gasType)}</td>
+      <td class="px-2 py-1.5 text-center text-slate-500">${escapeHtml(g.rawQty)} ${escapeHtml(g.rawUnit)}</td>
+      <td class="px-2 py-1.5 text-center"><input type="number" step="any" min="0" value="${escapeHtml(g.bottles)}" oninput="const v=Number(this.value)||0;gasBorrowDetectedRows[${i}].bottles=v;gasBorrowDetectedRows[${i}].remark='空瓶换满瓶'+v+'瓶';const rm=document.getElementById('gb-rm-${i}');if(rm)rm.value=gasBorrowDetectedRows[${i}].remark;" class="w-16 px-1.5 py-0.5 border border-sky-400 rounded text-center font-bold text-xs" /></td>
+      <td class="px-2 py-1.5"><input type="text" value="${escapeHtml(g.loc)}" oninput="gasBorrowDetectedRows[${i}].loc=this.value" class="w-full px-1.5 py-0.5 border border-slate-300 rounded text-xs" /></td>
+      <td class="px-2 py-1.5"><input id="gb-rm-${i}" type="text" value="${escapeHtml(g.remark)}" oninput="gasBorrowDetectedRows[${i}].remark=this.value" class="w-full px-1.5 py-0.5 border border-slate-300 rounded text-xs" /></td>
+    </tr>
+  `).join("");
+}
+
+function toggleAllGasBorrowChecks(checked) {
+  gasBorrowDetectedRows.forEach(g => { g.checked = !!checked; });
+  renderGasBorrowPanel();
+}
+window.toggleAllGasBorrowChecks = toggleAllGasBorrowChecks;
+
+function toggleGasBorrowPanelBody() {
+  const body = document.getElementById("gasBorrowPanelBody");
+  const btn = document.getElementById("gasBorrowToggleBtn");
+  if (!body) return;
+  const hidden = body.classList.toggle("hidden");
+  if (btn) btn.textContent = hidden ? "▸ 展开" : "▾ 收起";
+}
+window.toggleGasBorrowPanelBody = toggleGasBorrowPanelBody;
+
+function pushSelectedGasToBorrowModule() {
+  const picked = gasBorrowDetectedRows.filter(g => g.checked);
+  if (!picked.length) {
+    showToast("请先勾选至少一条需要生成领用单的气体记录");
+    return;
+  }
+  const payload = picked.map(g => ({
+    gasType: g.gasType,
+    dept: g.dept,
+    person: g.person,
+    bottles: g.bottles,
+    loc: g.loc,
+    remark: g.remark,
+    date: g.date,
+    source: "hjf"
+  }));
+  try {
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({ type: "wb-push-gas-borrow", items: payload }, "*");
+    } else {
+      localStorage.setItem("wb_gas_borrow_inbox_v1", JSON.stringify(payload));
+    }
+    showToast(`🚀 已推送 ${payload.length} 条气体领用单至「气体/不在帐领用单」模块`);
+  } catch (err) {
+    try { localStorage.setItem("wb_gas_borrow_inbox_v1", JSON.stringify(payload)); } catch (_) {}
+    showToast(`✅ 已写入推送队列（${payload.length} 条），请切换至「气体/不在帐领用单」查看`);
+  }
+}
+window.pushSelectedGasToBorrowModule = pushSelectedGasToBorrowModule;
 
 window.__LEDGER_CFG__ = { module: "hjf", label: "HJF", steelWeightsKey: "hjf_steel_weights_v1" };
 </script>
