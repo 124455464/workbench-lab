@@ -61,7 +61,19 @@
     return `第${toChineseNum(next)}次出库数量`;
   }
 
+  const RATE_USD_CNY = 7.23;
+  const RATE_MULTIPLIER = 1.6;
+  const AMOUNT_FACTOR = RATE_USD_CNY * RATE_MULTIPLIER; // 7.23 * 1.6 = 11.568
+
   let state = {
+    viewMode: 'daily',       // 'daily'（每日出库+金额对比） | 'weekly'（每周核扣顺延）
+    dailyDate: '',           // '' = 全部日期，否则 YYYY-MM-DD
+    dailyQuery: '',
+    // 单价表留存缓存（按编码 + 按清洗名称双索引）
+    priceByCode: {},         // code -> { code, name, unit, price }
+    priceByName: {},         // normName -> { code, name, unit, price }
+    priceFileName: '',
+    priceCount: 0,
     // 留存基线层（默认保留上次导入或上次导出定稿后的底表，下次只拖出库单即可直接算下一轮）
     savedBaseSheets: {},
     savedSheetNames: [],
@@ -77,7 +89,8 @@
     matchedCount: 0,
     periodLabel: '',
     page: 1,
-    consumeLog: []
+    consumeLog: [],
+    matchedFlows: []     // [{ date, wh, code, name, unit, qty, baseUnit }] 供每日筛选与导入单价表后即时重算金额
   };
 
   // 原表无损回填导出所需的原 .xlsx 二进制及各 Sheet 原始行列基线
@@ -88,6 +101,12 @@
   function persistState() {
     WB.Store.save('mod_stagnant', {
       schemaVer: SCHEMA_VER,
+      viewMode: state.viewMode,
+      dailyDate: state.dailyDate,
+      priceByCode: state.priceByCode,
+      priceByName: state.priceByName,
+      priceFileName: state.priceFileName,
+      priceCount: state.priceCount,
       savedBaseSheets: state.savedBaseSheets,
       savedSheetNames: state.savedSheetNames,
       savedBaseLabel: state.savedBaseLabel,
@@ -100,7 +119,8 @@
       flowCount: state.flowCount,
       matchedCount: state.matchedCount,
       periodLabel: state.periodLabel,
-      consumeLog: state.consumeLog
+      consumeLog: state.consumeLog,
+      matchedFlows: state.matchedFlows
     });
   }
 
@@ -108,6 +128,12 @@
     const saved = await WB.Store.load('mod_stagnant');
     // 严格校验 schemaVer=2，自动丢弃旧版未分层的脏缓存（防止旧版重复的“本期出库数量”污染留存底表）
     if (saved && saved.schemaVer === SCHEMA_VER) {
+      state.viewMode = saved.viewMode === 'weekly' ? 'weekly' : 'daily';
+      state.dailyDate = saved.dailyDate || '';
+      state.priceByCode = saved.priceByCode && typeof saved.priceByCode === 'object' ? saved.priceByCode : {};
+      state.priceByName = saved.priceByName && typeof saved.priceByName === 'object' ? saved.priceByName : {};
+      state.priceFileName = saved.priceFileName || '';
+      state.priceCount = Number(saved.priceCount) || Object.keys(state.priceByCode).length;
       state.savedBaseSheets = saved.savedBaseSheets || {};
       state.savedSheetNames = saved.savedSheetNames || [];
       state.savedBaseLabel = saved.savedBaseLabel || (state.savedSheetNames.length ? '上次留存底表' : '');
@@ -121,7 +147,186 @@
       state.matchedCount = saved.matchedCount || 0;
       state.periodLabel = saved.periodLabel || (state.savedSheetNames.length ? detectNextRoundTitle(state.savedBaseSheets) : '');
       state.consumeLog = saved.consumeLog || [];
+      state.matchedFlows = Array.isArray(saved.matchedFlows) ? saved.matchedFlows : [];
     }
+  }
+
+  function normPriceName(name) {
+    return U.cleanStr(name)
+      .replace(/^[\[【(（]\s*停用\s*[\]】)）]\s*/g, '')
+      .replace(/\s+/g, '')
+      .toUpperCase();
+  }
+
+  /** 解析结存单价表（自动兼容单行表头与「结存 -> 数量 / 单价」双行合并表头） */
+  async function loadPriceFile(file) {
+    const parsed = await U.readSpreadsheet(file);
+    const byCode = {};
+    const byName = {};
+    let totalValid = 0;
+
+    parsed.sheetNames.forEach(sn => {
+      const aoa = parsed.sheets[sn] || [];
+      if (aoa.length < 2) return;
+      // 探测表头行（可能为第 1~5 行，且可能存在两行合并表头如「结存 / 单价」）
+      let hdrRow = -1;
+      let subHdrRow = -1;
+      for (let r = 0; r < Math.min(6, aoa.length); r++) {
+        const joined = (aoa[r] || []).map(v => U.cleanStr(v)).join(' ');
+        if (/物料编码|存货编码|物资编码/.test(joined)) {
+          hdrRow = r;
+          const nextJoined = (aoa[r + 1] || []).map(v => U.cleanStr(v)).join(' ');
+          if (/单价|数量/.test(nextJoined) && !/^\d{5,}/.test(U.cleanStr((aoa[r + 1] || [])[0]))) {
+            subHdrRow = r + 1;
+          }
+          break;
+        }
+      }
+      if (hdrRow < 0) return;
+
+      const row1 = aoa[hdrRow] || [];
+      const row2 = subHdrRow >= 0 ? (aoa[subHdrRow] || []) : [];
+      const maxC = Math.max(row1.length, row2.length);
+      const mergedHeaders = [];
+      for (let c = 0; c < maxC; c++) {
+        const h1 = U.cleanStr(row1[c]);
+        const h2 = U.cleanStr(row2[c]);
+        mergedHeaders.push(h2 && h2 !== h1 ? `${h1} ${h2}`.trim() : h1);
+      }
+
+      const iCode = mergedHeaders.findIndex(h => /物料编码|存货编码|物资编码/.test(h));
+      const iName = mergedHeaders.findIndex(h => /物料名称|存货名称|物资名称/.test(h));
+      const iUnit = mergedHeaders.findIndex(h => /^(主单位|主计量单位|计量单位|单位)$/.test(h) || /主单位/.test(h));
+      // 优先精确匹配「单价」列（避免误匹配「数量」或「金额」）
+      let iPrice = -1;
+      for (let c = 0; c < maxC; c++) {
+        const h2 = U.cleanStr(row2[c]);
+        const h1 = U.cleanStr(row1[c]);
+        if (h2 === '单价' || h1 === '单价' || /结存.*单价|含税单价|无税单价|单价/.test(mergedHeaders[c])) {
+          iPrice = c;
+          break;
+        }
+      }
+      if (iCode < 0 && iName < 0) return;
+      if (iPrice < 0) return;
+
+      const startRow = (subHdrRow >= 0 ? subHdrRow : hdrRow) + 1;
+      for (let r = startRow; r < aoa.length; r++) {
+        const row = aoa[r] || [];
+        const code = iCode >= 0 ? U.formatCode(row[iCode], true) : '';
+        const name = iName >= 0 ? U.cleanStr(row[iName]) : '';
+        if (!code && !name) continue;
+        if (/合计|总计|小计/.test(code) || /合计|总计|小计/.test(name)) continue;
+        const unit = iUnit >= 0 ? U.cleanStr(row[iUnit]) : '';
+        const rawPrice = U.cleanStr(row[iPrice]);
+        const priceNum = rawPrice !== '' ? U.parseNum(rawPrice) : NaN;
+        const hasPrice = rawPrice !== '' && !isNaN(priceNum) && priceNum > 0;
+        const rec = { code, name, unit, price: hasPrice ? priceNum : null };
+        if (code) {
+          if (!byCode[code] || (hasPrice && byCode[code].price == null)) {
+            byCode[code] = rec;
+            totalValid++;
+          }
+        }
+        const nn = normPriceName(name);
+        if (nn) {
+          if (!byName[nn] || (hasPrice && byName[nn].price == null)) {
+            byName[nn] = rec;
+          }
+        }
+      }
+    });
+
+    const codeCount = Object.keys(byCode).length;
+    const pricedCount = Object.values(byCode).filter(x => x.price != null).length;
+    if (!codeCount && !Object.keys(byName).length) {
+      throw new Error('未在表格中识别到「物料编码/物料名称」与「单价」列，请检查表头');
+    }
+    state.priceByCode = byCode;
+    state.priceByName = byName;
+    state.priceFileName = file.name;
+    state.priceCount = codeCount || Object.keys(byName).length;
+    persistState();
+    U.toast(`💰 已导入单价表：${file.name}（共 ${state.priceCount} 项，其中含有效单价 ${pricedCount} 项，金额将自动 ×${RATE_USD_CNY}×${RATE_MULTIPLIER}）`, 'success');
+  }
+
+  function lookupPriceAndUnit(code, name) {
+    const c = U.formatCode(code, true);
+    if (c && state.priceByCode[c]) {
+      const rec = state.priceByCode[c];
+      return { price: rec.price, unit: rec.unit || '', matchTag: rec.price != null ? '编码命中' : '编码命中(无单价)' };
+    }
+    const nn = normPriceName(name);
+    if (nn && state.priceByName[nn]) {
+      const rec = state.priceByName[nn];
+      return { price: rec.price, unit: rec.unit || '', matchTag: rec.price != null ? '名称命中' : '名称命中(无单价)' };
+    }
+    return { price: null, unit: '', matchTag: '未匹配单价' };
+  }
+
+  function roundMoney(n) {
+    return Math.round(n * 100) / 100;
+  }
+
+  function buildDailyReport() {
+    const allFlows = state.matchedFlows || [];
+    const dateSet = new Set();
+    allFlows.forEach(f => { if (f.date) dateSet.add(f.date); });
+    const availDates = Array.from(dateSet).sort().reverse();
+    const targetDate = state.dailyDate && availDates.includes(state.dailyDate) ? state.dailyDate : '';
+    const kw = U.cleanStr(state.dailyQuery).toUpperCase();
+
+    const filtered = allFlows.filter(f => {
+      if (targetDate && f.date !== targetDate) return false;
+      if (kw) {
+        const hay = `${f.code} ${f.name} ${f.wh} ${f.unit} ${f.date}`.toUpperCase();
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
+    });
+
+    let totalQty = 0;
+    let totalRawAmt = 0;
+    let totalCalcAmt = 0;
+    let pricedCnt = 0;
+
+    const rows = filtered.map((f, idx) => {
+      const info = lookupPriceAndUnit(f.code, f.name);
+      const unit = f.unit || info.unit || f.baseUnit || '';
+      const qty = Math.round(Number(f.qty || 0) * 1e6) / 1e6;
+      const price = info.price;
+      const rawAmt = price != null ? roundMoney(qty * price) : null;
+      const calcAmt = price != null ? roundMoney(qty * price * AMOUNT_FACTOR) : null;
+      totalQty += qty;
+      if (price != null) {
+        pricedCnt++;
+        totalRawAmt += rawAmt;
+        totalCalcAmt += calcAmt;
+      }
+      return [
+        idx + 1,
+        f.date || '',
+        f.wh || '',
+        f.code || '',
+        f.name || '',
+        unit,
+        qty,
+        price != null ? Number(price.toFixed(6)) : '',
+        rawAmt != null ? rawAmt.toFixed(2) : '',
+        calcAmt != null ? calcAmt.toFixed(2) : '',
+        info.matchTag
+      ];
+    });
+
+    return {
+      availDates,
+      targetDate,
+      rows,
+      totalQty: Math.round(totalQty * 1e6) / 1e6,
+      totalRawAmt: roundMoney(totalRawAmt),
+      totalCalcAmt: roundMoney(totalCalcAmt),
+      pricedCnt
+    };
   }
 
   function parseRemaining(val) {
@@ -388,23 +593,31 @@
     }
 
     // 严格按标准 9 列格式生成消耗量统计：序号 | 日期 | 姓名 | 公司(固定HJF) | 物资编码 | 物资名称 | 单位 | 消耗数量(退库为负数) | 备注
-    const consumeLog = rawFlowEntries
-      .filter(e => matchedFlowKeys.has(e.key))
-      .map(e => {
-        const unit = e.unit || baseUnitByCode.get(e.code) || '';
-        const numQty = Math.round(e.qty * 1e6) / 1e6; // 正数出库，负数退库
-        return [
-          nextSeq++,
-          e.date,
-          defaultPerson,
-          'HJF',
-          e.code,
-          e.name,
-          unit,
-          numQty,
-          ''
-        ];
-      });
+    const matchedRawEntries = rawFlowEntries.filter(e => matchedFlowKeys.has(e.key));
+    const matchedFlows = matchedRawEntries.map(e => {
+      const pInfo = lookupPriceAndUnit(e.code, e.name);
+      return {
+        date: e.date,
+        wh: e.wh,
+        code: e.code,
+        name: e.name,
+        unit: e.unit || pInfo.unit || baseUnitByCode.get(e.code) || '',
+        baseUnit: baseUnitByCode.get(e.code) || '',
+        qty: Math.round(e.qty * 1e6) / 1e6
+      };
+    });
+
+    const consumeLog = matchedFlows.map(e => [
+      nextSeq++,
+      e.date,
+      defaultPerson,
+      'HJF',
+      e.code,
+      e.name,
+      e.unit,
+      e.qty,
+      ''
+    ]);
 
     // 若底表存在「呆滞物资消耗量统计」，同步顺延追加到该表末尾
     if (statSn && state.baseSheets[statSn] && consumeLog.length) {
@@ -417,44 +630,86 @@
     state.flowCount = flowCount;
     state.matchedCount = matched;
     state.consumeLog = consumeLog;
+    state.matchedFlows = matchedFlows;
+    // 每日模式下若当前选定日期不在新流水日期里，自动切到全部日期（或单日自动锁定）
+    const uniqDates = Array.from(new Set(matchedFlows.map(x => x.date).filter(Boolean))).sort().reverse();
+    if (state.dailyDate && !uniqDates.includes(state.dailyDate)) {
+      state.dailyDate = uniqDates.length === 1 ? uniqDates[0] : '';
+    }
     persistState();
-    U.toast(`核扣完成（基于留存底表，可随时重拖其他出库单重算）：流水 ${flowCount} 笔，命中呆滞品 ${matched} 项`, 'success');
+    U.toast(`核扣完成：流水 ${flowCount} 笔，命中呆滞品 ${matched} 项（明细 ${matchedFlows.length} 笔）`, 'success');
   }
 
   const CONSUME_HEADERS_9 = ['序号', '日期', '姓名', '公司', '物资编码', '物资名称', '单位', '消耗数量', '备注'];
+  const DAILY_HEADERS_11 = ['序号', '日期', '仓库', '物资编码', '物资名称', '单位', '出库数量', '单价', '原币金额', '折算金额(×7.23×1.6)', '匹配方式'];
 
   function renderModule(root) {
+    const isDailyMode = state.viewMode === 'daily';
     const isConsumeView = state.activeSheet === '__CONSUME__';
     const cur = isConsumeView
       ? { headers: CONSUME_HEADERS_9, rows: state.consumeLog }
       : state.baseSheets[state.activeSheet];
     const hasSavedBase = state.savedSheetNames.length > 0;
+    const hasPrice = state.priceCount > 0;
+    const dailyRpt = buildDailyReport();
 
     root.innerHTML = `
       <div class="panel">
         <div class="panel-title">
-          <span>🧱 呆滞品出库核扣</span>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <span>🧱 呆滞品出库统计</span>
+            <div style="display:inline-flex;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;background:#f8fafc;">
+              <button type="button" id="s-mode-daily" class="btn-sm" style="border:none;border-radius:0;padding:4px 12px;font-weight:700;${isDailyMode ? 'background:#2563eb;color:#fff;' : 'background:transparent;color:#475569;'}" title="按天查看呆滞品出库物资、数量与单价折算金额（不区分第几次）">📅 每日出库</button>
+              <button type="button" id="s-mode-weekly" class="btn-sm" style="border:none;border-radius:0;padding:4px 12px;font-weight:700;${!isDailyMode ? 'background:#0f766e;color:#fff;' : 'background:transparent;color:#475569;'}" title="每周顺延轮次核扣底表与原表无损导出">📦 每周核扣</button>
+            </div>
+          </div>
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
             <span class="pill ${hasSavedBase ? 'pill-green' : 'pill-orange'}">
               底表：${hasSavedBase ? `${U.escHtml(state.savedBaseLabel || '已留存')}` : '未留存'}
             </span>
+            <span class="pill ${hasPrice ? 'pill-green' : 'pill-orange'}">
+              单价表：${hasPrice ? `${state.priceCount} 项` : '未导入'}
+            </span>
             <span class="pill pill-blue">${state.hasPendingRun ? `${U.escHtml(state.flowFileName)}` : (hasSavedBase ? '就绪' : '待导入底表')}</span>
           </div>
         </div>
-        <div class="kpi-grid">
-          <div class="kpi-card blue"><div class="kpi-label">当前表行数</div><div class="kpi-val">${cur ? cur.rows.length : 0}</div></div>
-          <div class="kpi-card"><div class="kpi-label">导入流水</div><div class="kpi-val">${state.flowCount}</div></div>
-          <div class="kpi-card green"><div class="kpi-label">命中核扣</div><div class="kpi-val">${state.matchedCount}</div></div>
-          <div class="kpi-card orange"><div class="kpi-label">本期消耗量</div><div class="kpi-val">${state.consumeLog.length}</div></div>
-        </div>
+        ${isDailyMode ? `
+          <div class="kpi-grid">
+            <div class="kpi-card blue"><div class="kpi-label">命中明细笔数</div><div class="kpi-val">${dailyRpt.rows.length}</div></div>
+            <div class="kpi-card green"><div class="kpi-label">出库总数量</div><div class="kpi-val">${U.fmtNum(dailyRpt.totalQty)}</div></div>
+            <div class="kpi-card"><div class="kpi-label">已匹配单价</div><div class="kpi-val">${dailyRpt.pricedCnt}/${dailyRpt.rows.length}</div></div>
+            <div class="kpi-card orange"><div class="kpi-label">折算金额 (×7.23×1.6)</div><div class="kpi-val">${dailyRpt.totalCalcAmt.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div></div>
+          </div>
+        ` : `
+          <div class="kpi-grid">
+            <div class="kpi-card blue"><div class="kpi-label">当前表行数</div><div class="kpi-val">${cur ? cur.rows.length : 0}</div></div>
+            <div class="kpi-card"><div class="kpi-label">导入流水</div><div class="kpi-val">${state.flowCount}</div></div>
+            <div class="kpi-card green"><div class="kpi-label">命中核扣</div><div class="kpi-val">${state.matchedCount}</div></div>
+            <div class="kpi-card orange"><div class="kpi-label">折算金额 (×7.23×1.6)</div><div class="kpi-val">${dailyRpt.totalCalcAmt.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div></div>
+          </div>
+        `}
         <div class="toolbar" style="margin-bottom:0;">
           ${!hasSavedBase ? `<button class="btn btn-primary" id="s-up-base" title="导入初始呆滞品底表 (.xlsx)">📂 导入底表</button>` : ''}
-          <input type="text" id="s-period" value="${U.escHtml(state.periodLabel)}" placeholder="轮次名称" style="width:160px;" />
-          <button class="btn ${hasSavedBase ? 'btn-primary' : ''}" id="s-up-flow" title="导入材料出库单进行核扣">📥 导入出库单</button>
+          ${!isDailyMode ? `<input type="text" id="s-period" value="${U.escHtml(state.periodLabel)}" placeholder="轮次名称" style="width:150px;" />` : ''}
+          <button class="btn ${hasSavedBase ? 'btn-primary' : ''}" id="s-up-flow" title="导入材料出库单（自动匹配呆滞品并按天/按周汇总）">📥 导入出库单</button>
           <input type="file" id="s-in-flow" accept=".xlsx,.xls,.csv" class="hidden-input" />
+          <button class="btn" id="s-up-price" style="background:#fefce8;color:#854d0e;border-color:#fde047;font-weight:700;" title="导入结存单价表（自动按编码/名称匹配单价与主单位，金额自动 ×7.23×1.6）">💰 ${hasPrice ? '更新单价表' : '导入单价表'}</button>
+          <input type="file" id="s-in-price" accept=".xlsx,.xls,.csv" class="hidden-input" />
+          ${isDailyMode ? `
+            <select id="s-daily-date" title="按自然日筛选呆滞品出库">
+              <option value="">全部日期 (${state.matchedFlows.length}笔)</option>
+              ${dailyRpt.availDates.map(d => `<option value="${d}" ${d === dailyRpt.targetDate ? 'selected' : ''}>${d}</option>`).join('')}
+            </select>
+            <input type="text" id="s-daily-q" value="${U.escHtml(state.dailyQuery)}" placeholder="🔍 搜编码/名称/仓库..." style="width:165px;" />
+          ` : ''}
           <span style="flex:1"></span>
-          <button class="btn" id="s-copy-consume" ${!state.consumeLog.length ? 'disabled' : ''} title="复制本期消耗量统计">📋 复制消耗量</button>
-          <button class="btn btn-success" id="s-exp" ${!state.sheetNames.length ? 'disabled' : ''} title="导出呆滞品核扣总表 (.xlsx)">💾 导出</button>
+          ${isDailyMode ? `
+            <button class="btn" id="s-copy-daily" ${!dailyRpt.rows.length ? 'disabled' : ''} title="复制当前每日呆滞品出库与金额明细">📋 复制明细</button>
+            <button class="btn btn-success" id="s-exp-daily" ${!dailyRpt.rows.length ? 'disabled' : ''} title="导出每日呆滞品出库与金额对比 (.xlsx)">💾 导出每日</button>
+          ` : `
+            <button class="btn" id="s-copy-consume" ${!state.consumeLog.length ? 'disabled' : ''} title="复制本期消耗量统计">📋 复制消耗量</button>
+            <button class="btn btn-success" id="s-exp" ${!state.sheetNames.length ? 'disabled' : ''} title="导出呆滞品核扣总表 (.xlsx)">💾 导出</button>
+          `}
           <button class="btn" id="s-tools-btn" title="更换底表、还原底表与清空设置">⚙️ 更多</button>
         </div>
         <div id="s-tools-vault" style="display:none;">
@@ -465,21 +720,38 @@
             <input type="checkbox" id="s-autosave-exp" ${state.autoSaveOnExport ? 'checked' : ''} />
             导出后自动更新默认底表
           </label>
+          ${hasPrice ? `<button class="btn btn-danger" id="s-clear-price">🗑️ 清空单价表 (${U.escHtml(state.priceFileName || state.priceCount + '项')})</button>` : ''}
           ${hasSavedBase ? `<button class="btn btn-danger" id="s-clear-base">🗑️ 清空留存底表</button>` : ''}
         </div>
       </div>
 
-      <div class="panel">
-        <div class="toolbar">
-          ${state.sheetNames.map(sn => `<button class="btn ${sn === state.activeSheet ? 'btn-primary' : ''}" data-sn="${U.escHtml(sn)}">${U.escHtml(sn)}</button>`).join('')}
-          ${state.consumeLog.length ? `<button class="btn ${isConsumeView ? 'btn-primary' : ''}" data-sn="__CONSUME__" title="本期消耗量统计">📊 消耗 (${state.consumeLog.length})</button>` : ''}
+      ${isDailyMode ? `
+        <div class="panel">
+          <div class="panel-title">
+            <span>📅 每日呆滞品出库与金额对比${dailyRpt.targetDate ? ` · ${dailyRpt.targetDate}` : ' · 全部日期'}</span>
+            <span style="font-size:12px;color:#475569;">
+              原币合计：<b>${dailyRpt.totalRawAmt.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b> ｜ 折算合计 (×7.23×1.6)：<b style="color:#b45309;">${dailyRpt.totalCalcAmt.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b>
+            </span>
+          </div>
+          <div id="s-table-box"></div>
         </div>
-        <div id="s-table-box"></div>
-      </div>
+      ` : `
+        <div class="panel">
+          <div class="toolbar">
+            ${state.sheetNames.map(sn => `<button class="btn ${sn === state.activeSheet ? 'btn-primary' : ''}" data-sn="${U.escHtml(sn)}">${U.escHtml(sn)}</button>`).join('')}
+            ${state.consumeLog.length ? `<button class="btn ${isConsumeView ? 'btn-primary' : ''}" data-sn="__CONSUME__" title="本期消耗量统计">📊 消耗 (${state.consumeLog.length})</button>` : ''}
+          </div>
+          <div id="s-table-box"></div>
+        </div>
+      `}
     `;
 
-    U.wireToolsTrigger(root, '#s-tools-btn', '#s-tools-vault', '呆滞品核扣 · 底表与工具箱', '更换呆滞品初始底表、还原底表、自动留存开关与清空操作');
-    root.querySelector('#s-period').oninput = e => { state.periodLabel = e.target.value; };
+    U.wireToolsTrigger(root, '#s-tools-btn', '#s-tools-vault', '呆滞品统计 · 底表与单价工具箱', '更换呆滞品底表、还原底表、清空单价表与自动留存开关');
+    root.querySelector('#s-mode-daily').onclick = () => { state.viewMode = 'daily'; state.page = 1; persistState(); renderModule(root); };
+    root.querySelector('#s-mode-weekly').onclick = () => { state.viewMode = 'weekly'; state.page = 1; persistState(); renderModule(root); };
+
+    const periodInp = root.querySelector('#s-period');
+    if (periodInp) periodInp.oninput = e => { state.periodLabel = e.target.value; };
     root.querySelector('#s-autosave-exp').onchange = e => {
       state.autoSaveOnExport = e.target.checked;
       persistState();
@@ -488,22 +760,41 @@
     if (btnReset) {
       btnReset.onclick = () => {
         resetToSavedBase();
+        state.matchedFlows = [];
+        state.dailyDate = '';
+        persistState();
         renderModule(root);
         U.toast('已还原到上次留存的默认底表', 'info');
+      };
+    }
+    const btnClearPrice = root.querySelector('#s-clear-price');
+    if (btnClearPrice) {
+      btnClearPrice.onclick = () => {
+        state.priceByCode = {};
+        state.priceByName = {};
+        state.priceFileName = '';
+        state.priceCount = 0;
+        persistState();
+        renderModule(root);
+        U.toast('已清空单价表缓存', 'info');
       };
     }
     const btnClear = root.querySelector('#s-clear-base');
     if (btnClear) {
       btnClear.onclick = () => {
         clearSavedBase();
+        state.matchedFlows = [];
+        state.dailyDate = '';
+        persistState();
         renderModule(root);
         U.toast('已清空留存底表，请重新拖入干净底表', 'info');
       };
     }
 
     const inBase = root.querySelector('#s-in-base');
-    root.querySelector('#s-up-base').onclick = () => inBase.click();
-    inBase.onchange = async e => { if (e.target.files[0]) { await loadBaseFile(e.target.files[0]); renderModule(root); } e.target.value = ''; };
+    const btnUpBase = root.querySelector('#s-up-base');
+    if (btnUpBase && inBase) btnUpBase.onclick = () => inBase.click();
+    if (inBase) inBase.onchange = async e => { if (e.target.files[0]) { await loadBaseFile(e.target.files[0]); state.matchedFlows = []; state.dailyDate = ''; persistState(); renderModule(root); } e.target.value = ''; };
 
     const inFlow = root.querySelector('#s-in-flow');
     root.querySelector('#s-up-flow').onclick = () => inFlow.click();
@@ -514,6 +805,77 @@
       }
       e.target.value = '';
     };
+
+    const inPrice = root.querySelector('#s-in-price');
+    root.querySelector('#s-up-price').onclick = () => inPrice.click();
+    inPrice.onchange = async e => {
+      if (e.target.files[0]) {
+        try { await loadPriceFile(e.target.files[0]); renderModule(root); }
+        catch (err) { U.toast('单价表解析失败：' + err.message, 'error'); }
+      }
+      e.target.value = '';
+    };
+
+    if (isDailyMode) {
+      const selDate = root.querySelector('#s-daily-date');
+      if (selDate) selDate.onchange = e => { state.dailyDate = e.target.value; state.page = 1; persistState(); renderModule(root); };
+      const qInp = root.querySelector('#s-daily-q');
+      if (qInp) {
+        qInp.oninput = e => {
+          state.dailyQuery = e.target.value;
+          state.page = 1;
+          renderModule(root);
+          const nextQ = root.querySelector('#s-daily-q');
+          if (nextQ) { nextQ.focus(); nextQ.setSelectionRange(nextQ.value.length, nextQ.value.length); }
+        };
+      }
+      const btnCopyDaily = root.querySelector('#s-copy-daily');
+      if (btnCopyDaily) {
+        btnCopyDaily.onclick = async () => {
+          const rpt = buildDailyReport();
+          const ok = await U.copyAsTSV(DAILY_HEADERS_11, rpt.rows, true);
+          U.toast(ok ? `已复制 ${rpt.rows.length} 行每日呆滞品明细（折算合计 ${rpt.totalCalcAmt.toFixed(2)}）` : '复制失败', ok ? 'success' : 'error');
+        };
+      }
+      const btnExpDaily = root.querySelector('#s-exp-daily');
+      if (btnExpDaily) {
+        btnExpDaily.onclick = () => {
+          const rpt = buildDailyReport();
+          const tag = rpt.targetDate || '全部日期';
+          const outRows = [
+            ...rpt.rows,
+            ['合计', tag, '', '', `共 ${rpt.rows.length} 笔（已匹配单价 ${rpt.pricedCnt} 笔）`, '', rpt.totalQty, '', rpt.totalRawAmt.toFixed(2), rpt.totalCalcAmt.toFixed(2), '']
+          ];
+          U.exportWorkbook([{
+            name: `呆滞品出库_${tag}`,
+            headers: DAILY_HEADERS_11,
+            rows: outRows,
+            textCols: [1, 3],
+            numCols: [0, 6, 7, 8, 9],
+            colWidths: [8, 12, 12, 16, 26, 8, 12, 14, 14, 20, 14]
+          }], `呆滞品每日出库金额_${tag}.xlsx`);
+          U.toast(`✅ 已导出 呆滞品每日出库金额_${tag}.xlsx（折算总金额 ${rpt.totalCalcAmt.toFixed(2)}）`, 'success');
+        };
+      }
+
+      if (dailyRpt.rows.length) {
+        U.renderPagedTable(root.querySelector('#s-table-box'), {
+          headers: DAILY_HEADERS_11,
+          rows: dailyRpt.rows,
+          page: state.page,
+          pageSize: 100,
+          rowClassFn: r => {
+            if (Number(r[6]) < 0) return 'row-err';
+            if (String(r[10] || '').includes('未匹配')) return 'row-warn';
+            return '';
+          },
+          onPageChange: pg => { state.page = pg; renderModule(root); }
+        });
+      } else {
+        root.querySelector('#s-table-box').innerHTML = `<div class="empty-cell">${hasSavedBase ? '请导入材料出库单查看每日呆滞品出库与折算金额' : '请先导入呆滞品底表，再导入材料出库单与结存单价表'}</div>`;
+      }
+      return;
+    }
 
     root.querySelectorAll('button[data-sn]').forEach(btn => {
       btn.onclick = () => { state.activeSheet = btn.dataset.sn; state.page = 1; renderModule(root); };
@@ -707,18 +1069,25 @@
     },
     async handleIncomingFiles(files) {
       for (const f of files) {
-        let isFlow = /流水|出库单/i.test(f.name);
-        if (!isFlow) {
+        let kind = /单价|结存.*金额|金额表/i.test(f.name) ? 'price' : (/流水|出库单/i.test(f.name) ? 'flow' : '');
+        if (!kind) {
           try {
             const p = await U.readSpreadsheet(f);
             const aoa = p.sheets[p.sheetNames[0]] || [];
             const hdr = aoa.slice(0, 6).flat().map(v => U.cleanStr(v)).join(' ');
             if ((hdr.includes('出入库类型') || hdr.includes('实发数量') || hdr.includes('出库主数量')) && !hdr.includes('结存主数量')) {
-              isFlow = true;
+              kind = 'flow';
+            } else if (hdr.includes('单价') && /物料编码|存货编码|物资编码/.test(hdr) && !hdr.includes('出库数量')) {
+              kind = 'price';
+            } else {
+              kind = 'base';
             }
-          } catch (_) {}
+          } catch (_) {
+            kind = 'base';
+          }
         }
-        if (isFlow) await applyFlowFile(f);
+        if (kind === 'price') await loadPriceFile(f);
+        else if (kind === 'flow') await applyFlowFile(f);
         else await loadBaseFile(f);
       }
       if (this._root) renderModule(this._root);
