@@ -54,11 +54,16 @@ export async function onRequest(context) {
   const url = new URL(request.url);
   const path = url.pathname;
 
-  // 允许公开登录页与登录接口
-  if (PUBLIC_PATHS.has(path)) {
+  // 允许公开登录页、登录接口，以及纯开源第三方静态库（/vendor/tesseract/、/vendor/pdfjs/，防止 Web Worker 拿不到 Cookie 被 302 拦截）
+  if (PUBLIC_PATHS.has(path) || path.startsWith('/vendor/tesseract/') || path.startsWith('/vendor/pdfjs/')) {
     const resp = await next();
     const h = new Headers(resp.headers);
-    if (path.endsWith('.html') || path === '/login') h.set('Cache-Control', 'no-store');
+    if (path.endsWith('.html') || path === '/login') {
+      h.set('Cache-Control', 'no-store');
+    } else if (path.startsWith('/vendor/')) {
+      h.set('Cache-Control', 'public, max-age=31536000, immutable');
+      h.set('Access-Control-Allow-Origin', '*');
+    }
     return new Response(resp.body, { status: resp.status, statusText: resp.statusText, headers: h });
   }
 

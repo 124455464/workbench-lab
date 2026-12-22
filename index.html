@@ -10,11 +10,11 @@
       setTimeout(function () {
         if (!window.pdfjsLib) {
           var s1 = document.createElement('script');
-          s1.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
+          s1.src = './vendor/pdfjs/pdf.min.js';
           s1.async = true;
           s1.onload = function () {
             if (window.pdfjsLib) {
-              pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+              pdfjsLib.GlobalWorkerOptions.workerSrc = './vendor/pdfjs/pdf.worker.min.js';
             }
           };
           document.head.appendChild(s1);
@@ -1074,8 +1074,8 @@
   <script src="./modules/mod_hjf_embed.js?v=20261220d"></script>
   <script src="./modules/mod_kps_embed.js?v=20261220d"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261220b"></script>
-  <script src="./modules/mod_yellow_slip.js?v=20261221c"></script>
-  <script src="./modules/mod_photo_check.js?v=20261221b"></script>
+  <script src="./modules/mod_yellow_slip.js?v=20261221d"></script>
+  <script src="./modules/mod_photo_check.js?v=20261221c"></script>
   <script src="./modules/mod_stagnant.js?v=20261220b"></script>
   <script src="./modules/ost_ledger_v41.js?v=20261220a"></script>
   <script src="./modules/mod_ost.js?v=20261220e"></script>

@@ -958,7 +958,8 @@
       workerPath: `${localBase}/worker.min.js`,
       corePath: localBase,
       langPath: localBase,
-      gzip: true
+      gzip: true,
+      workerBlobURL: false
     };
     const pool = [];
     const nWorkers = Math.min(2, (navigator.hardwareConcurrency || 4) >= 4 ? 2 : 1);

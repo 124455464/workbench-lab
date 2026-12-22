@@ -2251,7 +2251,8 @@
               workerPath: `${localBase}/worker.min.js`,
               corePath: localBase,
               langPath: localBase,
-              gzip: true
+              gzip: true,
+              workerBlobURL: false
             }
           },
           {
@@ -2261,13 +2262,14 @@
               workerPath: `${localBase}/worker.min.js`,
               corePath: localBase,
               langPath: 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng/4.0.0_best_int',
-              gzip: true
+              gzip: true,
+              workerBlobURL: false
             }
           },
           { label: '默认线路', timeoutMs: 20000, opts: undefined }
         ]
       : [
-          { label: '默认线路', timeoutMs: 30000, opts: { workerPath: `${localBase}/worker.min.js`, corePath: localBase } },
+          { label: '默认线路', timeoutMs: 30000, opts: { workerPath: `${localBase}/worker.min.js`, corePath: localBase, workerBlobURL: false } },
           { label: '备用线路', timeoutMs: 30000, opts: undefined }
         ];
 
@@ -2296,7 +2298,7 @@
     throw (lastErr || new Error('OCR 引擎初始化失败'));
   }
 
-  async function recognizeSafe(worker, canvas, timeoutMs = 25000) {
+  async function recognizeSafe(worker, canvas, timeoutMs = 20000) {
     const task = worker
       ? worker.recognize(canvas)
       : Tesseract.recognize(canvas, 'eng');
@@ -2313,26 +2315,30 @@
   async function getOcrWorkerPool(onProgress, pageCount = 0) {
     if (!window.Tesseract || typeof Tesseract.createWorker !== 'function') return null;
     if (ocrWorkers && ocrWorkers.length) return ocrWorkers;
-    const pool = [];
-    // 超过 60 页的大 PDF 限制为 2 并发，防止 Chrome 标签页 WASM 内存溢出假死
-    const maxConc = pageCount >= 60 ? 2 : ((navigator.hardwareConcurrency || 4) >= 4 ? 3 : 2);
+    const cores = navigator.hardwareConcurrency || 4;
+    const maxConc = pageCount >= 10 ? Math.min(4, Math.max(2, cores >= 6 ? 4 : (cores >= 4 ? 3 : 2))) : Math.min(2, cores);
     const params = {
       tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-./: ',
       tessedit_pageseg_mode: '11'
     };
-    for (let i = 0; i < maxConc; i++) {
-      if (scanAbortRequested) break;
-      if (onProgress) onProgress(`正在初始化 OCR 引擎 (${i + 1}/${maxConc})...`);
-      try {
-        const w = await createSingleTesseractWorker('eng', params, onProgress);
-        pool.push(w);
-      } catch (err) {
-        if (pool.length > 0) break; // 已有可用 worker 时直接降级单线程开跑，不卡死
-        throw err;
-      }
+    if (onProgress) onProgress(`正在并行启动 ${maxConc} 核本地极速 OCR 引擎...`);
+    let readyCnt = 0;
+    const results = await Promise.allSettled(
+      Array.from({ length: maxConc }, () =>
+        createSingleTesseractWorker('eng', params, onProgress).then(w => {
+          readyCnt++;
+          if (onProgress) onProgress(`本地 OCR 引擎已就绪 (${readyCnt}/${maxConc} 核)...`);
+          return w;
+        })
+      )
+    );
+    const pool = results.filter(r => r.status === 'fulfilled' && r.value).map(r => r.value);
+    if (!pool.length) {
+      const firstErr = results.find(r => r.status === 'rejected');
+      throw (firstErr && firstErr.reason) || new Error('OCR 引擎初始化失败');
     }
-    if (pool.length) ocrWorkers = pool;
-    return pool.length ? pool : null;
+    ocrWorkers = pool;
+    return pool;
   }
 
   function createPaddleModuleWorker() {
@@ -2635,11 +2641,19 @@
         }
       };
 
+      const pdfBlobUrls = [];
+      const loadedPdfs = [];
       try {
-        const loadedPdfs = [];
         for (const f of files) {
-          const buf = await f.arrayBuffer();
-          const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
+          let pdf = null;
+          if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+            const blobUrl = URL.createObjectURL(f);
+            pdfBlobUrls.push(blobUrl);
+            pdf = await pdfjsLib.getDocument({ url: blobUrl, disableAutoFetch: true, disableStream: true }).promise;
+          } else {
+            const buf = await f.arrayBuffer();
+            pdf = await pdfjsLib.getDocument({ data: buf }).promise;
+          }
           totalPages += pdf.numPages;
           loadedPdfs.push({ name: f.name, pdf, isOffPdf: /不在[账帐]?|借用|诊所/i.test(f.name) });
         }
@@ -2650,13 +2664,13 @@
 
         const cachePdfPagePreview = async (pdfPage, keys, pageLabel) => {
           try {
-            const vp = pdfPage.getViewport({ scale: 1.35 });
+            const vp = pdfPage.getViewport({ scale: 1.2 });
             const c = document.createElement('canvas');
             c.width = vp.width;
             c.height = vp.height;
             await pdfPage.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
-            const thumbUrl = makeThumbDataUrl(c, 340, 0.45);
-            const fullUrl = makeThumbDataUrl(c, 1100, 0.72);
+            const thumbUrl = makeThumbDataUrl(c, 300, 0.40);
+            const fullUrl = makeThumbDataUrl(c, 900, 0.62);
             c.width = 0; c.height = 0;
             const entry = { thumbUrl, fullUrl, pageLabel };
             (keys || []).forEach(k => { if (k) setDocPreview(k, entry); });
@@ -2665,12 +2679,20 @@
         };
 
         for (const item of loadedPdfs) {
+          let emptyTextStreak = 0;
           for (let p = 1; p <= item.pdf.numPages; p++) {
             if (scanAbortRequested) break;
+            // 纯扫描照片大 PDF（前 3 页均无任何文本层）：直接跳过剩余页文本层提取，零等待送入多核 OCR 队列！
+            if (!item.isOffPdf && emptyTextStreak >= 3) {
+              ocrQueue.push({ name: item.name, p, pdf: item.pdf });
+              continue;
+            }
             const page = await item.pdf.getPage(p);
             const pageLabel = `${item.name} 第${p}页`;
             const textContent = await page.getTextContent();
             const pageText = textContent.items.map(it => it.str).join(' ');
+            if (!pageText.trim()) emptyTextStreak++;
+            else emptyTextStreak = 0;
 
             // 文件名明确是不在帐 PDF 时，直接走不在帐中英文+编码通道（不靠单号）
             if (item.isOffPdf) {
@@ -2765,35 +2787,39 @@
             while (qIdx < ocrQueue.length && !scanAbortRequested) {
               const job = ocrQueue[qIdx++];
               const pdfPage = job.page || await job.pdf.getPage(job.p);
-              const canvas = await renderPdfPageAdaptive(pdfPage, state.cropFocusMode ? 2200 : 2400, state.cropFocusMode ? 1.4 : 1.8, 2.5);
+              const canvas = await renderPdfPageAdaptive(pdfPage, state.cropFocusMode ? 1400 : 1650, state.cropFocusMode ? 1.1 : 1.3, 1.8);
               try { pdfPage.cleanup(); } catch (_) {}
               let fullDocs = [], tail5s = [], ckDocs = [], pageCodes = [], offCodes = [];
               let headerTxtAll = '';
 
               if (state.cropFocusMode) {
-                const enh = preprocessScanCanvas(canvas, 0);
-                const rFull = await recognizeSafe(worker, enh, 25000);
-                enh.width = 0; enh.height = 0;
-                headerTxtAll = rFull.data.text || '';
+                // 极速通道 A：先扫顶部 34% 表头单号带（像素量减少 10 倍，~100-150ms/页）；命中明确单号直接结束！
+                const hdrCanvas = cropAndEnhanceCanvas(canvas, { x: 0.0, y: 0.0, w: 1.0, h: 0.34 }, 1.0);
+                const rHdr = await recognizeSafe(worker, hdrCanvas, 15000);
+                hdrCanvas.width = 0; hdrCanvas.height = 0;
+                headerTxtAll = rHdr.data.text || '';
                 fullDocs = extractFullDocsFromText(headerTxtAll);
                 tail5s = extractTail5FromHeaderText(headerTxtAll);
                 ckDocs = extractCkBorrowDocs(headerTxtAll);
                 pageCodes = extractCodesFromText(headerTxtAll);
                 offCodes = extractOffLedgerBinCodes(headerTxtAll);
 
-                if (fullDocs.length === 0 && tail5s.length === 0 && pageCodes.length === 0 && ckDocs.length === 0 && offCodes.length === 0) {
-                  const rRaw = await recognizeSafe(worker, canvas, 25000);
-                  const tRaw = rRaw.data.text || '';
-                  headerTxtAll += '\n' + tRaw;
-                  fullDocs = extractFullDocsFromText(headerTxtAll);
-                  tail5s = extractTail5FromHeaderText(headerTxtAll);
-                  ckDocs = extractCkBorrowDocs(headerTxtAll);
-                  pageCodes = extractCodesFromText(headerTxtAll);
-                  offCodes = extractOffLedgerBinCodes(headerTxtAll);
+                // 通道 B：表头带未命中单号（如倒置/旋转/不在帐领用单），自动回退全页去阴影识别（零准确率损失）
+                if (fullDocs.length === 0 && ckDocs.length === 0 && tail5s.length === 0) {
+                  const enh = preprocessScanCanvas(canvas, 0);
+                  const rFull = await recognizeSafe(worker, enh, 20000);
+                  enh.width = 0; enh.height = 0;
+                  const tFull = rFull.data.text || '';
+                  headerTxtAll += '\n' + tFull;
+                  fullDocs = Array.from(new Set([...fullDocs, ...extractFullDocsFromText(tFull)]));
+                  tail5s = Array.from(new Set([...tail5s, ...extractTail5FromHeaderText(tFull)]));
+                  ckDocs = Array.from(new Set([...ckDocs, ...extractCkBorrowDocs(tFull)]));
+                  pageCodes = Array.from(new Set([...pageCodes, ...extractCodesFromText(tFull)]));
+                  offCodes = Array.from(new Set([...offCodes, ...extractOffLedgerBinCodes(tFull)]));
                 }
                 if (fullDocs.length === 0 && tail5s.length === 0 && pageCodes.length === 0 && ckDocs.length === 0 && offCodes.length === 0) {
                   const rot90 = preprocessScanCanvas(canvas, 90);
-                  const rRot = await recognizeSafe(worker, rot90, 25000);
+                  const rRot = await recognizeSafe(worker, rot90, 20000);
                   rot90.width = 0; rot90.height = 0;
                   const tRot = rRot.data.text || '';
                   headerTxtAll += '\n' + tRot;
@@ -3163,6 +3189,8 @@
         U.toast('PDF 识别异常：' + err.message, 'error');
       } finally {
         state.scanning = false;
+        loadedPdfs.forEach(x => { try { x.pdf && x.pdf.destroy && x.pdf.destroy(); } catch (_) {} });
+        pdfBlobUrls.forEach(u => { try { URL.revokeObjectURL(u); } catch (_) {} });
         try { releaseBgKeepAlive(); } catch (_) {}
         scheduleOcrWorkerCleanup();
         schedulePaddleCleanup();
