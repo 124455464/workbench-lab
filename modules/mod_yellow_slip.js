@@ -2240,13 +2240,14 @@
     return './vendor/tesseract';
   }
 
-  async function createSingleTesseractWorker(lang, params, onProgress) {
+  async function createSingleTesseractWorker(lang, params, onProgress, isWarmup = false) {
     const localBase = getLocalTesseractBase();
+    const localTimeout = isWarmup ? 90000 : 35000;
     const routes = lang === 'eng'
       ? [
           {
-            label: '本地极速引擎',
-            timeoutMs: 30000,
+            label: '本地引擎',
+            timeoutMs: localTimeout,
             opts: {
               workerPath: `${localBase}/worker.min.js`,
               corePath: localBase,
@@ -2257,7 +2258,7 @@
           },
           {
             label: 'CDN 线路1',
-            timeoutMs: 20000,
+            timeoutMs: 25000,
             opts: {
               workerPath: `${localBase}/worker.min.js`,
               corePath: localBase,
@@ -2266,10 +2267,10 @@
               workerBlobURL: false
             }
           },
-          { label: '默认线路', timeoutMs: 20000, opts: undefined }
+          { label: '默认线路', timeoutMs: 25000, opts: undefined }
         ]
       : [
-          { label: '默认线路', timeoutMs: 30000, opts: { workerPath: `${localBase}/worker.min.js`, corePath: localBase, workerBlobURL: false } },
+          { label: '默认线路', timeoutMs: 45000, opts: { workerPath: `${localBase}/worker.min.js`, corePath: localBase, workerBlobURL: false } },
           { label: '备用线路', timeoutMs: 30000, opts: undefined }
         ];
 
@@ -2277,8 +2278,27 @@
     for (let i = 0; i < routes.length; i++) {
       const rt = routes[i];
       let w = null;
+      let lastPct = -1;
       try {
-        const pCreate = rt.opts ? Tesseract.createWorker(lang, 1, rt.opts) : Tesseract.createWorker(lang);
+        const optsWithLog = rt.opts ? {
+          ...rt.opts,
+          logger: (m) => {
+            if (!onProgress || !m || !m.status) return;
+            const pct = Math.round((Number(m.progress) || 0) * 100);
+            if (isWarmup && (pct >= lastPct + 15 || pct === 100 || lastPct < 0)) {
+              lastPct = pct;
+              const stageMap = {
+                'loading tesseract core': '下载 OCR 核心',
+                'initializing tesseract': '初始化核心',
+                'loading language traineddata': '下载字库',
+                'initializing api': '启动识别引擎'
+              };
+              const stLabel = stageMap[m.status] || m.status;
+              onProgress(`首次加载${rt.label}（${stLabel} ${pct}%，加载完自动永久缓存）...`);
+            }
+          }
+        } : undefined;
+        const pCreate = optsWithLog ? Tesseract.createWorker(lang, 1, optsWithLog) : Tesseract.createWorker(lang);
         w = await Promise.race([
           pCreate,
           new Promise((_, rej) => setTimeout(() => rej(new Error(`OCR引擎加载超时(${Math.round(rt.timeoutMs / 1000)}s, ${rt.label})`)), rt.timeoutMs))
@@ -2291,7 +2311,7 @@
         lastErr = err;
         if (w) { try { await w.terminate(); } catch (_) {} }
         if (onProgress && i < routes.length - 1) {
-          onProgress(`OCR ${rt.label} 加载失败，自动切换 ${routes[i + 1].label}...`);
+          onProgress(`OCR ${rt.label} 失败(${err && err.message || 'error'})，自动切换 ${routes[i + 1].label}...`);
         }
       }
     }
@@ -2321,22 +2341,19 @@
       tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-./: ',
       tessedit_pageseg_mode: '11'
     };
-    if (onProgress) onProgress(`正在并行启动 ${maxConc} 核本地极速 OCR 引擎...`);
-    let readyCnt = 0;
-    const results = await Promise.allSettled(
-      Array.from({ length: maxConc }, () =>
-        createSingleTesseractWorker('eng', params, onProgress).then(w => {
-          readyCnt++;
-          if (onProgress) onProgress(`本地 OCR 引擎已就绪 (${readyCnt}/${maxConc} 核)...`);
-          return w;
-        })
-      )
-    );
-    const pool = results.filter(r => r.status === 'fulfilled' && r.value).map(r => r.value);
-    if (!pool.length) {
-      const firstErr = results.find(r => r.status === 'rejected');
-      throw (firstErr && firstErr.reason) || new Error('OCR 引擎初始化失败');
+    // 关键优化：先单独启动第 1 核（只下载 1 次 6.7MB 并写入浏览器永久缓存，避免 4 核同时抢带宽导致超时）
+    if (onProgress) onProgress(`正在启动本地 OCR 引擎 (1/${maxConc} 核)...`);
+    const firstWorker = await createSingleTesseractWorker('eng', params, onProgress, true);
+    const pool = [firstWorker];
+    // 第 1 核就绪后，其余核心直接从本地缓存秒级并行启动
+    if (maxConc > 1 && !scanAbortRequested) {
+      if (onProgress) onProgress(`本地 OCR 引擎已缓存，并行启动其余 ${maxConc - 1} 核...`);
+      const extra = await Promise.allSettled(
+        Array.from({ length: maxConc - 1 }, () => createSingleTesseractWorker('eng', params, null, false))
+      );
+      extra.forEach(r => { if (r.status === 'fulfilled' && r.value) pool.push(r.value); });
     }
+    if (onProgress) onProgress(`本地 OCR 引擎已就绪 (${pool.length}/${maxConc} 核)...`);
     ocrWorkers = pool;
     return pool;
   }
@@ -2793,8 +2810,8 @@
               let headerTxtAll = '';
 
               if (state.cropFocusMode) {
-                // 极速通道 A：先扫顶部 34% 表头单号带（像素量减少 10 倍，~100-150ms/页）；命中明确单号直接结束！
-                const hdrCanvas = cropAndEnhanceCanvas(canvas, { x: 0.0, y: 0.0, w: 1.0, h: 0.34 }, 1.0);
+                // 极速通道 A：先扫中上部表头单号带（y=14%~54%，精准覆盖 CamScanner 留白后的单据号与日期行）；命中明确单号直接结束！
+                const hdrCanvas = cropAndEnhanceCanvas(canvas, { x: 0.0, y: 0.14, w: 1.0, h: 0.40 }, 1.0);
                 const rHdr = await recognizeSafe(worker, hdrCanvas, 15000);
                 hdrCanvas.width = 0; hdrCanvas.height = 0;
                 headerTxtAll = rHdr.data.text || '';

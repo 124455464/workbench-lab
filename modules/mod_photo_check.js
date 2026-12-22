@@ -968,7 +968,7 @@
       try {
         w = await Promise.race([
           Tesseract.createWorker('eng', 1, localOpts),
-          new Promise((_, rej) => setTimeout(() => rej(new Error('本地OCR加载超时(30s)')), 30000))
+          new Promise((_, rej) => setTimeout(() => rej(new Error('本地OCR加载超时')), i === 0 ? 90000 : 35000))
         ]);
       } catch (_) {
         if (pool.length > 0) break;
