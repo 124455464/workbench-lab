@@ -978,6 +978,7 @@
     }
 
     state.scanning = true;
+    const releaseBgKeepAlive = typeof U.acquireBgKeepAlive === 'function' ? U.acquireBgKeepAlive('photo_pdf') : () => {};
     state.pdfPages = [];
     state.activePageIdx = 0;
     state.scanLog = `⏳ 后台已启动：正在同步 HJF 底表并解析 ${pdfs.length} 份 PDF（可切去其他板块）...`;
@@ -1193,6 +1194,7 @@
         U.toast('PDF 核对异常：' + err.message, 'error');
       } finally {
         state.scanning = false;
+        try { releaseBgKeepAlive(); } catch (_) {}
         savePdfPagesLocal();
         persistState();
         refreshIfVisible();
@@ -1216,6 +1218,7 @@
 
     const ownLock = !isAutoFollowup;
     if (ownLock) state.scanning = true;
+    const releaseBgKeepAlive = (ownLock && typeof U.acquireBgKeepAlive === 'function') ? U.acquireBgKeepAlive('photo_ai') : () => {};
     let done = 0;
     let recovered = 0;
     let failCnt = 0;
@@ -1233,7 +1236,7 @@
     };
     updateAiStatus();
 
-    const sleepMs = ms => new Promise(r => setTimeout(r, ms));
+    const sleepMs = ms => (typeof U.bgSleep === 'function' ? U.bgSleep(ms) : new Promise(r => setTimeout(r, ms)));
     const callOcrWithRetry = async (pg) => {
       const delays = [1200, 2600, 4500];
       let lastErr = '';
@@ -1383,6 +1386,7 @@
     } finally {
       if (ownLock) {
         state.scanning = false;
+        try { releaseBgKeepAlive(); } catch (_) {}
         refreshIfVisible();
       }
     }

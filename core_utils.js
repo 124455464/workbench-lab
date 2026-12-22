@@ -2356,6 +2356,167 @@
     }
   };
 
+  /**
+   * 后台防休眠保活引擎（解决 Windows Chrome/Edge 最小化窗口时 OCR/PDF 扫描被节流或暂停）
+   * 组合四重标准浏览器机制：
+   * 1. 静音 Web Audio 流（Chromium 明确豁免活跃音频页签的后台 CPU 节流与最小化窗口冻结）
+   * 2. Web Locks API 独占锁（阻止 Chrome 内存节省程序冻结/休眠页签）
+   * 3. 独立 Web Worker 计时器与心跳（最小化时不受主线程 timer clamping 影响）
+   * 4. Screen Wake Lock（可选防锁屏，不支持时静默跳过）
+   * 扫描结束调用返回的 release() 后自动全部释放，零后台残留耗电。
+   */
+  const _bgKeepAlive = {
+    activeCount: 0,
+    audioCtx: null,
+    audioSrc: null,
+    worker: null,
+    workerUrl: '',
+    lockResolve: null,
+    wakeLock: null,
+    sleepReqId: 0,
+    sleepPending: new Map()
+  };
+
+  function _startBgKeepAliveInfra() {
+    // 1. 静音 Web Audio（-140dB 极微弱非零采样，人耳完全不可闻，同时防止 Chromium 静音检测自动挂起）
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC && !_bgKeepAlive.audioCtx) {
+        const ctx = new AC();
+        const buf = ctx.createBuffer(1, Math.max(1, ctx.sampleRate || 44100), ctx.sampleRate || 44100);
+        const ch = buf.getChannelData(0);
+        for (let i = 0; i < ch.length; i++) ch[i] = (i & 1) ? 1e-7 : -1e-7;
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        src.loop = true;
+        const gain = ctx.createGain();
+        gain.gain.value = 0.0001;
+        src.connect(gain);
+        gain.connect(ctx.destination);
+        src.start(0);
+        if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+          ctx.resume().catch(() => {});
+        }
+        _bgKeepAlive.audioCtx = ctx;
+        _bgKeepAlive.audioSrc = src;
+      }
+    } catch (_) {}
+
+    // 2. Web Locks API 防页签冻结/内存回收
+    try {
+      if (navigator.locks && typeof navigator.locks.request === 'function' && !_bgKeepAlive.lockResolve) {
+        navigator.locks.request('wb_ocr_bg_keepalive_lock', () => new Promise(res => {
+          _bgKeepAlive.lockResolve = res;
+        })).catch(() => {});
+      }
+    } catch (_) {}
+
+    // 3. 独立 Web Worker 后台心跳 + 不受最小化节流的 sleep 计时器
+    try {
+      if (typeof Worker !== 'undefined' && !_bgKeepAlive.worker) {
+        const code = `
+          let hb = setInterval(() => { try { postMessage({ type: 'hb' }); } catch (e) {} }, 1000);
+          onmessage = (e) => {
+            const d = e.data || {};
+            if (d.type === 'sleep') {
+              setTimeout(() => postMessage({ type: 'wake', id: d.id }), Math.max(0, Number(d.ms) || 0));
+            }
+          };
+        `;
+        const blobUrl = URL.createObjectURL(new Blob([code], { type: 'application/javascript' }));
+        const w = new Worker(blobUrl);
+        w.onmessage = (e) => {
+          const d = e.data || {};
+          if (d.type === 'wake') {
+            const fn = _bgKeepAlive.sleepPending.get(d.id);
+            if (fn) {
+              _bgKeepAlive.sleepPending.delete(d.id);
+              fn();
+            }
+          }
+        };
+        _bgKeepAlive.worker = w;
+        _bgKeepAlive.workerUrl = blobUrl;
+      }
+    } catch (_) {}
+
+    // 4. Screen Wake Lock（可选）
+    try {
+      if (navigator.wakeLock && typeof navigator.wakeLock.request === 'function' && !_bgKeepAlive.wakeLock) {
+        navigator.wakeLock.request('screen').then(wl => {
+          if (_bgKeepAlive.activeCount > 0) _bgKeepAlive.wakeLock = wl;
+          else { try { wl.release(); } catch (_) {} }
+        }).catch(() => {});
+      }
+    } catch (_) {}
+  }
+
+  function _stopBgKeepAliveInfra() {
+    if (_bgKeepAlive.audioSrc) {
+      try { _bgKeepAlive.audioSrc.stop(); } catch (_) {}
+      _bgKeepAlive.audioSrc = null;
+    }
+    if (_bgKeepAlive.audioCtx) {
+      try { _bgKeepAlive.audioCtx.close(); } catch (_) {}
+      _bgKeepAlive.audioCtx = null;
+    }
+    if (_bgKeepAlive.lockResolve) {
+      try { _bgKeepAlive.lockResolve(); } catch (_) {}
+      _bgKeepAlive.lockResolve = null;
+    }
+    if (_bgKeepAlive.worker) {
+      try { _bgKeepAlive.worker.terminate(); } catch (_) {}
+      _bgKeepAlive.worker = null;
+    }
+    if (_bgKeepAlive.workerUrl) {
+      try { URL.revokeObjectURL(_bgKeepAlive.workerUrl); } catch (_) {}
+      _bgKeepAlive.workerUrl = '';
+    }
+    if (_bgKeepAlive.sleepPending.size) {
+      _bgKeepAlive.sleepPending.forEach(fn => { try { fn(); } catch (_) {} });
+      _bgKeepAlive.sleepPending.clear();
+    }
+    if (_bgKeepAlive.wakeLock) {
+      try { _bgKeepAlive.wakeLock.release(); } catch (_) {}
+      _bgKeepAlive.wakeLock = null;
+    }
+  }
+
+  Utils.acquireBgKeepAlive = function (taskName = 'bg_task') {
+    _bgKeepAlive.activeCount++;
+    if (_bgKeepAlive.activeCount === 1) {
+      _startBgKeepAliveInfra();
+    } else if (_bgKeepAlive.audioCtx && _bgKeepAlive.audioCtx.state === 'suspended') {
+      try { _bgKeepAlive.audioCtx.resume().catch(() => {}); } catch (_) {}
+    }
+    let released = false;
+    return function releaseBgKeepAlive() {
+      if (released) return;
+      released = true;
+      _bgKeepAlive.activeCount = Math.max(0, _bgKeepAlive.activeCount - 1);
+      if (_bgKeepAlive.activeCount === 0) {
+        _stopBgKeepAliveInfra();
+      }
+    };
+  };
+
+  Utils.bgSleep = function (ms) {
+    const delay = Math.max(0, Number(ms) || 0);
+    if (_bgKeepAlive.worker) {
+      return new Promise(resolve => {
+        const id = ++_bgKeepAlive.sleepReqId;
+        _bgKeepAlive.sleepPending.set(id, resolve);
+        try {
+          _bgKeepAlive.worker.postMessage({ type: 'sleep', id, ms: delay });
+        } catch (_) {
+          _bgKeepAlive.sleepPending.delete(id);
+          setTimeout(resolve, delay);
+        }
+      });
+    }
+    return new Promise(resolve => setTimeout(resolve, delay));
+  };
+
   if (typeof document !== 'undefined') {
     document.addEventListener('keydown', e => {
       const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();

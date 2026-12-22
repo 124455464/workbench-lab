@@ -2490,6 +2490,7 @@
     if (state.scanning) return U.toast('后台正在识别上一批 PDF，请稍候完成后再追加', 'warn');
 
     state.scanning = true;
+    const releaseBgKeepAlive = typeof U.acquireBgKeepAlive === 'function' ? U.acquireBgKeepAlive('yellow_pdf') : () => {};
     paddleFailedReason = '';
     files.forEach(f => {
       if (!state.scannedPdfNames.includes(f.name)) state.scannedPdfNames.push(f.name);
@@ -3057,6 +3058,7 @@
         U.toast('PDF 识别异常：' + err.message, 'error');
       } finally {
         state.scanning = false;
+        try { releaseBgKeepAlive(); } catch (_) {}
         scheduleOcrWorkerCleanup();
         schedulePaddleCleanup();
         refreshIfVisible();
@@ -3347,13 +3349,14 @@
     if (!targets.length) return U.toast('当前没有可识别原图的不在帐照片', 'info');
 
     state.scanning = true;
+    const releaseBgKeepAlive = typeof U.acquireBgKeepAlive === 'function' ? U.acquireBgKeepAlive('yellow_ai') : () => {};
     let done = 0;
     let okCnt = 0;
     let aborted = '';
     setGlobalBgPill(`✨ AI识别不在帐照片 0/${targets.length}`, true, false);
     refreshIfVisible();
 
-    const sleepMs = ms => new Promise(r => setTimeout(r, ms));
+    const sleepMs = ms => (typeof U.bgSleep === 'function' ? U.bgSleep(ms) : new Promise(r => setTimeout(r, ms)));
     let idx = 0;
     const worker = async () => {
       while (idx < targets.length && !aborted) {
@@ -3433,6 +3436,7 @@
       U.toast(aborted ? `AI 识别未启用：${aborted}` : `✨ 已按 10 列模板识别 ${okCnt}/${targets.length} 张不在帐照片，自动核上 ${matchedTotal} 张！`, aborted ? 'warn' : 'success');
     } finally {
       state.scanning = false;
+      try { releaseBgKeepAlive(); } catch (_) {}
       refreshIfVisible();
     }
   }
