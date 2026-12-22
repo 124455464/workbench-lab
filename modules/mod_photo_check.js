@@ -948,41 +948,132 @@
     return preprocessScanCanvas(cropRawCanvas(src, rect, scaleUp), 0);
   }
 
-  async function getOcrWorkerPool() {
-    if (!window.Tesseract || typeof Tesseract.createWorker !== 'function') return null;
-    if (ocrWorkers && ocrWorkers.length) return ocrWorkers;
-    const localBase = (typeof location !== 'undefined' && location.origin && location.origin !== 'null')
+  function getLocalTesseractBase() {
+    return (typeof location !== 'undefined' && location.origin && location.origin !== 'null')
       ? `${location.origin}${location.pathname.replace(/[^/]*$/, '')}vendor/tesseract`
       : './vendor/tesseract';
-    const localOpts = {
+  }
+
+  async function createSingleOcrWorker(onProgress, isFirst) {
+    const localBase = getLocalTesseractBase();
+    const logger = (m) => {
+      if (!isFirst || !onProgress || !m) return;
+      const pct = typeof m.progress === 'number' ? Math.round(m.progress * 100) : '';
+      if (m.status === 'loading tesseract core') onProgress(`加载本地 OCR 引擎内核 ${pct}%...`);
+      else if (m.status === 'loading language traineddata') onProgress(`加载本地英文识别模型 ${pct}%...`);
+      else if (m.status === 'initializing api') onProgress(`初始化本地 OCR 引擎 ${pct}%...`);
+    };
+    const mkWorker = (opts, timeoutMs, label) => new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) { settled = true; reject(new Error(`${label}超时(${Math.round(timeoutMs / 1000)}s)`)); }
+      }, timeoutMs);
+      Tesseract.createWorker('eng', 1, {
+        ...opts,
+        logger,
+        errorHandler: (err) => {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            reject(err instanceof Error ? err : new Error(String(err || 'Worker error')));
+          }
+        }
+      }).then((w) => {
+        if (!settled) { settled = true; clearTimeout(timer); resolve(w); }
+        else { try { w.terminate(); } catch (_) {} }
+      }).catch((err) => {
+        if (!settled) { settled = true; clearTimeout(timer); reject(err); }
+      });
+    });
+
+    const baseOpts = {
       workerPath: `${localBase}/worker.min.js`,
       corePath: localBase,
       langPath: localBase,
       gzip: true,
-      cacheMethod: 'none',
-      workerBlobURL: true
+      cacheMethod: 'none'
     };
-    const pool = [];
-    const nWorkers = Math.min(2, (navigator.hardwareConcurrency || 4) >= 4 ? 2 : 1);
-    for (let i = 0; i < nWorkers; i++) {
-      let w = null;
+
+    let w = null;
+    try {
+      w = await mkWorker({ ...baseOpts, workerBlobURL: true }, isFirst ? 90000 : 35000, '本地OCR(Blob)');
+    } catch (_) {
       try {
-        w = await Promise.race([
-          Tesseract.createWorker('eng', 1, localOpts),
-          new Promise((_, rej) => setTimeout(() => rej(new Error('本地OCR加载超时')), i === 0 ? 90000 : 35000))
-        ]);
-      } catch (_) {
-        if (pool.length > 0) break;
-        w = await Tesseract.createWorker('eng');
+        w = await mkWorker({ ...baseOpts, workerBlobURL: false }, 35000, '本地OCR(直连)');
+      } catch (err2) {
+        if (!isFirst) throw err2;
+        if (onProgress) onProgress('本地引擎降级，切换备用 OCR 引擎...');
+        w = await mkWorker({ cacheMethod: 'none' }, 60000, '备用OCR');
       }
-      await w.setParameters({
-        tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-./: ',
-        tessedit_pageseg_mode: '11'
-      });
-      pool.push(w);
     }
+    await w.setParameters({
+      tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-./: ',
+      tessedit_pageseg_mode: '11'
+    });
+    return w;
+  }
+
+  async function recognizeSafe(worker, canvas, timeoutMs = 22000) {
+    if (!canvas || !canvas.width || !canvas.height) return { data: { text: '' } };
+    try {
+      const task = worker ? worker.recognize(canvas) : Tesseract.recognize(canvas, 'eng');
+      return await Promise.race([
+        task,
+        new Promise((_, rej) => setTimeout(() => rej(new Error('单页OCR超时')), timeoutMs))
+      ]);
+    } catch (_) {
+      return { data: { text: '' } };
+    }
+  }
+
+  async function getOcrWorkerPool(onProgress, pageCount) {
+    if (!window.Tesseract || typeof Tesseract.createWorker !== 'function') return null;
+    if (ocrWorkers && ocrWorkers.length) return ocrWorkers;
+    const hw = navigator.hardwareConcurrency || 4;
+    const maxWorkers = Math.min(4, Math.max(2, hw >= 6 ? 4 : hw >= 4 ? 3 : 2));
+    const targetCount = Math.min(Math.max(1, pageCount || maxWorkers), maxWorkers);
+    const pool = [];
+    try {
+      if (onProgress) onProgress('正在启动自托管多核 OCR 引擎 (1/' + targetCount + ')...');
+      const first = await createSingleOcrWorker(onProgress, true);
+      pool.push(first);
+      if (targetCount > 1) {
+        if (onProgress) onProgress(`正在并行启动其余 ${targetCount - 1} 个 OCR 核心...`);
+        const rest = await Promise.allSettled(
+          Array.from({ length: targetCount - 1 }, () => createSingleOcrWorker(null, false))
+        );
+        rest.forEach(r => { if (r.status === 'fulfilled' && r.value) pool.push(r.value); });
+      }
+    } catch (_) {}
     if (pool.length) ocrWorkers = pool;
     return pool.length ? pool : null;
+  }
+
+  function makePhotoPreviewUrl(srcCanvas, maxDim = 1100, quality = 0.68) {
+    const sw = srcCanvas.width || 1, sh = srcCanvas.height || 1;
+    const scale = Math.min(1, maxDim / Math.max(sw, sh));
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(sw * scale));
+    c.height = Math.max(1, Math.round(sh * scale));
+    c.getContext('2d').drawImage(srcCanvas, 0, 0, c.width, c.height);
+    const url = c.toDataURL('image/jpeg', quality);
+    c.width = 0; c.height = 0;
+    return url;
+  }
+
+  async function renderPdfPageAdaptive(pdfPage, targetLongEdge = 1600) {
+    const vp1 = pdfPage.getViewport({ scale: 1 });
+    const longEdge = Math.max(vp1.width || 1, vp1.height || 1);
+    const scale = Math.max(0.8, Math.min(2.0, targetLongEdge / longEdge));
+    const vp = pdfPage.getViewport({ scale });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(vp.width));
+    canvas.height = Math.max(1, Math.round(vp.height));
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await pdfPage.render({ canvasContext: ctx, viewport: vp }).promise;
+    return canvas;
   }
 
   /** 后台自动核对出库扫描 PDF：自动识别文件名/页内日期范围 -> 只核对对应日期的 HJF 出库单 */
@@ -1009,6 +1100,8 @@
       let totalPages = 0;
       let donePages = 0;
       let ocrPages = 0;
+      const pdfBlobUrls = [];
+      const loaded = [];
 
       const updateStatus = (msg) => {
         const scoped = getScopedTickets();
@@ -1039,10 +1132,17 @@
         });
         refreshIfVisible();
 
-        const loaded = [];
         for (const f of pdfs) {
-          const buf = await f.arrayBuffer();
-          const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
+          updateStatus(`零拷贝加载 ${f.name}...`);
+          let pdf = null;
+          try {
+            const blobUrl = URL.createObjectURL(f);
+            pdfBlobUrls.push(blobUrl);
+            pdf = await pdfjsLib.getDocument({ url: blobUrl, disableAutoFetch: true, disableStream: false }).promise;
+          } catch (_) {
+            const buf = await f.arrayBuffer();
+            pdf = await pdfjsLib.getDocument({ data: buf }).promise;
+          }
           totalPages += pdf.numPages;
           loaded.push({ name: f.name, pdf });
         }
@@ -1051,21 +1151,35 @@
         let globalPageSeq = 0;
 
         for (const item of loaded) {
+          let consecEmptyText = 0;
+          let isPureScanPdf = false;
           for (let p = 1; p <= item.pdf.numPages; p++) {
             globalPageSeq++;
-            const page = await item.pdf.getPage(p);
-            const vp = page.getViewport({ scale: 2.2 });
-            const canvas = document.createElement('canvas');
-            canvas.width = vp.width;
-            canvas.height = vp.height;
-            await page.render({ canvasContext: canvas.getContext('2d'), viewport: vp }).promise;
-            const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+            let docs = [];
+            let codes = [];
+            let dates = [];
+            let dataUrl = '';
 
-            const textContent = await page.getTextContent();
-            const textStr = textContent.items.map(it => it.str).join(' ');
-            const docs = extractDocsFromText(textStr);
-            const codes = extractCodesFromText(textStr);
-            const dates = extractDatesFromPage(textStr, docs);
+            if (!isPureScanPdf) {
+              const page = await item.pdf.getPage(p);
+              const textContent = await page.getTextContent();
+              const textStr = textContent.items.map(it => it.str).join(' ');
+              if (!textStr.trim()) {
+                consecEmptyText++;
+                if (consecEmptyText >= 3) isPureScanPdf = true;
+              } else {
+                consecEmptyText = 0;
+                docs = extractDocsFromText(textStr);
+                codes = extractCodesFromText(textStr);
+                dates = extractDatesFromPage(textStr, docs);
+                if (codes.length > 0) {
+                  const previewCanvas = await renderPdfPageAdaptive(page, 1200);
+                  dataUrl = makePhotoPreviewUrl(previewCanvas, 1100, 0.68);
+                  previewCanvas.width = 0; previewCanvas.height = 0;
+                }
+              }
+              try { page.cleanup(); } catch (_) {}
+            }
 
             const pageEntry = {
               pageNum: globalPageSeq,
@@ -1083,8 +1197,9 @@
               runAutoMatchScoped();
               updateStatus(`高速解析第 ${donePages}/${totalPages} 页`);
             } else {
-              ocrQueue.push({ pageEntry, canvas });
+              ocrQueue.push({ pageEntry, pdf: item.pdf, p });
             }
+            if (globalPageSeq % 15 === 0) await U.bgSleep(0);
           }
         }
 
@@ -1094,73 +1209,90 @@
 
         if (ocrQueue.length > 0 && window.Tesseract) {
           updateStatus(`启动左列编码放大 + 多核 OCR 识别 ${ocrQueue.length} 页出库单...`);
-          const pool = await getOcrWorkerPool();
+          const pool = await getOcrWorkerPool((msg) => updateStatus(msg), ocrQueue.length);
           let qIdx = 0;
 
           async function runWorker(worker) {
             while (qIdx < ocrQueue.length) {
               const job = ocrQueue[qIdx++];
               ocrPages++;
-              const src = job.canvas;
-              const codeSet = new Set();
-              let combinedTxt = '';
+              let src = null;
+              try {
+                const pdfPage = await job.pdf.getPage(job.p);
+                src = await renderPdfPageAdaptive(pdfPage, 1600);
+                job.pageEntry.url = makePhotoPreviewUrl(src, 1100, 0.68);
+                try { pdfPage.cleanup(); } catch (_) {}
 
-              // 1) 专扫左侧「物料编码 / 编码」列（扩宽至 x=1%~43%, y=14%~94%，同时覆盖带走纸孔的针式 ERP 单与不在帐领用单第3列短码）
-              const codeColCanvas = cropAndEnhanceCanvas(src, { x: 0.01, y: 0.14, w: 0.42, h: 0.80 }, 2.4);
-              const rCodeCol = worker ? await worker.recognize(codeColCanvas) : await Tesseract.recognize(codeColCanvas, 'eng');
-              const codeColTxt = rCodeCol.data.text || '';
-              combinedTxt += codeColTxt + '\n';
-              extractCodesFromText(codeColTxt).forEach(c => codeSet.add(c));
+                const codeSet = new Set();
+                let combinedTxt = '';
 
-              // 1b) 若二值化左列未检出编码，对清晰原图左列直接放大识别一次（防清晰黑字被二值化打断）
-              if (codeSet.size === 0) {
-                const rawColCanvas = cropRawCanvas(src, { x: 0.01, y: 0.14, w: 0.42, h: 0.80 }, 2.2);
-                const rRawCol = worker ? await worker.recognize(rawColCanvas) : await Tesseract.recognize(rawColCanvas, 'eng');
-                const rawColTxt = rRawCol.data.text || '';
-                combinedTxt += rawColTxt + '\n';
+                // 1) 专扫左侧「物料编码 / 编码」列（扩宽至 x=1%~43%, y=14%~94%，同时覆盖带走纸孔的针式 ERP 单与不在帐领用单第3列短码）
+                const codeColCanvas = cropAndEnhanceCanvas(src, { x: 0.01, y: 0.14, w: 0.42, h: 0.80 }, 1.4);
+                const rCodeCol = await recognizeSafe(worker, codeColCanvas);
+                codeColCanvas.width = 0; codeColCanvas.height = 0;
+                const codeColTxt = rCodeCol.data.text || '';
+                combinedTxt += codeColTxt + '\n';
+                extractCodesFromText(codeColTxt).forEach(c => codeSet.add(c));
+
+                // 1b) 若二值化左列未检出编码，对清晰原图左列直接放大识别一次（防清晰黑字被二值化打断）
+                if (codeSet.size === 0) {
+                  const rawColCanvas = cropRawCanvas(src, { x: 0.01, y: 0.14, w: 0.42, h: 0.80 }, 1.3);
+                  const rRawCol = await recognizeSafe(worker, rawColCanvas);
+                  rawColCanvas.width = 0; rawColCanvas.height = 0;
+                  const rawColTxt = rRawCol.data.text || '';
+                  combinedTxt += rawColTxt + '\n';
+                  extractCodesFromText(combinedTxt).forEach(c => codeSet.add(c));
+                }
+
+                // 2) 专扫表头单据号、版式与日期区（y=5%~45%，同时覆盖顶部《Borrow List》与 CamScanner 居中偏移表头）
+                const hdrCanvas = cropAndEnhanceCanvas(src, { x: 0.02, y: 0.05, w: 0.96, h: 0.40 }, 1.1);
+                const rHdr = await recognizeSafe(worker, hdrCanvas);
+                hdrCanvas.width = 0; hdrCanvas.height = 0;
+                const hdrTxt = rHdr.data.text || '';
+                combinedTxt += hdrTxt + '\n';
                 extractCodesFromText(combinedTxt).forEach(c => codeSet.add(c));
+
+                // 3) 若左列未抓到编码（非标准排版/手机歪拍/横拍），兜底跑整页 + 90°旋转 OCR
+                if (codeSet.size === 0) {
+                  const enhanced = preprocessScanCanvas(src, 0);
+                  const rFull = await recognizeSafe(worker, enhanced);
+                  enhanced.width = 0; enhanced.height = 0;
+                  const fullTxt = rFull.data.text || '';
+                  combinedTxt += fullTxt + '\n';
+                  extractCodesFromText(combinedTxt).forEach(c => codeSet.add(c));
+                }
+                if (codeSet.size === 0) {
+                  const rot90 = preprocessScanCanvas(src, 90);
+                  const rRot = await recognizeSafe(worker, rot90);
+                  rot90.width = 0; rot90.height = 0;
+                  const rotTxt = rRot.data.text || '';
+                  combinedTxt += rotTxt + '\n';
+                  extractCodesFromText(combinedTxt).forEach(c => codeSet.add(c));
+                }
+
+                const codes = Array.from(codeSet);
+                const docs = Array.from(new Set([...(job.pageEntry.docs || []), ...extractDocsFromText(combinedTxt)]));
+                const dates = Array.from(new Set([...(job.pageEntry.dates || []), ...extractDatesFromPage(combinedTxt, docs)])).sort();
+
+                job.pageEntry.docs = docs;
+                job.pageEntry.codes = codes;
+                job.pageEntry.dates = dates;
+                job.pageEntry.rawText = combinedTxt.slice(0, 1200);
+              } catch (_) {
+                // 单页异常不阻塞后续页
+              } finally {
+                if (src) { src.width = 0; src.height = 0; }
               }
-
-              // 2) 专扫表头单据号、版式与日期区（上提至 y=5%~39%，完整覆盖《物资领用单 / Borrow List》顶部标题与单号）
-              const hdrCanvas = cropAndEnhanceCanvas(src, { x: 0.02, y: 0.05, w: 0.96, h: 0.34 }, 1.6);
-              const rHdr = worker ? await worker.recognize(hdrCanvas) : await Tesseract.recognize(hdrCanvas, 'eng');
-              const hdrTxt = rHdr.data.text || '';
-              combinedTxt += hdrTxt + '\n';
-              extractCodesFromText(combinedTxt).forEach(c => codeSet.add(c));
-
-              // 3) 若左列未抓到编码（非标准排版/手机歪拍/横拍），兜底跑整页 + 90°旋转 OCR
-              if (codeSet.size === 0) {
-                const enhanced = preprocessScanCanvas(src, 0);
-                const rFull = worker ? await worker.recognize(enhanced) : await Tesseract.recognize(enhanced, 'eng');
-                const fullTxt = rFull.data.text || '';
-                combinedTxt += fullTxt + '\n';
-                extractCodesFromText(combinedTxt).forEach(c => codeSet.add(c));
-              }
-              if (codeSet.size === 0) {
-                const rot90 = preprocessScanCanvas(src, 90);
-                const rRot = worker ? await worker.recognize(rot90) : await Tesseract.recognize(rot90, 'eng');
-                const rotTxt = rRot.data.text || '';
-                combinedTxt += rotTxt + '\n';
-                extractCodesFromText(combinedTxt).forEach(c => codeSet.add(c));
-              }
-
-              const codes = Array.from(codeSet);
-              const docs = Array.from(new Set([...(job.pageEntry.docs || []), ...extractDocsFromText(combinedTxt)]));
-              const dates = Array.from(new Set([...(job.pageEntry.dates || []), ...extractDatesFromPage(combinedTxt, docs)])).sort();
-
-              job.pageEntry.docs = docs;
-              job.pageEntry.codes = codes;
-              job.pageEntry.dates = dates;
-              job.pageEntry.rawText = combinedTxt.slice(0, 1200);
               donePages++;
 
               const added = runAutoMatchScoped();
-              if (added > 0 || donePages % 3 === 0 || donePages === totalPages) {
+              if (added > 0 || donePages % 6 === 0 || donePages === totalPages) {
                 savePdfPagesLocal();
                 persistState();
                 if (added > 0) refreshIfVisible();
               }
-              updateStatus(`后台 OCR 核对 ${donePages}/${totalPages} 页`);
+              updateStatus(`多核 OCR 核对 ${donePages}/${totalPages} 页`);
+              await U.bgSleep(0);
             }
           }
 
@@ -1214,6 +1346,8 @@
         U.toast('PDF 核对异常：' + err.message, 'error');
       } finally {
         state.scanning = false;
+        try { loaded.forEach(x => { try { x.pdf && x.pdf.destroy(); } catch (_) {} }); } catch (_) {}
+        try { pdfBlobUrls.forEach(u => { try { URL.revokeObjectURL(u); } catch (_) {} }); } catch (_) {}
         try { releaseBgKeepAlive(); } catch (_) {}
         savePdfPagesLocal();
         persistState();
