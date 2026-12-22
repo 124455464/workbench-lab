@@ -2231,21 +2231,77 @@
     } catch { return ''; }
   }
 
-  async function getOcrWorkerPool() {
+  let scanAbortRequested = false;
+
+  async function createSingleTesseractWorker(lang, params, onProgress) {
+    const langPaths = [
+      'https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng/4.0.0_best_int',
+      'https://fastly.jsdelivr.net/npm/@tesseract.js-data/eng/4.0.0_best_int',
+      ''
+    ];
+    let lastErr = null;
+    for (let i = 0; i < langPaths.length; i++) {
+      const lp = langPaths[i];
+      let w = null;
+      try {
+        const opts = lp ? { langPath: lp } : undefined;
+        const pCreate = opts ? Tesseract.createWorker(lang, 1, opts) : Tesseract.createWorker(lang);
+        w = await Promise.race([
+          pCreate,
+          new Promise((_, rej) => setTimeout(() => rej(new Error(`OCR引擎加载超时(20s, 线路${i + 1})`)), 20000))
+        ]);
+        if (params && w && typeof w.setParameters === 'function') {
+          await w.setParameters(params);
+        }
+        return w;
+      } catch (err) {
+        lastErr = err;
+        if (w) { try { await w.terminate(); } catch (_) {} }
+        if (onProgress && i < langPaths.length - 1) {
+          onProgress(`OCR 引擎线路 ${i + 1} 较慢，自动切换备用线路 ${i + 2}...`);
+        }
+      }
+    }
+    throw (lastErr || new Error('OCR 引擎初始化失败'));
+  }
+
+  async function recognizeSafe(worker, canvas, timeoutMs = 25000) {
+    const task = worker
+      ? worker.recognize(canvas)
+      : Tesseract.recognize(canvas, 'eng');
+    try {
+      return await Promise.race([
+        task,
+        new Promise((_, rej) => setTimeout(() => rej(new Error('单页OCR超时')), timeoutMs))
+      ]);
+    } catch (_) {
+      return { data: { text: '' } };
+    }
+  }
+
+  async function getOcrWorkerPool(onProgress, pageCount = 0) {
     if (!window.Tesseract || typeof Tesseract.createWorker !== 'function') return null;
     if (ocrWorkers && ocrWorkers.length) return ocrWorkers;
     const pool = [];
-    const concurrency = Math.min(3, (navigator.hardwareConcurrency || 4) >= 4 ? 3 : 2);
-    for (let i = 0; i < concurrency; i++) {
-      const w = await Tesseract.createWorker('eng');
-      await w.setParameters({
-        tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-./: ',
-        tessedit_pageseg_mode: '11'
-      });
-      pool.push(w);
+    // 超过 60 页的大 PDF 限制为 2 并发，防止 Chrome 标签页 WASM 内存溢出假死
+    const maxConc = pageCount >= 60 ? 2 : ((navigator.hardwareConcurrency || 4) >= 4 ? 3 : 2);
+    const params = {
+      tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-./: ',
+      tessedit_pageseg_mode: '11'
+    };
+    for (let i = 0; i < maxConc; i++) {
+      if (scanAbortRequested) break;
+      if (onProgress) onProgress(`正在初始化 OCR 引擎 (${i + 1}/${maxConc})...`);
+      try {
+        const w = await createSingleTesseractWorker('eng', params, onProgress);
+        pool.push(w);
+      } catch (err) {
+        if (pool.length > 0) break; // 已有可用 worker 时直接降级单线程开跑，不卡死
+        throw err;
+      }
     }
-    ocrWorkers = pool;
-    return pool;
+    if (pool.length) ocrWorkers = pool;
+    return pool.length ? pool : null;
   }
 
   function createPaddleModuleWorker() {
@@ -2490,6 +2546,7 @@
     if (state.scanning) return U.toast('后台正在识别上一批 PDF，请稍候完成后再追加', 'warn');
 
     state.scanning = true;
+    scanAbortRequested = false;
     const releaseBgKeepAlive = typeof U.acquireBgKeepAlive === 'function' ? U.acquireBgKeepAlive('yellow_pdf') : () => {};
     paddleFailedReason = '';
     files.forEach(f => {
@@ -2578,6 +2635,7 @@
 
         for (const item of loadedPdfs) {
           for (let p = 1; p <= item.pdf.numPages; p++) {
+            if (scanAbortRequested) break;
             const page = await item.pdf.getPage(p);
             const pageLabel = `${item.name} 第${p}页`;
             const textContent = await page.getTextContent();
@@ -2602,8 +2660,10 @@
                 scheduleThrottledFlush();
                 updateProgress(`不在帐文本层扫描 ${donePages}/${totalPages} 页...`);
               } else {
-                offLedgerQueue.push({ name: item.name, p, page, pageLabel, initCodes: allOffCodes, initDate: pDates[0] || '' });
+                offLedgerQueue.push({ name: item.name, p, pdf: item.pdf, pageLabel, initCodes: allOffCodes, initDate: pDates[0] || '' });
               }
+              try { page.cleanup(); } catch (_) {}
+              if (p % 20 === 0 && typeof U.bgSleep === 'function') await U.bgSleep(0);
               continue;
             }
 
@@ -2631,6 +2691,8 @@
               donePages++;
               scheduleThrottledFlush();
               updateProgress(`不在帐领用单分流 ${donePages}/${totalPages} 页...`);
+              try { page.cleanup(); } catch (_) {}
+              if (p % 20 === 0 && typeof U.bgSleep === 'function') await U.bgSleep(0);
               continue;
             }
 
@@ -2655,27 +2717,31 @@
               }
               updateProgress(`高速文本层扫描 ${donePages}/${totalPages} 页...`);
             } else {
-              ocrQueue.push({ name: item.name, p, page });
+              ocrQueue.push({ name: item.name, p, pdf: item.pdf });
             }
+            try { page.cleanup(); } catch (_) {}
+            if (p % 20 === 0 && typeof U.bgSleep === 'function') await U.bgSleep(0);
           }
         }
 
         // ====== 一级：HJF/OST 极速扫描 ======
-        if (ocrQueue.length > 0 && window.Tesseract && state.paddleMode !== 'always') {
-          updateProgress(`一级扫描（Bradley去阴影 + PSM11）处理 ${ocrQueue.length} 页...`);
-          const pool = await getOcrWorkerPool();
+        if (!scanAbortRequested && ocrQueue.length > 0 && window.Tesseract && state.paddleMode !== 'always') {
+          updateProgress(`一级扫描（Bradley去阴影 + PSM11）准备处理 ${ocrQueue.length} 页...`);
+          const pool = await getOcrWorkerPool(msg => updateProgress(msg), ocrQueue.length);
           let qIdx = 0;
 
           async function runWorker(worker) {
-            while (qIdx < ocrQueue.length) {
+            while (qIdx < ocrQueue.length && !scanAbortRequested) {
               const job = ocrQueue[qIdx++];
-              const canvas = await renderPdfPageAdaptive(job.page, state.cropFocusMode ? 2200 : 2400, state.cropFocusMode ? 1.4 : 1.8, 2.5);
+              const pdfPage = job.page || await job.pdf.getPage(job.p);
+              const canvas = await renderPdfPageAdaptive(pdfPage, state.cropFocusMode ? 2200 : 2400, state.cropFocusMode ? 1.4 : 1.8, 2.5);
+              try { pdfPage.cleanup(); } catch (_) {}
               let fullDocs = [], tail5s = [], ckDocs = [], pageCodes = [], offCodes = [];
               let headerTxtAll = '';
 
               if (state.cropFocusMode) {
                 const enh = preprocessScanCanvas(canvas, 0);
-                const rFull = worker ? await worker.recognize(enh) : await Tesseract.recognize(enh, 'eng');
+                const rFull = await recognizeSafe(worker, enh, 25000);
                 enh.width = 0; enh.height = 0;
                 headerTxtAll = rFull.data.text || '';
                 fullDocs = extractFullDocsFromText(headerTxtAll);
@@ -2685,7 +2751,7 @@
                 offCodes = extractOffLedgerBinCodes(headerTxtAll);
 
                 if (fullDocs.length === 0 && tail5s.length === 0 && pageCodes.length === 0 && ckDocs.length === 0 && offCodes.length === 0) {
-                  const rRaw = worker ? await worker.recognize(canvas) : await Tesseract.recognize(canvas, 'eng');
+                  const rRaw = await recognizeSafe(worker, canvas, 25000);
                   const tRaw = rRaw.data.text || '';
                   headerTxtAll += '\n' + tRaw;
                   fullDocs = extractFullDocsFromText(headerTxtAll);
@@ -2696,7 +2762,7 @@
                 }
                 if (fullDocs.length === 0 && tail5s.length === 0 && pageCodes.length === 0 && ckDocs.length === 0 && offCodes.length === 0) {
                   const rot90 = preprocessScanCanvas(canvas, 90);
-                  const rRot = worker ? await worker.recognize(rot90) : await Tesseract.recognize(rot90, 'eng');
+                  const rRot = await recognizeSafe(worker, rot90, 25000);
                   rot90.width = 0; rot90.height = 0;
                   const tRot = rRot.data.text || '';
                   headerTxtAll += '\n' + tRot;
@@ -2708,7 +2774,7 @@
                 }
               } else {
                 const docCanvas = cropAndEnhanceCanvas(canvas, { x: 0.02, y: 0.06, w: 0.58, h: 0.36 }, 2.1);
-                const rDoc = worker ? await worker.recognize(docCanvas) : await Tesseract.recognize(docCanvas, 'eng');
+                const rDoc = await recognizeSafe(worker, docCanvas, 25000);
                 docCanvas.width = 0; docCanvas.height = 0;
                 const docTxt = rDoc.data.text || '';
                 fullDocs = extractFullDocsFromText(docTxt);
@@ -2720,7 +2786,7 @@
                   || fullDocs.some(d => /^CK\d{10,22}$/.test(d.toUpperCase()));
                 if (!exactDocHitRoi) {
                   const rightHdrCanvas = cropAndEnhanceCanvas(canvas, { x: 0.50, y: 0.05, w: 0.48, h: 0.26 }, 2.0);
-                  const rRight = worker ? await worker.recognize(rightHdrCanvas) : await Tesseract.recognize(rightHdrCanvas, 'eng');
+                  const rRight = await recognizeSafe(worker, rightHdrCanvas, 25000);
                   rightHdrCanvas.width = 0; rightHdrCanvas.height = 0;
                   const rightTxt = rRight.data.text || '';
                   headerTxtAll += '\n' + rightTxt;
@@ -2729,7 +2795,7 @@
                   ckDocs = Array.from(new Set([...ckDocs, ...extractCkBorrowDocs(rightTxt)]));
 
                   const codeCanvas = cropAndEnhanceCanvas(canvas, { x: 0.03, y: 0.22, w: 0.28, h: 0.68 }, 2.2);
-                  const rCode = worker ? await worker.recognize(codeCanvas) : await Tesseract.recognize(codeCanvas, 'eng');
+                  const rCode = await recognizeSafe(worker, codeCanvas, 25000);
                   codeCanvas.width = 0; codeCanvas.height = 0;
                   const codeTxt = rCode.data.text || '';
                   pageCodes = extractCodesFromText(codeTxt);
@@ -2737,7 +2803,7 @@
                 }
                 if (fullDocs.length === 0 && tail5s.length === 0 && pageCodes.length === 0 && ckDocs.length === 0 && offCodes.length === 0) {
                   const enh = preprocessScanCanvas(canvas, 0);
-                  const rFull = worker ? await worker.recognize(enh) : await Tesseract.recognize(enh, 'eng');
+                  const rFull = await recognizeSafe(worker, enh, 25000);
                   enh.width = 0; enh.height = 0;
                   const tFull = rFull.data.text || '';
                   headerTxtAll += '\n' + tFull;
@@ -2749,7 +2815,7 @@
                 }
                 if (fullDocs.length === 0 && tail5s.length === 0 && pageCodes.length === 0 && ckDocs.length === 0 && offCodes.length === 0) {
                   const rot90 = preprocessScanCanvas(canvas, 90);
-                  const rRot = worker ? await worker.recognize(rot90) : await Tesseract.recognize(rot90, 'eng');
+                  const rRot = await recognizeSafe(worker, rot90, 25000);
                   rot90.width = 0; rot90.height = 0;
                   const tRot = rRot.data.text || '';
                   headerTxtAll += '\n' + tRot;
@@ -2824,7 +2890,7 @@
               if (!pageHandled && (finalIsOff || ckDocs.length > 0 || (offCodes.length > 0 && fullDocs.length === 0))) {
                 // 混合 PDF 里发现的不在帐页：送入不在帐中英文精扫队列，提取物资名称 + 车间 + 编码！
                 offLedgerQueue.push({
-                  name: job.name, p: job.p, page: job.page, pageLabel,
+                  name: job.name, p: job.p, pdf: job.pdf, pageLabel,
                   initCodes: Array.from(new Set([...offCodes, ...pageCodes])),
                   initDate: pageDates[0] || '',
                   initNote: ckDocs[0] ? `单号: ${ckDocs[0]}` : ''
@@ -2848,28 +2914,32 @@
                 scheduleThrottledFlush();
               }
               updateProgress(`一级扫描 ${donePages}/${totalPages} 页（HJF/台账+${newlyFound} · OST+${newlyOst}${offLedgerQueue.length ? ` · 不在帐待精扫 ${offLedgerQueue.length}页` : ''}${paddleRetryQueue.length ? ` · 待补刀 ${paddleRetryQueue.length}页` : ''}）`);
+              if (typeof U.bgSleep === 'function') await U.bgSleep(0);
             }
           }
 
           if (pool && pool.length) await Promise.all(pool.map(w => runWorker(w)));
           else await runWorker(null);
-        } else if (ocrQueue.length > 0 && state.paddleMode === 'always') {
+        } else if (!scanAbortRequested && ocrQueue.length > 0 && state.paddleMode === 'always') {
           for (const job of ocrQueue) {
             paddleRetryQueue.push({ job, pageLabel: `${job.name} 第${job.p}页`, snippet: '', dateHint: '', thumbUrl: '', fullUrl: '' });
           }
         }
 
         // ====== 专属通道：不在帐中英文+物资编码+车间部门精准识别（绝不依赖单号） ======
-        if (offLedgerQueue.length > 0) {
+        if (!scanAbortRequested && offLedgerQueue.length > 0) {
           let oDone = 0;
           for (const item of offLedgerQueue) {
+            if (scanAbortRequested) break;
             oDone++;
             updateProgress(`🟪 不在帐物资名称/编码/车间识别 ${oDone}/${offLedgerQueue.length} 页...`);
-            const viewport = item.page.getViewport({ scale: 1.9 });
+            const pdfPage = item.page || await item.pdf.getPage(item.p);
+            const viewport = pdfPage.getViewport({ scale: 1.9 });
             const canvas = document.createElement('canvas');
             canvas.width = viewport.width;
             canvas.height = viewport.height;
-            await item.page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+            await pdfPage.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+            try { pdfPage.cleanup(); } catch (_) {}
 
             const offRes = await ocrOffLedgerPage(canvas, msg => updateProgress(msg));
             const mergedCodes = Array.from(new Set([...(item.initCodes || []), ...(offRes.codes || [])]));
@@ -2894,11 +2964,12 @@
             if (item.name && /不在[账帐]?|借用|诊所/i.test(item.name)) donePages++;
             canvas.width = 0; canvas.height = 0;
             scheduleThrottledFlush();
+            if (typeof U.bgSleep === 'function') await U.bgSleep(0);
           }
         }
 
         // ====== 二级：PaddleOCR 深度学习补刀（Web Worker 后台隔离 + ROI 精准裁切） ======
-        if (paddleRetryQueue.length > 0 && state.paddleMode !== 'off') {
+        if (!scanAbortRequested && paddleRetryQueue.length > 0 && state.paddleMode !== 'off') {
           const svc = await getPaddleOcrService(msg => updateProgress(msg));
           if (!svc) {
             for (const item of paddleRetryQueue) {
@@ -2907,9 +2978,12 @@
           } else {
             let pDone = 0;
             for (const item of paddleRetryQueue) {
+              if (scanAbortRequested) break;
               pDone++;
               updateProgress(`🧠 后台线程 PaddleOCR 补刀 ${pDone}/${paddleRetryQueue.length} 页（已救回 +${paddleRescued} 页）...`);
-              const canvas = await renderPdfPageAdaptive(item.job.page, 2100, 1.35, 2.4);
+              const pdfPage = item.job.page || await item.job.pdf.getPage(item.job.p);
+              const canvas = await renderPdfPageAdaptive(pdfPage, 2100, 1.35, 2.4);
+              try { pdfPage.cleanup(); } catch (_) {}
               let tAll = item.snippet || '';
               let fullDocs = [], tail5s = [], ckDocs = [], pageCodes = [], offCodes = [];
 
@@ -4291,7 +4365,10 @@
         ${state.pdfLog || (state.pdfDateInfo && state.pdfDateInfo.start) ? `
           <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:7px;font-size:12px;color:#1e3a8a;">
             <span id="y-pdf-status">${U.escHtml(state.pdfLog)}</span>
-            ${state.pdfDateInfo && state.pdfDateInfo.start ? `<span id="y-date-breakdown-pill" class="pill pill-blue" style="cursor:pointer;" title="点击查看每个日期对应的具体单据号明细">📅 PDF日期：${state.pdfDateInfo.start === state.pdfDateInfo.end ? state.pdfDateInfo.start : `${state.pdfDateInfo.start} 至 ${state.pdfDateInfo.end}`} (${(state.pdfDateInfo.dates || []).length}天) ▾</span>` : ''}
+            <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              ${state.scanning ? `<button type="button" id="y-stop-scan" class="btn-sm btn-danger" style="padding:2px 9px;font-size:11.5px;">⏹️ 停止</button>` : ''}
+              ${state.pdfDateInfo && state.pdfDateInfo.start ? `<span id="y-date-breakdown-pill" class="pill pill-blue" style="cursor:pointer;" title="点击查看每个日期对应的具体单据号明细">📅 PDF日期：${state.pdfDateInfo.start === state.pdfDateInfo.end ? state.pdfDateInfo.start : `${state.pdfDateInfo.start} 至 ${state.pdfDateInfo.end}`} (${(state.pdfDateInfo.dates || []).length}天) ▾</span>` : ''}
+            </span>
           </div>
         ` : `<div id="y-pdf-status" style="display:none;"></div>`}
       </div>
@@ -4309,6 +4386,13 @@
     `;
 
     // ===== 事件绑定 =====
+    const stopBtn = root.querySelector('#y-stop-scan');
+    if (stopBtn) {
+      stopBtn.onclick = () => {
+        scanAbortRequested = true;
+        U.toast('⏹️ 正在安全停止扫描，已扫结果将自动保留...', 'info');
+      };
+    }
     const datePill = root.querySelector('#y-date-breakdown-pill');
     if (datePill) {
       datePill.onclick = () => {
