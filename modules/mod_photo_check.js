@@ -951,18 +951,36 @@
   async function getOcrWorkerPool() {
     if (!window.Tesseract || typeof Tesseract.createWorker !== 'function') return null;
     if (ocrWorkers && ocrWorkers.length) return ocrWorkers;
+    const localBase = (typeof location !== 'undefined' && location.origin && location.origin !== 'null')
+      ? `${location.origin}${location.pathname.replace(/[^/]*$/, '')}vendor/tesseract`
+      : './vendor/tesseract';
+    const localOpts = {
+      workerPath: `${localBase}/worker.min.js`,
+      corePath: localBase,
+      langPath: localBase,
+      gzip: true
+    };
     const pool = [];
-    const nWorkers = Math.min(3, (navigator.hardwareConcurrency || 4) >= 4 ? 3 : 2);
+    const nWorkers = Math.min(2, (navigator.hardwareConcurrency || 4) >= 4 ? 2 : 1);
     for (let i = 0; i < nWorkers; i++) {
-      const w = await Tesseract.createWorker('eng');
+      let w = null;
+      try {
+        w = await Promise.race([
+          Tesseract.createWorker('eng', 1, localOpts),
+          new Promise((_, rej) => setTimeout(() => rej(new Error('本地OCR加载超时(30s)')), 30000))
+        ]);
+      } catch (_) {
+        if (pool.length > 0) break;
+        w = await Tesseract.createWorker('eng');
+      }
       await w.setParameters({
         tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-./: ',
         tessedit_pageseg_mode: '11'
       });
       pool.push(w);
     }
-    ocrWorkers = pool;
-    return pool;
+    if (pool.length) ocrWorkers = pool;
+    return pool.length ? pool : null;
   }
 
   /** 后台自动核对出库扫描 PDF：自动识别文件名/页内日期范围 -> 只核对对应日期的 HJF 出库单 */

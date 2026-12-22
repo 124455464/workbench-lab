@@ -2233,22 +2233,53 @@
 
   let scanAbortRequested = false;
 
+  function getLocalTesseractBase() {
+    if (typeof location !== 'undefined' && location.origin && location.origin !== 'null') {
+      return `${location.origin}${location.pathname.replace(/[^/]*$/, '')}vendor/tesseract`;
+    }
+    return './vendor/tesseract';
+  }
+
   async function createSingleTesseractWorker(lang, params, onProgress) {
-    const langPaths = [
-      'https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng/4.0.0_best_int',
-      'https://fastly.jsdelivr.net/npm/@tesseract.js-data/eng/4.0.0_best_int',
-      ''
-    ];
+    const localBase = getLocalTesseractBase();
+    const routes = lang === 'eng'
+      ? [
+          {
+            label: '本地极速引擎',
+            timeoutMs: 30000,
+            opts: {
+              workerPath: `${localBase}/worker.min.js`,
+              corePath: localBase,
+              langPath: localBase,
+              gzip: true
+            }
+          },
+          {
+            label: 'CDN 线路1',
+            timeoutMs: 20000,
+            opts: {
+              workerPath: `${localBase}/worker.min.js`,
+              corePath: localBase,
+              langPath: 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng/4.0.0_best_int',
+              gzip: true
+            }
+          },
+          { label: '默认线路', timeoutMs: 20000, opts: undefined }
+        ]
+      : [
+          { label: '默认线路', timeoutMs: 30000, opts: { workerPath: `${localBase}/worker.min.js`, corePath: localBase } },
+          { label: '备用线路', timeoutMs: 30000, opts: undefined }
+        ];
+
     let lastErr = null;
-    for (let i = 0; i < langPaths.length; i++) {
-      const lp = langPaths[i];
+    for (let i = 0; i < routes.length; i++) {
+      const rt = routes[i];
       let w = null;
       try {
-        const opts = lp ? { langPath: lp } : undefined;
-        const pCreate = opts ? Tesseract.createWorker(lang, 1, opts) : Tesseract.createWorker(lang);
+        const pCreate = rt.opts ? Tesseract.createWorker(lang, 1, rt.opts) : Tesseract.createWorker(lang);
         w = await Promise.race([
           pCreate,
-          new Promise((_, rej) => setTimeout(() => rej(new Error(`OCR引擎加载超时(20s, 线路${i + 1})`)), 20000))
+          new Promise((_, rej) => setTimeout(() => rej(new Error(`OCR引擎加载超时(${Math.round(rt.timeoutMs / 1000)}s, ${rt.label})`)), rt.timeoutMs))
         ]);
         if (params && w && typeof w.setParameters === 'function') {
           await w.setParameters(params);
@@ -2257,8 +2288,8 @@
       } catch (err) {
         lastErr = err;
         if (w) { try { await w.terminate(); } catch (_) {} }
-        if (onProgress && i < langPaths.length - 1) {
-          onProgress(`OCR 引擎线路 ${i + 1} 较慢，自动切换备用线路 ${i + 2}...`);
+        if (onProgress && i < routes.length - 1) {
+          onProgress(`OCR ${rt.label} 加载失败，自动切换 ${routes[i + 1].label}...`);
         }
       }
     }
