@@ -58,5 +58,8 @@ assert.equal(OST_VNEXT_USAGE_SUBJECT_RULES.strictGuards.rejectedDoNotBlockDedup,
 assert.equal(OST_VNEXT_OUTBOUND_EXPORT_CONFIG.headers16.length, 16);
 assert.equal(OST_VNEXT_OUTBOUND_EXPORT_CONFIG.headers14.length, 14);
 assert.ok(OST_VNEXT_CONFIG && OST_VNEXT_CORE.companyKey === 'ost_vnext');
+assert.equal(OST_VNEXT_CONFIG.p9.enabled, true, 'P9 must be preserved in OST vNext');
+assert.equal(OST_VNEXT_CONFIG.p9.p9LocCode, '2105', 'P9 location code must remain 2105');
+assert.equal(OST_VNEXT_CONFIG.p9.subTabs.length, 6, 'OST vNext must have 6 sub-tabs including P9核对 & P9总账');
 
-console.log('OST vNext rules verification PASSED (14 cols, 32 workshops w/ HSE (SAFETY), zero HJF person leakage, full storage isolation)');
+console.log('OST vNext rules verification PASSED (14 cols, 32 workshops w/ HSE (SAFETY), P9 preserved, zero HJF person leakage, full storage isolation)');

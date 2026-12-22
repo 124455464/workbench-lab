@@ -279,7 +279,24 @@ export const OST_VNEXT_OUTBOUND_EXPORT_CONFIG = {
   yellowSlipDefault: '是'
 };
 
-// ==================== 7. 聚合导出 ====================
+// ==================== 7. P9 核对与永久总账保留配置（必保留，无缝继承现行总账数据） ====================
+export const OST_VNEXT_P9_CONFIG = {
+  enabled: true,
+  subTabs: ['1. 工作台', '2. 今日', '3. 请购', '4. 底表', '5. P9核对', '6. P9总账'],
+  p9LocCode: '2105',
+  // 直接继承现行 P9 永久总账引擎与 D1 数据，切换零丢数
+  reuseEngine: 'modules/ost_ledger_v41.js',
+  inheritD1Keys: ['mod_ost_ledger', 'ost_ledger_v41'],
+  features: {
+    backfillOriginalSheet: true,      // 保留箱件清单原表回填（有 / 部分出库 / 未入库开手工单）
+    audit10ColSheet: true,            // 保留 10 列现存量核对表
+    inStock2105View: true,            // 保留在账物资 2105 货位视图
+    restockAlertPill: true,           // 保留 P9 现存量补单提示清单
+    liveStockSyncWithOstVnext: true   // 现存量与 OST vNext 14 列工作台实时共用一份底表
+  }
+};
+
+// ==================== 8. 聚合导出 ====================
 export const OST_VNEXT_CONFIG = {
   core: OST_VNEXT_CORE,
   cols14: OST_VNEXT_COLS_14,
@@ -289,7 +306,8 @@ export const OST_VNEXT_CONFIG = {
   warehouseRules: OST_VNEXT_WAREHOUSE_RULES,
   usageSubjectRules: OST_VNEXT_USAGE_SUBJECT_RULES,
   keywords: OST_VNEXT_KEYWORDS,
-  outboundExport: OST_VNEXT_OUTBOUND_EXPORT_CONFIG
+  outboundExport: OST_VNEXT_OUTBOUND_EXPORT_CONFIG,
+  p9: OST_VNEXT_P9_CONFIG
 };
 
 export default OST_VNEXT_CONFIG;
