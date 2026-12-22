@@ -1,10 +1,12 @@
 /**
- * 模块：气体/不在帐领用单自动生成（HJF 物资领用单 Equipment (Materials) Borrow List 上下两联 A4 模板）
- * 功能：
- * 1. 自动接收 HJF 出库核算检出的「氧气/二氧化碳（气体）」与「排除气体后的不在帐物资」，一键生成规范领用单。
- * 2. 使用真实 HJF 官方 Logo 图片（网页预览 / A4 两联打印 / ExcelJS 导出三端一致）。
- * 3. 不在帐领用单采用 Excel 表格输入面板：支持直接 Ctrl+V 粘贴多行多列自动往下排新行、回车换行、方向键切换。
- * 4. 云端 D1 账单记录：支持自由选择日期区间（今天/近7天/本月/自定义）筛选并一键导出账单明细 + 汇总统计 Excel。
+ * 模块：气体/不在帐领用单自动生成 & 统一 12 列总账（HJF 物资领用单 A4 上下两联模板）
+ * 核心规则：
+ * 1. 只要打印（单张打印 / 批量打印 / 草稿直接打印）即自动记入统一总账（防重不重复记账）。
+ * 2. 统一 12 列总账格式（1:1 对齐财务/仓储总账）：
+ *    日期 | 编码 | 名称 | 印尼语 | 型号 | 单位 | 数量 | 领料人 | 货位 | (空列:额外备注1) | (空列:额外备注2) | 备注
+ *    - 气体与不在帐共用一张总账；严格按「日期升序 -> 同日内气体组(新加往下排) -> 同日内不在帐组(新加往下排)」自动排序。
+ *    - 第 10、11 列空表头仅不在帐使用（额外备注/特殊说明），气体自动留空。
+ * 3. 支持自由选择日期区间（今天/近7天/本月/自定义）筛选、一键复制 12 列总账、或导出 12 列总账 Excel (.xlsx)。
  */
 (function () {
   const U = WB.Utils;
@@ -26,7 +28,8 @@
     '4.此领用单所对应物资，为系统入库后，转成系统出库单的依据，一经签字，确认有效。'
   ];
 
-  const OFF_COLS = ['code', 'name', 'indo', 'model', 'unit', 'qty', 'loc'];
+  // 不在帐 Excel 面板 9 列（含 额外备注1 / 额外备注2 / 备注）
+  const OFF_COLS = ['code', 'name', 'indo', 'model', 'unit', 'qty', 'loc', 'extra1', 'extra2', 'remark'];
 
   function getHjfLogoSrc() {
     if (typeof window !== 'undefined' && window.WB_HJF_LOGO_B64) {
@@ -36,11 +39,12 @@
   }
 
   function makeBlankOffRow() {
-    return { code: '', name: '', indo: '', model: '', unit: '', qty: '', loc: '' };
+    return { code: '', name: '', indo: '', model: '', unit: '', qty: '', loc: '', extra1: '', extra2: '', remark: '' };
   }
 
   let state = {
     activeTab: 'gas', // 'gas' | 'offbook'
+    bottomTab: 'ledger', // 'ledger' (已打印总账) | 'queue' (待打印队列)
     records: [],
     selectedRecordId: '',
     checkedIds: [],
@@ -95,9 +99,16 @@
     return `${m[1]}.${String(m[2]).padStart(2, '0')}.${String(m[3]).padStart(2, '0')}`;
   }
 
+  function fmtCnDate(dStr) {
+    const iso = normIsoDate(dStr);
+    const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return iso;
+    return `${m[1]}年${Number(m[2])}月${Number(m[3])}日`;
+  }
+
   function normIsoDate(dStr) {
     const s = String(dStr || '').trim();
-    const m = s.match(/(\d{4})[.\-\/](\d{1,2})[.\-\/](\d{1,2})/);
+    const m = s.match(/(\d{4})[.\-\/年](\d{1,2})[.\-\/月](\d{1,2})/);
     if (!m) return todayStr();
     return `${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}`;
   }
@@ -108,6 +119,16 @@
 
   function esc(s) {
     return U.escHtml ? U.escHtml(String(s ?? '')) : String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function combineDeptPerson(dept, person) {
+    const d = String(dept || '').trim();
+    const p = String(person || '').trim();
+    if (d && p) {
+      if (p.includes(d)) return p;
+      return `${d} ${p}`;
+    }
+    return p || d;
   }
 
   function calcGasBottles(qty, unit, remark, gasType) {
@@ -147,8 +168,8 @@
     const indo = String(opts.indo || '').trim();
 
     const items = [
-      { code, name: gasType, indo, model: '', unit: '瓶', qty: bottles, loc },
-      { code: '', name: '', indo: '', model: remark, unit: '', qty: '', loc: person }
+      { code, name: gasType, indo, model: '', unit: '瓶', qty: bottles, loc, extra1: '', extra2: '', remark },
+      { code: '', name: '', indo: '', model: remark, unit: '', qty: '', loc: person, extra1: '', extra2: '', remark: '', _isGasNoteRow: true }
     ];
 
     return {
@@ -162,8 +183,10 @@
       bottles,
       remark,
       items,
+      inLedger: Boolean(opts.inLedger),
       printedAt: opts.printedAt || '',
       createdAt: opts.createdAt || Date.now(),
+      ledgerSeq: opts.ledgerSeq || Date.now(),
       source: opts.source || 'manual'
     };
   }
@@ -174,7 +197,7 @@
     const person = String(opts.person || '').trim();
     const rawItems = Array.isArray(opts.items) ? opts.items : [];
     const cleaned = rawItems
-      .filter(it => it && (it.name || it.code || it.model || it.qty || it.loc))
+      .filter(it => it && (it.name || it.code || it.model || it.qty || it.loc || it.remark))
       .map(it => ({
         code: String(it.code || '').trim(),
         name: String(it.name || '').trim(),
@@ -182,17 +205,20 @@
         model: String(it.model || '').trim(),
         unit: String(it.unit || '').trim(),
         qty: it.qty === '' || it.qty == null ? '' : String(it.qty).trim(),
-        loc: String(it.loc || '').trim()
+        loc: String(it.loc || '').trim(),
+        extra1: String(it.extra1 || '').trim(),
+        extra2: String(it.extra2 || '').trim(),
+        remark: String(it.remark || '').trim()
       }));
     if (!cleaned.length) return [];
 
-    // 每张 A4 联单最多 6 行，超出自动分单（若需附领料人行则每单最多 5 行物资 + 1 行领料人，或直接放 6 行）
     const out = [];
     const maxPerSlip = 6;
+    const baseTs = opts.createdAt || Date.now();
     for (let i = 0; i < cleaned.length; i += maxPerSlip) {
       const chunk = cleaned.slice(i, i + maxPerSlip).map(x => ({ ...x }));
       if (person && chunk.length < 6 && !chunk.some(it => it.loc === person)) {
-        chunk.push({ code: '', name: '', indo: '', model: '', unit: '', qty: '', loc: person });
+        chunk.push({ code: '', name: '', indo: '', model: '', unit: '', qty: '', loc: person, extra1: '', extra2: '', remark: '', _isPersonRow: true });
       }
       out.push({
         id: (i === 0 && opts.id) ? opts.id : uid(),
@@ -203,10 +229,12 @@
         person,
         loc: chunk[0] ? chunk[0].loc : '',
         bottles: 0,
-        remark: chunk[0] ? chunk[0].model : '',
+        remark: chunk[0] ? (chunk[0].remark || chunk[0].model) : '',
         items: chunk,
+        inLedger: Boolean(opts.inLedger),
         printedAt: opts.printedAt || '',
-        createdAt: opts.createdAt || Date.now(),
+        createdAt: baseTs + i,
+        ledgerSeq: baseTs + i,
         source: opts.source || 'manual'
       });
     }
@@ -216,7 +244,8 @@
   function persistState() {
     WB.Store.save(MOD_ID, {
       activeTab: state.activeTab,
-      records: state.records.slice(0, 1000),
+      bottomTab: state.bottomTab,
+      records: state.records.slice(0, 1500),
       selectedRecordId: state.selectedRecordId,
       filterKind: state.filterKind,
       filterDateStart: state.filterDateStart,
@@ -230,8 +259,16 @@
     if (state._hydrated) return;
     const saved = await WB.Store.load(MOD_ID);
     if (saved && typeof saved === 'object') {
-      if (Array.isArray(saved.records)) state.records = saved.records;
+      if (Array.isArray(saved.records)) {
+        // 兼容旧版数据：旧版已打印过的自动标记 inLedger = true
+        state.records = saved.records.map(r => ({
+          ...r,
+          inLedger: r.inLedger != null ? Boolean(r.inLedger) : Boolean(r.printedAt),
+          ledgerSeq: r.ledgerSeq || r.createdAt || Date.now()
+        }));
+      }
       if (saved.activeTab === 'gas' || saved.activeTab === 'offbook') state.activeTab = saved.activeTab;
+      if (saved.bottomTab === 'ledger' || saved.bottomTab === 'queue') state.bottomTab = saved.bottomTab;
       if (saved.selectedRecordId) state.selectedRecordId = saved.selectedRecordId;
       if (saved.filterKind) state.filterKind = saved.filterKind;
       if (typeof saved.filterDateStart === 'string') state.filterDateStart = saved.filterDateStart;
@@ -242,7 +279,7 @@
           ...state.offForm,
           ...saved.offForm,
           items: Array.isArray(saved.offForm.items) && saved.offForm.items.length
-            ? saved.offForm.items
+            ? saved.offForm.items.map(x => ({ ...makeBlankOffRow(), ...x }))
             : [makeBlankOffRow(), makeBlankOffRow(), makeBlankOffRow()]
         };
       }
@@ -264,7 +301,7 @@
     return 0;
   }
 
-  /** 同时接收 HJF 推送的「气体」与「不在帐」条目 */
+  /** 接收 HJF 推送的气体与不在帐记录（先进入待打印队列，打印即自动记入总账） */
   function ingestIncomingItems(items, silent = false) {
     if (!Array.isArray(items) || !items.length) return 0;
     const gasItems = [];
@@ -276,7 +313,8 @@
     }
 
     const newRecs = [];
-    for (const g of gasItems) {
+    const nowBase = Date.now();
+    gasItems.forEach((g, idx) => {
       newRecs.push(buildGasRecord({
         gasType: g.gasType || g.name,
         dept: g.dept,
@@ -289,11 +327,12 @@
         remark: g.remark,
         code: g.code || '',
         indo: g.indo || '',
+        inLedger: false,
+        createdAt: nowBase + idx,
         source: g.source || 'hjf'
       }));
-    }
+    });
 
-    // 不在帐按「部门 + 领料人 + 日期」自动合并成联单（每 6 行自动分单）
     if (offItems.length) {
       const groups = new Map();
       for (const o of offItems) {
@@ -305,23 +344,27 @@
           code: o.code || '',
           name: o.name || '',
           indo: o.indo || '',
-          model: o.model || o.remark || '',
+          model: o.model || '',
           unit: o.unit || '',
           qty: o.qty ?? '',
-          loc: o.loc || ''
+          loc: o.loc || '',
+          extra1: o.extra1 || '',
+          extra2: o.extra2 || '',
+          remark: o.remark || ''
         });
       }
+      let offset = 100;
       for (const grp of groups.values()) {
-        const built = buildOffbookRecords(grp);
+        const built = buildOffbookRecords({ ...grp, inLedger: false, createdAt: nowBase + offset });
+        offset += built.length + 1;
         newRecs.push(...built);
       }
     }
 
     if (newRecs.length) {
-      for (let i = newRecs.length - 1; i >= 0; i--) {
-        state.records.unshift(newRecs[i]);
-      }
+      newRecs.forEach(r => state.records.push(r));
       state.activeTab = gasItems.length ? 'gas' : 'offbook';
+      state.bottomTab = 'queue'; // 推送后切到待打印队列方便直接批量打印入总账
       state.selectedRecordId = newRecs[0].id;
       state.checkedIds = newRecs.map(r => r.id);
       persistState();
@@ -331,7 +374,7 @@
         const parts = [];
         if (gasSlipCnt) parts.push(`气体 ${gasSlipCnt} 张`);
         if (offSlipCnt) parts.push(`不在帐 ${offSlipCnt} 张`);
-        U.toast(`✅ 已自动导入 ${parts.join(' + ')} 领用单，可直接预览/打印/导出`, 'success');
+        U.toast(`✅ 已载入待打印队列：${parts.join(' + ')}（点击打印即自动记入总账）`, 'success');
       }
       if (activeRoot && activeRoot.isConnected) renderModule(activeRoot);
     }
@@ -378,19 +421,119 @@
     };
   }
 
-  function getFilteredRecords() {
+  /**
+   * 展开已入总账的记录为严格的 12 列总账行：
+   * 排序铁律：
+   * 1. 日期升序（旧日期在上，新日期在下）
+   * 2. 同日期内：气体放一起（rank=0）、不在帐放一起（rank=1）
+   * 3. 同日期同类型内：按入账先后 ledgerSeq 升序（新加入的自动往下排）
+   */
+  function buildSortedLedgerRows(applyFilters = true) {
+    const q = applyFilters ? (state.filterQuery || '').trim().toLowerCase() : '';
+    const ds = applyFilters ? (state.filterDateStart || '').trim() : '';
+    const de = applyFilters ? (state.filterDateEnd || '').trim() : '';
+    const fk = applyFilters ? state.filterKind : 'all';
+
+    const ledgerRecs = state.records
+      .filter(r => r && r.inLedger)
+      .slice()
+      .sort((a, b) => {
+        const da = normIsoDate(a.date);
+        const db = normIsoDate(b.date);
+        if (da !== db) return da.localeCompare(db);
+        const ka = a.kind === 'gas' ? 0 : 1;
+        const kb = b.kind === 'gas' ? 0 : 1;
+        if (ka !== kb) return ka - kb;
+        return (a.ledgerSeq || a.createdAt || 0) - (b.ledgerSeq || b.createdAt || 0);
+      });
+
+    const rows = [];
+    for (const r of ledgerRecs) {
+      if (fk !== 'all' && r.kind !== fk) continue;
+      const isoDate = normIsoDate(r.date);
+      if (ds && isoDate < ds) continue;
+      if (de && isoDate > de) continue;
+
+      const cnDate = fmtCnDate(isoDate);
+      const deptPerson = combineDeptPerson(r.dept, r.person);
+
+      if (r.kind === 'gas') {
+        const first = (r.items && r.items[0]) || {};
+        const rowObj = {
+          recId: r.id,
+          kind: 'gas',
+          isoDate,
+          cols: [
+            cnDate,
+            '', // 气体编码留空
+            r.gasType || first.name || '氧气',
+            first.indo || '',
+            '', // 气体型号留空
+            first.unit || '瓶',
+            Number(r.bottles || first.qty) || 0,
+            deptPerson,
+            r.loc || first.loc || '',
+            '', // 空列1：气体留空
+            '', // 空列2：气体留空
+            r.remark || `空瓶换满瓶${r.bottles || first.qty || 1}瓶`
+          ]
+        };
+        if (!q || rowObj.cols.join(' ').toLowerCase().includes(q)) rows.push(rowObj);
+      } else {
+        const validItems = (r.items || []).filter(it => it && !it._isPersonRow && (it.name || it.code || it.model || it.qty || it.remark));
+        const list = validItems.length ? validItems : [{ code: '', name: '', indo: '', model: '', unit: '', qty: '', loc: r.loc || '', extra1: '', extra2: '', remark: r.remark || '' }];
+        list.forEach(it => {
+          const qtyNum = Number(String(it.qty ?? '').replace(/,/g, '').trim());
+          const qtyVal = (it.qty !== '' && it.qty != null && Number.isFinite(qtyNum)) ? qtyNum : (it.qty ?? '');
+          const rowObj = {
+            recId: r.id,
+            kind: 'offbook',
+            isoDate,
+            cols: [
+              cnDate,
+              it.code || '',
+              it.name || '',
+              it.indo || '',
+              it.model || '',
+              it.unit || '',
+              qtyVal,
+              deptPerson,
+              it.loc || '',
+              it.extra1 || '', // 额外备注1（仅不在帐）
+              it.extra2 || '', // 额外备注2（仅不在帐）
+              it.remark || ''
+            ]
+          };
+          if (!q || rowObj.cols.join(' ').toLowerCase().includes(q)) rows.push(rowObj);
+        });
+      }
+    }
+    return rows;
+  }
+
+  function getQueueRecords() {
     const q = (state.filterQuery || '').trim().toLowerCase();
     const ds = (state.filterDateStart || '').trim();
     const de = (state.filterDateEnd || '').trim();
-    return state.records.filter(r => {
-      if (state.filterKind !== 'all' && r.kind !== state.filterKind) return false;
-      const rd = normIsoDate(r.date);
-      if (ds && rd < ds) return false;
-      if (de && rd > de) return false;
-      if (!q) return true;
-      const hay = `${r.dept} ${r.date} ${r.person} ${r.gasType} ${r.loc} ${r.remark} ${(r.items || []).map(x => `${x.code} ${x.name} ${x.model} ${x.loc}`).join(' ')}`.toLowerCase();
-      return hay.includes(q);
-    });
+    return state.records
+      .filter(r => {
+        if (state.filterKind !== 'all' && r.kind !== state.filterKind) return false;
+        const rd = normIsoDate(r.date);
+        if (ds && rd < ds) return false;
+        if (de && rd > de) return false;
+        if (!q) return true;
+        const hay = `${r.dept} ${r.date} ${r.person} ${r.gasType} ${r.loc} ${r.remark} ${(r.items || []).map(x => `${x.code} ${x.name} ${x.model} ${x.loc}`).join(' ')}`.toLowerCase();
+        return hay.includes(q);
+      })
+      .sort((a, b) => {
+        // 未打印优先置顶，其次按日期升序 -> 气体在前不在帐在后
+        if (Boolean(a.inLedger) !== Boolean(b.inLedger)) return a.inLedger ? 1 : -1;
+        const da = normIsoDate(a.date), db = normIsoDate(b.date);
+        if (da !== db) return da.localeCompare(db);
+        const ka = a.kind === 'gas' ? 0 : 1, kb = b.kind === 'gas' ? 0 : 1;
+        if (ka !== kb) return ka - kb;
+        return (a.createdAt || 0) - (b.createdAt || 0);
+      });
   }
 
   function renderSingleSlipHtml(rec) {
@@ -399,13 +542,14 @@
     const bodyTrs = [];
     for (let i = 0; i < totalRows; i++) {
       const r = rows[i] || {};
+      const slipModel = r.model || (rec.kind === 'offbook' ? r.remark : '') || '';
       bodyTrs.push(`
         <tr>
           <td class="gb-c">${i + 1}</td>
           <td class="gb-c">${esc(r.code || '')}</td>
           <td class="gb-c">${esc(r.name || '')}</td>
           <td class="gb-c">${esc(r.indo || '')}</td>
-          <td class="gb-l">${esc(r.model || '')}</td>
+          <td class="gb-l">${esc(slipModel)}</td>
           <td class="gb-c">${esc(r.unit || '')}</td>
           <td class="gb-c">${esc(r.qty ?? '')}</td>
           <td class="gb-c">${esc(r.loc || '')}</td>
@@ -485,13 +629,85 @@
     `;
   }
 
-  function printRecords(recs) {
-    const list = (Array.isArray(recs) ? recs : [recs]).filter(Boolean);
-    if (!list.length) {
+  /** 核心铁律：只要打印，就自动记入统一 12 列总账（草稿直接打印也会自动落库入总账，防重复） */
+  function printRecordsAndRecordLedger(recs) {
+    const rawList = (Array.isArray(recs) ? recs : [recs]).filter(Boolean);
+    if (!rawList.length) {
       U.toast('没有可打印的领用单', 'warn');
       return;
     }
-    const pagesHtml = list.map(rec => `
+
+    const nowTs = Date.now();
+    const nowStr = new Date().toLocaleString('zh-CN', { hour12: false });
+    const finalPrintList = [];
+    let newlyAddedToLedger = 0;
+
+    rawList.forEach((r, idx) => {
+      if (r.id === '__preview__') {
+        // 草稿直接点打印：自动保存并入总账
+        if (state.activeTab === 'gas') {
+          const f = state.gasForm;
+          const bottles = f.inputUnit === '升'
+            ? Math.max(1, Math.round((Number(f.inputQty) || 0) / 40))
+            : (Number(f.inputQty) || 1);
+          const created = buildGasRecord({
+            gasType: f.gasType,
+            dept: f.dept,
+            date: f.date,
+            person: f.person,
+            bottles,
+            loc: f.loc,
+            remark: f.remark || `空瓶换满瓶${bottles}瓶`,
+            inLedger: true,
+            printedAt: nowStr,
+            ledgerSeq: nowTs + idx,
+            source: 'manual'
+          });
+          state.records.push(created);
+          state.selectedRecordId = created.id;
+          finalPrintList.push(created);
+          newlyAddedToLedger++;
+        } else {
+          const createdList = buildOffbookRecords({
+            dept: state.offForm.dept,
+            date: state.offForm.date,
+            person: state.offForm.person,
+            items: state.offForm.items,
+            inLedger: true,
+            printedAt: nowStr,
+            createdAt: nowTs + idx,
+            source: 'manual'
+          });
+          if (!createdList.length) return;
+          createdList.forEach(c => {
+            state.records.push(c);
+            finalPrintList.push(c);
+            newlyAddedToLedger++;
+          });
+          state.selectedRecordId = createdList[0].id;
+        }
+      } else {
+        const hit = state.records.find(x => x.id === r.id);
+        if (hit) {
+          if (!hit.inLedger) {
+            hit.inLedger = true;
+            hit.ledgerSeq = nowTs + idx;
+            newlyAddedToLedger++;
+          }
+          hit.printedAt = nowStr;
+          finalPrintList.push(hit);
+        } else {
+          finalPrintList.push(r);
+        }
+      }
+    });
+
+    if (!finalPrintList.length) {
+      U.toast('请先填写有效物资后再打印', 'warn');
+      return;
+    }
+
+    const pagesHtml = finalPrintList.map(rec => `
       <div class="gb-a4-page">
         ${renderSingleSlipHtml(rec)}
         ${renderSingleSlipHtml(rec)}
@@ -508,7 +724,7 @@
       <html lang="zh-CN">
       <head>
         <meta charset="utf-8"/>
-        <title>HJF 物资领用单打印 (${list.length}页)</title>
+        <title>HJF 物资领用单打印 (${finalPrintList.length}页)</title>
         <style>${buildPrintStyles()}</style>
       </head>
       <body>${pagesHtml}</body>
@@ -517,25 +733,17 @@
     win.focus();
     setTimeout(() => { try { win.print(); } catch (_) {} }, 280);
 
-    const nowStr = new Date().toLocaleString('zh-CN', { hour12: false });
-    let touched = false;
-    list.forEach(r => {
-      if (r.id && r.id !== '__preview__') {
-        const hit = state.records.find(x => x.id === r.id);
-        if (hit) { hit.printedAt = nowStr; touched = true; }
-      }
-    });
-    if (touched) {
-      persistState();
-      if (activeRoot && activeRoot.isConnected) renderModule(activeRoot);
+    persistState();
+    if (newlyAddedToLedger > 0) {
+      U.toast(`🖨️ 已发起打印，并自动将 ${newlyAddedToLedger} 张联单记入总账（按日期+分类排序）`, 'success');
     }
+    if (activeRoot && activeRoot.isConnected) renderModule(activeRoot);
   }
 
   function writeOneSlipToExcelSheet(ws, rec, startRow, logoImageId) {
     const thin = { style: 'thin', color: { argb: 'FF000000' } };
     const allBorder = { top: thin, left: thin, bottom: thin, right: thin };
 
-    // Row 1: Logo + Title
     const rTitle = startRow;
     ws.mergeCells(rTitle, 1, rTitle, 2);
     ws.mergeCells(rTitle, 3, rTitle, 8);
@@ -564,7 +772,6 @@
       };
     }
 
-    // Row 2: Dept + Date
     const rMeta = startRow + 1;
     ws.mergeCells(rMeta, 1, rMeta, 8);
     ws.getRow(rMeta).height = 22;
@@ -574,7 +781,6 @@
     cMeta.alignment = { horizontal: 'left', vertical: 'middle' };
     for (let c = 1; c <= 8; c++) ws.getCell(rMeta, c).border = allBorder;
 
-    // Row 3: Headers
     const rHdr = startRow + 2;
     ws.getRow(rHdr).height = 28;
     const headers = ['序号', '编码', '存货名称\nDescription', '印尼语Indonesia', '规格型号\nModel', '单位', '数量', '存货位置'];
@@ -586,13 +792,13 @@
       cell.border = allBorder;
     });
 
-    // Rows 4..9: 6 data rows
     const items = Array.isArray(rec.items) ? rec.items.slice(0, 6) : [];
     for (let i = 0; i < 6; i++) {
       const rIdx = startRow + 3 + i;
       ws.getRow(rIdx).height = 20;
       const it = items[i] || {};
-      const vals = [i + 1, it.code || '', it.name || '', it.indo || '', it.model || '', it.unit || '', it.qty ?? '', it.loc || ''];
+      const slipModel = it.model || (rec.kind === 'offbook' ? it.remark : '') || '';
+      const vals = [i + 1, it.code || '', it.name || '', it.indo || '', slipModel, it.unit || '', it.qty ?? '', it.loc || ''];
       vals.forEach((v, cIdx) => {
         const cell = ws.getCell(rIdx, cIdx + 1);
         cell.value = v;
@@ -602,7 +808,6 @@
       });
     }
 
-    // Row 10: Notes
     const rNote = startRow + 9;
     ws.mergeCells(rNote, 1, rNote, 8);
     ws.getRow(rNote).height = 54;
@@ -612,7 +817,6 @@
     cNote.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
     for (let c = 1; c <= 8; c++) ws.getCell(rNote, c).border = allBorder;
 
-    // Row 11: Signatures
     const rSign = startRow + 10;
     ws.getRow(rSign).height = 22;
     ws.mergeCells(rSign, 1, rSign, 3);
@@ -623,7 +827,6 @@
     const s3 = ws.getCell(rSign, 6); s3.value = '仓储领导pimpinan warehouse'; s3.font = { name: 'SimSun', size: 10, bold: true }; s3.alignment = { horizontal: 'right', vertical: 'middle' };
   }
 
-  /** 导出同版式 A4 上下两联 Excel */
   async function exportRecordsExcel(recs) {
     const list = (Array.isArray(recs) ? recs : [recs]).filter(Boolean);
     if (!list.length) {
@@ -675,140 +878,72 @@
         a.download = fname;
         a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-        U.toast(`✅ 已导出同版式 Excel（含官方Logo）：${fname}`, 'success');
+        U.toast(`✅ 已导出同版式联单 Excel（含官方Logo）：${fname}`, 'success');
         return;
       } catch (err) {
         console.warn('[GasBorrow ExcelJS]', err);
       }
     }
-
-    if (window.XLSX) {
-      const wb = XLSX.utils.book_new();
-      list.forEach((rec, idx) => {
-        const rows = [];
-        const pushHalf = () => {
-          rows.push(['HJF', '', '物资领用单Equipment (Materials) Borrow List', '', '', '', '', '']);
-          rows.push([`领料部门Borrowin: ${rec.dept || ''}   日期Date: ${fmtDotDate(rec.date)}`]);
-          rows.push(['序号', '编码', '存货名称 Description', '印尼语Indonesia', '规格型号 Model', '单位', '数量', '存货位置']);
-          for (let i = 0; i < 6; i++) {
-            const it = (rec.items && rec.items[i]) || {};
-            rows.push([i + 1, it.code || '', it.name || '', it.indo || '', it.model || '', it.unit || '', it.qty ?? '', it.loc || '']);
-          }
-          rows.push([NOTE_LINES.join('\n')]);
-          rows.push(['仓库员pihak warehouse', '', '', '领料人penerima', '', '仓储领导pimpinan warehouse', '', '']);
-        };
-        pushHalf();
-        rows.push([]);
-        pushHalf();
-        const ws = XLSX.utils.aoa_to_sheet(rows);
-        XLSX.utils.book_append_sheet(wb, ws, `领用单_${idx + 1}`);
-      });
-      XLSX.writeFile(wb, `HJF物资领用单_${todayStr()}.xlsx`);
-      U.toast(`✅ 已导出 Excel（${list.length} 张）`, 'success');
-    } else {
-      U.toast('Excel 导出组件尚未加载完成，请稍候重试', 'warn');
-    }
+    U.toast('Excel 导出组件尚未加载完成，请稍候重试', 'warn');
   }
 
-  /** 按当前筛选时间段导出账单明细 + 汇总统计 Excel */
-  async function exportBillingLedgerExcel(recs) {
-    const list = Array.isArray(recs) ? recs : [];
-    if (!list.length) {
-      U.toast('当前时间范围内没有可导出的账单记录', 'warn');
+  /** 导出严格的 12 列总账 Excel（日期 | 编码 | 名称 | 印尼语 | 型号 | 单位 | 数量 | 领料人 | 货位 | 空 | 空 | 备注） */
+  async function exportGeneralLedgerExcel(ledgerRows) {
+    if (!ledgerRows.length) {
+      U.toast('当前时间范围内没有已入总账的记录', 'warn');
       return;
     }
-    const detailRows = [];
-    const summaryMap = new Map();
-
-    list.forEach(r => {
-      const typeLabel = r.kind === 'gas' ? '气体' : '不在帐';
-      const dateStr = normIsoDate(r.date);
-      const printLabel = r.printedAt ? '已打印' : '未打印';
-      const srcLabel = r.source === 'hjf' ? 'HJF推送' : '手动填单';
-
-      if (r.kind === 'gas') {
-        const first = (r.items && r.items[0]) || {};
-        const qtyNum = Number(r.bottles || first.qty) || 0;
-        const name = r.gasType || first.name || '气体';
-        const unit = first.unit || '瓶';
-        const loc = r.loc || first.loc || '';
-        detailRows.push([
-          dateStr, typeLabel, r.dept || '', r.person || '', first.code || '', name,
-          first.indo || '', r.remark || '', unit, qtyNum, loc, printLabel, srcLabel
-        ]);
-        const sk = `${typeLabel}||${r.dept || ''}||${name}||${unit}`;
-        const acc = summaryMap.get(sk) || { typeLabel, dept: r.dept || '', name, unit, qty: 0, count: 0 };
-        acc.qty += qtyNum;
-        acc.count += 1;
-        summaryMap.set(sk, acc);
-      } else {
-        const validItems = (r.items || []).filter(it => it && (it.name || it.code || it.model || it.qty));
-        const rowsToPush = validItems.length ? validItems : [{ code: '', name: '', indo: '', model: r.remark || '', unit: '', qty: '', loc: r.loc || '' }];
-        rowsToPush.forEach(it => {
-          const qtyNum = Number(String(it.qty ?? '').replace(/,/g, '').trim());
-          detailRows.push([
-            dateStr, typeLabel, r.dept || '', r.person || '', it.code || '', it.name || '',
-            it.indo || '', it.model || '', it.unit || '', Number.isFinite(qtyNum) && it.qty !== '' ? qtyNum : (it.qty ?? ''),
-            it.loc || '', printLabel, srcLabel
-          ]);
-          const sk = `${typeLabel}||${r.dept || ''}||${it.name || it.code || '未命名'}||${it.unit || ''}`;
-          const acc = summaryMap.get(sk) || { typeLabel, dept: r.dept || '', name: it.name || it.code || '未命名', unit: it.unit || '', qty: 0, count: 0 };
-          acc.qty += Number.isFinite(qtyNum) ? qtyNum : 0;
-          acc.count += 1;
-          summaryMap.set(sk, acc);
-        });
-      }
-    });
-
-    const summaryRows = Array.from(summaryMap.values())
-      .sort((a, b) => a.typeLabel.localeCompare(b.typeLabel) || a.dept.localeCompare(b.dept) || a.name.localeCompare(b.name))
-      .map(s => [s.typeLabel, s.dept, s.name, s.unit, Math.round(s.qty * 100) / 100, s.count]);
-
+    const headers12 = ['日期', '编码', '名称', '印尼语', '型号', '单位', '数量', '领料人', '货位', '', '', '备注'];
     const rangeTag = (state.filterDateStart || state.filterDateEnd)
       ? `${state.filterDateStart || '起'}_至_${state.filterDateEnd || '今'}`
       : `全部_${todayStr()}`;
-    const fname = `气体与不在帐账单记录_${rangeTag}.xlsx`;
+    const fname = `气体与不在帐总账_${rangeTag}.xlsx`;
 
     if (window.ExcelJS) {
       try {
         const wb = new ExcelJS.Workbook();
-        const thin = { style: 'thin', color: { argb: 'FFCBD5E1' } };
+        const thin = { style: 'thin', color: { argb: 'FF000000' } };
         const border = { top: thin, left: thin, bottom: thin, right: thin };
 
-        const ws1 = wb.addWorksheet('账单明细');
-        const h1 = ['日期', '类型', '领料部门', '领料人', '编码', '存货名称', '印尼语', '规格型号/备注', '单位', '数量', '存货位置', '打印状态', '来源'];
-        ws1.addRow(h1);
-        ws1.getRow(1).eachCell(c => {
-          c.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-          c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
+        const ws = wb.addWorksheet('总账');
+        ws.addRow(headers12);
+        ws.getRow(1).height = 24;
+        ws.getRow(1).eachCell({ includeEmpty: true }, (c, colNumber) => {
+          c.font = { name: 'SimSun', size: 10.5, bold: true };
           c.alignment = { horizontal: 'center', vertical: 'middle' };
           c.border = border;
+          if (colNumber === 3) {
+            c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF2CC' } };
+          }
         });
-        ws1.getRow(1).height = 24;
-        detailRows.forEach(r => {
-          const row = ws1.addRow(r);
-          row.eachCell(c => { c.border = border; c.alignment = { vertical: 'middle' }; });
-        });
-        ws1.columns = [
-          { width: 12 }, { width: 9 }, { width: 18 }, { width: 12 }, { width: 15 }, { width: 22 },
-          { width: 16 }, { width: 24 }, { width: 8 }, { width: 10 }, { width: 14 }, { width: 10 }, { width: 10 }
-        ];
 
-        const ws2 = wb.addWorksheet('汇总统计');
-        const h2 = ['类型', '领料部门', '物资名称', '单位', '合计数量', '单据/条数'];
-        ws2.addRow(h2);
-        ws2.getRow(1).eachCell(c => {
-          c.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-          c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0369A1' } };
-          c.alignment = { horizontal: 'center', vertical: 'middle' };
-          c.border = border;
+        ledgerRows.forEach(rObj => {
+          const row = ws.addRow(rObj.cols);
+          row.height = 20;
+          row.eachCell({ includeEmpty: true }, (c, colNumber) => {
+            c.font = { name: 'SimSun', size: 10 };
+            c.border = border;
+            c.alignment = { horizontal: (colNumber === 12 ? 'left' : 'center'), vertical: 'middle' };
+            if (colNumber === 3) {
+              c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF2CC' } };
+            }
+          });
         });
-        ws2.getRow(1).height = 24;
-        summaryRows.forEach(r => {
-          const row = ws2.addRow(r);
-          row.eachCell(c => { c.border = border; c.alignment = { vertical: 'middle' }; });
-        });
-        ws2.columns = [{ width: 10 }, { width: 20 }, { width: 24 }, { width: 10 }, { width: 12 }, { width: 12 }];
+
+        ws.columns = [
+          { width: 14 }, // 日期
+          { width: 12 }, // 编码
+          { width: 22 }, // 名称
+          { width: 14 }, // 印尼语
+          { width: 18 }, // 型号
+          { width: 7 },  // 单位
+          { width: 9 },  // 数量
+          { width: 24 }, // 领料人
+          { width: 16 }, // 货位
+          { width: 14 }, // 空列1 (额外备注1)
+          { width: 16 }, // 空列2 (额外备注2)
+          { width: 24 }  // 备注
+        ];
 
         const buf = await wb.xlsx.writeBuffer();
         const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
@@ -817,28 +952,31 @@
         a.download = fname;
         a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-        U.toast(`✅ 已导出账单记录（${detailRows.length} 条明细）：${fname}`, 'success');
+        U.toast(`✅ 已导出 12 列总账（${ledgerRows.length} 行，按日期+气体/不在帐分组排序）：${fname}`, 'success');
         return;
       } catch (err) {
-        console.warn('[Billing ExcelJS]', err);
+        console.warn('[Ledger ExcelJS]', err);
       }
     }
 
     if (window.XLSX) {
       const wb = XLSX.utils.book_new();
-      const ws1 = XLSX.utils.aoa_to_sheet([
-        ['日期', '类型', '领料部门', '领料人', '编码', '存货名称', '印尼语', '规格型号/备注', '单位', '数量', '存货位置', '打印状态', '来源'],
-        ...detailRows
-      ]);
-      const ws2 = XLSX.utils.aoa_to_sheet([
-        ['类型', '领料部门', '物资名称', '单位', '合计数量', '单据/条数'],
-        ...summaryRows
-      ]);
-      XLSX.utils.book_append_sheet(wb, ws1, '账单明细');
-      XLSX.utils.book_append_sheet(wb, ws2, '汇总统计');
+      const ws = XLSX.utils.aoa_to_sheet([headers12, ...ledgerRows.map(r => r.cols)]);
+      XLSX.utils.book_append_sheet(wb, ws, '总账');
       XLSX.writeFile(wb, fname);
-      U.toast(`✅ 已导出账单记录（${detailRows.length} 条明细）`, 'success');
+      U.toast(`✅ 已导出 12 列总账（${ledgerRows.length} 行）`, 'success');
     }
+  }
+
+  function copyGeneralLedgerTsv(ledgerRows) {
+    if (!ledgerRows.length) {
+      U.toast('当前时间范围内没有已入总账的记录', 'warn');
+      return;
+    }
+    const tsv = ledgerRows.map(r => r.cols.map(v => String(v ?? '').replace(/\t|\r|\n/g, ' ')).join('\t')).join('\n');
+    navigator.clipboard?.writeText(tsv).then(() => {
+      U.toast(`📋 已复制 ${ledgerRows.length} 行 12 列总账，可直接粘贴进总账 Excel`, 'success');
+    }).catch(() => U.toast('复制失败，请手动导出 Excel', 'warn'));
   }
 
   /** 处理不在帐 Excel 表格粘贴（支持直接从 Excel/WPS/HJF 复制多行多列自动往下排） */
@@ -848,7 +986,7 @@
     const rawLines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
     while (rawLines.length && !rawLines[rawLines.length - 1].trim()) rawLines.pop();
     const isMulti = rawLines.length > 1 || rawLines[0].includes('\t');
-    if (!isMulti) return; // 单个纯文本走默认粘贴
+    if (!isMulti) return;
 
     e.preventDefault();
     let appliedRows = 0;
@@ -862,7 +1000,7 @@
       }
       const targetRow = state.offForm.items[targetRowIdx];
 
-      // 智能识别：若粘贴了 HJF 14 列整行（车间|领料人|仓库|编码|名称|数量|单位|...|备注）
+      // 智能识别 HJF 14 列整行粘贴
       if (cols.length >= 12 && startColIdx === 0) {
         if (rOffset === 0 && !state.offForm.dept && cols[0]) state.offForm.dept = cols[0];
         if (rOffset === 0 && !state.offForm.person && cols[1]) state.offForm.person = cols[1];
@@ -871,7 +1009,7 @@
         targetRow.name = cols[4] || '';
         targetRow.qty = cols[5] || '';
         targetRow.unit = cols[6] || '';
-        targetRow.model = cols[11] || '';
+        targetRow.remark = cols[11] || '';
       } else {
         for (let cOffset = 0; cOffset < cols.length; cOffset++) {
           const cIdx = startColIdx + cOffset;
@@ -892,12 +1030,13 @@
   function renderModule(root) {
     activeRoot = root;
     const previewRec = getActivePreviewRecord();
-    const filteredRecords = getFilteredRecords();
+    const ledgerRows = buildSortedLedgerRows(true);
+    const allLedgerCount = state.records.filter(r => r.inLedger).length;
+    const pendingCount = state.records.filter(r => !r.inLedger).length;
+    const queueRecords = getQueueRecords();
     const checkedSet = new Set(state.checkedIds);
-    const gasCount = state.records.filter(r => r.kind === 'gas').length;
-    const offCount = state.records.filter(r => r.kind === 'offbook').length;
-    const filteredGasBottles = filteredRecords.filter(r => r.kind === 'gas').reduce((s, r) => s + (Number(r.bottles) || 0), 0);
-    const filteredOffCount = filteredRecords.filter(r => r.kind === 'offbook').length;
+    const filteredGasBottles = ledgerRows.filter(r => r.kind === 'gas').reduce((s, r) => s + (Number(r.cols[6]) || 0), 0);
+    const filteredOffLines = ledgerRows.filter(r => r.kind === 'offbook').length;
 
     root.innerHTML = `
       <style>
@@ -906,8 +1045,8 @@
         .gb-tabs { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
         .gb-tab { border:1px solid #cbd5e1; background:#f8fafc; color:#334155; padding:6px 14px; border-radius:8px; font-weight:700; font-size:13px; cursor:pointer; }
         .gb-tab.active { background:#0f172a; color:#fff; border-color:#0f172a; }
-        .gb-main { display:grid; grid-template-columns: minmax(420px, 540px) 1fr; gap:14px; align-items:start; }
-        @media (max-width: 1120px) { .gb-main { grid-template-columns: 1fr; } }
+        .gb-main { display:grid; grid-template-columns: minmax(450px, 580px) 1fr; gap:14px; align-items:start; }
+        @media (max-width: 1180px) { .gb-main { grid-template-columns: 1fr; } }
         .gb-card { background:#fff; border:1px solid #e2e8f0; border-radius:12px; padding:14px; box-shadow:0 1px 3px rgba(15,23,42,.04); }
         .gb-field-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px; }
         .gb-field label { display:block; font-size:11.5px; font-weight:700; color:#475569; margin-bottom:4px; }
@@ -926,16 +1065,18 @@
         .gb-preview-sheet .gb-tbl td.gb-l { text-align:left; }
         .gb-preview-sheet .gb-notes { border:1px solid #000; border-top:none; padding:5px 7px; font-size:9.5px; line-height:1.45; color:#555; }
         .gb-preview-sheet .gb-sign-row { display:flex; justify-content:space-between; padding:5px 30px 0 4px; font-size:11px; font-weight:600; }
-        .gb-xl-wrap { border:1px solid #94a3b8; border-radius:6px; overflow:auto; max-height:310px; background:#fff; margin-bottom:10px; }
-        .gb-xl-tbl { width:100%; min-width:520px; border-collapse:collapse; font-size:12px; }
-        .gb-xl-tbl th { background:#f1f5f9; color:#334155; font-weight:700; border:1px solid #cbd5e1; padding:5px 4px; text-align:center; position:sticky; top:0; z-index:2; user-select:none; }
+        .gb-xl-wrap { border:1px solid #94a3b8; border-radius:6px; overflow:auto; max-height:300px; background:#fff; margin-bottom:10px; }
+        .gb-xl-tbl { width:100%; min-width:700px; border-collapse:collapse; font-size:12px; }
+        .gb-xl-tbl th { background:#f1f5f9; color:#334155; font-weight:700; border:1px solid #cbd5e1; padding:5px 4px; text-align:center; position:sticky; top:0; z-index:2; user-select:none; white-space:nowrap; }
         .gb-xl-tbl td { border:1px solid #cbd5e1; padding:0; height:28px; background:#fff; }
-        .gb-xl-tbl td.gb-xl-rn { background:#f8fafc; color:#64748b; text-align:center; font-size:11px; font-weight:700; width:28px; user-select:none; }
+        .gb-xl-tbl td.gb-xl-rn { background:#f8fafc; color:#64748b; text-align:center; font-size:11px; font-weight:700; width:26px; user-select:none; }
         .gb-xl-tbl td input { width:100%; height:28px; border:none; outline:none; padding:0 5px; font-size:12px; background:transparent; color:#0f172a; }
         .gb-xl-tbl td input:focus { background:#eff6ff; box-shadow:inset 0 0 0 1.5px #2563eb; }
-        .gb-rec-table { width:100%; border-collapse:collapse; font-size:12.5px; }
-        .gb-rec-table th, .gb-rec-table td { border-bottom:1px solid #e2e8f0; padding:7px 8px; text-align:left; }
-        .gb-rec-table th { background:#f8fafc; color:#475569; font-weight:700; position:sticky; top:0; z-index:2; }
+        .gb-rec-table { width:100%; border-collapse:collapse; font-size:12px; }
+        .gb-rec-table th, .gb-rec-table td { border:1px solid #e2e8f0; padding:6px 7px; text-align:center; white-space:nowrap; }
+        .gb-rec-table th { background:#f8fafc; color:#334155; font-weight:700; position:sticky; top:0; z-index:2; }
+        .gb-rec-table td.gb-name-col { background:#fff7db; font-weight:600; color:#0f172a; }
+        .gb-rec-table td.gb-left { text-align:left; }
         .gb-rec-row { cursor:pointer; }
         .gb-rec-row:hover { background:#f1f5f9; }
         .gb-rec-row.active { background:#eff6ff; }
@@ -950,19 +1091,19 @@
         <div class="gb-top">
           <div class="gb-tabs">
             <button class="gb-tab ${state.activeTab === 'gas' ? 'active' : ''}" id="gb-tab-gas">⛽ 气体领用单 (氧气/二氧化碳)</button>
-            <button class="gb-tab ${state.activeTab === 'offbook' ? 'active' : ''}" id="gb-tab-off">📋 不在帐领用单 (Excel表格粘贴)</button>
-            <span style="font-size:12px;color:#64748b;margin-left:4px;">账单总计：<b>${state.records.length}</b> 张（气体 ${gasCount} · 不在帐 ${offCount}）</span>
+            <button class="gb-tab ${state.activeTab === 'offbook' ? 'active' : ''}" id="gb-tab-off">📋 不在帐领用单 (Excel粘贴)</button>
+            <span style="font-size:12px;color:#059669;font-weight:700;margin-left:4px;">📌 规则：只要打印即自动记入总账（按日期+气体/不在帐分组排序）</span>
           </div>
           <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
-            <button class="btn btn-primary" id="gb-print-cur">🖨️ 打印当前联单(A4两联)</button>
+            <button class="btn btn-primary" id="gb-print-cur">🖨️ 打印当前联单(自动入总账)</button>
             <button class="btn" id="gb-exp-cur">📥 导出当前联单 Excel</button>
-            <button class="btn" id="gb-print-batch" ${checkedSet.size ? '' : 'disabled'}>🖨️ 批量打印(${checkedSet.size})</button>
+            <button class="btn" id="gb-print-batch" ${checkedSet.size ? '' : 'disabled'}>🖨️ 批量打印选中并入总账(${checkedSet.size})</button>
             <button class="btn" id="gb-exp-batch" ${checkedSet.size ? '' : 'disabled'}>📥 批量联单 Excel(${checkedSet.size})</button>
           </div>
         </div>
 
         <div class="gb-main">
-          <!-- 左侧：快速填单区 -->
+          <!-- 左侧：填单区 -->
           <div class="gb-card">
             ${state.activeTab === 'gas' ? `
               <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:6px;flex-wrap:wrap;">
@@ -977,19 +1118,19 @@
                   </select>
                 </div>
                 <div class="gb-field">
-                  <label>存货位置（可微调）</label>
+                  <label>货位 / 存货位置</label>
                   <input id="gb-gas-loc" value="${esc(state.gasForm.loc)}" placeholder="kps氧气站 / P7"/>
                 </div>
                 <div class="gb-field">
                   <label>领料部门 (Borrowin)</label>
-                  <input id="gb-gas-dept" value="${esc(state.gasForm.dept)}" placeholder="例如：OST码头 / 电炉一车间"/>
+                  <input id="gb-gas-dept" value="${esc(state.gasForm.dept)}" placeholder="例如：OST码头 / 维修车间"/>
                 </div>
                 <div class="gb-field">
                   <label>日期 (Date)</label>
                   <input type="date" id="gb-gas-date" value="${esc(normIsoDate(state.gasForm.date))}"/>
                 </div>
                 <div class="gb-field">
-                  <label>领料人（自动填第2行存货位置）</label>
+                  <label>领料人（自动填联单第2行 + 总账领料人）</label>
                   <input id="gb-gas-person" value="${esc(state.gasForm.person)}" placeholder="例如：李国胜"/>
                 </div>
                 <div class="gb-field">
@@ -1004,15 +1145,12 @@
                 </div>
               </div>
               <div class="gb-field" style="margin-bottom:12px;">
-                <label>规格型号 / 备注（自动生成「空瓶换满瓶X瓶」）</label>
+                <label>备注（自动生成「空瓶换满瓶X瓶」）</label>
                 <input id="gb-gas-remark" value="${esc(state.gasForm.remark)}" placeholder="空瓶换满瓶14瓶"/>
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <button class="btn btn-primary" id="gb-save-gas" style="flex:1;">✅ 生成并记入账单</button>
-                <button class="btn" id="gb-save-print-gas">🖨️ 生成并直接打印</button>
-              </div>
-              <div style="margin-top:10px;padding:8px 10px;background:#f8fafc;border:1px dashed #cbd5e1;border-radius:8px;font-size:11.5px;color:#475569;line-height:1.5;">
-                💡 <b>与 HJF 自动联动</b>：在「HJF 出库核算」核算完成后，下方会自动检出<b>气体</b>与<b>不在帐物资</b>，勾选推送即可批量生成联单与账单记录。
+                <button class="btn btn-primary" id="gb-save-print-gas" style="flex:1;">🖨️ 打印并自动记入总账</button>
+                <button class="btn" id="gb-save-gas" title="暂存到待打印队列，打印时自动入总账">💾 暂存待打印</button>
               </div>
             ` : `
               <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:6px;flex-wrap:wrap;">
@@ -1032,25 +1170,28 @@
                   <input type="date" id="gb-off-date" value="${esc(normIsoDate(state.offForm.date))}"/>
                 </div>
                 <div class="gb-field" style="grid-column:1 / -1;">
-                  <label>领料人（选填，自动补入存货位置）</label>
-                  <input id="gb-off-person" value="${esc(state.offForm.person)}" placeholder="例如：张三"/>
+                  <label>领料人（自动组合到总账「领料人」列）</label>
+                  <input id="gb-off-person" value="${esc(state.offForm.person)}" placeholder="例如：李建夫（甲供）自取"/>
                 </div>
               </div>
               <div style="font-size:11.5px;color:#0369a1;background:#f0f9ff;border:1px solid #bae6fd;border-radius:6px;padding:5px 8px;margin-bottom:8px;">
-                📌 <b>Excel 粘贴直通</b>：点击任意单元格按 <code>Ctrl+V</code> 直接粘贴 Excel / HJF 多行数据，自动向下扩行排布（超 6 行自动分页生成多张联单）。
+                📌 <b>Excel 粘贴直通</b>：点击任意单元格按 <code>Ctrl+V</code> 自动往下排；右侧 <b>额外备注1 / 额外备注2</b> 对应总账空表头两列（仅不在帐需要）。
               </div>
               <div class="gb-xl-wrap">
                 <table class="gb-xl-tbl">
                   <thead>
                     <tr>
-                      <th style="width:28px;">#</th>
-                      <th style="width:74px;">编码</th>
-                      <th style="min-width:96px;">存货名称</th>
-                      <th style="width:66px;">印尼语</th>
-                      <th style="min-width:96px;">规格/备注</th>
-                      <th style="width:46px;">单位</th>
-                      <th style="width:54px;">数量</th>
-                      <th style="width:74px;">位置</th>
+                      <th style="width:26px;">#</th>
+                      <th style="width:66px;">编码</th>
+                      <th style="min-width:94px;">名称</th>
+                      <th style="width:58px;">印尼语</th>
+                      <th style="min-width:86px;">型号</th>
+                      <th style="width:44px;">单位</th>
+                      <th style="width:52px;">数量</th>
+                      <th style="width:74px;">货位</th>
+                      <th style="width:76px;background:#fef3c7;">额外备注1</th>
+                      <th style="width:84px;background:#fef3c7;">额外备注2</th>
+                      <th style="min-width:88px;">备注</th>
                       <th style="width:24px;"></th>
                     </tr>
                   </thead>
@@ -1068,8 +1209,8 @@
                 </table>
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <button class="btn btn-primary" id="gb-save-off" style="flex:1;">✅ 生成不在帐领用单并记入账单</button>
-                <button class="btn" id="gb-save-print-off">🖨️ 生成并直接打印</button>
+                <button class="btn btn-primary" id="gb-save-print-off" style="flex:1;">🖨️ 打印并自动记入总账</button>
+                <button class="btn" id="gb-save-off" title="暂存到待打印队列，打印时自动入总账">💾 暂存待打印</button>
               </div>
             `}
           </div>
@@ -1078,7 +1219,7 @@
           <div class="gb-card" style="padding:10px 12px;">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
               <div style="font-weight:800;font-size:13px;color:#0f172a;">
-                👁️ A4 上下两联实时预览 ${previewRec.id === '__preview__' ? '<span style="color:#64748b;font-weight:500;">(草稿预览)</span>' : `<span style="color:#059669;font-weight:600;">(已保存记录 · ${esc(previewRec.dept || '未填部门')})</span>`}
+                👁️ A4 上下两联实时预览 ${previewRec.id === '__preview__' ? '<span style="color:#64748b;font-weight:500;">(草稿预览)</span>' : `<span style="color:#059669;font-weight:600;">(${previewRec.inLedger ? '已打印入总账' : '待打印队列'} · ${esc(previewRec.dept || '未填部门')})</span>`}
               </div>
               ${previewRec.id !== '__preview__' ? `<button class="btn" id="gb-new-draft" style="padding:3px 9px;font-size:11.5px;">+ 切回新建草稿</button>` : ''}
             </div>
@@ -1091,17 +1232,17 @@
           </div>
         </div>
 
-        <!-- 底部：云端账单记录 + 自由时间导出 -->
+        <!-- 底部：12 列统一总账 + 待打印队列 -->
         <div class="gb-card">
           <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
             <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
-              <span style="font-weight:800;font-size:14px;color:#0f172a;">🗂️ 账单记录（云端 D1 实时同步）</span>
+              <button class="gb-tab ${state.bottomTab === 'ledger' ? 'active' : ''}" id="gb-btab-ledger" style="padding:4px 11px;font-size:12.5px;">📒 统一总账 · 12列 (${allLedgerCount}单 / ${ledgerRows.length}行)</button>
+              <button class="gb-tab ${state.bottomTab === 'queue' ? 'active' : ''}" id="gb-btab-queue" style="padding:4px 11px;font-size:12.5px;">🖨️ 领用单队列 (${pendingCount}待打 / ${state.records.length}全部)</button>
               <select id="gb-filter-kind" style="height:28px;border:1px solid #cbd5e1;border-radius:6px;padding:0 8px;font-size:12px;">
-                <option value="all" ${state.filterKind === 'all' ? 'selected' : ''}>全部类型 (${state.records.length})</option>
-                <option value="gas" ${state.filterKind === 'gas' ? 'selected' : ''}>仅气体 (${gasCount})</option>
-                <option value="offbook" ${state.filterKind === 'offbook' ? 'selected' : ''}>仅不在帐 (${offCount})</option>
+                <option value="all" ${state.filterKind === 'all' ? 'selected' : ''}>全部(气体+不在帐)</option>
+                <option value="gas" ${state.filterKind === 'gas' ? 'selected' : ''}>仅气体</option>
+                <option value="offbook" ${state.filterKind === 'offbook' ? 'selected' : ''}>仅不在帐</option>
               </select>
-              <span style="font-size:12px;color:#64748b;margin-left:4px;">时间：</span>
               <input type="date" id="gb-date-start" value="${esc(state.filterDateStart)}" style="height:28px;border:1px solid #cbd5e1;border-radius:6px;padding:0 6px;font-size:12px;"/>
               <span style="color:#94a3b8;">~</span>
               <input type="date" id="gb-date-end" value="${esc(state.filterDateEnd)}" style="height:28px;border:1px solid #cbd5e1;border-radius:6px;padding:0 6px;font-size:12px;"/>
@@ -1111,66 +1252,118 @@
               <button class="gb-quick-btn" id="gb-q-all">全部</button>
             </div>
             <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
-              <input id="gb-filter-q" value="${esc(state.filterQuery)}" placeholder="搜索部门/领料人/物资..." style="height:28px;width:170px;border:1px solid #cbd5e1;border-radius:6px;padding:0 8px;font-size:12px;"/>
-              <button class="btn btn-primary" id="gb-exp-billing" style="height:28px;padding:0 10px;font-size:12px;">📊 导出账单明细 Excel (${filteredRecords.length}单)</button>
-              <button class="btn" id="gb-del-checked" ${checkedSet.size ? '' : 'disabled'} style="height:28px;padding:0 8px;font-size:12px;color:#e11d48;">🗑️ 删选中(${checkedSet.size})</button>
+              <input id="gb-filter-q" value="${esc(state.filterQuery)}" placeholder="搜索部门/领料人/名称/货位..." style="height:28px;width:165px;border:1px solid #cbd5e1;border-radius:6px;padding:0 8px;font-size:12px;"/>
+              <button class="btn" id="gb-copy-ledger" style="height:28px;padding:0 9px;font-size:12px;">📋 复制12列总账</button>
+              <button class="btn btn-primary" id="gb-exp-ledger" style="height:28px;padding:0 10px;font-size:12px;">📊 导出总账 Excel (${ledgerRows.length}行)</button>
             </div>
           </div>
 
-          <div style="font-size:12px;color:#475569;margin-bottom:8px;display:flex;gap:14px;flex-wrap:wrap;">
-            <span>当前筛选：<b>${filteredRecords.length}</b> 张账单</span>
-            <span>气体合计：<b>${filteredGasBottles}</b> 瓶</span>
-            <span>不在帐单据：<b>${filteredOffCount}</b> 张</span>
-            ${(state.filterDateStart || state.filterDateEnd) ? `<span style="color:#0369a1;">日期范围：<b>${state.filterDateStart || '不限'} ~ ${state.filterDateEnd || '不限'}</b></span>` : ''}
+          <div style="font-size:12px;color:#475569;margin-bottom:8px;display:flex;gap:14px;flex-wrap:wrap;align-items:center;">
+            <span>总账筛选：<b>${ledgerRows.length}</b> 行（气体 <b>${filteredGasBottles}</b> 瓶 · 不在帐 <b>${filteredOffLines}</b> 行）</span>
+            <span style="color:#0369a1;">排序：<b>日期升序 → 同日内气体在前(新加往下排) → 不在帐在后(新加往下排)</b></span>
           </div>
 
-          <div style="max-height:320px;overflow:auto;border:1px solid #e2e8f0;border-radius:8px;">
-            <table class="gb-rec-table">
-              <thead>
-                <tr>
-                  <th style="width:32px;text-align:center;"><input type="checkbox" id="gb-chk-all" ${filteredRecords.length && filteredRecords.every(r => checkedSet.has(r.id)) ? 'checked' : ''}/></th>
-                  <th style="width:76px;">类型</th>
-                  <th style="width:94px;">日期</th>
-                  <th>领料部门</th>
-                  <th>物资与数量</th>
-                  <th style="width:96px;">存货位置</th>
-                  <th style="width:82px;">领料人</th>
-                  <th>备注</th>
-                  <th style="width:76px;">打印</th>
-                  <th style="width:136px;text-align:right;">操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${filteredRecords.length === 0 ? `
-                  <tr><td colspan="10" style="text-align:center;color:#94a3b8;padding:24px;">当前筛选条件下暂无账单记录。可在上方填单，或在 HJF 出库核算中勾选气体/不在帐一键推送至此。</td></tr>
-                ` : filteredRecords.map(r => {
-                  const first = (r.items && r.items[0]) || {};
-                  const validOffCnt = (r.items || []).filter(x => x && (x.name || x.code)).length;
-                  const summary = r.kind === 'gas'
-                    ? `${r.gasType || first.name} × ${r.bottles || first.qty} 瓶`
-                    : `${first.name || first.code || '未填物资'}${validOffCnt > 1 ? ` 等${validOffCnt}项` : (first.qty ? ` × ${first.qty}${first.unit || ''}` : '')}`;
-                  return `
-                    <tr class="gb-rec-row ${state.selectedRecordId === r.id ? 'active' : ''}" data-rec-id="${r.id}">
-                      <td style="text-align:center;" onclick="event.stopPropagation();"><input type="checkbox" class="gb-rec-chk" data-chk-id="${r.id}" ${checkedSet.has(r.id) ? 'checked' : ''}/></td>
-                      <td><span class="gb-badge ${r.kind === 'gas' ? 'gb-badge-gas' : 'gb-badge-off'}">${r.kind === 'gas' ? '⛽ 气体' : '📋 不在帐'}</span></td>
-                      <td>${esc(fmtDotDate(r.date))}</td>
-                      <td><b>${esc(r.dept || '-')}</b></td>
-                      <td>${esc(summary)}</td>
-                      <td>${esc(r.loc || first.loc || '-')}</td>
-                      <td>${esc(r.person || '-')}</td>
-                      <td style="color:#475569;">${esc(r.remark || '')}</td>
-                      <td>${r.printedAt ? `<span style="color:#059669;font-weight:700;">已打</span>` : `<span style="color:#94a3b8;">未打</span>`}</td>
-                      <td style="text-align:right;white-space:nowrap;" onclick="event.stopPropagation();">
-                        <button class="btn" data-act-print="${r.id}" style="padding:2px 7px;font-size:11.5px;">🖨️</button>
-                        <button class="btn" data-act-exp="${r.id}" style="padding:2px 7px;font-size:11.5px;">📥</button>
-                        <button class="btn" data-act-del="${r.id}" style="padding:2px 7px;font-size:11.5px;color:#e11d48;">🗑️</button>
+          ${state.bottomTab === 'ledger' ? `
+            <div style="max-height:360px;overflow:auto;border:1px solid #cbd5e1;border-radius:8px;">
+              <table class="gb-rec-table">
+                <thead>
+                  <tr>
+                    <th style="width:36px;">#</th>
+                    <th>日期</th>
+                    <th>编码</th>
+                    <th style="background:#fff2cc;">名称</th>
+                    <th>印尼语</th>
+                    <th>型号</th>
+                    <th>单位</th>
+                    <th>数量</th>
+                    <th>领料人</th>
+                    <th>货位</th>
+                    <th title="额外备注1（仅不在帐）" style="min-width:70px;"></th>
+                    <th title="额外备注2（仅不在帐）" style="min-width:80px;"></th>
+                    <th>备注</th>
+                    <th style="width:94px;">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${ledgerRows.length === 0 ? `
+                    <tr><td colspan="14" style="text-align:center;color:#94a3b8;padding:24px;">暂无已入总账记录。只要点击「打印」，联单就会自动按 12 列格式排序记入此处总账！</td></tr>
+                  ` : ledgerRows.map((rowObj, idx) => `
+                    <tr class="gb-rec-row ${state.selectedRecordId === rowObj.recId ? 'active' : ''}" data-rec-id="${rowObj.recId}">
+                      <td style="color:#94a3b8;">${idx + 1}</td>
+                      <td>${esc(rowObj.cols[0])}</td>
+                      <td>${esc(rowObj.cols[1])}</td>
+                      <td class="gb-name-col">${esc(rowObj.cols[2])}</td>
+                      <td>${esc(rowObj.cols[3])}</td>
+                      <td>${esc(rowObj.cols[4])}</td>
+                      <td>${esc(rowObj.cols[5])}</td>
+                      <td><b>${esc(rowObj.cols[6])}</b></td>
+                      <td>${esc(rowObj.cols[7])}</td>
+                      <td>${esc(rowObj.cols[8])}</td>
+                      <td>${esc(rowObj.cols[9])}</td>
+                      <td>${esc(rowObj.cols[10])}</td>
+                      <td class="gb-left">${esc(rowObj.cols[11])}</td>
+                      <td onclick="event.stopPropagation();">
+                        <button class="btn" data-act-print="${rowObj.recId}" title="补打此联单" style="padding:1px 6px;font-size:11px;">🖨️</button>
+                        <button class="btn" data-act-del="${rowObj.recId}" title="从总账删除整张联单" style="padding:1px 6px;font-size:11px;color:#e11d48;">🗑️</button>
                       </td>
                     </tr>
-                  `;
-                }).join('')}
-              </tbody>
-            </table>
-          </div>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          ` : `
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+              <span style="font-size:12px;color:#64748b;">勾选下方待打印联单后点击顶部「批量打印选中并入总账」，即可一次性打印并全部入总账。</span>
+              <button class="btn" id="gb-del-checked" ${checkedSet.size ? '' : 'disabled'} style="height:26px;padding:0 8px;font-size:11.5px;color:#e11d48;">🗑️ 删除选中(${checkedSet.size})</button>
+            </div>
+            <div style="max-height:340px;overflow:auto;border:1px solid #cbd5e1;border-radius:8px;">
+              <table class="gb-rec-table">
+                <thead>
+                  <tr>
+                    <th style="width:32px;"><input type="checkbox" id="gb-chk-all" ${queueRecords.length && queueRecords.every(r => checkedSet.has(r.id)) ? 'checked' : ''}/></th>
+                    <th style="width:74px;">类型</th>
+                    <th style="width:96px;">日期</th>
+                    <th>领料部门</th>
+                    <th>物资与数量</th>
+                    <th>货位</th>
+                    <th>领料人</th>
+                    <th>备注</th>
+                    <th style="width:82px;">总账状态</th>
+                    <th style="width:140px;">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${queueRecords.length === 0 ? `
+                    <tr><td colspan="10" style="text-align:center;color:#94a3b8;padding:24px;">队列为空。可在 HJF 出库核算勾选气体/不在帐一键推送至此，或在上方填单。</td></tr>
+                  ` : queueRecords.map(r => {
+                    const first = (r.items && r.items[0]) || {};
+                    const validOffCnt = (r.items || []).filter(x => x && !x._isPersonRow && (x.name || x.code)).length;
+                    const summary = r.kind === 'gas'
+                      ? `${r.gasType || first.name} × ${r.bottles || first.qty} 瓶`
+                      : `${first.name || first.code || '未填物资'}${validOffCnt > 1 ? ` 等${validOffCnt}项` : (first.qty ? ` × ${first.qty}${first.unit || ''}` : '')}`;
+                    return `
+                      <tr class="gb-rec-row ${state.selectedRecordId === r.id ? 'active' : ''}" data-rec-id="${r.id}">
+                        <td onclick="event.stopPropagation();"><input type="checkbox" class="gb-rec-chk" data-chk-id="${r.id}" ${checkedSet.has(r.id) ? 'checked' : ''}/></td>
+                        <td><span class="gb-badge ${r.kind === 'gas' ? 'gb-badge-gas' : 'gb-badge-off'}">${r.kind === 'gas' ? '⛽ 气体' : '📋 不在帐'}</span></td>
+                        <td>${esc(fmtCnDate(r.date))}</td>
+                        <td><b>${esc(r.dept || '-')}</b></td>
+                        <td class="gb-name-col">${esc(summary)}</td>
+                        <td>${esc(r.loc || first.loc || '-')}</td>
+                        <td>${esc(r.person || '-')}</td>
+                        <td class="gb-left">${esc(r.remark || '')}</td>
+                        <td>${r.inLedger ? `<span style="color:#059669;font-weight:700;">✅ 已入总账</span>` : `<span style="color:#d97706;font-weight:700;">⏳ 待打印</span>`}</td>
+                        <td onclick="event.stopPropagation();">
+                          <button class="btn btn-primary" data-act-print="${r.id}" title="打印并自动入总账" style="padding:1px 7px;font-size:11px;">🖨️ 打印</button>
+                          <button class="btn" data-act-exp="${r.id}" title="导出此联单Excel" style="padding:1px 6px;font-size:11px;">📥</button>
+                          <button class="btn" data-act-del="${r.id}" title="删除" style="padding:1px 6px;font-size:11px;color:#e11d48;">🗑️</button>
+                        </td>
+                      </tr>
+                    `;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>
+          `}
         </div>
       </div>
     `;
@@ -1178,14 +1371,17 @@
     // 绑定事件
     root.querySelector('#gb-tab-gas').onclick = () => { state.activeTab = 'gas'; state.selectedRecordId = ''; renderModule(root); };
     root.querySelector('#gb-tab-off').onclick = () => { state.activeTab = 'offbook'; state.selectedRecordId = ''; renderModule(root); };
+    root.querySelector('#gb-btab-ledger').onclick = () => { state.bottomTab = 'ledger'; renderModule(root); };
+    root.querySelector('#gb-btab-queue').onclick = () => { state.bottomTab = 'queue'; renderModule(root); };
     const newDraftBtn = root.querySelector('#gb-new-draft');
     if (newDraftBtn) newDraftBtn.onclick = () => { state.selectedRecordId = ''; renderModule(root); };
 
-    root.querySelector('#gb-print-cur').onclick = () => printRecords([getActivePreviewRecord()]);
+    root.querySelector('#gb-print-cur').onclick = () => printRecordsAndRecordLedger([getActivePreviewRecord()]);
     root.querySelector('#gb-exp-cur').onclick = () => exportRecordsExcel([getActivePreviewRecord()]);
-    root.querySelector('#gb-print-batch').onclick = () => printRecords(state.records.filter(r => checkedSet.has(r.id)));
+    root.querySelector('#gb-print-batch').onclick = () => printRecordsAndRecordLedger(state.records.filter(r => checkedSet.has(r.id)));
     root.querySelector('#gb-exp-batch').onclick = () => exportRecordsExcel(state.records.filter(r => checkedSet.has(r.id)));
-    root.querySelector('#gb-exp-billing').onclick = () => exportBillingLedgerExcel(filteredRecords);
+    root.querySelector('#gb-exp-ledger').onclick = () => exportGeneralLedgerExcel(ledgerRows);
+    root.querySelector('#gb-copy-ledger').onclick = () => copyGeneralLedgerTsv(ledgerRows);
 
     if (state.activeTab === 'gas') {
       const syncGasPreview = () => {
@@ -1227,30 +1423,27 @@
       unitEl.onchange = () => { state.gasForm.inputUnit = unitEl.value; updateAutoRemark(); syncGasPreview(); };
       remarkEl.oninput = () => { state.gasForm.remark = remarkEl.value; syncGasPreview(); };
 
-      const saveGas = (andPrint) => {
+      root.querySelector('#gb-save-print-gas').onclick = () => {
+        state.selectedRecordId = '';
+        printRecordsAndRecordLedger([getActivePreviewRecord()]);
+      };
+      root.querySelector('#gb-save-gas').onclick = () => {
         const f = state.gasForm;
         const bottles = f.inputUnit === '升'
           ? Math.max(1, Math.round((Number(f.inputQty) || 0) / 40))
           : (Number(f.inputQty) || 1);
         const rec = buildGasRecord({
-          gasType: f.gasType,
-          dept: f.dept,
-          date: f.date,
-          person: f.person,
-          bottles,
-          loc: f.loc,
-          remark: f.remark || `空瓶换满瓶${bottles}瓶`,
-          source: 'manual'
+          gasType: f.gasType, dept: f.dept, date: f.date, person: f.person,
+          bottles, loc: f.loc, remark: f.remark || `空瓶换满瓶${bottles}瓶`,
+          inLedger: false, source: 'manual'
         });
-        state.records.unshift(rec);
+        state.records.push(rec);
         state.selectedRecordId = rec.id;
+        state.bottomTab = 'queue';
         persistState();
-        U.toast(`✅ 已生成 ${rec.gasType} 领用单（${rec.bottles} 瓶）并记入账单`, 'success');
+        U.toast('✅ 已暂存到待打印队列（打印后自动记入总账）', 'info');
         renderModule(root);
-        if (andPrint) printRecords([rec]);
       };
-      root.querySelector('#gb-save-gas').onclick = () => saveGas(false);
-      root.querySelector('#gb-save-print-gas').onclick = () => saveGas(true);
     } else {
       const syncOffPreview = () => {
         state.selectedRecordId = '';
@@ -1287,12 +1480,9 @@
             if (rIdx + 1 >= state.offForm.items.length) {
               state.offForm.items.push(makeBlankOffRow());
               renderModule(root);
-              const next = root.querySelector(`input[data-off-idx="${rIdx + 1}"][data-off-col="${cIdx}"]`);
-              if (next) next.focus();
-            } else {
-              const next = root.querySelector(`input[data-off-idx="${rIdx + 1}"][data-off-col="${cIdx}"]`);
-              if (next) next.focus();
             }
+            const next = root.querySelector(`input[data-off-idx="${rIdx + 1}"][data-off-col="${cIdx}"]`);
+            if (next) next.focus();
           } else if (ev.key === 'ArrowUp' && rIdx > 0) {
             ev.preventDefault();
             const prev = root.querySelector(`input[data-off-idx="${rIdx - 1}"][data-off-col="${cIdx}"]`);
@@ -1308,27 +1498,26 @@
           renderModule(root);
         };
       });
-      const saveOff = (andPrint) => {
+      root.querySelector('#gb-save-print-off').onclick = () => {
+        state.selectedRecordId = '';
+        printRecordsAndRecordLedger([getActivePreviewRecord()]);
+      };
+      root.querySelector('#gb-save-off').onclick = () => {
         const recs = buildOffbookRecords({
-          dept: state.offForm.dept,
-          date: state.offForm.date,
-          person: state.offForm.person,
-          items: state.offForm.items,
-          source: 'manual'
+          dept: state.offForm.dept, date: state.offForm.date, person: state.offForm.person,
+          items: state.offForm.items, inLedger: false, source: 'manual'
         });
         if (!recs.length) return U.toast('请至少填写或粘贴一行物资', 'warn');
-        for (let i = recs.length - 1; i >= 0; i--) state.records.unshift(recs[i]);
+        recs.forEach(r => state.records.push(r));
         state.selectedRecordId = recs[0].id;
+        state.bottomTab = 'queue';
         persistState();
-        U.toast(`✅ 已生成 ${recs.length} 张不在帐领用单并记入账单`, 'success');
+        U.toast(`✅ 已暂存 ${recs.length} 张不在帐联单到待打印队列（打印后自动入总账）`, 'info');
         renderModule(root);
-        if (andPrint) printRecords(recs);
       };
-      root.querySelector('#gb-save-off').onclick = () => saveOff(false);
-      root.querySelector('#gb-save-print-off').onclick = () => saveOff(true);
     }
 
-    // 账单筛选与快捷时间段
+    // 底部筛选
     root.querySelector('#gb-filter-kind').onchange = e => { state.filterKind = e.target.value; renderModule(root); };
     root.querySelector('#gb-date-start').onchange = e => { state.filterDateStart = e.target.value; renderModule(root); };
     root.querySelector('#gb-date-end').onchange = e => { state.filterDateEnd = e.target.value; renderModule(root); };
@@ -1342,9 +1531,9 @@
     if (chkAll) {
       chkAll.onchange = () => {
         if (chkAll.checked) {
-          state.checkedIds = Array.from(new Set([...state.checkedIds, ...filteredRecords.map(r => r.id)]));
+          state.checkedIds = Array.from(new Set([...state.checkedIds, ...queueRecords.map(r => r.id)]));
         } else {
-          const rm = new Set(filteredRecords.map(r => r.id));
+          const rm = new Set(queueRecords.map(r => r.id));
           state.checkedIds = state.checkedIds.filter(id => !rm.has(id));
         }
         renderModule(root);
@@ -1367,7 +1556,7 @@
     root.querySelectorAll('[data-act-print]').forEach(btn => {
       btn.onclick = () => {
         const rec = state.records.find(r => r.id === btn.dataset.actPrint);
-        if (rec) printRecords([rec]);
+        if (rec) printRecordsAndRecordLedger([rec]);
       };
     });
     root.querySelectorAll('[data-act-exp]').forEach(btn => {
@@ -1386,22 +1575,25 @@
         renderModule(root);
       };
     });
-    root.querySelector('#gb-del-checked').onclick = () => {
-      if (!checkedSet.size) return;
-      if (!confirm(`确定删除选中的 ${checkedSet.size} 条账单记录吗？`)) return;
-      state.records = state.records.filter(r => !checkedSet.has(r.id));
-      state.checkedIds = [];
-      if (checkedSet.has(state.selectedRecordId)) state.selectedRecordId = '';
-      persistState();
-      renderModule(root);
-    };
+    const delCheckedBtn = root.querySelector('#gb-del-checked');
+    if (delCheckedBtn) {
+      delCheckedBtn.onclick = () => {
+        if (!checkedSet.size) return;
+        if (!confirm(`确定删除选中的 ${checkedSet.size} 条记录吗？`)) return;
+        state.records = state.records.filter(r => !checkedSet.has(r.id));
+        state.checkedIds = [];
+        if (checkedSet.has(state.selectedRecordId)) state.selectedRecordId = '';
+        persistState();
+        renderModule(root);
+      };
+    }
   }
 
   WB.register({
     id: MOD_ID,
     title: '气体/不在帐领用单',
     icon: '⛽',
-    desc: '氧气/二氧化碳自动换算(瓶) + 不在帐Excel粘贴开单 + 账单记录时间段导出',
+    desc: '打印即入12列统一总账（日期升序+气体/不在帐分组）· 支持自由时间导出',
     async mount(container) {
       await hydrateState();
       consumeInboxIfAny(false);
