@@ -1,10 +1,10 @@
 /**
  * 模块：气体/不在帐领用单自动生成（HJF 物资领用单 Equipment (Materials) Borrow List 上下两联 A4 模板）
  * 功能：
- * 1. 自动接收 HJF 出库核算检出的 氧气 / 二氧化碳（支持 40升/瓶 自动换算、氧气默认 kps氧气站、二氧化碳默认 P7、自动填「空瓶换满瓶X瓶」与领料人）。
- * 2. 支持「不在帐领用单」同版式手动填单（多行物资：编码、存货名称、印尼语、规格型号/备注、单位、数量、存货位置）。
- * 3. 1:1 还原 HJF 物资领用单 A4 上下两联打印版式：支持单张/批量网页直接打印 + 一键导出同版式 Excel (.xlsx)。
- * 4. 所有记录云端 D1 (`mod_gas_borrow`) + 本机 IndexedDB 自动持久化，换电脑/换账号即时同步。
+ * 1. 自动接收 HJF 出库核算检出的「氧气/二氧化碳（气体）」与「排除气体后的不在帐物资」，一键生成规范领用单。
+ * 2. 使用真实 HJF 官方 Logo 图片（网页预览 / A4 两联打印 / ExcelJS 导出三端一致）。
+ * 3. 不在帐领用单采用 Excel 表格输入面板：支持直接 Ctrl+V 粘贴多行多列自动往下排新行、回车换行、方向键切换。
+ * 4. 云端 D1 账单记录：支持自由选择日期区间（今天/近7天/本月/自定义）筛选并一键导出账单明细 + 汇总统计 Excel。
  */
 (function () {
   const U = WB.Utils;
@@ -26,26 +26,18 @@
     '4.此领用单所对应物资，为系统入库后，转成系统出库单的依据，一经签字，确认有效。'
   ];
 
-  // HJF 红银球矢量 Logo（高清无外链依赖，打印/预览锐利清晰）
-  const HJF_LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 56" width="128" height="40" style="display:block;">
-    <defs>
-      <radialGradient id="hjfBall" cx="35%" cy="30%" r="70%">
-        <stop offset="0%" stop-color="#f87171"/>
-        <stop offset="45%" stop-color="#b91c1c"/>
-        <stop offset="100%" stop-color="#450a0a"/>
-      </radialGradient>
-      <linearGradient id="hjfArc" x1="0%" y1="0%" x2="100%" y2="100%">
-        <stop offset="0%" stop-color="#f1f5f9"/>
-        <stop offset="100%" stop-color="#94a3b8"/>
-      </linearGradient>
-    </defs>
-    <circle cx="28" cy="28" r="22" fill="url(#hjfBall)" stroke="#7f1d1d" stroke-width="1"/>
-    <path d="M18,16 C12,24 12,35 20,42 C16,34 17,24 23,18 Z" fill="url(#hjfArc)" opacity="0.92"/>
-    <path d="M29,11 L35,11 L35,45 L29,45 Z" fill="#ffffff" opacity="0.92"/>
-    <path d="M21,26 L38,26 L38,31 L21,31 Z" fill="#ffffff" opacity="0.92"/>
-    <text x="58" y="34" font-family="Arial Black, Impact, Arial, sans-serif" font-size="29" font-weight="900" fill="#111827" letter-spacing="1.5">HJF</text>
-    <text x="58" y="45" font-family="Arial, sans-serif" font-size="6.4" font-weight="700" fill="#374151" letter-spacing="0.3">PT. HALMAHERA JAYA FERONIKEL</text>
-  </svg>`;
+  const OFF_COLS = ['code', 'name', 'indo', 'model', 'unit', 'qty', 'loc'];
+
+  function getHjfLogoSrc() {
+    if (typeof window !== 'undefined' && window.WB_HJF_LOGO_B64) {
+      return 'data:image/png;base64,' + window.WB_HJF_LOGO_B64;
+    }
+    return './vendor/hjf_logo.png';
+  }
+
+  function makeBlankOffRow() {
+    return { code: '', name: '', indo: '', model: '', unit: '', qty: '', loc: '' };
+  }
 
   let state = {
     activeTab: 'gas', // 'gas' | 'offbook'
@@ -53,28 +45,26 @@
     selectedRecordId: '',
     checkedIds: [],
     filterKind: 'all', // 'all' | 'gas' | 'offbook'
+    filterDateStart: '',
+    filterDateEnd: '',
     filterQuery: '',
-    // 气体草稿表单
     gasForm: {
       dept: '',
       date: todayStr(),
       person: '',
       gasType: '氧气',
       inputQty: 1,
-      inputUnit: '瓶', // '瓶' | '升'
+      inputUnit: '瓶',
       loc: 'kps氧气站',
       remark: '空瓶换满瓶1瓶',
       code: '',
       indo: ''
     },
-    // 不在帐草稿表单
     offForm: {
       dept: '',
       date: todayStr(),
       person: '',
-      items: [
-        { code: '', name: '', indo: '', model: '', unit: '个', qty: '', loc: '' }
-      ]
+      items: [makeBlankOffRow(), makeBlankOffRow(), makeBlankOffRow()]
     },
     _hydrated: false
   };
@@ -83,10 +73,18 @@
 
   function todayStr() {
     const d = new Date();
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function offsetDaysStr(deltaDays) {
+    const d = new Date();
+    d.setDate(d.getDate() + deltaDays);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function monthStartStr() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
   }
 
   function fmtDotDate(dStr) {
@@ -170,12 +168,12 @@
     };
   }
 
-  function buildOffbookRecord(opts) {
+  function buildOffbookRecords(opts) {
     const dept = String(opts.dept || '').trim();
     const date = normIsoDate(opts.date);
     const person = String(opts.person || '').trim();
     const rawItems = Array.isArray(opts.items) ? opts.items : [];
-    const items = rawItems
+    const cleaned = rawItems
       .filter(it => it && (it.name || it.code || it.model || it.qty || it.loc))
       .map(it => ({
         code: String(it.code || '').trim(),
@@ -186,32 +184,43 @@
         qty: it.qty === '' || it.qty == null ? '' : String(it.qty).trim(),
         loc: String(it.loc || '').trim()
       }));
-    if (person && items.length > 0 && items.length < 6 && !items.some(it => it.loc === person)) {
-      items.push({ code: '', name: '', indo: '', model: '', unit: '', qty: '', loc: person });
+    if (!cleaned.length) return [];
+
+    // 每张 A4 联单最多 6 行，超出自动分单（若需附领料人行则每单最多 5 行物资 + 1 行领料人，或直接放 6 行）
+    const out = [];
+    const maxPerSlip = 6;
+    for (let i = 0; i < cleaned.length; i += maxPerSlip) {
+      const chunk = cleaned.slice(i, i + maxPerSlip).map(x => ({ ...x }));
+      if (person && chunk.length < 6 && !chunk.some(it => it.loc === person)) {
+        chunk.push({ code: '', name: '', indo: '', model: '', unit: '', qty: '', loc: person });
+      }
+      out.push({
+        id: (i === 0 && opts.id) ? opts.id : uid(),
+        kind: 'offbook',
+        gasType: '',
+        dept,
+        date,
+        person,
+        loc: chunk[0] ? chunk[0].loc : '',
+        bottles: 0,
+        remark: chunk[0] ? chunk[0].model : '',
+        items: chunk,
+        printedAt: opts.printedAt || '',
+        createdAt: opts.createdAt || Date.now(),
+        source: opts.source || 'manual'
+      });
     }
-    return {
-      id: opts.id || uid(),
-      kind: 'offbook',
-      gasType: '',
-      dept,
-      date,
-      person,
-      loc: items[0] ? items[0].loc : '',
-      bottles: 0,
-      remark: items[0] ? items[0].model : '',
-      items,
-      printedAt: opts.printedAt || '',
-      createdAt: opts.createdAt || Date.now(),
-      source: opts.source || 'manual'
-    };
+    return out;
   }
 
   function persistState() {
     WB.Store.save(MOD_ID, {
       activeTab: state.activeTab,
-      records: state.records.slice(0, 500),
+      records: state.records.slice(0, 1000),
       selectedRecordId: state.selectedRecordId,
       filterKind: state.filterKind,
+      filterDateStart: state.filterDateStart,
+      filterDateEnd: state.filterDateEnd,
       gasForm: state.gasForm,
       offForm: state.offForm
     });
@@ -225,6 +234,8 @@
       if (saved.activeTab === 'gas' || saved.activeTab === 'offbook') state.activeTab = saved.activeTab;
       if (saved.selectedRecordId) state.selectedRecordId = saved.selectedRecordId;
       if (saved.filterKind) state.filterKind = saved.filterKind;
+      if (typeof saved.filterDateStart === 'string') state.filterDateStart = saved.filterDateStart;
+      if (typeof saved.filterDateEnd === 'string') state.filterDateEnd = saved.filterDateEnd;
       if (saved.gasForm && typeof saved.gasForm === 'object') state.gasForm = { ...state.gasForm, ...saved.gasForm };
       if (saved.offForm && typeof saved.offForm === 'object') {
         state.offForm = {
@@ -232,7 +243,7 @@
           ...saved.offForm,
           items: Array.isArray(saved.offForm.items) && saved.offForm.items.length
             ? saved.offForm.items
-            : [{ code: '', name: '', indo: '', model: '', unit: '个', qty: '', loc: '' }]
+            : [makeBlankOffRow(), makeBlankOffRow(), makeBlankOffRow()]
         };
       }
     }
@@ -247,44 +258,84 @@
       localStorage.removeItem(INBOX_KEY);
       const arr = JSON.parse(raw);
       if (Array.isArray(arr) && arr.length) {
-        return ingestGasItems(arr, silent);
+        return ingestIncomingItems(arr, silent);
       }
     } catch (_) {}
     return 0;
   }
 
-  function ingestGasItems(items, silent = false) {
+  /** 同时接收 HJF 推送的「气体」与「不在帐」条目 */
+  function ingestIncomingItems(items, silent = false) {
     if (!Array.isArray(items) || !items.length) return 0;
-    let added = 0;
-    let firstId = '';
+    const gasItems = [];
+    const offItems = [];
     for (const it of items) {
-      const rec = buildGasRecord({
-        gasType: it.gasType || it.name,
-        dept: it.dept,
-        date: it.date,
-        person: it.person,
-        bottles: it.bottles,
-        qty: it.qty,
-        unit: it.unit,
-        loc: it.loc,
-        remark: it.remark,
-        code: it.code || '',
-        indo: it.indo || '',
-        source: it.source || 'hjf'
-      });
-      state.records.unshift(rec);
-      if (!firstId) firstId = rec.id;
-      added++;
+      if (!it) continue;
+      if (it.kind === 'offbook') offItems.push(it);
+      else gasItems.push(it);
     }
-    if (added > 0) {
-      state.activeTab = 'gas';
-      state.selectedRecordId = firstId;
-      state.checkedIds = state.records.slice(0, added).map(r => r.id);
+
+    const newRecs = [];
+    for (const g of gasItems) {
+      newRecs.push(buildGasRecord({
+        gasType: g.gasType || g.name,
+        dept: g.dept,
+        date: g.date,
+        person: g.person,
+        bottles: g.bottles,
+        qty: g.qty,
+        unit: g.unit,
+        loc: g.loc,
+        remark: g.remark,
+        code: g.code || '',
+        indo: g.indo || '',
+        source: g.source || 'hjf'
+      }));
+    }
+
+    // 不在帐按「部门 + 领料人 + 日期」自动合并成联单（每 6 行自动分单）
+    if (offItems.length) {
+      const groups = new Map();
+      for (const o of offItems) {
+        const key = `${String(o.dept || '').trim()}||${String(o.person || '').trim()}||${normIsoDate(o.date)}`;
+        if (!groups.has(key)) {
+          groups.set(key, { dept: o.dept || '', person: o.person || '', date: normIsoDate(o.date), source: o.source || 'hjf', items: [] });
+        }
+        groups.get(key).items.push({
+          code: o.code || '',
+          name: o.name || '',
+          indo: o.indo || '',
+          model: o.model || o.remark || '',
+          unit: o.unit || '',
+          qty: o.qty ?? '',
+          loc: o.loc || ''
+        });
+      }
+      for (const grp of groups.values()) {
+        const built = buildOffbookRecords(grp);
+        newRecs.push(...built);
+      }
+    }
+
+    if (newRecs.length) {
+      for (let i = newRecs.length - 1; i >= 0; i--) {
+        state.records.unshift(newRecs[i]);
+      }
+      state.activeTab = gasItems.length ? 'gas' : 'offbook';
+      state.selectedRecordId = newRecs[0].id;
+      state.checkedIds = newRecs.map(r => r.id);
       persistState();
-      if (!silent) U.toast(`✅ 已自动导入 ${added} 张气体领用单，可直接预览/打印/导出 Excel`, 'success');
+      if (!silent) {
+        const gasSlipCnt = newRecs.filter(r => r.kind === 'gas').length;
+        const offSlipCnt = newRecs.filter(r => r.kind === 'offbook').length;
+        const parts = [];
+        if (gasSlipCnt) parts.push(`气体 ${gasSlipCnt} 张`);
+        if (offSlipCnt) parts.push(`不在帐 ${offSlipCnt} 张`);
+        U.toast(`✅ 已自动导入 ${parts.join(' + ')} 领用单，可直接预览/打印/导出`, 'success');
+      }
       if (activeRoot && activeRoot.isConnected) renderModule(activeRoot);
     }
-    return added;
+    return newRecs.length;
   }
 
   function getActivePreviewRecord() {
@@ -310,12 +361,35 @@
         indo: f.indo
       });
     }
-    return buildOffbookRecord({
+    const built = buildOffbookRecords({
       id: '__preview__',
       dept: state.offForm.dept,
       date: state.offForm.date,
       person: state.offForm.person,
       items: state.offForm.items
+    });
+    return built[0] || {
+      id: '__preview__',
+      kind: 'offbook',
+      dept: state.offForm.dept,
+      date: state.offForm.date,
+      person: state.offForm.person,
+      items: []
+    };
+  }
+
+  function getFilteredRecords() {
+    const q = (state.filterQuery || '').trim().toLowerCase();
+    const ds = (state.filterDateStart || '').trim();
+    const de = (state.filterDateEnd || '').trim();
+    return state.records.filter(r => {
+      if (state.filterKind !== 'all' && r.kind !== state.filterKind) return false;
+      const rd = normIsoDate(r.date);
+      if (ds && rd < ds) return false;
+      if (de && rd > de) return false;
+      if (!q) return true;
+      const hay = `${r.dept} ${r.date} ${r.person} ${r.gasType} ${r.loc} ${r.remark} ${(r.items || []).map(x => `${x.code} ${x.name} ${x.model} ${x.loc}`).join(' ')}`.toLowerCase();
+      return hay.includes(q);
     });
   }
 
@@ -341,7 +415,7 @@
     return `
       <div class="gb-slip">
         <div class="gb-top-box">
-          <div class="gb-logo-wrap">${HJF_LOGO_SVG}</div>
+          <div class="gb-logo-wrap"><img src="${getHjfLogoSrc()}" alt="HJF" class="gb-logo-img"/></div>
           <div class="gb-title">物资领用单Equipment (Materials) Borrow List</div>
         </div>
         <div class="gb-meta-bar">
@@ -397,7 +471,8 @@
       .gb-slip { width: 100%; margin-bottom: 14mm; }
       .gb-slip:last-child { margin-bottom: 0; }
       .gb-top-box { border: 1px solid #000; border-bottom: none; display: flex; align-items: center; padding: 5px 10px; min-height: 52px; }
-      .gb-logo-wrap { flex: 0 0 132px; }
+      .gb-logo-wrap { flex: 0 0 132px; display: flex; align-items: center; }
+      .gb-logo-img { max-width: 126px; max-height: 42px; width: auto; height: auto; display: block; object-fit: contain; }
       .gb-title { flex: 1; text-align: center; font-size: 16px; font-weight: 900; letter-spacing: 0.4px; padding-right: 26px; font-family: "SimHei", "Microsoft YaHei", serif; }
       .gb-meta-bar { border: 1px solid #000; border-bottom: none; padding: 5px 8px; font-size: 11.5px; line-height: 1.4; }
       .gb-tbl { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 11px; }
@@ -440,9 +515,7 @@
       </html>`);
     win.document.close();
     win.focus();
-    setTimeout(() => {
-      try { win.print(); } catch (_) {}
-    }, 260);
+    setTimeout(() => { try { win.print(); } catch (_) {} }, 280);
 
     const nowStr = new Date().toLocaleString('zh-CN', { hour12: false });
     let touched = false;
@@ -458,19 +531,26 @@
     }
   }
 
-  function writeOneSlipToExcelSheet(ws, rec, startRow) {
+  function writeOneSlipToExcelSheet(ws, rec, startRow, logoImageId) {
     const thin = { style: 'thin', color: { argb: 'FF000000' } };
     const allBorder = { top: thin, left: thin, bottom: thin, right: thin };
 
-    // Row 1: Logo + Title (merged A..H)
+    // Row 1: Logo + Title
     const rTitle = startRow;
     ws.mergeCells(rTitle, 1, rTitle, 2);
     ws.mergeCells(rTitle, 3, rTitle, 8);
-    ws.getRow(rTitle).height = 38;
-    const cLogo = ws.getCell(rTitle, 1);
-    cLogo.value = 'HJF\nPT. HALMAHERA JAYA FERONIKEL';
-    cLogo.font = { name: 'Arial', size: 11, bold: true, color: { argb: 'FF991B1B' } };
-    cLogo.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+    ws.getRow(rTitle).height = 42;
+    if (logoImageId != null) {
+      ws.addImage(logoImageId, {
+        tl: { col: 0.12, row: rTitle - 0.88 },
+        ext: { width: 122, height: 38 }
+      });
+    } else {
+      const cLogo = ws.getCell(rTitle, 1);
+      cLogo.value = 'HJF\nPT. HALMAHERA JAYA FERONIKEL';
+      cLogo.font = { name: 'Arial', size: 10, bold: true, color: { argb: 'FF991B1B' } };
+      cLogo.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+    }
     const cTitle = ws.getCell(rTitle, 3);
     cTitle.value = '物资领用单Equipment (Materials) Borrow List';
     cTitle.font = { name: 'SimHei', size: 14, bold: true };
@@ -494,7 +574,7 @@
     cMeta.alignment = { horizontal: 'left', vertical: 'middle' };
     for (let c = 1; c <= 8; c++) ws.getCell(rMeta, c).border = allBorder;
 
-    // Row 3: Table headers
+    // Row 3: Headers
     const rHdr = startRow + 2;
     ws.getRow(rHdr).height = 28;
     const headers = ['序号', '编码', '存货名称\nDescription', '印尼语Indonesia', '规格型号\nModel', '单位', '数量', '存货位置'];
@@ -522,7 +602,7 @@
       });
     }
 
-    // Row 10: Notes (merged A..H)
+    // Row 10: Notes
     const rNote = startRow + 9;
     ws.mergeCells(rNote, 1, rNote, 8);
     ws.getRow(rNote).height = 54;
@@ -543,6 +623,7 @@
     const s3 = ws.getCell(rSign, 6); s3.value = '仓储领导pimpinan warehouse'; s3.font = { name: 'SimSun', size: 10, bold: true }; s3.alignment = { horizontal: 'right', vertical: 'middle' };
   }
 
+  /** 导出同版式 A4 上下两联 Excel */
   async function exportRecordsExcel(recs) {
     const list = (Array.isArray(recs) ? recs : [recs]).filter(Boolean);
     if (!list.length) {
@@ -552,6 +633,10 @@
     if (window.ExcelJS) {
       try {
         const wb = new ExcelJS.Workbook();
+        let logoImageId = null;
+        if (window.WB_HJF_LOGO_B64) {
+          logoImageId = wb.addImage({ base64: window.WB_HJF_LOGO_B64, extension: 'png' });
+        }
         const usedNames = new Set();
         list.forEach((rec, idx) => {
           const baseName = `${rec.kind === 'gas' ? (rec.gasType || '气体') : '不在帐'}_${(rec.dept || '领用单').replace(/[\\/?*[\]:]/g, '').slice(0, 12)}_${idx + 1}`;
@@ -562,7 +647,7 @@
 
           const ws = wb.addWorksheet(sName, {
             pageSetup: {
-              paperSize: 9, // A4
+              paperSize: 9,
               orientation: 'portrait',
               fitToPage: true,
               fitToWidth: 1,
@@ -574,10 +659,10 @@
             { width: 6 }, { width: 13 }, { width: 15 }, { width: 17 },
             { width: 25 }, { width: 7 }, { width: 8 }, { width: 15 }
           ];
-          writeOneSlipToExcelSheet(ws, rec, 1);
+          writeOneSlipToExcelSheet(ws, rec, 1, logoImageId);
           ws.getRow(12).height = 20;
           ws.getRow(13).height = 14;
-          writeOneSlipToExcelSheet(ws, rec, 14);
+          writeOneSlipToExcelSheet(ws, rec, 14, logoImageId);
         });
 
         const buf = await wb.xlsx.writeBuffer();
@@ -590,14 +675,13 @@
         a.download = fname;
         a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-        U.toast(`✅ 已导出同版式 Excel：${fname}`, 'success');
+        U.toast(`✅ 已导出同版式 Excel（含官方Logo）：${fname}`, 'success');
         return;
       } catch (err) {
         console.warn('[GasBorrow ExcelJS]', err);
       }
     }
 
-    // SheetJS 兜底导出
     if (window.XLSX) {
       const wb = XLSX.utils.book_new();
       list.forEach((rec, idx) => {
@@ -626,29 +710,204 @@
     }
   }
 
+  /** 按当前筛选时间段导出账单明细 + 汇总统计 Excel */
+  async function exportBillingLedgerExcel(recs) {
+    const list = Array.isArray(recs) ? recs : [];
+    if (!list.length) {
+      U.toast('当前时间范围内没有可导出的账单记录', 'warn');
+      return;
+    }
+    const detailRows = [];
+    const summaryMap = new Map();
+
+    list.forEach(r => {
+      const typeLabel = r.kind === 'gas' ? '气体' : '不在帐';
+      const dateStr = normIsoDate(r.date);
+      const printLabel = r.printedAt ? '已打印' : '未打印';
+      const srcLabel = r.source === 'hjf' ? 'HJF推送' : '手动填单';
+
+      if (r.kind === 'gas') {
+        const first = (r.items && r.items[0]) || {};
+        const qtyNum = Number(r.bottles || first.qty) || 0;
+        const name = r.gasType || first.name || '气体';
+        const unit = first.unit || '瓶';
+        const loc = r.loc || first.loc || '';
+        detailRows.push([
+          dateStr, typeLabel, r.dept || '', r.person || '', first.code || '', name,
+          first.indo || '', r.remark || '', unit, qtyNum, loc, printLabel, srcLabel
+        ]);
+        const sk = `${typeLabel}||${r.dept || ''}||${name}||${unit}`;
+        const acc = summaryMap.get(sk) || { typeLabel, dept: r.dept || '', name, unit, qty: 0, count: 0 };
+        acc.qty += qtyNum;
+        acc.count += 1;
+        summaryMap.set(sk, acc);
+      } else {
+        const validItems = (r.items || []).filter(it => it && (it.name || it.code || it.model || it.qty));
+        const rowsToPush = validItems.length ? validItems : [{ code: '', name: '', indo: '', model: r.remark || '', unit: '', qty: '', loc: r.loc || '' }];
+        rowsToPush.forEach(it => {
+          const qtyNum = Number(String(it.qty ?? '').replace(/,/g, '').trim());
+          detailRows.push([
+            dateStr, typeLabel, r.dept || '', r.person || '', it.code || '', it.name || '',
+            it.indo || '', it.model || '', it.unit || '', Number.isFinite(qtyNum) && it.qty !== '' ? qtyNum : (it.qty ?? ''),
+            it.loc || '', printLabel, srcLabel
+          ]);
+          const sk = `${typeLabel}||${r.dept || ''}||${it.name || it.code || '未命名'}||${it.unit || ''}`;
+          const acc = summaryMap.get(sk) || { typeLabel, dept: r.dept || '', name: it.name || it.code || '未命名', unit: it.unit || '', qty: 0, count: 0 };
+          acc.qty += Number.isFinite(qtyNum) ? qtyNum : 0;
+          acc.count += 1;
+          summaryMap.set(sk, acc);
+        });
+      }
+    });
+
+    const summaryRows = Array.from(summaryMap.values())
+      .sort((a, b) => a.typeLabel.localeCompare(b.typeLabel) || a.dept.localeCompare(b.dept) || a.name.localeCompare(b.name))
+      .map(s => [s.typeLabel, s.dept, s.name, s.unit, Math.round(s.qty * 100) / 100, s.count]);
+
+    const rangeTag = (state.filterDateStart || state.filterDateEnd)
+      ? `${state.filterDateStart || '起'}_至_${state.filterDateEnd || '今'}`
+      : `全部_${todayStr()}`;
+    const fname = `气体与不在帐账单记录_${rangeTag}.xlsx`;
+
+    if (window.ExcelJS) {
+      try {
+        const wb = new ExcelJS.Workbook();
+        const thin = { style: 'thin', color: { argb: 'FFCBD5E1' } };
+        const border = { top: thin, left: thin, bottom: thin, right: thin };
+
+        const ws1 = wb.addWorksheet('账单明细');
+        const h1 = ['日期', '类型', '领料部门', '领料人', '编码', '存货名称', '印尼语', '规格型号/备注', '单位', '数量', '存货位置', '打印状态', '来源'];
+        ws1.addRow(h1);
+        ws1.getRow(1).eachCell(c => {
+          c.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+          c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
+          c.alignment = { horizontal: 'center', vertical: 'middle' };
+          c.border = border;
+        });
+        ws1.getRow(1).height = 24;
+        detailRows.forEach(r => {
+          const row = ws1.addRow(r);
+          row.eachCell(c => { c.border = border; c.alignment = { vertical: 'middle' }; });
+        });
+        ws1.columns = [
+          { width: 12 }, { width: 9 }, { width: 18 }, { width: 12 }, { width: 15 }, { width: 22 },
+          { width: 16 }, { width: 24 }, { width: 8 }, { width: 10 }, { width: 14 }, { width: 10 }, { width: 10 }
+        ];
+
+        const ws2 = wb.addWorksheet('汇总统计');
+        const h2 = ['类型', '领料部门', '物资名称', '单位', '合计数量', '单据/条数'];
+        ws2.addRow(h2);
+        ws2.getRow(1).eachCell(c => {
+          c.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+          c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0369A1' } };
+          c.alignment = { horizontal: 'center', vertical: 'middle' };
+          c.border = border;
+        });
+        ws2.getRow(1).height = 24;
+        summaryRows.forEach(r => {
+          const row = ws2.addRow(r);
+          row.eachCell(c => { c.border = border; c.alignment = { vertical: 'middle' }; });
+        });
+        ws2.columns = [{ width: 10 }, { width: 20 }, { width: 24 }, { width: 10 }, { width: 12 }, { width: 12 }];
+
+        const buf = await wb.xlsx.writeBuffer();
+        const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = fname;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+        U.toast(`✅ 已导出账单记录（${detailRows.length} 条明细）：${fname}`, 'success');
+        return;
+      } catch (err) {
+        console.warn('[Billing ExcelJS]', err);
+      }
+    }
+
+    if (window.XLSX) {
+      const wb = XLSX.utils.book_new();
+      const ws1 = XLSX.utils.aoa_to_sheet([
+        ['日期', '类型', '领料部门', '领料人', '编码', '存货名称', '印尼语', '规格型号/备注', '单位', '数量', '存货位置', '打印状态', '来源'],
+        ...detailRows
+      ]);
+      const ws2 = XLSX.utils.aoa_to_sheet([
+        ['类型', '领料部门', '物资名称', '单位', '合计数量', '单据/条数'],
+        ...summaryRows
+      ]);
+      XLSX.utils.book_append_sheet(wb, ws1, '账单明细');
+      XLSX.utils.book_append_sheet(wb, ws2, '汇总统计');
+      XLSX.writeFile(wb, fname);
+      U.toast(`✅ 已导出账单记录（${detailRows.length} 条明细）`, 'success');
+    }
+  }
+
+  /** 处理不在帐 Excel 表格粘贴（支持直接从 Excel/WPS/HJF 复制多行多列自动往下排） */
+  function handleOffExcelPaste(e, startRowIdx, startColIdx, root) {
+    const text = (e.clipboardData && e.clipboardData.getData('text/plain')) || '';
+    if (!text) return;
+    const rawLines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+    while (rawLines.length && !rawLines[rawLines.length - 1].trim()) rawLines.pop();
+    const isMulti = rawLines.length > 1 || rawLines[0].includes('\t');
+    if (!isMulti) return; // 单个纯文本走默认粘贴
+
+    e.preventDefault();
+    let appliedRows = 0;
+
+    rawLines.forEach((line, rOffset) => {
+      const cols = line.split('\t').map(v => v.trim());
+      if (cols.every(v => !v)) return;
+      const targetRowIdx = startRowIdx + rOffset;
+      while (state.offForm.items.length <= targetRowIdx) {
+        state.offForm.items.push(makeBlankOffRow());
+      }
+      const targetRow = state.offForm.items[targetRowIdx];
+
+      // 智能识别：若粘贴了 HJF 14 列整行（车间|领料人|仓库|编码|名称|数量|单位|...|备注）
+      if (cols.length >= 12 && startColIdx === 0) {
+        if (rOffset === 0 && !state.offForm.dept && cols[0]) state.offForm.dept = cols[0];
+        if (rOffset === 0 && !state.offForm.person && cols[1]) state.offForm.person = cols[1];
+        targetRow.loc = cols[2] || '';
+        targetRow.code = cols[3] || '';
+        targetRow.name = cols[4] || '';
+        targetRow.qty = cols[5] || '';
+        targetRow.unit = cols[6] || '';
+        targetRow.model = cols[11] || '';
+      } else {
+        for (let cOffset = 0; cOffset < cols.length; cOffset++) {
+          const cIdx = startColIdx + cOffset;
+          if (cIdx >= OFF_COLS.length) break;
+          targetRow[OFF_COLS[cIdx]] = cols[cOffset];
+        }
+      }
+      appliedRows++;
+    });
+
+    if (appliedRows > 0) {
+      state.selectedRecordId = '';
+      U.toast(`📋 已按 Excel 格式自动向下排入 ${appliedRows} 行（共 ${state.offForm.items.length} 行）`, 'success');
+      renderModule(root);
+    }
+  }
+
   function renderModule(root) {
     activeRoot = root;
     const previewRec = getActivePreviewRecord();
-    const q = (state.filterQuery || '').trim().toLowerCase();
-    const filteredRecords = state.records.filter(r => {
-      if (state.filterKind !== 'all' && r.kind !== state.filterKind) return false;
-      if (!q) return true;
-      const hay = `${r.dept} ${r.date} ${r.person} ${r.gasType} ${r.loc} ${r.remark} ${(r.items || []).map(x => `${x.code} ${x.name} ${x.model}`).join(' ')}`.toLowerCase();
-      return hay.includes(q);
-    });
+    const filteredRecords = getFilteredRecords();
     const checkedSet = new Set(state.checkedIds);
     const gasCount = state.records.filter(r => r.kind === 'gas').length;
     const offCount = state.records.filter(r => r.kind === 'offbook').length;
+    const filteredGasBottles = filteredRecords.filter(r => r.kind === 'gas').reduce((s, r) => s + (Number(r.bottles) || 0), 0);
+    const filteredOffCount = filteredRecords.filter(r => r.kind === 'offbook').length;
 
     root.innerHTML = `
       <style>
         .gb-wrap { display:flex; flex-direction:column; gap:12px; padding:12px 14px 20px; }
         .gb-top { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; background:var(--card-bg,#fff); border:1px solid var(--border,#e2e8f0); border-radius:12px; padding:10px 14px; }
-        .gb-tabs { display:flex; gap:6px; align-items:center; }
+        .gb-tabs { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
         .gb-tab { border:1px solid #cbd5e1; background:#f8fafc; color:#334155; padding:6px 14px; border-radius:8px; font-weight:700; font-size:13px; cursor:pointer; }
         .gb-tab.active { background:#0f172a; color:#fff; border-color:#0f172a; }
-        .gb-main { display:grid; grid-template-columns: minmax(360px, 460px) 1fr; gap:14px; align-items:start; }
-        @media (max-width: 1080px) { .gb-main { grid-template-columns: 1fr; } }
+        .gb-main { display:grid; grid-template-columns: minmax(420px, 540px) 1fr; gap:14px; align-items:start; }
+        @media (max-width: 1120px) { .gb-main { grid-template-columns: 1fr; } }
         .gb-card { background:#fff; border:1px solid #e2e8f0; border-radius:12px; padding:14px; box-shadow:0 1px 3px rgba(15,23,42,.04); }
         .gb-field-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px; }
         .gb-field label { display:block; font-size:11.5px; font-weight:700; color:#475569; margin-bottom:4px; }
@@ -658,7 +917,8 @@
         .gb-preview-sheet .gb-slip { margin-bottom:20px; }
         .gb-preview-sheet .gb-slip:last-child { margin-bottom:0; }
         .gb-preview-sheet .gb-top-box { border:1px solid #000; border-bottom:none; display:flex; align-items:center; padding:4px 8px; min-height:46px; }
-        .gb-preview-sheet .gb-logo-wrap { flex:0 0 120px; }
+        .gb-preview-sheet .gb-logo-wrap { flex:0 0 124px; display:flex; align-items:center; }
+        .gb-preview-sheet .gb-logo-img { max-width:118px; max-height:38px; width:auto; height:auto; display:block; object-fit:contain; }
         .gb-preview-sheet .gb-title { flex:1; text-align:center; font-size:15px; font-weight:900; padding-right:16px; font-family:"SimHei","Microsoft YaHei",serif; }
         .gb-preview-sheet .gb-meta-bar { border:1px solid #000; border-bottom:none; padding:4px 8px; font-size:11.5px; }
         .gb-preview-sheet .gb-tbl { width:100%; border-collapse:collapse; table-layout:fixed; font-size:11px; }
@@ -666,32 +926,38 @@
         .gb-preview-sheet .gb-tbl td.gb-l { text-align:left; }
         .gb-preview-sheet .gb-notes { border:1px solid #000; border-top:none; padding:5px 7px; font-size:9.5px; line-height:1.45; color:#555; }
         .gb-preview-sheet .gb-sign-row { display:flex; justify-content:space-between; padding:5px 30px 0 4px; font-size:11px; font-weight:600; }
+        .gb-xl-wrap { border:1px solid #94a3b8; border-radius:6px; overflow:auto; max-height:310px; background:#fff; margin-bottom:10px; }
+        .gb-xl-tbl { width:100%; min-width:520px; border-collapse:collapse; font-size:12px; }
+        .gb-xl-tbl th { background:#f1f5f9; color:#334155; font-weight:700; border:1px solid #cbd5e1; padding:5px 4px; text-align:center; position:sticky; top:0; z-index:2; user-select:none; }
+        .gb-xl-tbl td { border:1px solid #cbd5e1; padding:0; height:28px; background:#fff; }
+        .gb-xl-tbl td.gb-xl-rn { background:#f8fafc; color:#64748b; text-align:center; font-size:11px; font-weight:700; width:28px; user-select:none; }
+        .gb-xl-tbl td input { width:100%; height:28px; border:none; outline:none; padding:0 5px; font-size:12px; background:transparent; color:#0f172a; }
+        .gb-xl-tbl td input:focus { background:#eff6ff; box-shadow:inset 0 0 0 1.5px #2563eb; }
         .gb-rec-table { width:100%; border-collapse:collapse; font-size:12.5px; }
         .gb-rec-table th, .gb-rec-table td { border-bottom:1px solid #e2e8f0; padding:7px 8px; text-align:left; }
-        .gb-rec-table th { background:#f8fafc; color:#475569; font-weight:700; position:sticky; top:0; }
+        .gb-rec-table th { background:#f8fafc; color:#475569; font-weight:700; position:sticky; top:0; z-index:2; }
         .gb-rec-row { cursor:pointer; }
         .gb-rec-row:hover { background:#f1f5f9; }
         .gb-rec-row.active { background:#eff6ff; }
         .gb-badge { display:inline-block; padding:2px 7px; border-radius:999px; font-size:11px; font-weight:700; }
         .gb-badge-gas { background:#dbeafe; color:#1d4ed8; }
         .gb-badge-off { background:#fef3c7; color:#b45309; }
-        .gb-off-tbl { width:100%; border-collapse:collapse; font-size:12px; margin-bottom:8px; }
-        .gb-off-tbl th, .gb-off-tbl td { border:1px solid #e2e8f0; padding:4px; }
-        .gb-off-tbl input { width:100%; border:none; outline:none; font-size:12px; padding:2px 4px; background:transparent; }
+        .gb-quick-btn { height:28px; padding:0 8px; font-size:11.5px; border:1px solid #cbd5e1; background:#fff; color:#334155; border-radius:6px; cursor:pointer; font-weight:600; }
+        .gb-quick-btn:hover { background:#f1f5f9; }
       </style>
 
       <div class="gb-wrap">
         <div class="gb-top">
           <div class="gb-tabs">
             <button class="gb-tab ${state.activeTab === 'gas' ? 'active' : ''}" id="gb-tab-gas">⛽ 气体领用单 (氧气/二氧化碳)</button>
-            <button class="gb-tab ${state.activeTab === 'offbook' ? 'active' : ''}" id="gb-tab-off">📋 不在帐领用单 (同模板)</button>
-            <span style="font-size:12px;color:#64748b;margin-left:6px;">历史记录：<b>${state.records.length}</b> 张（气体 ${gasCount} · 不在帐 ${offCount}）</span>
+            <button class="gb-tab ${state.activeTab === 'offbook' ? 'active' : ''}" id="gb-tab-off">📋 不在帐领用单 (Excel表格粘贴)</button>
+            <span style="font-size:12px;color:#64748b;margin-left:4px;">账单总计：<b>${state.records.length}</b> 张（气体 ${gasCount} · 不在帐 ${offCount}）</span>
           </div>
           <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
             <button class="btn btn-primary" id="gb-print-cur">🖨️ 打印当前联单(A4两联)</button>
-            <button class="btn" id="gb-exp-cur">📥 导出当前 Excel</button>
-            <button class="btn" id="gb-print-batch" ${checkedSet.size ? '' : 'disabled'}>🖨️ 批量打印选中(${checkedSet.size})</button>
-            <button class="btn" id="gb-exp-batch" ${checkedSet.size ? '' : 'disabled'}>📥 批量导出 Excel(${checkedSet.size})</button>
+            <button class="btn" id="gb-exp-cur">📥 导出当前联单 Excel</button>
+            <button class="btn" id="gb-print-batch" ${checkedSet.size ? '' : 'disabled'}>🖨️ 批量打印(${checkedSet.size})</button>
+            <button class="btn" id="gb-exp-batch" ${checkedSet.size ? '' : 'disabled'}>📥 批量联单 Excel(${checkedSet.size})</button>
           </div>
         </div>
 
@@ -699,7 +965,7 @@
           <!-- 左侧：快速填单区 -->
           <div class="gb-card">
             ${state.activeTab === 'gas' ? `
-              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:6px;flex-wrap:wrap;">
                 <div style="font-weight:800;font-size:14px;color:#0f172a;">⛽ 氧气 / 二氧化碳自动换算开单</div>
                 <span style="font-size:11px;color:#0369a1;background:#e0f2fe;padding:2px 8px;border-radius:999px;font-weight:700;">40升=1瓶 · 氧气→kps氧气站 · 二氧化碳→P7</span>
               </div>
@@ -742,16 +1008,19 @@
                 <input id="gb-gas-remark" value="${esc(state.gasForm.remark)}" placeholder="空瓶换满瓶14瓶"/>
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <button class="btn btn-primary" id="gb-save-gas" style="flex:1;">✅ 生成并保存记录</button>
+                <button class="btn btn-primary" id="gb-save-gas" style="flex:1;">✅ 生成并记入账单</button>
                 <button class="btn" id="gb-save-print-gas">🖨️ 生成并直接打印</button>
               </div>
               <div style="margin-top:10px;padding:8px 10px;background:#f8fafc;border:1px dashed #cbd5e1;border-radius:8px;font-size:11.5px;color:#475569;line-height:1.5;">
-                💡 <b>与 HJF 自动联动</b>：在「HJF 出库核算」核算完成后，下方会自动弹出<b>「⛽ 气体检出面板」</b>（类似钢材换算面板），勾选需要的氧气/二氧化碳点推送，即可批量自动生成记录并打印。
+                💡 <b>与 HJF 自动联动</b>：在「HJF 出库核算」核算完成后，下方会自动检出<b>气体</b>与<b>不在帐物资</b>，勾选推送即可批量生成联单与账单记录。
               </div>
             ` : `
-              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-                <div style="font-weight:800;font-size:14px;color:#0f172a;">📋 不在帐物资领用单（同版式）</div>
-                <button class="btn" id="gb-off-addrow" style="padding:3px 9px;font-size:12px;">+ 加一行</button>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:6px;flex-wrap:wrap;">
+                <div style="font-weight:800;font-size:14px;color:#0f172a;">📋 不在帐物资领用单（Excel 表格面板）</div>
+                <div style="display:flex;gap:5px;">
+                  <button class="btn" id="gb-off-addrow" style="padding:3px 9px;font-size:12px;">+ 加一行</button>
+                  <button class="btn" id="gb-off-clear" style="padding:3px 9px;font-size:12px;color:#e11d48;">清空表</button>
+                </div>
               </div>
               <div class="gb-field-grid">
                 <div class="gb-field">
@@ -767,36 +1036,39 @@
                   <input id="gb-off-person" value="${esc(state.offForm.person)}" placeholder="例如：张三"/>
                 </div>
               </div>
-              <div style="overflow-x:auto;">
-                <table class="gb-off-tbl">
+              <div style="font-size:11.5px;color:#0369a1;background:#f0f9ff;border:1px solid #bae6fd;border-radius:6px;padding:5px 8px;margin-bottom:8px;">
+                📌 <b>Excel 粘贴直通</b>：点击任意单元格按 <code>Ctrl+V</code> 直接粘贴 Excel / HJF 多行数据，自动向下扩行排布（超 6 行自动分页生成多张联单）。
+              </div>
+              <div class="gb-xl-wrap">
+                <table class="gb-xl-tbl">
                   <thead>
-                    <tr style="background:#f8fafc;">
+                    <tr>
+                      <th style="width:28px;">#</th>
                       <th style="width:74px;">编码</th>
-                      <th>物资名称</th>
-                      <th>规格/备注</th>
+                      <th style="min-width:96px;">存货名称</th>
+                      <th style="width:66px;">印尼语</th>
+                      <th style="min-width:96px;">规格/备注</th>
                       <th style="width:46px;">单位</th>
                       <th style="width:54px;">数量</th>
                       <th style="width:74px;">位置</th>
-                      <th style="width:26px;"></th>
+                      <th style="width:24px;"></th>
                     </tr>
                   </thead>
                   <tbody>
                     ${state.offForm.items.map((it, idx) => `
                       <tr>
-                        <td><input data-off-idx="${idx}" data-off-k="code" value="${esc(it.code)}" placeholder="选填"/></td>
-                        <td><input data-off-idx="${idx}" data-off-k="name" value="${esc(it.name)}" placeholder="物资名称"/></td>
-                        <td><input data-off-idx="${idx}" data-off-k="model" value="${esc(it.model)}" placeholder="规格/备注"/></td>
-                        <td><input data-off-idx="${idx}" data-off-k="unit" value="${esc(it.unit)}" placeholder="个"/></td>
-                        <td><input data-off-idx="${idx}" data-off-k="qty" value="${esc(it.qty)}" placeholder="数量"/></td>
-                        <td><input data-off-idx="${idx}" data-off-k="loc" value="${esc(it.loc)}" placeholder="仓/位"/></td>
-                        <td style="text-align:center;"><button type="button" data-off-del="${idx}" style="border:none;background:none;color:#e11d48;cursor:pointer;font-weight:700;">×</button></td>
+                        <td class="gb-xl-rn">${idx + 1}</td>
+                        ${OFF_COLS.map((ck, cIdx) => `
+                          <td><input data-off-idx="${idx}" data-off-col="${cIdx}" data-off-k="${ck}" value="${esc(it[ck] ?? '')}" /></td>
+                        `).join('')}
+                        <td style="text-align:center;"><button type="button" data-off-del="${idx}" style="border:none;background:none;color:#e11d48;cursor:pointer;font-weight:700;width:100%;height:26px;">×</button></td>
                       </tr>
                     `).join('')}
                   </tbody>
                 </table>
               </div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
-                <button class="btn btn-primary" id="gb-save-off" style="flex:1;">✅ 生成不在帐领用单并保存</button>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="btn btn-primary" id="gb-save-off" style="flex:1;">✅ 生成不在帐领用单并记入账单</button>
                 <button class="btn" id="gb-save-print-off">🖨️ 生成并直接打印</button>
               </div>
             `}
@@ -819,24 +1091,40 @@
           </div>
         </div>
 
-        <!-- 底部：云端历史记录表 -->
+        <!-- 底部：云端账单记录 + 自由时间导出 -->
         <div class="gb-card">
           <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
-            <div style="display:flex;align-items:center;gap:8px;">
-              <span style="font-weight:800;font-size:14px;color:#0f172a;">🗂️ 领用单历史记录（云端 D1 自动同步）</span>
-              <select id="gb-filter-kind" style="height:30px;border:1px solid #cbd5e1;border-radius:6px;padding:0 8px;font-size:12px;">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+              <span style="font-weight:800;font-size:14px;color:#0f172a;">🗂️ 账单记录（云端 D1 实时同步）</span>
+              <select id="gb-filter-kind" style="height:28px;border:1px solid #cbd5e1;border-radius:6px;padding:0 8px;font-size:12px;">
                 <option value="all" ${state.filterKind === 'all' ? 'selected' : ''}>全部类型 (${state.records.length})</option>
                 <option value="gas" ${state.filterKind === 'gas' ? 'selected' : ''}>仅气体 (${gasCount})</option>
                 <option value="offbook" ${state.filterKind === 'offbook' ? 'selected' : ''}>仅不在帐 (${offCount})</option>
               </select>
+              <span style="font-size:12px;color:#64748b;margin-left:4px;">时间：</span>
+              <input type="date" id="gb-date-start" value="${esc(state.filterDateStart)}" style="height:28px;border:1px solid #cbd5e1;border-radius:6px;padding:0 6px;font-size:12px;"/>
+              <span style="color:#94a3b8;">~</span>
+              <input type="date" id="gb-date-end" value="${esc(state.filterDateEnd)}" style="height:28px;border:1px solid #cbd5e1;border-radius:6px;padding:0 6px;font-size:12px;"/>
+              <button class="gb-quick-btn" id="gb-q-today">今天</button>
+              <button class="gb-quick-btn" id="gb-q-7d">近7天</button>
+              <button class="gb-quick-btn" id="gb-q-month">本月</button>
+              <button class="gb-quick-btn" id="gb-q-all">全部</button>
             </div>
-            <div style="display:flex;gap:6px;align-items:center;">
-              <input id="gb-filter-q" value="${esc(state.filterQuery)}" placeholder="搜索部门 / 领料人 / 物资 / 日期..." style="height:30px;width:220px;border:1px solid #cbd5e1;border-radius:6px;padding:0 8px;font-size:12px;"/>
-              <button class="btn" id="gb-del-checked" ${checkedSet.size ? '' : 'disabled'} style="color:#e11d48;">🗑️ 删除选中(${checkedSet.size})</button>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+              <input id="gb-filter-q" value="${esc(state.filterQuery)}" placeholder="搜索部门/领料人/物资..." style="height:28px;width:170px;border:1px solid #cbd5e1;border-radius:6px;padding:0 8px;font-size:12px;"/>
+              <button class="btn btn-primary" id="gb-exp-billing" style="height:28px;padding:0 10px;font-size:12px;">📊 导出账单明细 Excel (${filteredRecords.length}单)</button>
+              <button class="btn" id="gb-del-checked" ${checkedSet.size ? '' : 'disabled'} style="height:28px;padding:0 8px;font-size:12px;color:#e11d48;">🗑️ 删选中(${checkedSet.size})</button>
             </div>
           </div>
 
-          <div style="max-height:300px;overflow:auto;border:1px solid #e2e8f0;border-radius:8px;">
+          <div style="font-size:12px;color:#475569;margin-bottom:8px;display:flex;gap:14px;flex-wrap:wrap;">
+            <span>当前筛选：<b>${filteredRecords.length}</b> 张账单</span>
+            <span>气体合计：<b>${filteredGasBottles}</b> 瓶</span>
+            <span>不在帐单据：<b>${filteredOffCount}</b> 张</span>
+            ${(state.filterDateStart || state.filterDateEnd) ? `<span style="color:#0369a1;">日期范围：<b>${state.filterDateStart || '不限'} ~ ${state.filterDateEnd || '不限'}</b></span>` : ''}
+          </div>
+
+          <div style="max-height:320px;overflow:auto;border:1px solid #e2e8f0;border-radius:8px;">
             <table class="gb-rec-table">
               <thead>
                 <tr>
@@ -845,21 +1133,22 @@
                   <th style="width:94px;">日期</th>
                   <th>领料部门</th>
                   <th>物资与数量</th>
-                  <th style="width:92px;">存货位置</th>
+                  <th style="width:96px;">存货位置</th>
                   <th style="width:82px;">领料人</th>
                   <th>备注</th>
-                  <th style="width:84px;">打印状态</th>
-                  <th style="width:146px;text-align:right;">操作</th>
+                  <th style="width:76px;">打印</th>
+                  <th style="width:136px;text-align:right;">操作</th>
                 </tr>
               </thead>
               <tbody>
                 ${filteredRecords.length === 0 ? `
-                  <tr><td colspan="10" style="text-align:center;color:#94a3b8;padding:24px;">暂无记录。可在上方手动填单，或在 HJF 出库核算中勾选气体一键推送至此。</td></tr>
+                  <tr><td colspan="10" style="text-align:center;color:#94a3b8;padding:24px;">当前筛选条件下暂无账单记录。可在上方填单，或在 HJF 出库核算中勾选气体/不在帐一键推送至此。</td></tr>
                 ` : filteredRecords.map(r => {
                   const first = (r.items && r.items[0]) || {};
+                  const validOffCnt = (r.items || []).filter(x => x && (x.name || x.code)).length;
                   const summary = r.kind === 'gas'
                     ? `${r.gasType || first.name} × ${r.bottles || first.qty} 瓶`
-                    : `${first.name || '未填物资'}${r.items && r.items.length > 1 ? ` 等${r.items.filter(x => x.name).length}项` : ` × ${first.qty || ''}${first.unit || ''}`}`;
+                    : `${first.name || first.code || '未填物资'}${validOffCnt > 1 ? ` 等${validOffCnt}项` : (first.qty ? ` × ${first.qty}${first.unit || ''}` : '')}`;
                   return `
                     <tr class="gb-rec-row ${state.selectedRecordId === r.id ? 'active' : ''}" data-rec-id="${r.id}">
                       <td style="text-align:center;" onclick="event.stopPropagation();"><input type="checkbox" class="gb-rec-chk" data-chk-id="${r.id}" ${checkedSet.has(r.id) ? 'checked' : ''}/></td>
@@ -870,7 +1159,7 @@
                       <td>${esc(r.loc || first.loc || '-')}</td>
                       <td>${esc(r.person || '-')}</td>
                       <td style="color:#475569;">${esc(r.remark || '')}</td>
-                      <td>${r.printedAt ? `<span style="color:#059669;font-weight:700;">已打印</span>` : `<span style="color:#94a3b8;">未打印</span>`}</td>
+                      <td>${r.printedAt ? `<span style="color:#059669;font-weight:700;">已打</span>` : `<span style="color:#94a3b8;">未打</span>`}</td>
                       <td style="text-align:right;white-space:nowrap;" onclick="event.stopPropagation();">
                         <button class="btn" data-act-print="${r.id}" style="padding:2px 7px;font-size:11.5px;">🖨️</button>
                         <button class="btn" data-act-exp="${r.id}" style="padding:2px 7px;font-size:11.5px;">📥</button>
@@ -894,14 +1183,9 @@
 
     root.querySelector('#gb-print-cur').onclick = () => printRecords([getActivePreviewRecord()]);
     root.querySelector('#gb-exp-cur').onclick = () => exportRecordsExcel([getActivePreviewRecord()]);
-    root.querySelector('#gb-print-batch').onclick = () => {
-      const targets = state.records.filter(r => checkedSet.has(r.id));
-      printRecords(targets);
-    };
-    root.querySelector('#gb-exp-batch').onclick = () => {
-      const targets = state.records.filter(r => checkedSet.has(r.id));
-      exportRecordsExcel(targets);
-    };
+    root.querySelector('#gb-print-batch').onclick = () => printRecords(state.records.filter(r => checkedSet.has(r.id)));
+    root.querySelector('#gb-exp-batch').onclick = () => exportRecordsExcel(state.records.filter(r => checkedSet.has(r.id)));
+    root.querySelector('#gb-exp-billing').onclick = () => exportBillingLedgerExcel(filteredRecords);
 
     if (state.activeTab === 'gas') {
       const syncGasPreview = () => {
@@ -932,10 +1216,7 @@
       gasTypeEl.onchange = () => {
         state.gasForm.gasType = gasTypeEl.value;
         const cfg = GAS_DEFAULTS[state.gasForm.gasType];
-        if (cfg) {
-          state.gasForm.loc = cfg.loc;
-          locEl.value = cfg.loc;
-        }
+        if (cfg) { state.gasForm.loc = cfg.loc; locEl.value = cfg.loc; }
         syncGasPreview();
       };
       locEl.oninput = () => { state.gasForm.loc = locEl.value; syncGasPreview(); };
@@ -964,7 +1245,7 @@
         state.records.unshift(rec);
         state.selectedRecordId = rec.id;
         persistState();
-        U.toast(`✅ 已生成 ${rec.gasType} 领用单（${rec.bottles} 瓶）`, 'success');
+        U.toast(`✅ 已生成 ${rec.gasType} 领用单（${rec.bottles} 瓶）并记入账单`, 'success');
         renderModule(root);
         if (andPrint) printRecords([rec]);
       };
@@ -983,50 +1264,79 @@
       root.querySelector('#gb-off-date').onchange = e => { state.offForm.date = e.target.value; syncOffPreview(); };
       root.querySelector('#gb-off-person').oninput = e => { state.offForm.person = e.target.value; syncOffPreview(); };
       root.querySelector('#gb-off-addrow').onclick = () => {
-        if (state.offForm.items.length >= 6) return U.toast('单张联单最多 6 行物资', 'warn');
-        state.offForm.items.push({ code: '', name: '', indo: '', model: '', unit: '个', qty: '', loc: '' });
+        state.offForm.items.push(makeBlankOffRow());
+        renderModule(root);
+      };
+      root.querySelector('#gb-off-clear').onclick = () => {
+        state.offForm.items = [makeBlankOffRow(), makeBlankOffRow(), makeBlankOffRow()];
+        state.selectedRecordId = '';
         renderModule(root);
       };
       root.querySelectorAll('[data-off-idx]').forEach(inp => {
+        const rIdx = Number(inp.dataset.offIdx);
+        const cIdx = Number(inp.dataset.offCol);
+        const k = inp.dataset.offK;
         inp.oninput = () => {
-          const idx = Number(inp.dataset.offIdx);
-          const k = inp.dataset.offK;
-          if (state.offForm.items[idx]) state.offForm.items[idx][k] = inp.value;
+          if (state.offForm.items[rIdx]) state.offForm.items[rIdx][k] = inp.value;
           syncOffPreview();
         };
+        inp.addEventListener('paste', ev => handleOffExcelPaste(ev, rIdx, cIdx, root));
+        inp.addEventListener('keydown', ev => {
+          if (ev.key === 'Enter' || ev.key === 'ArrowDown') {
+            ev.preventDefault();
+            if (rIdx + 1 >= state.offForm.items.length) {
+              state.offForm.items.push(makeBlankOffRow());
+              renderModule(root);
+              const next = root.querySelector(`input[data-off-idx="${rIdx + 1}"][data-off-col="${cIdx}"]`);
+              if (next) next.focus();
+            } else {
+              const next = root.querySelector(`input[data-off-idx="${rIdx + 1}"][data-off-col="${cIdx}"]`);
+              if (next) next.focus();
+            }
+          } else if (ev.key === 'ArrowUp' && rIdx > 0) {
+            ev.preventDefault();
+            const prev = root.querySelector(`input[data-off-idx="${rIdx - 1}"][data-off-col="${cIdx}"]`);
+            if (prev) prev.focus();
+          }
+        });
       });
       root.querySelectorAll('[data-off-del]').forEach(btn => {
         btn.onclick = () => {
           const idx = Number(btn.dataset.offDel);
           state.offForm.items.splice(idx, 1);
-          if (!state.offForm.items.length) state.offForm.items.push({ code: '', name: '', indo: '', model: '', unit: '个', qty: '', loc: '' });
+          if (!state.offForm.items.length) state.offForm.items.push(makeBlankOffRow());
           renderModule(root);
         };
       });
       const saveOff = (andPrint) => {
-        const rec = buildOffbookRecord({
+        const recs = buildOffbookRecords({
           dept: state.offForm.dept,
           date: state.offForm.date,
           person: state.offForm.person,
           items: state.offForm.items,
           source: 'manual'
         });
-        if (!rec.items.length) return U.toast('请至少填写一行物资名称', 'warn');
-        state.records.unshift(rec);
-        state.selectedRecordId = rec.id;
+        if (!recs.length) return U.toast('请至少填写或粘贴一行物资', 'warn');
+        for (let i = recs.length - 1; i >= 0; i--) state.records.unshift(recs[i]);
+        state.selectedRecordId = recs[0].id;
         persistState();
-        U.toast('✅ 已生成不在帐领用单并保存记录', 'success');
+        U.toast(`✅ 已生成 ${recs.length} 张不在帐领用单并记入账单`, 'success');
         renderModule(root);
-        if (andPrint) printRecords([rec]);
+        if (andPrint) printRecords(recs);
       };
       root.querySelector('#gb-save-off').onclick = () => saveOff(false);
       root.querySelector('#gb-save-print-off').onclick = () => saveOff(true);
     }
 
-    // 历史表交互
+    // 账单筛选与快捷时间段
     root.querySelector('#gb-filter-kind').onchange = e => { state.filterKind = e.target.value; renderModule(root); };
-    const fq = root.querySelector('#gb-filter-q');
-    fq.oninput = e => { state.filterQuery = e.target.value; renderModule(root); };
+    root.querySelector('#gb-date-start').onchange = e => { state.filterDateStart = e.target.value; renderModule(root); };
+    root.querySelector('#gb-date-end').onchange = e => { state.filterDateEnd = e.target.value; renderModule(root); };
+    root.querySelector('#gb-q-today').onclick = () => { state.filterDateStart = todayStr(); state.filterDateEnd = todayStr(); renderModule(root); };
+    root.querySelector('#gb-q-7d').onclick = () => { state.filterDateStart = offsetDaysStr(-6); state.filterDateEnd = todayStr(); renderModule(root); };
+    root.querySelector('#gb-q-month').onclick = () => { state.filterDateStart = monthStartStr(); state.filterDateEnd = todayStr(); renderModule(root); };
+    root.querySelector('#gb-q-all').onclick = () => { state.filterDateStart = ''; state.filterDateEnd = ''; renderModule(root); };
+    root.querySelector('#gb-filter-q').oninput = e => { state.filterQuery = e.target.value; renderModule(root); };
 
     const chkAll = root.querySelector('#gb-chk-all');
     if (chkAll) {
@@ -1078,7 +1388,7 @@
     });
     root.querySelector('#gb-del-checked').onclick = () => {
       if (!checkedSet.size) return;
-      if (!confirm(`确定删除选中的 ${checkedSet.size} 条领用单记录吗？`)) return;
+      if (!confirm(`确定删除选中的 ${checkedSet.size} 条账单记录吗？`)) return;
       state.records = state.records.filter(r => !checkedSet.has(r.id));
       state.checkedIds = [];
       if (checkedSet.has(state.selectedRecordId)) state.selectedRecordId = '';
@@ -1091,7 +1401,7 @@
     id: MOD_ID,
     title: '气体/不在帐领用单',
     icon: '⛽',
-    desc: '氧气/二氧化碳自动换算(瓶) + 不在帐领用单 · HJF A4上下两联打印与Excel导出',
+    desc: '氧气/二氧化碳自动换算(瓶) + 不在帐Excel粘贴开单 + 账单记录时间段导出',
     async mount(container) {
       await hydrateState();
       consumeInboxIfAny(false);
@@ -1099,7 +1409,7 @@
     },
     async receiveGasItems(items) {
       await hydrateState();
-      ingestGasItems(items, false);
+      ingestIncomingItems(items, false);
     }
   });
 })();
