@@ -2246,76 +2246,106 @@
     const routes = lang === 'eng'
       ? [
           {
-            label: '本地引擎',
+            label: '本地引擎A',
             timeoutMs: localTimeout,
             opts: {
               workerPath: `${localBase}/worker.min.js`,
               corePath: localBase,
               langPath: localBase,
               gzip: true,
+              cacheMethod: 'none',
+              workerBlobURL: true
+            }
+          },
+          {
+            label: '本地引擎B',
+            timeoutMs: 45000,
+            opts: {
+              workerPath: `${localBase}/worker.min.js`,
+              corePath: localBase,
+              langPath: localBase,
+              gzip: true,
+              cacheMethod: 'none',
               workerBlobURL: false
             }
           },
           {
-            label: 'CDN 线路1',
+            label: 'CDN备用',
             timeoutMs: 25000,
             opts: {
               workerPath: `${localBase}/worker.min.js`,
               corePath: localBase,
               langPath: 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng/4.0.0_best_int',
               gzip: true,
-              workerBlobURL: false
+              cacheMethod: 'none',
+              workerBlobURL: true
             }
-          },
-          { label: '默认线路', timeoutMs: 25000, opts: undefined }
+          }
         ]
       : [
-          { label: '默认线路', timeoutMs: 45000, opts: { workerPath: `${localBase}/worker.min.js`, corePath: localBase, workerBlobURL: false } },
-          { label: '备用线路', timeoutMs: 30000, opts: undefined }
+          { label: '本地中英', timeoutMs: 45000, opts: { workerPath: `${localBase}/worker.min.js`, corePath: localBase, cacheMethod: 'none', workerBlobURL: true } },
+          { label: '默认线路', timeoutMs: 30000, opts: undefined }
         ];
 
-    let lastErr = null;
+    const routeErrors = [];
     for (let i = 0; i < routes.length; i++) {
       const rt = routes[i];
       let w = null;
       let lastPct = -1;
       try {
-        const optsWithLog = rt.opts ? {
-          ...rt.opts,
-          logger: (m) => {
-            if (!onProgress || !m || !m.status) return;
-            const pct = Math.round((Number(m.progress) || 0) * 100);
-            if (isWarmup && (pct >= lastPct + 15 || pct === 100 || lastPct < 0)) {
-              lastPct = pct;
-              const stageMap = {
-                'loading tesseract core': '下载 OCR 核心',
-                'initializing tesseract': '初始化核心',
-                'loading language traineddata': '下载字库',
-                'initializing api': '启动识别引擎'
-              };
-              const stLabel = stageMap[m.status] || m.status;
-              onProgress(`首次加载${rt.label}（${stLabel} ${pct}%，加载完自动永久缓存）...`);
+        w = await new Promise((resolve, reject) => {
+          let settled = false;
+          const finish = (ok, val) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            if (ok) resolve(val);
+            else reject(val);
+          };
+          const timer = setTimeout(() => {
+            finish(false, new Error(`超时(${Math.round(rt.timeoutMs / 1000)}s)`));
+          }, rt.timeoutMs);
+
+          const optsWithLog = rt.opts ? {
+            ...rt.opts,
+            errorHandler: (err) => {
+              const msg = (err && (err.message || err.type)) ? String(err.message || err.type) : String(err || 'Worker错误');
+              finish(false, new Error(msg));
+            },
+            logger: (m) => {
+              if (!onProgress || !m || !m.status) return;
+              const pct = Math.round((Number(m.progress) || 0) * 100);
+              if (isWarmup && (pct >= lastPct + 15 || pct === 100 || lastPct < 0)) {
+                lastPct = pct;
+                const stageMap = {
+                  'loading tesseract core': '下载 OCR 核心',
+                  'initializing tesseract': '初始化核心',
+                  'loading language traineddata': '下载字库',
+                  'initializing api': '启动识别引擎'
+                };
+                const stLabel = stageMap[m.status] || m.status;
+                onProgress(`加载${rt.label}（${stLabel} ${pct}%）...`);
+              }
             }
-          }
-        } : undefined;
-        const pCreate = optsWithLog ? Tesseract.createWorker(lang, 1, optsWithLog) : Tesseract.createWorker(lang);
-        w = await Promise.race([
-          pCreate,
-          new Promise((_, rej) => setTimeout(() => rej(new Error(`OCR引擎加载超时(${Math.round(rt.timeoutMs / 1000)}s, ${rt.label})`)), rt.timeoutMs))
-        ]);
+          } : undefined;
+
+          const pCreate = optsWithLog ? Tesseract.createWorker(lang, 1, optsWithLog) : Tesseract.createWorker(lang);
+          pCreate.then(worker => finish(true, worker), err => finish(false, err));
+        });
         if (params && w && typeof w.setParameters === 'function') {
           await w.setParameters(params);
         }
         return w;
       } catch (err) {
-        lastErr = err;
+        const msg = (err && err.message) ? err.message : String(err || '未知错误');
+        routeErrors.push(`${rt.label}:${msg}`);
         if (w) { try { await w.terminate(); } catch (_) {} }
         if (onProgress && i < routes.length - 1) {
-          onProgress(`OCR ${rt.label} 失败(${err && err.message || 'error'})，自动切换 ${routes[i + 1].label}...`);
+          onProgress(`OCR ${rt.label} 失败(${msg})，自动切换 ${routes[i + 1].label}...`);
         }
       }
     }
-    throw (lastErr || new Error('OCR 引擎初始化失败'));
+    throw new Error(`OCR引擎加载失败（${routeErrors.join(' | ')}）`);
   }
 
   async function recognizeSafe(worker, canvas, timeoutMs = 20000) {

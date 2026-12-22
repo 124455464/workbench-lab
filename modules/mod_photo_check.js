@@ -959,7 +959,8 @@
       corePath: localBase,
       langPath: localBase,
       gzip: true,
-      workerBlobURL: false
+      cacheMethod: 'none',
+      workerBlobURL: true
     };
     const pool = [];
     const nWorkers = Math.min(2, (navigator.hardwareConcurrency || 4) >= 4 ? 2 : 1);
