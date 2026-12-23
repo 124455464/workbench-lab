@@ -834,12 +834,32 @@
                 return { width: Math.max(8, Math.min(w, 48)) };
               });
 
-              const hdrHeight = (fmt && fmt.enabled && Number(fmt.rowHeight) > 0)
-                ? Number(fmt.rowHeight)
-                : ((tpl && tpl.headerHeight > 0) ? tpl.headerHeight : 22);
-              const dataHeight = (fmt && fmt.enabled && Number(fmt.rowHeight) > 0)
-                ? Number(fmt.rowHeight)
-                : ((tpl && tpl.dataRowHeight > 0) ? tpl.dataRowHeight : 20);
+              const makeBorder = hexOrArgb => {
+                const argb = toArgb(hexOrArgb) || 'FF000000';
+                return {
+                  top: { style: 'thin', color: { argb } },
+                  bottom: { style: 'thin', color: { argb } },
+                  left: { style: 'thin', color: { argb } },
+                  right: { style: 'thin', color: { argb } }
+                };
+              };
+              const explicit = !!cfg.preferExplicitStyle;
+              const wrapCols = new Set(cfg.wrapCols || []);
+              const colAligns = Array.isArray(cfg.colAligns) ? cfg.colAligns : null;
+              const colFills = (cfg.colFills && typeof cfg.colFills === 'object') ? cfg.colFills : null;
+              const colBorders = (cfg.colBorders && typeof cfg.colBorders === 'object') ? cfg.colBorders : null;
+              const baseDataBorder = cfg.borderColor ? makeBorder(cfg.borderColor) : thinBorder;
+
+              const hdrHeight = (explicit && Number(cfg.headerHeight) > 0)
+                ? Number(cfg.headerHeight)
+                : ((fmt && fmt.enabled && Number(fmt.rowHeight) > 0)
+                  ? Number(fmt.rowHeight)
+                  : ((tpl && tpl.headerHeight > 0) ? tpl.headerHeight : 22));
+              const dataHeight = (explicit && Number(cfg.dataRowHeight) > 0)
+                ? Number(cfg.dataRowHeight)
+                : ((fmt && fmt.enabled && Number(fmt.rowHeight) > 0)
+                  ? Number(fmt.rowHeight)
+                  : ((tpl && tpl.dataRowHeight > 0) ? tpl.dataRowHeight : 20));
 
               // 写入表头行
               const hdrRow = ws.addRow(headers.map(h => String(h ?? '')));
@@ -847,7 +867,13 @@
               for (let c = 0; c < colCount; c++) {
                 const cell = hdrRow.getCell(c + 1);
                 const tHdr = tpl && tpl.headerCells && tpl.headerCells[c];
-                if (fmt && fmt.enabled) {
+                if (explicit && cfg.headerStyle) {
+                  const hs = cfg.headerStyle;
+                  cell.font = hs.font ? { ...hs.font } : { name: '宋体', size: 10, bold: true };
+                  cell.alignment = hs.alignment ? { ...hs.alignment } : { horizontal: 'center', vertical: 'middle', wrapText: true };
+                  if (hs.fill) cell.fill = hs.fill;
+                  cell.border = hs.border ? hs.border : (cfg.headerBorderColor ? makeBorder(cfg.headerBorderColor) : thinBorder);
+                } else if (fmt && fmt.enabled) {
                   cell.font = {
                     name: fmt.fontName || '宋体',
                     size: Number(fmt.fontSize) || 11,
@@ -892,7 +918,20 @@
                   const cell = exRow.getCell(c + 1);
                   const tData = tpl && tpl.dataCells && tpl.dataCells[c];
                   const cFmt = (fmt && fmt.enabled && Array.isArray(fmt.colStyles) && fmt.colStyles[c]) ? fmt.colStyles[c] : fmt;
-                  if (fmt && fmt.enabled) {
+                  if (explicit && cfg.dataStyle) {
+                    const ds = cfg.dataStyle;
+                    cell.font = ds.font ? { ...ds.font } : { name: '等线', size: 9, color: { argb: 'FF000000' } };
+                    cell.alignment = {
+                      horizontal: (colAligns && colAligns[c]) || (ds.alignment && ds.alignment.horizontal) || 'left',
+                      vertical: (ds.alignment && ds.alignment.vertical) || 'middle',
+                      wrapText: wrapCols.has(c)
+                    };
+                    if (colFills && colFills[c]) {
+                      const fArgb = toArgb(colFills[c]);
+                      if (fArgb) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fArgb } };
+                    }
+                    cell.border = (colBorders && colBorders[c]) ? makeBorder(colBorders[c]) : baseDataBorder;
+                  } else if (fmt && fmt.enabled) {
                     cell.font = {
                       name: (cFmt && cFmt.fontName) || fmt.fontName || '宋体',
                       size: Number((cFmt && cFmt.fontSize) || fmt.fontSize) || 11,
@@ -926,6 +965,13 @@
                     cell.numFmt = '@';
                   }
                 }
+              }
+
+              if (cfg.autoFilter && colCount > 0) {
+                ws.autoFilter = {
+                  from: { row: 1, column: 1 },
+                  to: { row: Math.max(1, rows.length + 1), column: colCount }
+                };
               }
             });
 
