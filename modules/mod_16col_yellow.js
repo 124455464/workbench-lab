@@ -413,8 +413,12 @@
     return String(v || '').trim().replace(/\s+/g, ' ').toUpperCase();
   }
 
+  function normP4Compact(v) {
+    return String(v || '').replace(/\s+/g, '').toUpperCase();
+  }
+
   function isValidP4Code(code) {
-    const c = normP4Token(code);
+    const c = normP4Compact(code);
     if (!c || c.length < 3 || P4_GENERIC_CODES.has(c)) return false;
     if (/^(?:无|暂无|待补|\/|-+|—+)$/.test(c)) return false;
     return true;
@@ -433,11 +437,11 @@
     const names = new Set();
     (Array.isArray(offState.p4RefItems) ? offState.p4RefItems : []).forEach(it => {
       if (!it) return;
-      const c = normP4Token(it.code);
+      const c = normP4Compact(it.code);
       const n = normP4Token(it.name);
-      const m = normP4Token(it.model);
+      const m = normP4Compact(it.model);
       if (isValidP4Code(c)) codes.add(c);
-      if (n && m && n.length >= 2) nameModels.add(`${n}||${m}`);
+      if (n && m && n.length >= 2) nameModels.add(`${normP4Compact(n)}||${m}`);
       if (isValidP4Name(n)) names.add(n);
     });
     offState.p4RefSets = { codes, nameModels, names };
@@ -446,11 +450,11 @@
   function isP4RefHit(item) {
     const sets = offState.p4RefSets;
     if (!sets || (!sets.codes.size && !sets.nameModels.size && !sets.names.size)) return false;
-    const c = normP4Token(item && item.code);
+    const c = normP4Compact(item && item.code);
     const n = normP4Token(item && item.name);
-    const m = normP4Token(item && item.model);
+    const m = normP4Compact(item && item.model);
     if (isValidP4Code(c) && sets.codes.has(c)) return true;
-    if (n && m && sets.nameModels.has(`${n}||${m}`)) return true;
+    if (n && m && sets.nameModels.has(`${normP4Compact(n)}||${m}`)) return true;
     if (isValidP4Name(n) && sets.names.has(n)) return true;
     return false;
   }
@@ -462,7 +466,7 @@
     return loc === 'P4' || code === 'P4' || /(^|[\s\-_,/])P4($|[\s\-_,/]|仓)/.test(combined);
   }
 
-  /** 导入「P4 不在帐对照库」Excel，后续命中的不在帐物资即使未标注 P4 也自动归入配件仓(P4) */
+  /** 导入「P4 不在帐对照库」Excel（适配 序号|物资名称|物料编码|仓库|分类|规格型号|货位|现存量|单位|照片数 等格式） */
   async function processP4RefExcel(file) {
     await hydrateOffbook(false);
     const parsed = await U.readSpreadsheet(file);
@@ -477,7 +481,7 @@
       let hdrIdx = -1;
       for (let i = 0; i < Math.min(10, aoa.length); i++) {
         const s = (aoa[i] || []).map(v => U.cleanStr(v)).join(' ');
-        if (/名称|存货|物资|物料|材料/.test(s) && /编码|原序号|货位|型号|规格|单位|数量/.test(s)) {
+        if (/名称|存货|物资|物料|材料/.test(s) && /编码|原序号|货位|型号|规格|单位|数量|现存量|仓库/.test(s)) {
           hdrIdx = i;
           break;
         }
@@ -485,21 +489,26 @@
       if (hdrIdx < 0) continue;
       const h = aoa[hdrIdx].map(v => U.cleanStr(v));
       const iCode = findCol(h, ['物料编码', '材料编码', '物资编码', '存货编码', '编码', '原序号', '货号']);
-      const iName = findCol(h, ['物料名称', '材料名称', '物资名称', '存货名称', '名称']);
+      const iName = findCol(h, ['物资名称', '物料名称', '材料名称', '存货名称', '名称']);
       const iModel = findCol(h, ['规格型号', '规格', '型号']);
       const iLoc = findCol(h, ['货位编码', '货位', '存货位置', '库位', '位置']);
+      const iWh = findCol(h, ['仓库']);
       if (iCode < 0 && iName < 0) continue;
 
       for (let i = hdrIdx + 1; i < aoa.length; i++) {
         const r = aoa[i];
         if (!r || r.every(v => !U.cleanStr(v))) continue;
+        if (iWh >= 0) {
+          const whVal = U.cleanStr(r[iWh]);
+          if (whVal && !/P4|配件/i.test(whVal)) continue;
+        }
         const code = iCode >= 0 ? U.formatCode(String(r[iCode] ?? '').replace(/^'+/, '')) : '';
         const name = iName >= 0 ? U.cleanStr(r[iName]) : '';
         const model = iModel >= 0 ? U.cleanStr(r[iModel]) : '';
         const loc = iLoc >= 0 ? U.cleanStr(r[iLoc]) : '';
         if (!code && !name) continue;
         if (/^(合计|总计)$/.test(name) || /^(合计|总计)$/.test(code)) continue;
-        const key = `${normP4Token(code)}||${normP4Token(name)}||${normP4Token(model)}`;
+        const key = `${normP4Compact(code)}||${normP4Compact(name)}||${normP4Compact(model)}`;
         if (!uniqueMap.has(key)) {
           uniqueMap.set(key, { code, name, model, loc });
           totalValid++;
