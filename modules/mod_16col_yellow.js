@@ -204,6 +204,17 @@
       if (mode === 'ost') {
         loadedMain = loadedMain.map(r => (Array.isArray(r) && r.length === 17) ? r.slice(1) : r);
       }
+      // 负数数量（回冲/退库）自动清空「是否配送」并将「黄单是否回收」标为「回冲」
+      loadedMain.forEach(r => {
+        if (!Array.isArray(r)) return;
+        const qIdx = mode === 'hjf' ? 9 : 8;
+        const dIdx = mode === 'kps' ? 10 : (mode === 'ost' ? 11 : 12);
+        const yIdx = dIdx + 1;
+        if (r[qIdx] !== '' && r[qIdx] != null && parseQty(r[qIdx]) < 0) {
+          r[dIdx] = '';
+          r[yIdx] = '回冲';
+        }
+      });
       st.mainRows = loadedMain;
       st.selfRows = mode === 'hjf' ? (saved.selfRows || []) : [];
       st.sourceName = saved.sourceName || '';
@@ -651,8 +662,10 @@
       const group = detectCompanyGroup(company);
 
       const isGas = isFiveGasItem(name, code);
-      const isSelf = isOffbookSelfPickup([remark, model, deptPerson, loc, name], delivRaw);
-      const isDelivery = !isGas && !isSelf && (delivRaw === '' || delivRaw === '是');
+      const isNegative = qty !== '' && qty != null && Number(qty) < 0;
+      const isSelf = !isNegative && isOffbookSelfPickup([remark, model, deptPerson, loc, name], delivRaw);
+      const isDelivery = !isGas && !isSelf && !isNegative && (delivRaw === '' || delivRaw === '是');
+      const finalYellow = isNegative ? '回冲' : yellowRec;
 
       rows.push({
         id: `xl_${i}_${Date.now().toString(36)}`,
@@ -674,7 +687,7 @@
         group,
         isDelivery,
         isSelfPickup: isSelf,
-        yellowRec,
+        yellowRec: finalYellow,
         docKey: `OFF:${isoDate}|${normalizeOffbookDeptKey(deptPerson)}`,
         isGas
       });
@@ -770,32 +783,35 @@
       const loc = iLoc >= 0 ? U.cleanStr(r[iLoc]) : '';
       const combined = `${rem} ${lrem}`;
 
+      const isNegative = Number(qty) < 0;
+
       if (isOst) {
-        // OST 16列（无序号）: 只有 综合仓 且不含 自取/补单/施工管理部/KP-J/BJ-J 才配送，其他仓算自取留空
-        const noDeliv = (wh !== '综合仓') || (dept === '施工管理部') || (lrem === 'KP-J') || (lrem === 'BJ-J')
+        // OST 16列（无序号）: 负数不算配送且标「回冲」；仅 综合仓 且不含 自取/补单/施工管理部/KP-J/BJ-J 才配送
+        const noDeliv = isNegative || (wh !== '综合仓') || (dept === '施工管理部') || (lrem === 'KP-J') || (lrem === 'BJ-J')
           || combined.includes('自取') || combined.includes('补单');
         const delivery = noDeliv ? '' : '是';
-        const row16 = [docNo, dt, wh, ioType, dept, code, name, unit, qty, rem, lrem, delivery, '', '', '', loc];
+        const yellow = isNegative ? '回冲' : '';
+        const row16 = [docNo, dt, wh, ioType, dept, code, name, unit, qty, rem, lrem, delivery, yellow, '', '', loc];
         allParsedMain.push(row16);
         allParsedSelfFlags.push(false);
       } else if (isKps) {
-        const forceNoDelivery = (dept === '施工管理部') || (lrem === 'KP-J') || (lrem === 'BJ-J');
+        const forceNoDelivery = isNegative || (dept === '施工管理部') || (lrem === 'KP-J') || (lrem === 'BJ-J');
         const delivery = forceNoDelivery
           ? ''
           : (iDeliv >= 0 && U.cleanStr(r[iDeliv]) !== ''
             ? U.cleanStr(r[iDeliv])
             : (combined.includes('自取') || combined.includes('补单') ? '' : '是'));
-        const yellow = (iYellow >= 0 ? U.cleanStr(r[iYellow]) : '') || KPS_14COL_CONFIG.yellowSlipDefault;
+        const yellow = isNegative ? '回冲' : ((iYellow >= 0 ? U.cleanStr(r[iYellow]) : '') || KPS_14COL_CONFIG.yellowSlipDefault);
         allParsedMain.push([docNo, dt, wh, ioType, dept, code, name, unit, qty, lrem, delivery, yellow, rem, loc]);
         allParsedSelfFlags.push(false);
       } else {
-        const forceNoDelivery = (dept === '施工管理部') || (lrem === 'KP-J') || (lrem === 'BJ-J');
+        const forceNoDelivery = isNegative || (dept === '施工管理部') || (lrem === 'KP-J') || (lrem === 'BJ-J');
         const delivery = forceNoDelivery
           ? ''
           : (iDeliv >= 0 && U.cleanStr(r[iDeliv]) !== ''
             ? U.cleanStr(r[iDeliv])
             : (combined.includes('自取') || combined.includes('补单') ? '' : '是'));
-        const yellow = iYellow >= 0 ? U.cleanStr(r[iYellow]) : '';
+        const yellow = isNegative ? '回冲' : (iYellow >= 0 ? U.cleanStr(r[iYellow]) : '');
         const owe = iOwe >= 0 ? U.cleanStr(r[iOwe]) : '';
         const row16 = [org, docNo, dt, wh, ioType, dept, code, name, unit, qty, rem, lrem, delivery, yellow, owe, loc];
         const isSelf = !forceNoDelivery && (wh === '通用仓' || wh === '综合仓') && combined.includes('自取') && !combined.includes('补单')
@@ -856,9 +872,12 @@
     if (row.cnDate && !row.isoDate) row.isoDate = normIsoDateAny(row.cnDate);
     if (row.isoDate) row.cnDate = fmtCnDate(row.isoDate);
     row.isGas = isFiveGasItem(row.name, row.code);
-    const isSelf = isOffbookSelfPickup([row.remark, row.model, row.extra1, row.extra2, row.deptPerson, row.loc, row.name], '');
+    const isNeg = row.qty !== '' && row.qty != null && parseQty(row.qty) < 0;
+    const isSelf = !isNeg && isOffbookSelfPickup([row.remark, row.model, row.extra1, row.extra2, row.deptPerson, row.loc, row.name], '');
     row.isSelfPickup = isSelf;
-    row.isDelivery = !row.isGas && !isSelf;
+    row.isDelivery = !row.isGas && !isSelf && !isNeg;
+    if (isNeg) row.yellowRec = '回冲';
+    else if (row.yellowRec === '回冲') row.yellowRec = '';
     if (row.origin !== 'gas_borrow') {
       row.docKey = `OFF:${row.isoDate || ''}|${normalizeOffbookDeptKey(row.deptPerson)}`;
     }
@@ -1004,7 +1023,7 @@
       const rem = `${r[10] || ''} ${r[11] || ''}`.trim();
       const deliv = String(r[12] || '').trim();
       const loc = String(r[15] || '').trim();
-      if (!docNo || deliv !== '是') return;
+      if (!docNo || deliv !== '是' || parseQty(qty) < 0) return;
       if (wh === '自制材料仓' || dept === '施工管理部' || r[11] === 'KP-J' || r[11] === 'BJ-J') return;
       if (/自取|补单/.test(rem)) return;
       if (isFiveGasItem(name, code)) return;
@@ -1026,7 +1045,7 @@
       const rem = `${r[9] || ''} ${r[10] || ''}`.trim();
       const deliv = String(r[11] || '').trim();
       const loc = String(r[15] || '').trim();
-      if (!docNo || wh !== '综合仓' || deliv !== '是') return;
+      if (!docNo || wh !== '综合仓' || deliv !== '是' || parseQty(qty) < 0) return;
       if (dept === '施工管理部' || r[10] === 'KP-J' || r[10] === 'BJ-J') return;
       if (/自取|补单/.test(rem)) return;
       if (isFiveGasItem(name, code)) return;
@@ -1034,11 +1053,12 @@
       pushItem('ost', docNo, dt, dept, wh, code, name, qty, unit, loc, rem, catId);
     });
 
-    // 3) 不在帐（仅 HJF + OST，排除气体/自取/补单；按 日期+部门+类别 计数：同部门同类别算1单）
+    // 3) 不在帐（仅 HJF + OST，排除气体/自取/补单/负数回冲；按 日期+部门+类别 计数：同部门同类别算1单）
     let offSelfCount = 0;
     getMergedOffbookRows().forEach(it => {
       if (it.group !== 'hjf_ost' || it.isGas) return;
       if (it.isoDate) availDatesSet.add(it.isoDate);
+      if (it.qty !== '' && it.qty != null && parseQty(it.qty) < 0) return;
       if (isFiveGasItem(it.name, it.code)) return;
       const isSelf = Boolean(it.isSelfPickup) || isOffbookSelfPickup([it.remark, it.model, it.extra1, it.extra2, it.deptPerson, it.loc, it.name], '');
       if (isSelf || !it.isDelivery) {

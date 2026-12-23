@@ -501,6 +501,23 @@
         }
       }
     }
+    // 负数数量（回冲/退库）自动清空「是否配送」并标「回冲」
+    const markNegRows = (arr, qIdx, dIdx, yIdx) => {
+      if (!Array.isArray(arr) || qIdx < 0 || yIdx < 0) return;
+      arr.forEach(r => {
+        if (!r || typeof r !== 'object') return;
+        const qv = r[qIdx];
+        if (qv !== '' && qv != null && U.parseNum(qv) < 0) {
+          if (dIdx >= 0) r[dIdx] = '';
+          r[yIdx] = '回冲';
+        }
+      });
+    };
+    markNegRows(state.rows, 9, 12, 13);
+    markNegRows(state.ostRows, 9, 12, 13);
+    if (state.offTableMeta && state.offTableMeta.qtyCol >= 0 && state.offTableMeta.recCol >= 0) {
+      markNegRows(state.offTableRows, state.offTableMeta.qtyCol, state.offTableMeta.delivCol, state.offTableMeta.recCol);
+    }
     state._hydrated = true;
   }
 
@@ -1136,9 +1153,11 @@
     for (let i = 0; i < rowList.length; i++) {
       const row = rowList[i];
       if (!row || typeof row !== 'object') continue;
+      const isNeg = row[9] !== '' && row[9] != null && U.parseNum(row[9]) < 0;
       const doc = normalizeDocKey(row[1]);
       if (!doc) continue;
       tableDocSet.add(doc);
+      if (isNeg) continue;
       const orig = origRecList && origRecList[i] !== undefined ? U.cleanStr(origRecList[i]) : U.cleanStr(row[13]);
       if (isRecYesVal(orig)) allRecoveredDocs.add(doc);
     }
@@ -1158,10 +1177,15 @@
         }
       }
     }
-    // Pass 2: apply whole-doc status uniformly across every row of the same slip
+    // Pass 2: apply whole-doc status uniformly across every row of the same slip (negative qty = 回冲, non-delivery)
     for (let i = 0; i < rowList.length; i++) {
       const row = rowList[i];
       if (!row || typeof row !== 'object') continue;
+      if (row[9] !== '' && row[9] != null && U.parseNum(row[9]) < 0) {
+        row[12] = '';
+        row[13] = '回冲';
+        continue;
+      }
       const doc = normalizeDocKey(row[1]);
       const orig = origRecList && origRecList[i] !== undefined ? U.cleanStr(origRecList[i]) : U.cleanStr(row[13]);
       if (!doc) {
@@ -1267,7 +1291,7 @@
   function applyOffLedgerTableMatches() {
     if (!Array.isArray(state.offTableRows) || !state.offTableRows.length) return;
     ensureOffTableMeta();
-    const { docCol, codeCol, dateCol, deptCol, nameCol, recCol } = state.offTableMeta;
+    const { docCol, codeCol, dateCol, deptCol, nameCol, qtyCol, delivCol, recCol } = state.offTableMeta;
     if (recCol < 0) return;
 
     // 预编译每条扫描不在帐记录的匹配特征，并统计每张扫描单回填了多少行
@@ -1357,10 +1381,15 @@
         if (rDoc) matchedDocs.add(rDoc);
       }
     }
-    // Same-doc propagation: if any row of a slip matched/marked '是', fill all rows of that slip
+    // Same-doc propagation: if any row of a slip matched/marked '是', fill all rows of that slip (negative qty = 回冲)
     for (let i = 0; i < state.offTableRows.length; i++) {
       const row = state.offTableRows[i];
       if (!row || typeof row !== 'object') continue;
+      if (qtyCol >= 0 && row[qtyCol] !== '' && row[qtyCol] != null && U.parseNum(row[qtyCol]) < 0) {
+        if (delivCol >= 0) row[delivCol] = '';
+        row[recCol] = '回冲';
+        continue;
+      }
       const orig = state.origRecOff && state.origRecOff[i] !== undefined ? U.cleanStr(state.origRecOff[i]) : U.cleanStr(row[recCol]);
       const rDoc = docCol >= 0 ? normalizeDocKey(row[docCol]) : '';
       const rowKey = rDoc || `ROW_${i}`;
