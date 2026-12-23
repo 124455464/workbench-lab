@@ -23,6 +23,59 @@
   ];
 
   const OFF_COLS = ['code', 'name', 'indo', 'model', 'unit', 'qty', 'loc', 'extra1', 'extra2', 'remark'];
+  const AUTO_COLS = ['date', 'code', 'name', 'indo', 'model', 'unit', 'qty', 'deptPerson', 'loc', 'extra1', 'extra2', 'remark'];
+  const GAS_NAMES = ['氧气', '二氧化碳', '乙炔', '氮气', '氩气'];
+  const GAS_ACCESSORY_RE = /回火|减压|压力表|流量表|割枪|焊枪|割嘴|焊嘴|胶管|软管|气管|报警|瓶帽|推车|手推车|气瓶架|接头|阀门|开关|密封|垫片/;
+
+  const HJF_DEPT_DEFAULTS = [
+    { std: '电炉一车间', prefix: 'FURNACE 1', persons: ['李广'], keys: ['电炉一', '1#电炉', '2#电炉', '3#电炉', '4#电炉'] },
+    { std: '电炉二车间', prefix: 'FURNACE 2', persons: ['葛继伟'], keys: ['电炉二', '5#电炉', '6#电炉', '7#电炉', '8#电炉', '电路二车间'] },
+    { std: '回转窑一车间', prefix: 'ROTARY KILN 1', persons: ['卫豪'], keys: ['回转窑一', '窑一', 'KILN 1'] },
+    { std: '回转窑二车间', prefix: 'ROTARY KILN 2', persons: ['蒋洪建'], keys: ['回转窑二', '窑二', 'KILN 2'] },
+    { std: '机修车间', prefix: 'FABRIKASI', persons: ['席国梁'], keys: ['机修', '检修车间'] },
+    { std: '维修车间', prefix: 'MAINTENANCE', persons: ['荣统和'], keys: ['综合维修', '维修部'] },
+    { std: '煤气站一车间', prefix: 'GAS STATION 1', persons: ['孙向阳'], keys: ['煤气站一', '煤气一'] },
+    { std: '煤气站二车间', prefix: 'GAS STATION 2', persons: ['李勋世'], keys: ['煤气站二', '煤气二'] },
+    { std: '原料一车间', prefix: 'RAW MATRIAL 1', persons: ['陈宝州'], keys: ['原料一', 'RAW MATERIAL 1'] },
+    { std: '原料二车间', prefix: 'RAW MATEIAL 2', persons: ['赵鹏辉'], keys: ['原料二', 'RAW MATERIAL 2'] },
+    { std: '施工管理部', prefix: 'CIVIL ENGINEERING', persons: [], keys: ['土建'] },
+    { std: '质检部', prefix: 'LABOLATORIUM', persons: ['赵丽红'], keys: ['化验室', '质检中心', '检化验', '实验室', 'LABORATORIUM', 'LABORATORY'] },
+    { std: '火法码头', prefix: 'JETTY HJF', persons: ['李国胜'], keys: ['码头运营中心', '码头', 'JETTY'] },
+    { std: '设备部', prefix: 'EQUIPMENT', persons: [], keys: ['设备科'] },
+    { std: '氧气站', prefix: 'OXYGEN STATION', persons: [], keys: ['空压站', '制氧站', '制氧车间', '制氧', 'OXYGEN'] },
+    { std: '电仪部', prefix: 'ELEKTRIK', persons: ['刘善森'], keys: ['电力服务中心', '变电站', '供电车间', '电气车间', '电仪', 'ELEKTRIX', 'ELECTRICAL'] },
+    { std: '调度中心', prefix: 'DISPATCH', persons: ['李留震'], keys: ['技术调度室', '调度室', '调度'] },
+    { std: '汽修厂', prefix: 'WORKSHOP', persons: ['王龙'], keys: ['P2汽修', '运输汽修部', '汽修车间', '汽修班', '汽修'] },
+    { std: '电厂', prefix: 'POWERPLANT', persons: ['王冲'], keys: ['发电厂', '动力', 'POWER PLANT'] },
+    { std: '水系统', prefix: 'POMPA AIR', persons: ['卢亚楠'], keys: ['水泵房', '水处理车间', '水处理', '循环水', '净水站'] },
+    { std: '安全部', prefix: 'SAFETY', persons: ['SIRILA', '陈薇'], keys: ['安全科'] },
+    { std: '环境部', prefix: 'ENVIRONMENT', persons: ['Susi', 'Kasamu', '苏西'], keys: ['环保部'] },
+    { std: '仓储物流部', prefix: '', persons: ['郑发友', '周磊', '苏效军', '亓文星', '韩延伟'], keys: ['仓储物流', '仓储部', '物流部', '仓库'] },
+    { std: '诊所', prefix: 'KLINIK', persons: ['Sugianto'], keys: ['医务室', '卫生所', '医疗'] },
+    { std: '中方食堂', prefix: 'HJF KITCHEN', persons: ['阳国友', 'SUFYANTI'], keys: ['食堂', 'KITCHEN'] },
+    { std: '生产部', prefix: 'PRODUKSI', persons: ['Dandy'], keys: ['生产部公共'] },
+    { std: '中方行政', prefix: 'ADM TKA', persons: ['张流', '沙海红'], keys: ['现场人事行政', '行政部'] },
+    { std: '印方后勤服务', prefix: 'GA SERVICE TKI', persons: ['Tiwin', 'Prasetiyo'], keys: ['后勤服务部', '后勤服务'] },
+    { std: '印方后勤维修', prefix: 'GA MTC TKI', persons: ['Stevaldo'], keys: ['后勤维修部', '后勤维修'] },
+    { std: '后勤运输', prefix: 'GA Transport', persons: ['Nurlina'], keys: ['后勤运输部', '运输部'] },
+    { std: '印方人事', prefix: 'HR TKI', persons: ['Ryan'], keys: ['人事部', '人事'] },
+    { std: 'IT', prefix: 'IT', persons: [], keys: ['IT部门', '信息部', '信息管理'] }
+  ];
+
+  // OST 与 HJF 32 个车间 1:1 一致，唯独安环为 安环部 / HSE (SAFETY)；领料人独立缓存
+  const OST_DEPT_DEFAULTS = HJF_DEPT_DEFAULTS.map(d => (
+    d.std === '安全部'
+      ? { std: '安环部', prefix: 'HSE (SAFETY)', persons: [], keys: ['安全部', '安全科', '安环', 'HSE(SAFETY)', 'HSE', 'SAFETY'] }
+      : { std: d.std, prefix: d.prefix, persons: [], keys: d.keys.slice() }
+  ));
+
+  const OST_PERSON_LS_KEY = 'wb_ost_dept_persons_v1';
+  const OST_PERSON_D1_KEY = 'ost_dept_persons_v1';
+
+  let hjfCustomPersonMaps = [];
+  let ostDynamicPersons = [];
+  let historyModalOpen = false;
+  let historyQuery = '';
 
   function getHjfLogoSrc() {
     if (typeof window !== 'undefined' && window.WB_HJF_LOGO_B64) {
@@ -35,6 +88,10 @@
     return { code: '', name: '', indo: '', model: '', unit: '', qty: '', loc: '', extra1: '', extra2: '', remark: '' };
   }
 
+  function makeBlankAutoRow() {
+    return { date: '', code: '', name: '', indo: '', model: '', unit: '', qty: '', deptPerson: '', loc: '', extra1: '', extra2: '', remark: '', kind: 'offbook', company: 'HJF', addCC: true };
+  }
+
   function parseQty(val) {
     if (typeof U.parseNum === 'function') return U.parseNum(val);
     const n = Number(val);
@@ -42,7 +99,7 @@
   }
 
   let state = {
-    activeTab: 'gas', // 'gas' | 'offbook' | 'ledger' | 'queue'
+    activeTab: 'gas', // 'gas' | 'offbook' | 'auto' | 'ledger' | 'queue'
     records: [],
     selectedRecordId: '',
     checkedIds: [],
@@ -50,7 +107,10 @@
     filterDateStart: '',
     filterDateEnd: '',
     filterQuery: '',
+    deptPersonOverrides: {}, // { 'HJF::电炉一车间': '李广', 'OST::安环部': 'Budi' }
+    autoRows: [],
     gasForm: {
+      company: 'HJF',
       dept: '',
       date: todayStr(),
       person: '',
@@ -63,6 +123,7 @@
       indo: ''
     },
     offForm: {
+      company: 'HJF',
       dept: '',
       date: todayStr(),
       person: '',
@@ -105,11 +166,186 @@
     return `${m[1]}年${Number(m[2])}月${Number(m[3])}日`;
   }
 
-  function normIsoDate(dStr) {
-    const s = String(dStr || '').trim();
+  function normIsoDate(dStr, fallback = '') {
+    const s = String(dStr ?? '').trim();
+    if (!s) return fallback || todayStr();
     const m = s.match(/(\d{4})[.\-\/年](\d{1,2})[.\-\/月](\d{1,2})/);
-    if (!m) return todayStr();
-    return `${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}`;
+    if (m) return `${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}`;
+    if (/^\d{5}(?:\.\d+)?$/.test(s)) {
+      const serial = Number(s);
+      if (serial > 30000 && serial < 80000) {
+        const dt = new Date(Date.UTC(1899, 11, 30) + Math.floor(serial) * 86400000);
+        return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+      }
+    }
+    return fallback || todayStr();
+  }
+
+  function isDateLikeText(s) {
+    const t = String(s || '').trim();
+    if (!t) return false;
+    if (/^\d{4}[.\-\/年]\d{1,2}[.\-\/月]\d{1,2}日?$/.test(t)) return true;
+    if (/^\d{5}(?:\.\d+)?$/.test(t)) {
+      const n = Number(t);
+      return n > 40000 && n < 60000;
+    }
+    return false;
+  }
+
+  function detectGasType(name) {
+    const s = String(name || '').trim();
+    if (!s || GAS_ACCESSORY_RE.test(s)) return '';
+    for (const g of GAS_NAMES) {
+      if (s === g || (s.includes(g) && s.length <= g.length + 6)) return g;
+    }
+    return '';
+  }
+
+  function getDeptCatalog(company) {
+    return company === 'OST' ? OST_DEPT_DEFAULTS : HJF_DEPT_DEFAULTS;
+  }
+
+  function matchDeptEntry(company, rawDept) {
+    const s = String(rawDept || '').trim();
+    if (!s) return null;
+    const up = s.toUpperCase();
+    const list = getDeptCatalog(company);
+    let best = null, bestLen = 0;
+    for (const d of list) {
+      const cands = [d.std, d.prefix, ...(d.keys || [])].filter(Boolean);
+      for (const k of cands) {
+        const ku = k.toUpperCase();
+        if ((up === ku || up.includes(ku)) && ku.length > bestLen) {
+          best = d;
+          bestLen = ku.length;
+        }
+      }
+    }
+    return best;
+  }
+
+  function stripDeptPrefix(rawPerson, company) {
+    let s = String(rawPerson || '').trim();
+    if (!s) return '';
+    const prefixes = [];
+    getDeptCatalog(company).forEach(d => { if (d.prefix) prefixes.push(d.prefix); });
+    prefixes.push('HSE (SAFETY)', 'HSE(SAFETY)', 'SAFETY', 'ELEKTRIK', 'ELEKTRIX');
+    const uniq = Array.from(new Set(prefixes.filter(Boolean))).sort((a, b) => b.length - a.length);
+    for (const pf of uniq) {
+      if (s.toUpperCase().startsWith(pf.toUpperCase() + ' ')) {
+        return s.slice(pf.length).trim();
+      }
+    }
+    return s;
+  }
+
+  function resolveCachedPersons(company, rawDept) {
+    const comp = company === 'OST' ? 'OST' : 'HJF';
+    const dStr = String(rawDept || '').trim();
+    const entry = matchDeptEntry(comp, dStr);
+    const std = entry ? entry.std : dStr;
+    if (!std) return [];
+    const seen = new Set();
+    const out = [];
+    const push = (p) => {
+      const v = stripDeptPrefix(p, comp);
+      if (!v) return;
+      const k = v.toUpperCase();
+      if (!seen.has(k)) { seen.add(k); out.push(v); }
+    };
+
+    // 1. 本模块用户手动修改学习到的最新缓存（最高优先级）
+    const ovKey = `${comp}::${std}`;
+    if (state.deptPersonOverrides && state.deptPersonOverrides[ovKey]) {
+      push(state.deptPersonOverrides[ovKey]);
+    }
+    if (dStr && dStr !== std && state.deptPersonOverrides && state.deptPersonOverrides[`${comp}::${dStr}`]) {
+      push(state.deptPersonOverrides[`${comp}::${dStr}`]);
+    }
+
+    // 2. 跨模块动态缓存（HJF customPersonMaps / OST ost_dept_persons_v1）
+    if (comp === 'OST') {
+      ostDynamicPersons.forEach(m => {
+        if (!m || !m.person) return;
+        const mEntry = matchDeptEntry('OST', m.std || m.prefix || '');
+        if ((mEntry ? mEntry.std : m.std) === std) push(m.person);
+      });
+    } else {
+      hjfCustomPersonMaps.forEach(m => {
+        if (!m || !m.person) return;
+        const mEntry = matchDeptEntry('HJF', m.std || m.prefix || '');
+        if ((mEntry ? mEntry.std : m.std) === std) push(m.person);
+      });
+      // 3. HJF 内置 32 车间默认领料人（OST 不混用 HJF 默认人名）
+      if (entry && Array.isArray(entry.persons)) entry.persons.forEach(push);
+    }
+    return out;
+  }
+
+  function learnDeptPersonOverride(company, rawDept, rawPerson) {
+    const comp = company === 'OST' ? 'OST' : 'HJF';
+    const dStr = String(rawDept || '').trim();
+    const pStr = stripDeptPrefix(rawPerson, comp);
+    if (!dStr || !pStr) return;
+    const entry = matchDeptEntry(comp, dStr);
+    const std = entry ? entry.std : dStr;
+    if (!state.deptPersonOverrides || typeof state.deptPersonOverrides !== 'object') {
+      state.deptPersonOverrides = {};
+    }
+    const key = `${comp}::${std}`;
+    const changed = state.deptPersonOverrides[key] !== pStr;
+    state.deptPersonOverrides[key] = pStr;
+    if (comp === 'OST' && typeof window !== 'undefined' && window.WB && window.WB.OstDeptPersons && typeof window.WB.OstDeptPersons.upsert === 'function') {
+      try { window.WB.OstDeptPersons.upsert(pStr, std, entry ? entry.prefix : '', 'manual'); } catch (_) {}
+    } else if (comp === 'OST' && changed) {
+      const idx = ostDynamicPersons.findIndex(x => x && x.person && x.person.toUpperCase() === pStr.toUpperCase());
+      const item = { person: pStr, std, prefix: entry ? entry.prefix : '', source: 'manual', updatedAt: Date.now() };
+      if (idx >= 0) ostDynamicPersons[idx] = item;
+      else ostDynamicPersons.unshift(item);
+      try { localStorage.setItem(OST_PERSON_LS_KEY, JSON.stringify(ostDynamicPersons)); } catch (_) {}
+    }
+  }
+
+  function splitDeptPersonSmart(raw, hintCompany = '') {
+    const s = String(raw || '').trim();
+    if (!s) return { dept: '', person: '', company: hintCompany || 'HJF' };
+    let comp = hintCompany || (/HSE\s*\(?\s*SAFETY\s*\)?/i.test(s) ? 'OST' : 'HJF');
+
+    // 先按已知前缀/车间名最长匹配剥离
+    const catalog = getDeptCatalog(comp);
+    const tokens = [];
+    catalog.forEach(d => {
+      if (d.prefix) tokens.push({ tok: d.prefix, std: d.std });
+      if (d.std) tokens.push({ tok: d.std, std: d.std });
+    });
+    if (comp !== 'OST') {
+      tokens.push({ tok: 'HSE (SAFETY)', std: '安环部', forceComp: 'OST' });
+      tokens.push({ tok: 'HSE(SAFETY)', std: '安环部', forceComp: 'OST' });
+    }
+    tokens.sort((a, b) => b.tok.length - a.tok.length);
+    const up = s.toUpperCase();
+    for (const t of tokens) {
+      const tu = t.tok.toUpperCase();
+      if (up.startsWith(tu)) {
+        const rest = s.slice(t.tok.length).trim();
+        if (t.forceComp) comp = t.forceComp;
+        return { dept: t.std, person: rest, company: comp };
+      }
+    }
+
+    // 按空格拆为 部门 + 领料人
+    const parts = s.split(/\s+/);
+    if (parts.length >= 2) {
+      const last = parts[parts.length - 1];
+      const head = parts.slice(0, -1).join(' ');
+      const mHead = matchDeptEntry(comp, head);
+      return { dept: mHead ? mHead.std : head, person: last, company: comp };
+    }
+
+    // 单一姓名匹配已知默认领料人（如仓储物流部郑发友）
+    const pHit = HJF_DEPT_DEFAULTS.find(d => (d.persons || []).some(p => p.toUpperCase() === up));
+    if (pHit) return { dept: pHit.std, person: s, company: comp };
+    return { dept: '', person: s, company: comp };
   }
 
   function uid() {
@@ -150,7 +386,7 @@
   }
 
   function buildGasRecord(opts) {
-    const gasType = GAS_DEFAULTS[opts.gasType] ? opts.gasType : (String(opts.name || '').includes('二氧化碳') ? '二氧化碳' : '氧气');
+    const gasType = GAS_DEFAULTS[opts.gasType] ? opts.gasType : (detectGasType(opts.name) || (String(opts.name || '').includes('二氧化碳') ? '二氧化碳' : '氧气'));
     const cfg = GAS_DEFAULTS[gasType] || GAS_DEFAULTS['氧气'];
     const bottles = opts.bottles != null
       ? Math.max(0.01, parseQty(opts.bottles) || 1)
@@ -162,15 +398,17 @@
     const date = normIsoDate(opts.date);
     const code = String(opts.code || '').trim();
     const indo = String(opts.indo || '').trim();
+    const company = opts.company === 'OST' ? 'OST' : 'HJF';
 
     const items = [
-      { code, name: gasType, indo, model: '', unit: '瓶', qty: bottles, loc, extra1: '', extra2: '', remark },
+      { code, name: gasType, indo, model: String(opts.model || '').trim(), unit: '瓶', qty: bottles, loc, extra1: String(opts.extra1 || '').trim(), extra2: String(opts.extra2 || '').trim(), remark },
       { code: '', name: '', indo: '', model: remark, unit: '', qty: '', loc: person, extra1: '', extra2: '', remark: '', _isGasNoteRow: true }
     ];
 
-    return {
+    const rec = {
       id: opts.id || uid(),
       kind: 'gas',
+      company,
       gasType,
       dept,
       date,
@@ -185,12 +423,15 @@
       ledgerSeq: opts.ledgerSeq || Date.now(),
       source: opts.source || 'manual'
     };
+    if (opts.deptPersonOverride != null && opts.deptPersonOverride !== '') rec.deptPersonOverride = opts.deptPersonOverride;
+    return rec;
   }
 
   function buildOffbookRecords(opts) {
     const dept = String(opts.dept || '').trim();
     const date = normIsoDate(opts.date);
     const person = String(opts.person || '').trim();
+    const company = opts.company === 'OST' ? 'OST' : 'HJF';
     const rawItems = Array.isArray(opts.items) ? opts.items : [];
     const cleaned = rawItems
       .filter(it => it && (it.name || it.code || it.model || it.qty || it.loc || it.remark))
@@ -220,9 +461,10 @@
       if (addCC) {
         chunk.push({ code: '', name: '', indo: '', model: '', unit: '', qty: '', loc: 'CC', extra1: '', extra2: '', remark: '', _isCcRow: true });
       }
-      out.push({
+      const rec = {
         id: (i === 0 && opts.id) ? opts.id : uid(),
         kind: 'offbook',
+        company,
         addCC,
         gasType: '',
         dept,
@@ -237,7 +479,9 @@
         createdAt: baseTs + i,
         ledgerSeq: baseTs + i,
         source: opts.source || 'manual'
-      });
+      };
+      if (opts.deptPersonOverride != null && opts.deptPersonOverride !== '') rec.deptPersonOverride = opts.deptPersonOverride;
+      out.push(rec);
     }
     return out;
   }
@@ -250,13 +494,52 @@
       filterKind: state.filterKind,
       filterDateStart: state.filterDateStart,
       filterDateEnd: state.filterDateEnd,
+      deptPersonOverrides: state.deptPersonOverrides || {},
+      autoRows: Array.isArray(state.autoRows) ? state.autoRows.slice(0, 500) : [],
       gasForm: state.gasForm,
       offForm: state.offForm
     });
   }
 
+  async function refreshExternalDeptCaches() {
+    // 1. OST 部门→领料人缓存（优先实时内存 store，次选 localStorage，最后 D1）
+    try {
+      const localRaw = typeof localStorage !== 'undefined' ? localStorage.getItem(OST_PERSON_LS_KEY) : '';
+      const localArr = localRaw ? JSON.parse(localRaw) : [];
+      if (Array.isArray(localArr)) ostDynamicPersons = localArr.slice();
+    } catch (_) {}
+    try {
+      if (typeof window !== 'undefined' && window.WB && window.WB.OstDeptPersons) {
+        if (typeof window.WB.OstDeptPersons.load === 'function') {
+          const loaded = await window.WB.OstDeptPersons.load(false);
+          if (Array.isArray(loaded) && loaded.length) ostDynamicPersons = loaded.slice();
+        } else if (typeof window.WB.OstDeptPersons.list === 'function') {
+          const list = window.WB.OstDeptPersons.list();
+          if (Array.isArray(list) && list.length) ostDynamicPersons = list.slice();
+        }
+      } else if (WB.Store && typeof WB.Store.load === 'function') {
+        const remote = await WB.Store.load(OST_PERSON_D1_KEY);
+        const arr = remote && Array.isArray(remote.items) ? remote.items : (Array.isArray(remote) ? remote : []);
+        if (arr.length) ostDynamicPersons = arr.slice();
+      }
+    } catch (_) {}
+
+    // 2. HJF 自定义领料人映射（从 hjf_ledger_db 读取 customPersonMaps）
+    try {
+      if (WB.Store && typeof WB.Store.load === 'function') {
+        const hjfSaved = await WB.Store.load('hjf_ledger_db');
+        if (hjfSaved && Array.isArray(hjfSaved.customPersonMaps)) {
+          hjfCustomPersonMaps = hjfSaved.customPersonMaps.slice();
+        }
+      }
+    } catch (_) {}
+  }
+
   async function hydrateState() {
-    if (state._hydrated) return;
+    if (state._hydrated) {
+      await refreshExternalDeptCaches();
+      return;
+    }
     const saved = await WB.Store.load(MOD_ID);
     if (saved && typeof saved === 'object') {
       if (Array.isArray(saved.records)) {
@@ -266,14 +549,23 @@
           ledgerSeq: r.ledgerSeq || r.createdAt || Date.now()
         }));
       }
-      if (['gas', 'offbook', 'ledger', 'queue'].includes(saved.activeTab)) state.activeTab = saved.activeTab;
+      if (['gas', 'offbook', 'auto', 'ledger', 'queue'].includes(saved.activeTab)) state.activeTab = saved.activeTab;
       if (saved.selectedRecordId) state.selectedRecordId = saved.selectedRecordId;
       if (saved.filterKind) state.filterKind = saved.filterKind;
       if (typeof saved.filterDateStart === 'string') state.filterDateStart = saved.filterDateStart;
       if (typeof saved.filterDateEnd === 'string') state.filterDateEnd = saved.filterDateEnd;
-      if (saved.gasForm && typeof saved.gasForm === 'object') state.gasForm = { ...state.gasForm, ...saved.gasForm };
+      if (saved.deptPersonOverrides && typeof saved.deptPersonOverrides === 'object') {
+        state.deptPersonOverrides = { ...saved.deptPersonOverrides };
+      }
+      if (Array.isArray(saved.autoRows)) {
+        state.autoRows = saved.autoRows.map(x => ({ ...makeBlankAutoRow(), ...x }));
+      }
+      if (saved.gasForm && typeof saved.gasForm === 'object') {
+        state.gasForm = { company: 'HJF', ...state.gasForm, ...saved.gasForm };
+      }
       if (saved.offForm && typeof saved.offForm === 'object') {
         state.offForm = {
+          company: 'HJF',
           ...state.offForm,
           ...saved.offForm,
           items: Array.isArray(saved.offForm.items) && saved.offForm.items.length
@@ -281,6 +573,13 @@
             : [makeBlankOffRow(), makeBlankOffRow(), makeBlankOffRow()]
         };
       }
+    }
+    await refreshExternalDeptCaches();
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' && !window.__gbOstListenerBound) {
+      window.__gbOstListenerBound = true;
+      window.addEventListener('wb-ost-persons-updated', ev => {
+        if (ev && ev.detail && Array.isArray(ev.detail.items)) ostDynamicPersons = ev.detail.items.slice();
+      });
     }
     state._hydrated = true;
     consumeInboxIfAny(true);
@@ -369,6 +668,7 @@
     if (state.activeTab === 'offbook') {
       const built = buildOffbookRecords({
         id: '__preview__',
+        company: state.offForm.company || 'HJF',
         dept: state.offForm.dept,
         date: state.offForm.date,
         person: state.offForm.person,
@@ -376,7 +676,7 @@
         items: state.offForm.items
       });
       return built[0] || {
-        id: '__preview__', kind: 'offbook', addCC: state.offForm.addCC !== false,
+        id: '__preview__', kind: 'offbook', company: state.offForm.company || 'HJF', addCC: state.offForm.addCC !== false,
         dept: state.offForm.dept, date: state.offForm.date, person: state.offForm.person, items: []
       };
     }
@@ -386,6 +686,7 @@
       : (parseQty(f.inputQty) || 1);
     return buildGasRecord({
       id: '__preview__',
+      company: f.company || 'HJF',
       gasType: f.gasType, dept: f.dept, date: f.date, person: f.person,
       bottles, loc: f.loc, remark: f.remark || `空瓶换满瓶${bottles}瓶`,
       code: f.code, indo: f.indo
@@ -579,7 +880,10 @@
     rawList.forEach((r, idx) => {
       if (r.id === '__preview__') {
         if (state.activeTab === 'offbook') {
+          const comp = state.offForm.company === 'OST' ? 'OST' : 'HJF';
+          learnDeptPersonOverride(comp, state.offForm.dept, state.offForm.person);
           const createdList = buildOffbookRecords({
+            company: comp,
             dept: state.offForm.dept, date: state.offForm.date, person: state.offForm.person,
             addCC: state.offForm.addCC !== false,
             items: state.offForm.items, inLedger: true, printedAt: nowStr, createdAt: nowTs + idx, source: 'manual'
@@ -588,8 +892,11 @@
           if (createdList[0]) state.selectedRecordId = createdList[0].id;
         } else {
           const f = state.gasForm;
+          const comp = f.company === 'OST' ? 'OST' : 'HJF';
+          learnDeptPersonOverride(comp, f.dept, f.person);
           const bottles = f.inputUnit === '升' ? Math.max(1, Math.round(parseQty(f.inputQty) / 40)) : (parseQty(f.inputQty) || 1);
           const created = buildGasRecord({
+            company: comp,
             gasType: f.gasType, dept: f.dept, date: f.date, person: f.person,
             bottles, loc: f.loc, remark: f.remark || `空瓶换满瓶${bottles}瓶`,
             inLedger: true, printedAt: nowStr, ledgerSeq: nowTs + idx, source: 'manual'
@@ -829,6 +1136,348 @@
     }).catch(() => U.toast('复制失败', 'warn'));
   }
 
+  function inferRecordCompany(rec) {
+    if (!rec) return 'HJF';
+    if (rec.company === 'OST' || rec.company === 'HJF') return rec.company;
+    if (rec.source === 'ost') return 'OST';
+    const items = Array.isArray(rec.items) ? rec.items : [];
+    if (items.some(it => it && /^OST-/i.test(String(it.code || '').trim()))) return 'OST';
+    if (/HSE\s*\(?\s*SAFETY\s*\)?/i.test(String(rec.deptPersonOverride || rec.dept || rec.person || ''))) return 'OST';
+    return 'HJF';
+  }
+
+  function getOffbookItemSummary(rec) {
+    const valid = (rec.items || []).filter(x => x && !x._isPersonRow && !x._isCcRow && (x.name || x.code || x.model));
+    if (!valid.length) return '';
+    const first = valid[0];
+    const label = first.name || first.code || first.model || '';
+    return valid.length > 1 ? `${label} 等${valid.length}项` : label;
+  }
+
+  function getRecentOffbookHistory(limit = 4, query = '') {
+    const q = String(query || '').trim().toLowerCase();
+    const list = state.records
+      .filter(r => r && r.kind === 'offbook')
+      .slice()
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    const seen = new Set();
+    const out = [];
+    for (const r of list) {
+      const valid = (r.items || []).filter(x => x && !x._isPersonRow && !x._isCcRow && (x.name || x.code || x.model || x.qty || x.remark));
+      if (!valid.length) continue;
+      const summary = getOffbookItemSummary(r);
+      const searchStr = `${r.date} ${r.dept} ${r.person} ${r.deptPersonOverride || ''} ${summary} ${valid.map(x => `${x.code} ${x.name} ${x.model} ${x.loc} ${x.remark}`).join(' ')}`.toLowerCase();
+      if (q && !searchStr.includes(q)) continue;
+      if (limit <= 8) {
+        const sig = `${r.dept}|${r.person}|${valid.map(x => `${x.code}:${x.name}:${x.qty}`).join(',')}`;
+        if (seen.has(sig)) continue;
+        seen.add(sig);
+      }
+      out.push(r);
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
+  function cloneRecordToForm(recId, root) {
+    const rec = state.records.find(r => r.id === recId);
+    if (!rec) return false;
+    const comp = inferRecordCompany(rec);
+    if (rec.kind === 'gas') {
+      const first = (rec.items && rec.items[0]) || {};
+      const bottles = parseQty(rec.bottles || first.qty) || 1;
+      state.gasForm = {
+        ...state.gasForm,
+        company: comp,
+        dept: rec.dept || '',
+        date: todayStr(),
+        person: rec.person || '',
+        gasType: GAS_DEFAULTS[rec.gasType] ? rec.gasType : (detectGasType(first.name) || '氧气'),
+        inputQty: bottles,
+        inputUnit: '瓶',
+        loc: rec.loc || first.loc || '',
+        remark: rec.remark || first.remark || `空瓶换满瓶${bottles}瓶`,
+        code: first.code || '',
+        indo: first.indo || ''
+      };
+      state.activeTab = 'gas';
+    } else {
+      const items = (rec.items || [])
+        .filter(x => x && !x._isPersonRow && !x._isCcRow && (x.name || x.code || x.model || x.qty || x.loc || x.remark))
+        .map(x => ({
+          code: x.code || '',
+          name: x.name || '',
+          indo: x.indo || '',
+          model: x.model || '',
+          unit: x.unit || '',
+          qty: x.qty ?? '',
+          loc: x.loc || '',
+          extra1: x.extra1 || '',
+          extra2: x.extra2 || '',
+          remark: x.remark || ''
+        }));
+      while (items.length < 3) items.push(makeBlankOffRow());
+      state.offForm = {
+        company: comp,
+        dept: rec.dept || '',
+        date: todayStr(),
+        person: rec.person || '',
+        addCC: rec.addCC !== false,
+        items
+      };
+      state.activeTab = 'offbook';
+    }
+    state.selectedRecordId = '';
+    historyModalOpen = false;
+    persistState();
+    U.toast('已复制，改完直接打印', 'success');
+    if (root) renderModule(root);
+    return true;
+  }
+
+  function isTemplateHeaderRow(cols) {
+    const c0 = String(cols[0] || '').trim();
+    const c1 = String(cols[1] || '').trim();
+    const c2 = String(cols[2] || '').trim();
+    const c7 = String(cols[7] || '').trim();
+    return /^(?:日期|Date)$/i.test(c0) || (/编码/.test(c1) && /名称/.test(c2)) || (c0 === '' && /名称/.test(c2) && /领料人/.test(c7));
+  }
+
+  function parseAutoTemplateText(text) {
+    const rawLines = String(text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+    while (rawLines.length && !rawLines[rawLines.length - 1].trim()) rawLines.pop();
+    const parsed = [];
+    let lastDate = todayStr();
+    rawLines.forEach(line => {
+      if (!line.trim()) return;
+      const cols = line.split('\t').map(v => v.trim());
+      if (cols.every(v => !v)) return;
+      if (isTemplateHeaderRow(cols)) return;
+      const rawDate = cols[0] || '';
+      const isoDate = rawDate ? normIsoDate(rawDate, lastDate) : lastDate;
+      lastDate = isoDate;
+      const code = cols[1] || '';
+      const name = cols[2] || '';
+      const indo = cols[3] || '';
+      const model = cols[4] || '';
+      const unit = cols[5] || '';
+      const qty = cols[6] || '';
+      const deptPerson = cols[7] || '';
+      const loc = cols[8] || '';
+      const extra1 = cols[9] || '';
+      const extra2 = cols[10] || '';
+      const remark = cols[11] || '';
+      if (!code && !name && !model && !qty && !deptPerson && !loc && !remark) return;
+
+      const gasType = detectGasType(name);
+      const isOst = /^OST-/i.test(code) || /HSE\s*\(?\s*SAFETY\s*\)?/i.test(deptPerson);
+      parsed.push({
+        date: fmtCnDate(isoDate),
+        code, name, indo, model, unit, qty, deptPerson, loc, extra1, extra2, remark,
+        kind: gasType ? 'gas' : 'offbook',
+        company: isOst ? 'OST' : 'HJF',
+        addCC: true
+      });
+    });
+    return parsed;
+  }
+
+  function getValidAutoRows() {
+    return (Array.isArray(state.autoRows) ? state.autoRows : []).filter(r =>
+      r && (r.name || r.code || r.model || r.qty || r.deptPerson || r.loc || r.remark)
+    );
+  }
+
+  function buildRecordsFromAutoRows(inLedger = false) {
+    const valid = getValidAutoRows();
+    if (!valid.length) return [];
+    const nowTs = Date.now();
+    const nowStr = inLedger ? new Date().toLocaleString('zh-CN', { hour12: false }) : '';
+    const gasRows = [];
+    const offGroups = new Map();
+
+    valid.forEach((r, idx) => {
+      const isoDate = normIsoDate(r.date, todayStr());
+      const sp = splitDeptPersonSmart(r.deptPerson, r.company === 'OST' ? 'OST' : (/^OST-/i.test(r.code || '') ? 'OST' : ''));
+      const comp = r.company === 'OST' ? 'OST' : sp.company;
+      const gType = r.kind === 'gas' ? (detectGasType(r.name) || GAS_DEFAULTS[r.name] ? r.name : '氧气') : '';
+      if (r.kind === 'gas') {
+        gasRows.push({
+          row: r, isoDate, sp, comp, idx,
+          gasType: GAS_DEFAULTS[r.name] ? r.name : (detectGasType(r.name) || gType || '氧气')
+        });
+      } else {
+        const gKey = `${isoDate}||${comp}||${sp.dept}||${sp.person}||${r.addCC !== false ? '1' : '0'}`;
+        if (!offGroups.has(gKey)) {
+          offGroups.set(gKey, {
+            isoDate, company: comp, dept: sp.dept, person: sp.person,
+            deptPersonOverride: r.deptPerson || '',
+            addCC: r.addCC !== false,
+            firstIdx: idx,
+            items: []
+          });
+        }
+        offGroups.get(gKey).items.push({
+          code: r.code || '', name: r.name || '', indo: r.indo || '', model: r.model || '',
+          unit: r.unit || '', qty: r.qty ?? '', loc: r.loc || '',
+          extra1: r.extra1 || '', extra2: r.extra2 || '', remark: r.remark || ''
+        });
+      }
+    });
+
+    const out = [];
+    gasRows.forEach(g => {
+      const bottles = calcGasBottles(g.row.qty, g.row.unit, g.row.remark, g.gasType);
+      out.push(buildGasRecord({
+        company: g.comp,
+        gasType: g.gasType,
+        dept: g.sp.dept,
+        date: g.isoDate,
+        person: g.sp.person,
+        deptPersonOverride: g.row.deptPerson || '',
+        code: g.row.code || '',
+        indo: g.row.indo || '',
+        model: g.row.model || '',
+        extra1: g.row.extra1 || '',
+        extra2: g.row.extra2 || '',
+        bottles,
+        loc: g.row.loc || '',
+        remark: g.row.remark || `空瓶换满瓶${bottles}瓶`,
+        inLedger,
+        printedAt: nowStr,
+        createdAt: nowTs + g.idx,
+        ledgerSeq: nowTs + g.idx,
+        source: 'auto_board'
+      }));
+    });
+
+    for (const grp of offGroups.values()) {
+      const built = buildOffbookRecords({
+        company: grp.company,
+        dept: grp.dept,
+        date: grp.isoDate,
+        person: grp.person,
+        deptPersonOverride: grp.deptPersonOverride,
+        addCC: grp.addCC,
+        items: grp.items,
+        inLedger,
+        printedAt: nowStr,
+        createdAt: nowTs + 100 + grp.firstIdx,
+        source: 'auto_board'
+      });
+      out.push(...built);
+    }
+    return out;
+  }
+
+  function sendAutoRowsToOffbook(root) {
+    const valid = getValidAutoRows();
+    if (!valid.length) return U.toast('请先粘贴内容', 'warn');
+    const first = valid[0];
+    const sp = splitDeptPersonSmart(first.deptPerson, first.company === 'OST' ? 'OST' : '');
+    const items = valid.map(r => ({
+      code: r.code || '', name: r.name || '', indo: r.indo || '', model: r.model || '',
+      unit: r.unit || '', qty: r.qty ?? '', loc: r.loc || '',
+      extra1: r.extra1 || '', extra2: r.extra2 || '', remark: r.remark || ''
+    }));
+    while (items.length < 3) items.push(makeBlankOffRow());
+    state.offForm = {
+      company: first.company === 'OST' ? 'OST' : sp.company,
+      dept: sp.dept,
+      date: normIsoDate(first.date, todayStr()),
+      person: sp.person,
+      addCC: first.addCC !== false,
+      items
+    };
+    state.activeTab = 'offbook';
+    state.selectedRecordId = '';
+    persistState();
+    U.toast(`已填入 ${valid.length} 行`, 'success');
+    renderModule(root);
+  }
+
+  function commitAutoRowsToLedger(root) {
+    const created = buildRecordsFromAutoRows(true);
+    if (!created.length) return U.toast('请先粘贴内容', 'warn');
+    created.forEach(r => state.records.push(r));
+    state.autoRows = [];
+    state.activeTab = 'ledger';
+    persistState();
+    U.toast(`已入总账 ${created.length} 单`, 'success');
+    renderModule(root);
+  }
+
+  function printAutoRows(root) {
+    const created = buildRecordsFromAutoRows(false);
+    if (!created.length) return U.toast('请先粘贴内容', 'warn');
+    created.forEach(r => state.records.push(r));
+    state.autoRows = [];
+    persistState();
+    printRecordsAndRecordLedger(created);
+    if (root && root.isConnected) renderModule(root);
+  }
+
+  function handleAutoBoardPaste(e, startRowIdx, startColIdx, root) {
+    const text = (e.clipboardData && e.clipboardData.getData('text/plain')) || '';
+    if (!text) return;
+    const rawLines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+    while (rawLines.length && !rawLines[rawLines.length - 1].trim()) rawLines.pop();
+    if (!rawLines.length) return;
+    if (startRowIdx >= 0 && rawLines.length === 1 && !rawLines[0].includes('\t')) return;
+
+    e.preventDefault();
+    if (startRowIdx < 0) {
+      const parsed = parseAutoTemplateText(text);
+      if (!parsed.length) return U.toast('未识别到有效行', 'warn');
+      state.autoRows = parsed;
+      persistState();
+      U.toast(`已识别 ${parsed.length} 行`, 'success');
+      renderModule(root);
+      return;
+    }
+
+    let applied = 0;
+    let lastDate = todayStr();
+    rawLines.forEach(line => {
+      const cols = line.split('\t').map(v => v.trim());
+      if (cols.every(v => !v) || isTemplateHeaderRow(cols)) return;
+      const targetIdx = startRowIdx + applied;
+      while (state.autoRows.length <= targetIdx) state.autoRows.push(makeBlankAutoRow());
+      const row = state.autoRows[targetIdx];
+      if (startColIdx === 0 && cols.length >= 8) {
+        const iso = cols[0] ? normIsoDate(cols[0], lastDate) : lastDate;
+        lastDate = iso;
+        row.date = fmtCnDate(iso);
+        row.code = cols[1] || '';
+        row.name = cols[2] || '';
+        row.indo = cols[3] || '';
+        row.model = cols[4] || '';
+        row.unit = cols[5] || '';
+        row.qty = cols[6] || '';
+        row.deptPerson = cols[7] || '';
+        row.loc = cols[8] || '';
+        row.extra1 = cols[9] || '';
+        row.extra2 = cols[10] || '';
+        row.remark = cols[11] || '';
+        row.kind = detectGasType(row.name) ? 'gas' : 'offbook';
+        row.company = (/^OST-/i.test(row.code) || /HSE\s*\(?\s*SAFETY\s*\)?/i.test(row.deptPerson)) ? 'OST' : 'HJF';
+      } else {
+        for (let cOffset = 0; cOffset < cols.length; cOffset++) {
+          const cIdx = startColIdx + cOffset;
+          if (cIdx >= AUTO_COLS.length) break;
+          row[AUTO_COLS[cIdx]] = cols[cOffset];
+        }
+        if (row.name) row.kind = detectGasType(row.name) ? 'gas' : 'offbook';
+      }
+      applied++;
+    });
+    if (applied > 0) {
+      persistState();
+      U.toast(`已识别 ${applied} 行`, 'success');
+      renderModule(root);
+    }
+  }
+
   function handleOffExcelPaste(e, startRowIdx, startColIdx, root) {
     const text = (e.clipboardData && e.clipboardData.getData('text/plain')) || '';
     if (!text) return;
@@ -838,15 +1487,35 @@
 
     e.preventDefault();
     let applied = 0;
-    rawLines.forEach((line, rOffset) => {
+    rawLines.forEach(line => {
       const cols = line.split('\t').map(v => v.trim());
       if (cols.every(v => !v)) return;
-      const targetRowIdx = startRowIdx + rOffset;
+      if (isTemplateHeaderRow(cols)) return;
+      const targetRowIdx = startRowIdx + applied;
       while (state.offForm.items.length <= targetRowIdx) state.offForm.items.push(makeBlankOffRow());
       const targetRow = state.offForm.items[targetRowIdx];
-      if (cols.length >= 12 && startColIdx === 0) {
-        if (rOffset === 0 && !state.offForm.dept && cols[0]) state.offForm.dept = cols[0];
-        if (rOffset === 0 && !state.offForm.person && cols[1]) state.offForm.person = cols[1];
+      // 优先识别新 12 列总账模板（A日期 B编码 C名称 D印尼语 E型号 F单位 G数量 H领料人 I货位 J说明1 K说明2 L备注）
+      if (startColIdx === 0 && cols.length >= 8 && (isDateLikeText(cols[0]) || cols[0] === '')) {
+        if (applied === 0 && cols[0]) state.offForm.date = normIsoDate(cols[0]);
+        if (applied === 0 && cols[7]) {
+          const sp = splitDeptPersonSmart(cols[7], /^OST-/i.test(cols[1] || '') ? 'OST' : '');
+          state.offForm.company = sp.company;
+          if (sp.dept) state.offForm.dept = sp.dept;
+          if (sp.person) state.offForm.person = sp.person;
+        }
+        targetRow.code = cols[1] || '';
+        targetRow.name = cols[2] || '';
+        targetRow.indo = cols[3] || '';
+        targetRow.model = cols[4] || '';
+        targetRow.unit = cols[5] || '';
+        targetRow.qty = cols[6] || '';
+        targetRow.loc = cols[8] || '';
+        targetRow.extra1 = cols[9] || '';
+        targetRow.extra2 = cols[10] || '';
+        targetRow.remark = cols[11] || '';
+      } else if (cols.length >= 12 && startColIdx === 0) {
+        if (applied === 0 && !state.offForm.dept && cols[0]) state.offForm.dept = cols[0];
+        if (applied === 0 && !state.offForm.person && cols[1]) state.offForm.person = cols[1];
         targetRow.loc = cols[2] || '';
         targetRow.code = cols[3] || '';
         targetRow.name = cols[4] || '';
@@ -877,6 +1546,17 @@
     const queueRecords = getQueueRecords();
     const checkedSet = new Set(state.checkedIds.filter(id => queueRecords.some(r => r.id === id)));
     const filteredGasBottles = ledgerRows.filter(r => r.kind === 'gas').reduce((s, r) => s + parseQty(r.cols[6]), 0);
+    const autoValidRows = getValidAutoRows();
+    const autoDisplayRows = state.autoRows.length ? state.autoRows : Array.from({ length: 8 }, () => makeBlankAutoRow());
+    const recentOffChips = getRecentOffbookHistory(4);
+    const modalOffList = historyModalOpen ? getRecentOffbookHistory(60, historyQuery) : [];
+
+    const gasComp = state.gasForm.company === 'OST' ? 'OST' : 'HJF';
+    const offComp = state.offForm.company === 'OST' ? 'OST' : 'HJF';
+    const gasPersonOptions = resolveCachedPersons(gasComp, state.gasForm.dept);
+    const offPersonOptions = resolveCachedPersons(offComp, state.offForm.dept);
+    const gasDeptListId = gasComp === 'OST' ? 'gb-dept-list-ost' : 'gb-dept-list-hjf';
+    const offDeptListId = offComp === 'OST' ? 'gb-dept-list-ost' : 'gb-dept-list-hjf';
 
     root.innerHTML = `
       <style>
@@ -890,7 +1570,7 @@
         .gb-btn-sub { height:32px; padding:0 12px; border-radius:8px; border:1px solid #cbd5e1; background:#fff; color:#1e293b; font-weight:600; font-size:13px; cursor:pointer; display:inline-flex; align-items:center; gap:5px; }
         .gb-btn-sub:hover { background:#f8fafc; }
         .gb-btn-sub:disabled { opacity:.45; cursor:not-allowed; }
-        .gb-split { display:grid; grid-template-columns: minmax(340px, 430px) minmax(0, 1fr); gap:14px; align-items:start; }
+        .gb-split { display:grid; grid-template-columns: minmax(340px, 450px) minmax(0, 1fr); gap:14px; align-items:start; }
         @media (max-width: 880px) { .gb-split { grid-template-columns: 1fr; } }
         .gb-card-box { background:#fff; border:1px solid #e2e8f0; border-radius:12px; padding:14px; box-shadow:0 1px 3px rgba(15,23,42,.05); min-width:0; }
         .gb-grid2 { display:grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap:10px; margin-bottom:10px; }
@@ -898,6 +1578,9 @@
         .gb-f label { display:block; font-size:12px; font-weight:700; color:#475569; margin-bottom:4px; }
         .gb-f input, .gb-f select { width:100%; min-width:0; height:34px; padding:0 10px; border:1px solid #cbd5e1; border-radius:8px; font-size:13px; background:#fff; color:#0f172a; }
         .gb-f input:focus, .gb-f select:focus { outline:none; border-color:#2563eb; box-shadow:0 0 0 2px rgba(37,99,235,.12); }
+        .gb-dept-row { display:flex; gap:5px; }
+        .gb-dept-row select { width:62px; flex:0 0 62px; padding:0 4px; font-weight:700; font-size:12px; }
+        .gb-dept-row input { flex:1; }
         .gb-stage { background:#e2e8f0; border-radius:10px; padding:12px; overflow:auto; max-height:76vh; display:flex; justify-content:center; }
         .gb-sheet { background:#fff; width:100%; max-width:650px; padding:16px 18px; box-shadow:0 4px 18px rgba(15,23,42,.15); border-radius:4px; color:#000; font-family:"SimSun","Songti SC","Microsoft YaHei",serif; }
         .gb-sheet .gb-slip { margin-bottom:18px; }
@@ -919,6 +1602,12 @@
         .gb-xl-tbl td.gb-rn { background:#f8fafc; color:#64748b; text-align:center; font-size:11px; width:24px; }
         .gb-xl-tbl td input { width:100%; height:27px; border:none; outline:none; padding:0 5px; font-size:12px; background:transparent; color:#0f172a; }
         .gb-xl-tbl td input:focus { background:#eff6ff; box-shadow:inset 0 0 0 1.5px #2563eb; }
+        .gb-chips { display:flex; flex-wrap:wrap; gap:5px; margin-bottom:8px; }
+        .gb-chip { border:1px solid #cbd5e1; background:#f8fafc; color:#334155; border-radius:999px; padding:2px 9px; font-size:11.5px; cursor:pointer; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+        .gb-chip:hover { border-color:#2563eb; color:#1d4ed8; background:#eff6ff; }
+        .gb-auto-paste { display:flex; gap:8px; align-items:center; margin-bottom:10px; }
+        .gb-auto-paste textarea { flex:1; height:38px; min-height:38px; max-height:120px; resize:vertical; border:1.5px dashed #60a5fa; background:#f8fbff; border-radius:8px; padding:7px 10px; font-size:12.5px; color:#0f172a; font-family:inherit; outline:none; }
+        .gb-auto-paste textarea:focus { border-style:solid; border-color:#2563eb; background:#fff; }
         .gb-ltbl { width:100%; border-collapse:collapse; font-size:12px; }
         .gb-ltbl th, .gb-ltbl td { border:1px solid #e2e8f0; padding:6px 7px; text-align:center; white-space:nowrap; }
         .gb-ltbl th { background:#f8fafc; color:#334155; font-weight:700; position:sticky; top:0; z-index:2; }
@@ -927,12 +1616,34 @@
         .gb-ltbl tr:hover { background:#f8fafc; }
         .gb-qbtn { height:28px; padding:0 8px; font-size:12px; border:1px solid #cbd5e1; background:#fff; color:#334155; border-radius:6px; cursor:pointer; font-weight:600; }
         .gb-qbtn:hover { background:#f1f5f9; }
+        .gb-kind-pill { border:none; border-radius:999px; padding:2px 7px; font-size:11px; font-weight:700; cursor:pointer; white-space:nowrap; }
+        .gb-kind-gas { background:#dbeafe; color:#1d4ed8; }
+        .gb-kind-off { background:#fef3c7; color:#92400e; }
+        .gb-kind-in { background:#dcfce7; color:#166534; }
+        .gb-modal-mask { position:fixed; inset:0; background:rgba(15,23,42,.42); z-index:9990; display:flex; align-items:center; justify-content:center; padding:16px; }
+        .gb-modal { background:#fff; width:min(760px, 100%); max-height:80vh; border-radius:12px; box-shadow:0 20px 50px rgba(15,23,42,.28); display:flex; flex-direction:column; overflow:hidden; }
+        .gb-modal-hd { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 14px; border-bottom:1px solid #e2e8f0; }
+        .gb-modal-bd { overflow:auto; padding:10px 14px; }
       </style>
+
+      <datalist id="gb-dept-list-hjf">
+        ${HJF_DEPT_DEFAULTS.map(d => `<option value="${esc(d.std)}"></option>`).join('')}
+      </datalist>
+      <datalist id="gb-dept-list-ost">
+        ${OST_DEPT_DEFAULTS.map(d => `<option value="${esc(d.std)}"></option>`).join('')}
+      </datalist>
+      <datalist id="gb-gas-person-list">
+        ${gasPersonOptions.map(p => `<option value="${esc(p)}"></option>`).join('')}
+      </datalist>
+      <datalist id="gb-off-person-list">
+        ${offPersonOptions.map(p => `<option value="${esc(p)}"></option>`).join('')}
+      </datalist>
 
       <div class="panel gb-scope gb-bar" data-panel-key="gb_nav">
         <div class="wb-flip-tabs" id="gb-subtabs">
           <button class="btn-sm ${state.activeTab === 'gas' ? 'active' : ''}" data-tab="gas">⛽ 气体</button>
           <button class="btn-sm ${state.activeTab === 'offbook' ? 'active' : ''}" data-tab="offbook">📋 不在帐</button>
+          <button class="btn-sm ${state.activeTab === 'auto' ? 'active' : ''}" data-tab="auto">📥 自动识别${autoValidRows.length ? ` (${autoValidRows.length})` : ''}</button>
           <button class="btn-sm ${state.activeTab === 'ledger' ? 'active' : ''}" data-tab="ledger">📒 总账 (${totalLedgerCount})</button>
           <button class="btn-sm ${state.activeTab === 'queue' ? 'active' : ''}" data-tab="queue">⏳ 待打 (${queueRecords.length})</button>
         </div>
@@ -940,6 +1651,11 @@
           ${state.activeTab === 'ledger' ? `
             <button class="gb-btn-sub" id="gb-copy-ledger">📋 复制</button>
             <button class="gb-btn-main" id="gb-exp-ledger">📥 导出总账</button>
+          ` : state.activeTab === 'auto' ? `
+            <button class="gb-btn-sub" id="gb-auto-to-off" ${autoValidRows.length ? '' : 'disabled'}>→ 不在帐</button>
+            <button class="gb-btn-sub" id="gb-auto-to-ledger" ${autoValidRows.length ? '' : 'disabled'}>📒 入总账</button>
+            <button class="gb-btn-main" id="gb-auto-print" ${autoValidRows.length ? '' : 'disabled'}>🖨️ 打印</button>
+            <button class="gb-btn-sub" id="gb-auto-clear" style="color:#e11d48;">清空</button>
           ` : state.activeTab === 'queue' ? `
             <button class="gb-btn-main" id="gb-print-batch" ${checkedSet.size ? '' : 'disabled'}>🖨️ 打印 (${checkedSet.size})</button>
             <button class="gb-btn-sub" id="gb-exp-batch" ${checkedSet.size ? '' : 'disabled'}>📥 导出 (${checkedSet.size})</button>
@@ -969,7 +1685,13 @@
                   </div>
                   <div class="gb-f">
                     <label>部门</label>
-                    <input id="gb-gas-dept" value="${esc(state.gasForm.dept)}" placeholder="部门"/>
+                    <div class="gb-dept-row">
+                      <select id="gb-gas-company">
+                        <option value="HJF" ${gasComp === 'HJF' ? 'selected' : ''}>HJF</option>
+                        <option value="OST" ${gasComp === 'OST' ? 'selected' : ''}>OST</option>
+                      </select>
+                      <input id="gb-gas-dept" list="${gasDeptListId}" value="${esc(state.gasForm.dept)}" placeholder="选部门"/>
+                    </div>
                   </div>
                   <div class="gb-f">
                     <label>日期</label>
@@ -977,7 +1699,7 @@
                   </div>
                   <div class="gb-f">
                     <label>领料人</label>
-                    <input id="gb-gas-person" value="${esc(state.gasForm.person)}" placeholder="姓名"/>
+                    <input id="gb-gas-person" list="gb-gas-person-list" value="${esc(state.gasForm.person)}" placeholder="${gasPersonOptions[0] ? esc(gasPersonOptions[0]) : '姓名'}"/>
                   </div>
                   <div class="gb-f">
                     <label>数量</label>
@@ -998,21 +1720,44 @@
                 <div class="gb-grid2">
                   <div class="gb-f">
                     <label>部门</label>
-                    <input id="gb-off-dept" value="${esc(state.offForm.dept)}" placeholder="部门"/>
+                    <div class="gb-dept-row">
+                      <select id="gb-off-company">
+                        <option value="HJF" ${offComp === 'HJF' ? 'selected' : ''}>HJF</option>
+                        <option value="OST" ${offComp === 'OST' ? 'selected' : ''}>OST</option>
+                      </select>
+                      <input id="gb-off-dept" list="${offDeptListId}" value="${esc(state.offForm.dept)}" placeholder="选部门"/>
+                    </div>
                   </div>
                   <div class="gb-f">
                     <label>日期</label>
                     <input type="date" id="gb-off-date" value="${esc(normIsoDate(state.offForm.date))}"/>
                   </div>
                 </div>
-                <div style="display:flex;gap:8px;align-items:flex-end;margin-bottom:10px;">
+                <div style="display:flex;gap:6px;align-items:flex-end;margin-bottom:8px;">
                   <div class="gb-f" style="flex:1;">
                     <label>领料人</label>
-                    <input id="gb-off-person" value="${esc(state.offForm.person)}" placeholder="姓名"/>
+                    <input id="gb-off-person" list="gb-off-person-list" value="${esc(state.offForm.person)}" placeholder="${offPersonOptions[0] ? esc(offPersonOptions[0]) : '姓名'}"/>
                   </div>
-                  <button class="gb-btn-sub" id="gb-off-addrow" style="height:34px;">+ 加行</button>
-                  <button class="gb-btn-sub" id="gb-off-clear" style="height:34px;color:#e11d48;">清空</button>
+                  <div class="gb-f" style="width:104px;flex:0 0 104px;">
+                    <label>账务</label>
+                    <select id="gb-off-cc">
+                      <option value="1" ${state.offForm.addCC !== false ? 'selected' : ''}>不在帐 (+CC)</option>
+                      <option value="0" ${state.offForm.addCC === false ? 'selected' : ''}>在账</option>
+                    </select>
+                  </div>
                 </div>
+                <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px;">
+                  <button class="gb-btn-sub" id="gb-off-history" style="height:28px;padding:0 10px;font-size:12px;">📂 历史</button>
+                  <button class="gb-btn-sub" id="gb-off-addrow" style="height:28px;padding:0 10px;font-size:12px;">+ 加行</button>
+                  <button class="gb-btn-sub" id="gb-off-clear" style="height:28px;padding:0 10px;font-size:12px;color:#e11d48;">清空</button>
+                </div>
+                ${recentOffChips.length ? `
+                  <div class="gb-chips">
+                    ${recentOffChips.map(r => `
+                      <button type="button" class="gb-chip" data-act-clone="${r.id}" title="一键复制到表单">${esc(r.dept || r.person || '单据')} · ${esc(getOffbookItemSummary(r))}</button>
+                    `).join('')}
+                  </div>
+                ` : ''}
                 <div class="gb-xl-wrap">
                   <table class="gb-xl-tbl">
                     <thead>
@@ -1050,6 +1795,58 @@
             </div>
           </div>
         </div>
+      ` : state.activeTab === 'auto' ? `
+        <div class="panel gb-scope" data-panel-key="gb_auto" style="padding:12px;">
+          <div class="gb-auto-paste">
+            <textarea id="gb-auto-paste" placeholder="Ctrl+V 粘贴总账行（日期 / 编码 / 名称 / 印尼语 / 型号 / 单位 / 数量 / 领料人 / 货位 / 空 / 空 / 备注）"></textarea>
+            <button class="gb-btn-sub" id="gb-auto-parse" style="height:38px;">识别</button>
+            <button class="gb-btn-sub" id="gb-auto-addrow" style="height:38px;">+ 加行</button>
+          </div>
+          <div style="max-height:64vh;overflow:auto;border:1px solid #cbd5e1;border-radius:8px;resize:vertical;">
+            <table class="gb-xl-tbl" style="min-width:1080px;">
+              <thead>
+                <tr>
+                  <th style="width:30px;">#</th>
+                  <th style="width:108px;">日期</th>
+                  <th style="width:76px;">编码</th>
+                  <th style="background:#fff2cc;min-width:100px;">名称</th>
+                  <th style="width:72px;">印尼语</th>
+                  <th style="min-width:110px;">型号</th>
+                  <th style="width:48px;">单位</th>
+                  <th style="width:54px;">数量</th>
+                  <th style="min-width:130px;">领料人</th>
+                  <th style="width:94px;">货位</th>
+                  <th style="width:62px;"></th>
+                  <th style="width:68px;"></th>
+                  <th style="min-width:120px;">备注</th>
+                  <th style="width:78px;">类型</th>
+                  <th style="width:26px;"></th>
+                </tr>
+              </thead>
+              <tbody>
+                ${autoDisplayRows.map((row, idx) => {
+                  const isReal = state.autoRows.length > 0;
+                  const pillCls = row.kind === 'gas' ? 'gb-kind-gas' : (row.addCC === false ? 'gb-kind-in' : 'gb-kind-off');
+                  const pillTxt = row.kind === 'gas' ? '气体' : (row.addCC === false ? '在账' : '不在帐');
+                  return `
+                    <tr>
+                      <td class="gb-rn">${idx + 1}</td>
+                      ${AUTO_COLS.map((ck, cIdx) => `
+                        <td${ck === 'name' ? ' style="background:#fffdf2;"' : ''}><input data-auto-idx="${idx}" data-auto-col="${cIdx}" data-auto-k="${ck}" value="${esc(row[ck] ?? '')}"/></td>
+                      `).join('')}
+                      <td style="text-align:center;">
+                        ${isReal ? `<button type="button" class="gb-kind-pill ${pillCls}" data-auto-kind="${idx}" title="点击切换">${pillTxt}</button>` : ''}
+                      </td>
+                      <td style="text-align:center;">
+                        ${isReal ? `<button type="button" data-auto-del="${idx}" style="border:none;background:none;color:#e11d48;cursor:pointer;font-weight:700;width:22px;">×</button>` : ''}
+                      </td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
       ` : state.activeTab === 'ledger' ? `
         <div class="panel gb-scope" data-panel-key="gb_ledger" style="padding:12px;">
           <style>
@@ -1080,14 +1877,14 @@
             </div>
           </div>
           <div style="max-height:66vh;overflow:auto;border:1px solid #cbd5e1;border-radius:8px;resize:vertical;">
-            <table class="gb-ltbl" style="min-width:1040px;">
+            <table class="gb-ltbl" style="min-width:1060px;">
               <thead>
                 <tr>
                   <th style="width:34px;">#</th>
                   <th style="width:112px;">日期</th><th style="width:82px;">编码</th><th style="background:#fff2cc;min-width:105px;">名称</th>
                   <th style="width:80px;">印尼语</th><th style="width:100px;">型号</th><th style="width:52px;">单位</th><th style="width:62px;">数量</th>
                   <th style="min-width:140px;">领料人</th><th style="width:100px;">货位</th><th style="width:76px;"></th><th style="width:92px;"></th>
-                  <th style="min-width:140px;">备注</th><th style="width:72px;">操作</th>
+                  <th style="min-width:140px;">备注</th><th style="width:96px;">操作</th>
                 </tr>
               </thead>
               <tbody>
@@ -1100,6 +1897,7 @@
                       <td class="gb-ec${cIdx === 2 ? ' gb-nc' : ''}"><input class="gb-lcell${cIdx === 11 ? ' gb-lc-left' : ''}${cIdx === 2 || cIdx === 6 ? ' gb-lc-bold' : ''}" data-lrec="${rowObj.recId}" data-litem="${rowObj.itemIdx}" data-lcol="${cIdx}" value="${esc(val)}"/></td>
                     `).join('')}
                     <td>
+                      <button class="btn-sm" data-act-clone="${rowObj.recId}" title="复制重开" style="padding:1px 5px;">📋</button>
                       <button class="btn-sm" data-act-print="${rowObj.recId}" title="补打" style="padding:1px 5px;">🖨️</button>
                       <button class="btn-sm" data-act-del="${rowObj.recId}" title="删除" style="padding:1px 5px;color:#e11d48;">🗑️</button>
                     </td>
@@ -1116,7 +1914,7 @@
               <thead>
                 <tr>
                   <th style="width:32px;"><input type="checkbox" id="gb-chk-all" ${queueRecords.length && queueRecords.every(r => checkedSet.has(r.id)) ? 'checked' : ''}/></th>
-                  <th>类型</th><th>日期</th><th>部门</th><th>物资与数量</th><th>货位</th><th>领料人</th><th>备注</th><th style="width:104px;">操作</th>
+                  <th>类型</th><th>日期</th><th>部门</th><th>物资与数量</th><th>货位</th><th>领料人</th><th>备注</th><th style="width:128px;">操作</th>
                 </tr>
               </thead>
               <tbody>
@@ -1139,6 +1937,7 @@
                       <td>${esc(r.person || '-')}</td>
                       <td class="gb-l">${esc(r.remark || '')}</td>
                       <td>
+                        <button class="btn-sm" data-act-clone="${r.id}" title="复制修改" style="padding:1px 6px;">📋</button>
                         <button class="btn-sm btn-primary" data-act-print="${r.id}" style="padding:1px 6px;">🖨️</button>
                         <button class="btn-sm" data-act-exp="${r.id}" style="padding:1px 6px;">📥</button>
                         <button class="btn-sm" data-act-del="${r.id}" style="padding:1px 6px;color:#e11d48;">🗑️</button>
@@ -1151,6 +1950,40 @@
           </div>
         </div>
       `}
+
+      ${historyModalOpen ? `
+        <div class="gb-modal-mask gb-scope" id="gb-hist-mask">
+          <div class="gb-modal">
+            <div class="gb-modal-hd">
+              <b style="font-size:14px;">历史不在帐记录</b>
+              <input id="gb-hist-q" value="${esc(historyQuery)}" placeholder="搜索部门 / 姓名 / 物资..." style="flex:1;max-width:300px;height:30px;border:1px solid #cbd5e1;border-radius:7px;padding:0 9px;font-size:12.5px;"/>
+              <button class="gb-btn-sub" id="gb-hist-close" style="height:30px;">关闭</button>
+            </div>
+            <div class="gb-modal-bd">
+              <table class="gb-ltbl">
+                <thead>
+                  <tr><th>日期</th><th>公司</th><th>部门</th><th>领料人</th><th>物资</th><th>账务</th><th style="width:68px;">操作</th></tr>
+                </thead>
+                <tbody>
+                  ${modalOffList.length === 0 ? `
+                    <tr><td colspan="7" style="color:#94a3b8;padding:24px;">暂无历史记录</td></tr>
+                  ` : modalOffList.map(r => `
+                    <tr>
+                      <td>${esc(fmtCnDate(r.date))}</td>
+                      <td>${inferRecordCompany(r)}</td>
+                      <td><b>${esc(r.dept || '-')}</b></td>
+                      <td>${esc(r.person || '-')}</td>
+                      <td class="gb-nc gb-l">${esc(getOffbookItemSummary(r))}</td>
+                      <td>${r.addCC === false ? '在账' : '不在帐'}</td>
+                      <td><button class="gb-btn-main" data-act-clone="${r.id}" style="height:26px;padding:0 9px;font-size:12px;">复制</button></td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      ` : ''}
     `;
 
     // FLIP 页签拖拽与滑动指示条
@@ -1186,6 +2019,69 @@
     const btnCopyLedger = root.querySelector('#gb-copy-ledger');
     if (btnCopyLedger) btnCopyLedger.onclick = (ev) => copyGeneralLedgerTsv(ledgerRows, ev);
 
+    const bindDeptAutoFill = (compSel, deptInp, personInp, personListEl, formObj, syncFn) => {
+      const refreshPersonsList = (autoFillPerson) => {
+        const comp = formObj.company === 'OST' ? 'OST' : 'HJF';
+        const cands = resolveCachedPersons(comp, formObj.dept);
+        if (personListEl) {
+          personListEl.innerHTML = cands.map(p => `<option value="${esc(p)}"></option>`).join('');
+        }
+        if (personInp) {
+          personInp.placeholder = cands[0] || '姓名';
+          if (autoFillPerson && cands[0]) {
+            formObj.person = cands[0];
+            personInp.value = cands[0];
+          }
+        }
+      };
+
+      if (compSel) {
+        compSel.onchange = () => {
+          const prevComp = formObj.company === 'OST' ? 'OST' : 'HJF';
+          const nextComp = compSel.value === 'OST' ? 'OST' : 'HJF';
+          const prevCands = resolveCachedPersons(prevComp, formObj.dept);
+          const wasAutoPerson = !formObj.person || prevCands.includes(formObj.person);
+          formObj.company = nextComp;
+          if (nextComp === 'OST' && formObj.dept === '安全部') formObj.dept = '安环部';
+          else if (nextComp === 'HJF' && formObj.dept === '安环部') formObj.dept = '安全部';
+          if (deptInp) {
+            deptInp.setAttribute('list', nextComp === 'OST' ? 'gb-dept-list-ost' : 'gb-dept-list-hjf');
+            deptInp.value = formObj.dept;
+          }
+          if (wasAutoPerson) {
+            const nextCands = resolveCachedPersons(nextComp, formObj.dept);
+            formObj.person = nextCands[0] || '';
+            if (personInp) personInp.value = formObj.person;
+          }
+          refreshPersonsList(false);
+          syncFn();
+        };
+      }
+      if (deptInp) {
+        const handleDept = (isCommit) => {
+          const prevCands = resolveCachedPersons(formObj.company, formObj.dept);
+          const shouldAuto = !formObj.person || prevCands.includes(formObj.person) || isCommit;
+          formObj.dept = deptInp.value.trim();
+          const matched = matchDeptEntry(formObj.company, formObj.dept);
+          refreshPersonsList(Boolean(matched && shouldAuto));
+          syncFn();
+        };
+        deptInp.oninput = () => handleDept(false);
+        deptInp.onchange = () => handleDept(true);
+      }
+      if (personInp) {
+        personInp.oninput = () => { formObj.person = personInp.value; syncFn(); };
+        personInp.onchange = () => {
+          formObj.person = personInp.value.trim();
+          if (formObj.dept && formObj.person) {
+            learnDeptPersonOverride(formObj.company, formObj.dept, formObj.person);
+            persistState();
+          }
+          syncFn();
+        };
+      }
+    };
+
     if (state.activeTab === 'gas') {
       const syncPreview = () => {
         state.selectedRecordId = '';
@@ -1209,9 +2105,15 @@
         syncPreview();
       };
       locEl.oninput = () => { state.gasForm.loc = locEl.value; syncPreview(); };
-      root.querySelector('#gb-gas-dept').oninput = e => { state.gasForm.dept = e.target.value; syncPreview(); };
+      bindDeptAutoFill(
+        root.querySelector('#gb-gas-company'),
+        root.querySelector('#gb-gas-dept'),
+        root.querySelector('#gb-gas-person'),
+        root.querySelector('#gb-gas-person-list'),
+        state.gasForm,
+        syncPreview
+      );
       root.querySelector('#gb-gas-date').onchange = e => { state.gasForm.date = e.target.value; syncPreview(); };
-      root.querySelector('#gb-gas-person').oninput = e => { state.gasForm.person = e.target.value; syncPreview(); };
       qtyEl.oninput = () => { state.gasForm.inputQty = qtyEl.value; updateAutoRemark(); syncPreview(); };
       unitEl.onchange = () => { state.gasForm.inputUnit = unitEl.value; updateAutoRemark(); syncPreview(); };
       remarkEl.oninput = () => { state.gasForm.remark = remarkEl.value; syncPreview(); };
@@ -1221,11 +2123,18 @@
         const el = root.querySelector('.gb-sheet');
         if (el) { const rec = getActivePreviewRecord(); el.innerHTML = renderSingleSlipHtml(rec) + renderSingleSlipHtml(rec); }
       };
-      root.querySelector('#gb-off-dept').oninput = e => { state.offForm.dept = e.target.value; syncPreview(); };
+      bindDeptAutoFill(
+        root.querySelector('#gb-off-company'),
+        root.querySelector('#gb-off-dept'),
+        root.querySelector('#gb-off-person'),
+        root.querySelector('#gb-off-person-list'),
+        state.offForm,
+        syncPreview
+      );
       root.querySelector('#gb-off-date').onchange = e => { state.offForm.date = e.target.value; syncPreview(); };
-      root.querySelector('#gb-off-person').oninput = e => { state.offForm.person = e.target.value; syncPreview(); };
       const offCcEl = root.querySelector('#gb-off-cc');
       if (offCcEl) offCcEl.onchange = e => { state.offForm.addCC = e.target.value === '1'; syncPreview(); };
+      root.querySelector('#gb-off-history').onclick = () => { historyModalOpen = true; historyQuery = ''; renderModule(root); };
       root.querySelector('#gb-off-addrow').onclick = () => { state.offForm.items.push(makeBlankOffRow()); renderModule(root); };
       root.querySelector('#gb-off-clear').onclick = () => { state.offForm.items = [makeBlankOffRow(), makeBlankOffRow(), makeBlankOffRow()]; renderModule(root); };
       root.querySelectorAll('[data-off-idx]').forEach(inp => {
@@ -1249,6 +2158,87 @@
         btn.onclick = () => {
           state.offForm.items.splice(Number(btn.dataset.offDel), 1);
           if (!state.offForm.items.length) state.offForm.items.push(makeBlankOffRow());
+          renderModule(root);
+        };
+      });
+    } else if (state.activeTab === 'auto') {
+      const pasteBox = root.querySelector('#gb-auto-paste');
+      if (pasteBox) {
+        pasteBox.addEventListener('paste', ev => handleAutoBoardPaste(ev, -1, 0, root));
+      }
+      const btnParse = root.querySelector('#gb-auto-parse');
+      if (btnParse) {
+        btnParse.onclick = () => {
+          const text = pasteBox ? pasteBox.value : '';
+          const parsed = parseAutoTemplateText(text);
+          if (!parsed.length) return U.toast('未识别到有效行', 'warn');
+          state.autoRows = parsed;
+          persistState();
+          U.toast(`已识别 ${parsed.length} 行`, 'success');
+          renderModule(root);
+        };
+      }
+      const btnAutoAdd = root.querySelector('#gb-auto-addrow');
+      if (btnAutoAdd) {
+        btnAutoAdd.onclick = () => {
+          if (!state.autoRows.length) state.autoRows = [makeBlankAutoRow()];
+          else state.autoRows.push(makeBlankAutoRow());
+          renderModule(root);
+        };
+      }
+      const btnToOff = root.querySelector('#gb-auto-to-off');
+      if (btnToOff) btnToOff.onclick = () => sendAutoRowsToOffbook(root);
+      const btnToLedger = root.querySelector('#gb-auto-to-ledger');
+      if (btnToLedger) btnToLedger.onclick = () => commitAutoRowsToLedger(root);
+      const btnAutoPrint = root.querySelector('#gb-auto-print');
+      if (btnAutoPrint) btnAutoPrint.onclick = () => printAutoRows(root);
+      const btnAutoClear = root.querySelector('#gb-auto-clear');
+      if (btnAutoClear) btnAutoClear.onclick = () => { state.autoRows = []; persistState(); renderModule(root); };
+
+      root.querySelectorAll('[data-auto-idx]').forEach(inp => {
+        const rIdx = Number(inp.dataset.autoIdx), cIdx = Number(inp.dataset.autoCol), k = inp.dataset.autoK;
+        inp.addEventListener('paste', ev => handleAutoBoardPaste(ev, rIdx, cIdx, root));
+        inp.oninput = () => {
+          while (state.autoRows.length <= rIdx) state.autoRows.push(makeBlankAutoRow());
+          state.autoRows[rIdx][k] = inp.value;
+          if (k === 'name') state.autoRows[rIdx].kind = detectGasType(inp.value) ? 'gas' : 'offbook';
+          if (k === 'code' || k === 'deptPerson') {
+            state.autoRows[rIdx].company = (/^OST-/i.test(state.autoRows[rIdx].code || '') || /HSE\s*\(?\s*SAFETY\s*\)?/i.test(state.autoRows[rIdx].deptPerson || '')) ? 'OST' : 'HJF';
+          }
+          persistState();
+        };
+        inp.addEventListener('keydown', ev => {
+          if (ev.key === 'Enter' || ev.key === 'ArrowDown') {
+            ev.preventDefault();
+            if (rIdx + 1 >= autoDisplayRows.length) {
+              if (!state.autoRows.length) state.autoRows = autoDisplayRows.map(x => ({ ...x }));
+              state.autoRows.push(makeBlankAutoRow());
+              renderModule(root);
+            }
+            const next = root.querySelector(`input[data-auto-idx="${rIdx + 1}"][data-auto-col="${cIdx}"]`);
+            if (next) next.focus();
+          } else if (ev.key === 'ArrowUp' && rIdx > 0) {
+            ev.preventDefault();
+            const prev = root.querySelector(`input[data-auto-idx="${rIdx - 1}"][data-auto-col="${cIdx}"]`);
+            if (prev) prev.focus();
+          }
+        });
+      });
+      root.querySelectorAll('[data-auto-kind]').forEach(btn => {
+        btn.onclick = () => {
+          const r = state.autoRows[Number(btn.dataset.autoKind)];
+          if (!r) return;
+          if (r.kind === 'gas') { r.kind = 'offbook'; r.addCC = true; }
+          else if (r.addCC !== false) { r.addCC = false; }
+          else { r.kind = 'gas'; r.addCC = true; }
+          persistState();
+          renderModule(root);
+        };
+      });
+      root.querySelectorAll('[data-auto-del]').forEach(btn => {
+        btn.onclick = () => {
+          state.autoRows.splice(Number(btn.dataset.autoDel), 1);
+          persistState();
           renderModule(root);
         };
       });
@@ -1328,6 +2318,22 @@
       }
     }
 
+    if (historyModalOpen) {
+      const mask = root.querySelector('#gb-hist-mask');
+      const closeBtn = root.querySelector('#gb-hist-close');
+      const qInp = root.querySelector('#gb-hist-q');
+      if (closeBtn) closeBtn.onclick = () => { historyModalOpen = false; renderModule(root); };
+      if (mask) mask.onclick = (ev) => { if (ev.target === mask) { historyModalOpen = false; renderModule(root); } };
+      if (qInp) {
+        qInp.focus();
+        qInp.setSelectionRange(qInp.value.length, qInp.value.length);
+        qInp.oninput = () => { historyQuery = qInp.value; renderModule(root); };
+      }
+    }
+
+    root.querySelectorAll('[data-act-clone]').forEach(btn => {
+      btn.onclick = () => cloneRecordToForm(btn.dataset.actClone, root);
+    });
     root.querySelectorAll('[data-act-print]').forEach(btn => {
       btn.onclick = () => {
         const rec = state.records.find(r => r.id === btn.dataset.actPrint);
