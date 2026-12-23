@@ -31,7 +31,7 @@
     companyKey: 'kps',
     orgFilter: 'PT. KARUNIA PERMAI SENTOSA',
     dedupStorageKey: 'kps_14col_dedup_v1',
-    enablePickupSheet: false,
+    enablePickupSheet: true,
     outputHeaders: [
       '出库单号', '出库日期', '仓库', '出入库类型', '领料部门',
       '物料编码', '物料名称', '单位', '实发数量', '行备注',
@@ -186,13 +186,30 @@
     const st = getState(mode);
     WB.Store.save(getStoreKey(mode), {
       mainRows: st.mainRows,
-      selfRows: mode === 'hjf' ? st.selfRows : [],
+      selfRows: st.selfRows,
       sourceName: st.sourceName,
       dedupEnabled: st.dedupEnabled,
       seenCounts: st.seenCounts,
       lastTotalCount: st.lastTotalCount,
       lastSkippedCount: st.lastSkippedCount
     });
+  }
+
+  function isSelfPickupRowByMode(row, mode) {
+    if (!Array.isArray(row)) return false;
+    const isKps = mode === 'kps';
+    const isOst = mode === 'ost';
+    const wh = String(row[isKps || isOst ? 2 : 3] || '').trim();
+    const dept = String(row[isKps || isOst ? 4 : 5] || '').trim();
+    const name = String(row[isKps || isOst ? 6 : 7] || '').trim();
+    const qty = parseQty(row[isKps || isOst ? 8 : 9]);
+    const rem = String(row[isKps ? 12 : (isOst ? 9 : 10)] || '').trim();
+    const lrem = String(row[isKps ? 9 : (isOst ? 10 : 11)] || '').trim();
+    const loc = String(row[isKps ? 13 : 15] || '').trim();
+    const combined = `${rem} ${lrem}`;
+    if (qty < 0 || dept === '施工管理部' || lrem === 'KP-J' || lrem === 'BJ-J') return false;
+    return (wh === '通用仓' || wh === '综合仓') && combined.includes('自取') && !combined.includes('补单')
+      && !EXCLUDE_LOCS.has(loc) && !isExcludedGasOrOil(name);
   }
 
   async function hydrateBucket(mode) {
@@ -216,7 +233,15 @@
         }
       });
       st.mainRows = loadedMain;
-      st.selfRows = mode === 'hjf' ? (saved.selfRows || []) : [];
+      let loadedSelf = Array.isArray(saved.selfRows) ? saved.selfRows : [];
+      if (mode === 'ost') {
+        loadedSelf = loadedSelf.map(r => (Array.isArray(r) && r.length === 17) ? r.slice(1) : r);
+      }
+      // 旧版 OST/KPS 缓存无 selfRows 时自动按 HJF 同口径从 mainRows 派生自取行
+      if (!loadedSelf.length && loadedMain.length && mode !== 'hjf') {
+        loadedSelf = loadedMain.filter(r => isSelfPickupRowByMode(r, mode)).map(r => [...r]);
+      }
+      st.selfRows = loadedSelf;
       st.sourceName = saved.sourceName || '';
       if (typeof saved.dedupEnabled === 'boolean') st.dedupEnabled = saved.dedupEnabled;
       st.seenCounts = (saved.seenCounts && typeof saved.seenCounts === 'object') ? saved.seenCounts : {};
@@ -784,18 +809,19 @@
       const combined = `${rem} ${lrem}`;
 
       const isNegative = Number(qty) < 0;
+      const forceNoDelivery = isNegative || (dept === '施工管理部') || (lrem === 'KP-J') || (lrem === 'BJ-J');
+      const isSelf = !forceNoDelivery && (wh === '通用仓' || wh === '综合仓') && combined.includes('自取') && !combined.includes('补单')
+        && !EXCLUDE_LOCS.has(loc) && !isExcludedGasOrOil(name);
 
       if (isOst) {
-        // OST 16列（无序号）: 负数不算配送且标「回冲」；仅 综合仓 且不含 自取/补单/施工管理部/KP-J/BJ-J 才配送
-        const noDeliv = isNegative || (wh !== '综合仓') || (dept === '施工管理部') || (lrem === 'KP-J') || (lrem === 'BJ-J')
-          || combined.includes('自取') || combined.includes('补单');
+        // 以 HJF 为基准，保留 OST 16列（无序号）模板：负数不算配送且标「回冲」；仅 综合仓 且不含 自取/补单/施工管理部/KP-J/BJ-J 才配送
+        const noDeliv = forceNoDelivery || (wh !== '综合仓') || combined.includes('自取') || combined.includes('补单');
         const delivery = noDeliv ? '' : '是';
         const yellow = isNegative ? '回冲' : '';
         const row16 = [docNo, dt, wh, ioType, dept, code, name, unit, qty, rem, lrem, delivery, yellow, '', '', loc];
         allParsedMain.push(row16);
-        allParsedSelfFlags.push(false);
+        allParsedSelfFlags.push(isSelf);
       } else if (isKps) {
-        const forceNoDelivery = isNegative || (dept === '施工管理部') || (lrem === 'KP-J') || (lrem === 'BJ-J');
         const delivery = forceNoDelivery
           ? ''
           : (iDeliv >= 0 && U.cleanStr(r[iDeliv]) !== ''
@@ -803,9 +829,8 @@
             : (combined.includes('自取') || combined.includes('补单') ? '' : '是'));
         const yellow = isNegative ? '回冲' : ((iYellow >= 0 ? U.cleanStr(r[iYellow]) : '') || KPS_14COL_CONFIG.yellowSlipDefault);
         allParsedMain.push([docNo, dt, wh, ioType, dept, code, name, unit, qty, lrem, delivery, yellow, rem, loc]);
-        allParsedSelfFlags.push(false);
+        allParsedSelfFlags.push(isSelf);
       } else {
-        const forceNoDelivery = isNegative || (dept === '施工管理部') || (lrem === 'KP-J') || (lrem === 'BJ-J');
         const delivery = forceNoDelivery
           ? ''
           : (iDeliv >= 0 && U.cleanStr(r[iDeliv]) !== ''
@@ -814,8 +839,6 @@
         const yellow = isNegative ? '回冲' : (iYellow >= 0 ? U.cleanStr(r[iYellow]) : '');
         const owe = iOwe >= 0 ? U.cleanStr(r[iOwe]) : '';
         const row16 = [org, docNo, dt, wh, ioType, dept, code, name, unit, qty, rem, lrem, delivery, yellow, owe, loc];
-        const isSelf = !forceNoDelivery && (wh === '通用仓' || wh === '综合仓') && combined.includes('自取') && !combined.includes('补单')
-          && !EXCLUDE_LOCS.has(loc) && !isExcludedGasOrOil(name);
         allParsedMain.push(row16);
         allParsedSelfFlags.push(isSelf);
       }
@@ -837,7 +860,7 @@
         curCounts[sig] = (curCounts[sig] || 0) + 1;
         if (hasPrevSeen && skipBudget[sig] > 0) { skipBudget[sig]--; skipped++; continue; }
         mainRows.push(row);
-        if (mode === 'hjf' && allParsedSelfFlags[i]) selfRows.push([...row]);
+        if (allParsedSelfFlags[i]) selfRows.push([...row]);
       }
       const nextSeen = { ...prevSeen };
       Object.keys(curCounts).forEach(k => { nextSeen[k] = Math.max(Number(nextSeen[k]) || 0, curCounts[k]); });
@@ -845,12 +868,12 @@
     } else {
       for (let i = 0; i < allParsedMain.length; i++) {
         mainRows.push(allParsedMain[i]);
-        if (mode === 'hjf' && allParsedSelfFlags[i]) selfRows.push([...allParsedMain[i]]);
+        if (allParsedSelfFlags[i]) selfRows.push([...allParsedMain[i]]);
       }
     }
 
     st.mainRows = mainRows;
-    st.selfRows = mode === 'hjf' ? selfRows : [];
+    st.selfRows = selfRows;
     st.activeView = 'main';
     st.sourceName = file.name;
     st.lastTotalCount = allParsedMain.length;
@@ -1619,17 +1642,18 @@
       return;
     }
 
-    // ==================== 视图 C：HJF / OST / KPS ====================
+    // ==================== 视图 C：HJF / OST / KPS（统一以 HJF 为基准布局：4张KPI + 出库单/自取双子表 + 统一复制导出） ====================
     const st = getState(companyMode);
-    if (!isHjf) st.activeView = 'main';
     const headers = isKps ? KPS_14COL_CONFIG.outputHeaders : (isOst ? OST_HEADERS_16 : HEADERS_16);
     const delivColIdx = isKps ? 10 : (isOst ? 11 : 12);
+    const qtyColIdx = (isKps || isOst) ? 8 : 9;
     const docNoColIdx = (isKps || isOst) ? 0 : 1;
     const mainRows = isOst
       ? st.mainRows.map(r => (Array.isArray(r) && r.length === 17) ? r.slice(1) : r)
       : st.mainRows;
-    const delivDocsCount = new Set(mainRows.filter(r => r[delivColIdx] === '是').map(r => r[docNoColIdx]).filter(Boolean)).size;
-    const displayRows = (isHjf && st.activeView === 'self') ? st.selfRows : mainRows;
+    const selfRows = Array.isArray(st.selfRows) ? st.selfRows : [];
+    const delivDocsCount = new Set(mainRows.filter(r => r[delivColIdx] === '是' && parseQty(r[qtyColIdx]) >= 0).map(r => r[docNoColIdx]).filter(Boolean)).size;
+    const displayRows = st.activeView === 'self' ? selfRows : mainRows;
     const seenTotal = getSeenTotalCount(st);
     const modeTitle = isKps ? 'KPS' : (isOst ? 'OST' : 'HJF');
 
@@ -1665,7 +1689,7 @@
         <div class="kpi-grid">
           <div class="kpi-card blue"><div class="kpi-label">输出行数</div><div class="kpi-val">${mainRows.length}</div></div>
           <div class="kpi-card"><div class="kpi-label">需配送单数</div><div class="kpi-val">${delivDocsCount}</div></div>
-          ${isHjf ? `<div class="kpi-card green"><div class="kpi-label">自取行数</div><div class="kpi-val">${st.selfRows.length}</div></div>` : ''}
+          <div class="kpi-card green"><div class="kpi-label">自取行数</div><div class="kpi-val">${selfRows.length}</div></div>
           <div class="kpi-card ${st.lastSkippedCount ? 'orange' : ''}"><div class="kpi-label">防重跳过</div><div class="kpi-val">${st.lastSkippedCount}</div></div>
         </div>
         <div class="toolbar" style="margin-bottom:0;">
@@ -1673,7 +1697,7 @@
           <input type="file" id="in-up-xlsx" accept=".xlsx,.xls,.csv" class="hidden-input" />
           <span class="pill ${st.dedupEnabled ? 'pill-green' : ''}" style="font-size:11.5px;">🛡️ ${modeTitle}防重：${st.dedupEnabled ? '开' : '关'}</span>
           <span style="flex:1"></span>
-          <button class="btn btn-success" id="btn-copy-tsv" ${!mainRows.length ? 'disabled' : ''}>📋 复制</button>
+          <button class="btn btn-success" id="btn-copy-tsv" ${!displayRows.length ? 'disabled' : ''}>📋 复制</button>
           <button class="btn" id="btn-exp-xlsx" ${!mainRows.length ? 'disabled' : ''}>💾 导出</button>
           <button class="btn" id="m1-tools-btn">⚙️ 更多</button>
         </div>
@@ -1689,8 +1713,8 @@
       <div class="panel">
         <div class="toolbar" style="justify-content:space-between;">
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <button class="btn ${st.activeView === 'main' ? 'btn-primary' : ''}" id="tab-main">${isKps ? 'KPS 14列' : (isOst ? 'OST 16列' : '出库单')} (${mainRows.length})</button>
-            ${isHjf ? `<button class="btn ${st.activeView === 'self' ? 'btn-primary' : ''}" id="tab-self">自取 (${st.selfRows.length})</button>` : ''}
+            <button class="btn ${st.activeView === 'main' ? 'btn-primary' : ''}" id="tab-main">出库单 (${mainRows.length})</button>
+            <button class="btn ${st.activeView === 'self' ? 'btn-primary' : ''}" id="tab-self">自取 (${selfRows.length})</button>
           </div>
         </div>
         <div id="m1-table-box" class="${isOst ? 'ost-tpl-preview' : ''}"></div>
@@ -1733,7 +1757,7 @@
     };
 
     root.querySelector('#btn-copy-tsv').onclick = async () => {
-      const rowsToCopy = (isHjf && st.activeView === 'self') ? st.selfRows : mainRows;
+      const rowsToCopy = st.activeView === 'self' ? selfRows : mainRows;
       const ok = await U.copyAsTSV(headers, rowsToCopy, false);
       U.toast(ok ? `已复制 ${rowsToCopy.length} 行` : '复制失败', ok ? 'success' : 'error');
     };
@@ -1741,50 +1765,49 @@
     root.querySelector('#btn-exp-xlsx').onclick = () => {
       if (isKps) {
         U.exportWorkbook([
-          { name: '材料出库单列表', headers: KPS_14COL_CONFIG.outputHeaders, rows: mainRows, textCols: [0, 1, 5, 13], numCols: [8], colWidths: KPS_14COL_CONFIG.colWidths }
-        ], 'KPS材料出库单列表（14列精简）.xlsx');
+          { name: '材料出库单列表', headers: KPS_14COL_CONFIG.outputHeaders, rows: mainRows, textCols: [0, 1, 5, 13], numCols: [8], colWidths: KPS_14COL_CONFIG.colWidths },
+          { name: '自取物资', headers: KPS_14COL_CONFIG.outputHeaders, rows: selfRows, textCols: [0, 1, 5, 13], numCols: [8], colWidths: KPS_14COL_CONFIG.colWidths }
+        ], 'KPS材料出库单列表（14列精简与自取）.xlsx');
       } else if (isOst) {
+        const ostStyle = {
+          textCols: [0, 1, 5, 15],
+          numCols: [8],
+          colWidths: OST_COL_WIDTHS_16,
+          preferExplicitStyle: true,
+          headerHeight: 48,
+          dataRowHeight: 24,
+          headerBorderColor: 'FF000000',
+          borderColor: 'FFA6A6A6',
+          headerStyle: {
+            font: { name: '宋体', size: 10, bold: true, color: { argb: 'FF000080' } },
+            fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFFFF' } },
+            alignment: { horizontal: 'center', vertical: 'middle', wrapText: true }
+          },
+          dataStyle: {
+            font: { name: '等线', size: 9, color: { argb: 'FF000000' } },
+            alignment: { vertical: 'middle' }
+          },
+          colAligns: OST_COL_ALIGNS_16,
+          wrapCols: OST_WRAP_COLS_16,
+          colFills: { 14: 'FFF0F5FF' },
+          colBorders: { 13: 'FF000000' },
+          autoFilter: true
+        };
         U.exportWorkbook([
-          {
-            name: 'OST出库单列表',
-            headers: OST_HEADERS_16,
-            rows: mainRows,
-            textCols: [0, 1, 5, 15],
-            numCols: [8],
-            colWidths: OST_COL_WIDTHS_16,
-            preferExplicitStyle: true,
-            headerHeight: 48,
-            dataRowHeight: 24,
-            headerBorderColor: 'FF000000',
-            borderColor: 'FFA6A6A6',
-            headerStyle: {
-              font: { name: '宋体', size: 10, bold: true, color: { argb: 'FF000080' } },
-              fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFFFF' } },
-              alignment: { horizontal: 'center', vertical: 'middle', wrapText: true }
-            },
-            dataStyle: {
-              font: { name: '等线', size: 9, color: { argb: 'FF000000' } },
-              alignment: { vertical: 'middle' }
-            },
-            colAligns: OST_COL_ALIGNS_16,
-            wrapCols: OST_WRAP_COLS_16,
-            colFills: { 14: 'FFF0F5FF' },
-            colBorders: { 13: 'FF000000' },
-            autoFilter: true
-          }
-        ], 'OST材料出库单列表（16列）.xlsx');
+          { name: 'OST出库单列表', headers: OST_HEADERS_16, rows: mainRows, ...ostStyle },
+          { name: '自取物资', headers: OST_HEADERS_16, rows: selfRows, ...ostStyle }
+        ], 'OST材料出库单列表（16列与自取）.xlsx');
       } else {
         U.exportWorkbook([
           { name: '材料出库单列表', headers: HEADERS_16, rows: mainRows, textCols: [1, 2, 6, 15], numCols: [9], colWidths: COL_WIDTHS_16 },
-          { name: '自取物资', headers: HEADERS_16, rows: st.selfRows, textCols: [1, 2, 6, 15], numCols: [9], colWidths: COL_WIDTHS_16 }
+          { name: '自取物资', headers: HEADERS_16, rows: selfRows, textCols: [1, 2, 6, 15], numCols: [9], colWidths: COL_WIDTHS_16 }
         ], '材料出库单列表（16列精简与自取）.xlsx');
       }
       U.toast('已导出 Excel', 'success');
     };
 
     root.querySelector('#tab-main').onclick = () => { st.activeView = 'main'; st.page = 1; renderModule(root); };
-    const tabSelf = root.querySelector('#tab-self');
-    if (tabSelf) tabSelf.onclick = () => { st.activeView = 'self'; st.page = 1; renderModule(root); };
+    root.querySelector('#tab-self').onclick = () => { st.activeView = 'self'; st.page = 1; renderModule(root); };
 
     U.renderPagedTable(root.querySelector('#m1-table-box'), {
       headers,
