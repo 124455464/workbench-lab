@@ -37,6 +37,18 @@
     .blank-sep-row td { background-color: #f8fafc; color: #94a3b8; height: 26px; }
     .pg-hit-badge { background-color: #ecfdf5; color: #047857; font-weight: 600; }
     .wh-corrected-badge { background-color: #fef3c7; color: #b45309; font-weight: 700; }
+    /* 底表 Excel 标准表头：列筛选 / 排序 / 拖宽 */
+    #masterTable thead th[data-col] { position: relative; padding-right: 22px !important; user-select: none; }
+    .m-col-ctl { position: absolute; right: 5px; top: 50%; transform: translateY(-50%); display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 16px; border-radius: 3px; font-size: 9px; color: #cbd5e1; cursor: pointer; background: transparent; border: none; padding: 0; line-height: 1; }
+    .m-col-ctl:hover { background: rgba(255,255,255,0.22); color: #fff; }
+    .m-col-ctl.active { background: #2563eb; color: #fff; }
+    .m-col-resizer { position: absolute; right: -2px; top: 0; bottom: 0; width: 5px; cursor: col-resize; z-index: 5; }
+    .m-col-resizer:hover { background: rgba(59,130,246,0.75); }
+    #masterColFilterPop { position: fixed; z-index: 9999; width: 228px; background: #fff; color: #0f172a; border: 1px solid #cbd5e1; border-radius: 10px; box-shadow: 0 12px 32px rgba(15,23,42,.22); padding: 8px; font-size: 12px; display: none; }
+    #masterColFilterPop .mcf-list { max-height: 210px; overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 6px; padding: 4px; margin: 6px 0; }
+    #masterColFilterPop .mcf-item { display: flex; align-items: center; gap: 6px; padding: 3px 4px; border-radius: 4px; cursor: pointer; }
+    #masterColFilterPop .mcf-item:hover { background: #f1f5f9; }
+    #masterColFilterPop .mcf-lbl { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     /* 全局信息面板 / 弹窗可点击单元格：悬停蓝框，单击直接复制并闪绿提示 */
     table:not(#workTable):not(#todayTable):not(#masterTable) tbody td {
       user-select: text;
@@ -2520,6 +2532,7 @@ function setupGridInteractions(grid) {
       return;
     }
 
+    if (e.target.closest(".m-col-ctl, .m-col-resizer")) return;
     const td = e.target.closest("td[data-r]");
     const rowIdxTd = e.target.closest("td.row-idx-cell");
     const colTh = e.target.closest("th[data-col]");
@@ -5818,32 +5831,323 @@ function refreshMasterDateOptions() {
   updateLedgerBadge();
 }
 
-function renderMasterTable() {
-  const tbody = document.getElementById("masterTbody");
-  if (!tbody) return;
+// ==================== 底表 Excel 标准表格功能（列筛选 / 排序 / 去空行 / 拖宽 / 选中统计） ====================
+const masterTableUi = {
+  hideBlank: (() => { try { return localStorage.getItem("hjf_master_hide_blank_v1") === "1"; } catch { return false; } })(),
+  sortCol: -1,
+  sortDir: "", // "" | "asc" | "desc"
+  colFilters: {}, // colIdx -> Set<string> ("__BLANK__" for empty)
+  colWidths: (() => { try { return JSON.parse(localStorage.getItem("hjf_master_col_widths_v1") || "{}") || {}; } catch { return {}; } })(),
+  inited: false
+};
+
+function getMasterFilteredPool() {
   const dateFilter = document.getElementById("masterDateFilter")?.value || "ALL";
   const kw = kText(document.getElementById("masterSearchInput")?.value).toLowerCase();
-
-  let filtered = masterRecords.filter(r => !r._isBlank);
-  if (dateFilter !== "ALL") filtered = filtered.filter(r => (r.date || "未标注日期") === dateFilter);
+  let arr = masterRecords.filter(r => !r._isBlank);
+  if (dateFilter !== "ALL") arr = arr.filter(r => (r.date || "未标注日期") === dateFilter);
   if (kw) {
-    filtered = filtered.filter(r =>
+    arr = arr.filter(r =>
       `${r.date} ${r.dept} ${r.person} ${r.warehouse} ${r.code} ${r.name} ${r.usage} ${r.remark}`.toLowerCase().includes(kw)
     );
   }
+  return arr;
+}
 
-  masterViewRows = sortAndInsertBlankRows(filtered);
+function getMasterCellValStr(row, key) {
+  const v = row ? row[key] : "";
+  return v == null ? "" : String(v).trim();
+}
+
+function syncMasterHeaderUi() {
+  const tbl = document.getElementById("masterTable");
+  if (!tbl) return;
+  const ths = tbl.querySelectorAll("thead th[data-col]");
+  ths.forEach(th => {
+    const c = Number(th.dataset.col);
+    const savedW = masterTableUi.colWidths[c];
+    if (savedW) th.style.width = savedW + "px";
+    const ctl = th.querySelector(".m-col-ctl");
+    if (ctl) {
+      const hasFilter = masterTableUi.colFilters[c] && masterTableUi.colFilters[c].size > 0;
+      const isSort = masterTableUi.sortCol === c && masterTableUi.sortDir;
+      ctl.classList.toggle("active", Boolean(hasFilter || isSort));
+      ctl.textContent = isSort ? (masterTableUi.sortDir === "asc" ? "▲" : "▼") : "▾";
+      ctl.title = hasFilter ? "已筛选（点击修改）" : (isSort ? `已排序：${masterTableUi.sortDir === "asc" ? "升序" : "降序"}` : "筛选 / 排序");
+    }
+  });
+  const bBtn = document.getElementById("masterToggleBlankBtn");
+  if (bBtn) {
+    bBtn.textContent = masterTableUi.hideBlank ? "▤ 显空行" : "▤ 去空行";
+    bBtn.className = masterTableUi.hideBlank
+      ? "h-7 px-2.5 bg-blue-600 hover:bg-blue-700 text-white border border-blue-600 font-semibold rounded-lg"
+      : "h-7 px-2.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-semibold rounded-lg";
+  }
+  const fBtn = document.getElementById("masterClearFilterBtn");
+  const hasAny = Object.keys(masterTableUi.colFilters).length > 0 || (masterTableUi.sortCol >= 0 && masterTableUi.sortDir);
+  if (fBtn) {
+    fBtn.className = hasAny
+      ? "h-7 px-2.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-300 font-semibold rounded-lg"
+      : "h-7 px-2.5 bg-white hover:bg-blue-50 text-slate-700 border border-slate-300 font-semibold rounded-lg";
+  }
+}
+
+function initMasterHeaderControls() {
+  if (masterTableUi.inited) return;
+  const tbl = document.getElementById("masterTable");
+  if (!tbl) return;
+  masterTableUi.inited = true;
+
+  tbl.querySelectorAll("thead th[data-col]").forEach(th => {
+    const c = Number(th.dataset.col);
+    const ctl = document.createElement("button");
+    ctl.type = "button";
+    ctl.className = "m-col-ctl";
+    ctl.textContent = "▾";
+    ctl.addEventListener("mousedown", e => e.stopPropagation());
+    ctl.addEventListener("click", e => {
+      e.stopPropagation();
+      openMasterColFilter(c, ctl);
+    });
+    th.appendChild(ctl);
+
+    const rz = document.createElement("span");
+    rz.className = "m-col-resizer";
+    rz.title = "拖动调整列宽（双击自适应）";
+    rz.addEventListener("mousedown", e => {
+      e.preventDefault();
+      e.stopPropagation();
+      const startX = e.clientX;
+      const startW = th.getBoundingClientRect().width;
+      const onMove = mv => {
+        const w = Math.max(54, Math.round(startW + (mv.clientX - startX)));
+        th.style.width = w + "px";
+        th.style.minWidth = w + "px";
+        masterTableUi.colWidths[c] = w;
+      };
+      const onUp = () => {
+        document.removeEventListener("mousemove", onMove);
+        document.removeEventListener("mouseup", onUp);
+        try { localStorage.setItem("hjf_master_col_widths_v1", JSON.stringify(masterTableUi.colWidths)); } catch {}
+      };
+      document.addEventListener("mousemove", onMove);
+      document.addEventListener("mouseup", onUp);
+    });
+    rz.addEventListener("dblclick", e => {
+      e.stopPropagation();
+      delete masterTableUi.colWidths[c];
+      th.style.width = "";
+      th.style.minWidth = "";
+      try { localStorage.setItem("hjf_master_col_widths_v1", JSON.stringify(masterTableUi.colWidths)); } catch {}
+    });
+    th.appendChild(rz);
+  });
+
+  document.addEventListener("click", e => {
+    const pop = document.getElementById("masterColFilterPop");
+    if (!pop || pop.style.display === "none") return;
+    if (!e.target.closest("#masterColFilterPop") && !e.target.closest(".m-col-ctl")) {
+      pop.style.display = "none";
+    }
+  });
+}
+
+function openMasterColFilter(colIdx, anchorEl) {
+  const pop = document.getElementById("masterColFilterPop");
+  if (!pop) return;
+  const keys = getGridKeys("master");
+  const key = keys[colIdx];
+  if (!key) return;
+
+  // 统计除本列外其他筛选后的候选值
+  let pool = getMasterFilteredPool();
+  Object.entries(masterTableUi.colFilters).forEach(([cStr, set]) => {
+    const oc = Number(cStr);
+    if (oc === colIdx || !set || !set.size) return;
+    const oKey = keys[oc];
+    pool = pool.filter(r => set.has(getMasterCellValStr(r, oKey) || "__BLANK__"));
+  });
+
+  const valCounts = new Map();
+  pool.forEach(r => {
+    const raw = getMasterCellValStr(r, key) || "__BLANK__";
+    valCounts.set(raw, (valCounts.get(raw) || 0) + 1);
+  });
+  const sortedVals = Array.from(valCounts.keys()).sort((a, b) => {
+    if (a === "__BLANK__") return 1;
+    if (b === "__BLANK__") return -1;
+    if (key === "qty") return (parseQtyValue(a) || 0) - (parseQtyValue(b) || 0);
+    return a.localeCompare(b, "zh-CN");
+  });
+
+  const curSet = masterTableUi.colFilters[colIdx] || null;
+  const renderList = (searchKw = "") => {
+    const lkw = searchKw.trim().toLowerCase();
+    const listEl = pop.querySelector(".mcf-list");
+    if (!listEl) return;
+    const shown = sortedVals.filter(v => {
+      if (!lkw) return true;
+      const lbl = v === "__BLANK__" ? "(空白)" : v;
+      return lbl.toLowerCase().includes(lkw);
+    });
+    listEl.innerHTML = shown.map(v => {
+      const lbl = v === "__BLANK__" ? "(空白)" : v;
+      const checked = !curSet || curSet.has(v);
+      return `<label class="mcf-item"><input type="checkbox" class="mcf-cb" value="${escapeHtml(v)}" ${checked ? "checked" : ""} /><span class="mcf-lbl" title="${escapeHtml(lbl)}">${escapeHtml(lbl)}</span><span style="color:#94a3b8;font-size:11px;">${valCounts.get(v)}</span></label>`;
+    }).join("") || `<div style="padding:8px;text-align:center;color:#94a3b8;">无匹配项</div>`;
+  };
+
+  pop.innerHTML = `
+    <div style="display:flex;gap:4px;margin-bottom:6px;">
+      <button type="button" class="mcf-sort" data-dir="asc" style="flex:1;height:24px;border:1px solid #cbd5e1;border-radius:5px;background:${masterTableUi.sortCol===colIdx && masterTableUi.sortDir==='asc' ? '#dbeafe' : '#f8fafc'};cursor:pointer;">▲ 升序</button>
+      <button type="button" class="mcf-sort" data-dir="desc" style="flex:1;height:24px;border:1px solid #cbd5e1;border-radius:5px;background:${masterTableUi.sortCol===colIdx && masterTableUi.sortDir==='desc' ? '#dbeafe' : '#f8fafc'};cursor:pointer;">▼ 降序</button>
+      <button type="button" class="mcf-sort" data-dir="" style="height:24px;padding:0 6px;border:1px solid #cbd5e1;border-radius:5px;background:#f8fafc;cursor:pointer;">默认</button>
+    </div>
+    <input type="text" class="mcf-q" placeholder="搜索本列..." style="width:100%;height:26px;border:1px solid #cbd5e1;border-radius:5px;padding:0 6px;font-size:12px;" />
+    <div style="display:flex;justify-content:space-between;margin-top:5px;font-size:11px;">
+      <button type="button" class="mcf-all" style="color:#2563eb;border:none;background:none;cursor:pointer;">全选</button>
+      <button type="button" class="mcf-none" style="color:#64748b;border:none;background:none;cursor:pointer;">清空</button>
+    </div>
+    <div class="mcf-list"></div>
+    <div style="display:flex;gap:6px;margin-top:6px;">
+      <button type="button" class="mcf-ok" style="flex:1;height:26px;background:#2563eb;color:#fff;border:none;border-radius:6px;font-weight:700;cursor:pointer;">确定</button>
+      <button type="button" class="mcf-clr" style="height:26px;padding:0 8px;background:#f1f5f9;color:#475569;border:1px solid #cbd5e1;border-radius:6px;cursor:pointer;">清除</button>
+    </div>
+  `;
+  renderList("");
+
+  const rect = anchorEl.getBoundingClientRect();
+  pop.style.display = "block";
+  const left = Math.min(window.innerWidth - 238, Math.max(8, rect.left - 180));
+  const top = Math.min(window.innerHeight - 330, Math.max(8, rect.bottom + 4));
+  pop.style.left = left + "px";
+  pop.style.top = top + "px";
+
+  pop.querySelector(".mcf-q").oninput = e => renderList(e.target.value);
+  pop.querySelector(".mcf-all").onclick = () => pop.querySelectorAll(".mcf-cb").forEach(cb => { cb.checked = true; });
+  pop.querySelector(".mcf-none").onclick = () => pop.querySelectorAll(".mcf-cb").forEach(cb => { cb.checked = false; });
+  pop.querySelectorAll(".mcf-sort").forEach(btn => {
+    btn.onclick = () => {
+      const dir = btn.dataset.dir;
+      masterTableUi.sortCol = dir ? colIdx : -1;
+      masterTableUi.sortDir = dir;
+      pop.style.display = "none";
+      renderMasterTable();
+    };
+  });
+  pop.querySelector(".mcf-clr").onclick = () => {
+    delete masterTableUi.colFilters[colIdx];
+    pop.style.display = "none";
+    renderMasterTable();
+  };
+  pop.querySelector(".mcf-ok").onclick = () => {
+    const cbs = Array.from(pop.querySelectorAll(".mcf-cb"));
+    const picked = new Set(cbs.filter(cb => cb.checked).map(cb => cb.value));
+    if (picked.size === sortedVals.length && !pop.querySelector(".mcf-q").value.trim()) {
+      delete masterTableUi.colFilters[colIdx];
+    } else {
+      masterTableUi.colFilters[colIdx] = picked;
+    }
+    pop.style.display = "none";
+    renderMasterTable();
+  };
+}
+
+function toggleMasterBlankRows() {
+  masterTableUi.hideBlank = !masterTableUi.hideBlank;
+  try { localStorage.setItem("hjf_master_hide_blank_v1", masterTableUi.hideBlank ? "1" : "0"); } catch {}
+  renderMasterTable();
+}
+window.toggleMasterBlankRows = toggleMasterBlankRows;
+
+function resetMasterFiltersAndSort() {
+  masterTableUi.colFilters = {};
+  masterTableUi.sortCol = -1;
+  masterTableUi.sortDir = "";
+  const df = document.getElementById("masterDateFilter");
+  if (df) df.value = "ALL";
+  const kw = document.getElementById("masterSearchInput");
+  if (kw) kw.value = "";
+  renderMasterTable();
+}
+window.resetMasterFiltersAndSort = resetMasterFiltersAndSort;
+
+function updateMasterStatusBar(shownRealCount, totalRealCount) {
+  const cntEl = document.getElementById("masterRowCountTxt");
+  if (cntEl) cntEl.textContent = shownRealCount === totalRealCount ? `共 ${totalRealCount} 条` : `筛选 ${shownRealCount} / 共 ${totalRealCount} 条`;
+  const statEl = document.getElementById("masterSelStatTxt");
+  if (!statEl) return;
+  const b = getSelBounds("master");
+  if (!b) { statEl.textContent = ""; return; }
+  const keys = getGridKeys("master");
+  let cells = 0, numCnt = 0, sum = 0;
+  for (let r = b.rMin; r <= b.rMax; r++) {
+    const row = masterViewRows[r];
+    if (!row || row._isBlank) continue;
+    for (let c = b.cMin; c <= b.cMax; c++) {
+      const k = keys[c];
+      const v = row[k];
+      if (v !== "" && v != null) cells++;
+      if (k === "qty" || (v !== "" && v != null && /^-?\d+(?:[.,]\d+)?$/.test(String(v).trim()))) {
+        const n = parseQtyValue(v);
+        if (Number.isFinite(n)) { numCnt++; sum += n; }
+      }
+    }
+  }
+  statEl.textContent = numCnt > 0 ? `选中 ${cells} 格 · 合计 ${Math.round(sum * 1000) / 1000}` : `选中 ${cells} 格`;
+}
+
+function renderMasterTable() {
+  initMasterHeaderControls();
+  const tbody = document.getElementById("masterTbody");
+  if (!tbody) return;
+  const keys = getGridKeys("master");
+  const totalReal = masterRecords.filter(r => !r._isBlank).length;
+  let filtered = getMasterFilteredPool();
+
+  // 应用多列 Excel 筛选
+  Object.entries(masterTableUi.colFilters).forEach(([cStr, set]) => {
+    if (!set || !set.size) return;
+    const key = keys[Number(cStr)];
+    if (!key) return;
+    filtered = filtered.filter(r => set.has(getMasterCellValStr(r, key) || "__BLANK__"));
+  });
+
+  const hasCustomSort = masterTableUi.sortCol >= 0 && masterTableUi.sortDir;
+  const hasColFilter = Object.keys(masterTableUi.colFilters).length > 0;
+  if (hasCustomSort) {
+    const sKey = keys[masterTableUi.sortCol];
+    const mul = masterTableUi.sortDir === "asc" ? 1 : -1;
+    masterViewRows = [...filtered].sort((a, b) => {
+      const va = getMasterCellValStr(a, sKey);
+      const vb = getMasterCellValStr(b, sKey);
+      if (!va && !vb) return 0;
+      if (!va) return 1;
+      if (!vb) return -1;
+      if (sKey === "qty") return ((parseQtyValue(va) || 0) - (parseQtyValue(vb) || 0)) * mul;
+      return va.localeCompare(vb, "zh-CN") * mul;
+    });
+  } else if (masterTableUi.hideBlank || hasColFilter) {
+    masterViewRows = sortAndInsertBlankRows(filtered).filter(r => !r._isBlank);
+  } else {
+    masterViewRows = sortAndInsertBlankRows(filtered);
+  }
+
+  syncMasterHeaderUi();
+  const shownReal = masterViewRows.filter(r => !r._isBlank).length;
+  updateMasterStatusBar(shownReal, totalReal);
 
   if (masterViewRows.length === 0) {
     tbody.innerHTML = `<tr><td colspan="16" class="text-center py-8 text-slate-400">暂无符合条件的历史出库底表记录</td></tr>`;
     return;
   }
 
-  const keys = getGridKeys("master");
   const html = masterViewRows.map((row, rIdx) => {
     const cls = row._isBlank ? "blank-sep-row" : "hover:bg-blue-50/40";
     const tds = keys.map((k, cIdx) => {
-      const extra = k === "date" ? " text-blue-700 font-medium" : ((k === "code" && row._pgHit) ? " pg-hit-badge" : "");
+      const extra = k === "date"
+        ? " text-blue-700 font-medium"
+        : ((k === "code" && row._pgHit) ? " pg-hit-badge" : ((k === "warehouse" && row._whCorrected) ? " wh-corrected-badge" : ""));
       return `<td data-grid="master" data-r="${rIdx}" data-c="${cIdx}" class="px-2.5 py-1.5${extra}">${escapeHtml(row[k])}</td>`;
     }).join("");
     return `<tr class="${cls}"><td data-rowidx="${rIdx}" class="row-idx-cell px-2 py-1.5 text-center text-slate-400 select-none">${rIdx + 1}</td>${tds}</tr>`;
@@ -5875,6 +6179,9 @@ function applySelectionStyles(grid) {
   const b = getSelBounds(grid);
   if (!b) {
     if (bar) bar.classList.add("hidden");
+    if (grid === "master" && typeof updateMasterStatusBar === "function") {
+      updateMasterStatusBar(masterViewRows.filter(r => !r._isBlank).length, masterRecords.filter(r => !r._isBlank).length);
+    }
     return;
   }
   const st = selState[grid];
@@ -5905,6 +6212,9 @@ function applySelectionStyles(grid) {
   if (bar && info) {
     bar.classList.remove("hidden");
     info.textContent = `已选中 ${b.rMax - b.rMin + 1} 行 × ${b.cMax - b.cMin + 1} 列（共 ${count} 格）`;
+  }
+  if (grid === "master" && typeof updateMasterStatusBar === "function") {
+    updateMasterStatusBar(masterViewRows.filter(r => !r._isBlank).length, masterRecords.filter(r => !r._isBlank).length);
   }
 }
 
