@@ -2,6 +2,7 @@ import fs from 'fs';
 import vm from 'vm';
 import assert from 'assert';
 import { onRequestGet, onRequestPost } from '../functions/api/ocr-shot.js';
+import { runLayoutStandardsCheck } from './layout_standards.mjs';
 
 function extractInlineScripts(htmlPath) {
   const html = fs.readFileSync(htmlPath, 'utf8');
@@ -423,4 +424,13 @@ function bootEmbedWithShared(htmlPath) {
   console.log('[6/6] D1 perm + P9 CK date + Photo Check + Yellow Slip + Laobao PASSED');
 }
 
-console.log('ALL 6 SMOKE SUITES PASSED!');
+// 7. Global Layout Standards (auto-discovers all modules/*.js + enforces P0/P1 rules & HJF parity)
+{
+  const res = runLayoutStandardsCheck({ silent: true });
+  console.log(`[7/7] Global Layout Standards PASSED (${res.checkedModules} modules, ${res.registeredModules} registered)`);
+  if (res.warnings.length) {
+    res.warnings.forEach(w => console.log('  ⚠️ ' + w));
+  }
+}
+
+console.log('ALL 7 SMOKE SUITES PASSED!');
