@@ -620,13 +620,34 @@
       </div>
     `).join('');
 
-    const win = window.open('', '_blank', 'width=920,height=1050');
-    if (!win) return U.toast('请允许弹窗以打开打印', 'warn');
-    win.document.open();
-    win.document.write(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><title>HJF 物资领用单</title><style>${buildPrintStyles()}</style></head><body>${pagesHtml}</body></html>`);
-    win.document.close();
-    win.focus();
-    setTimeout(() => { try { win.print(); } catch (_) {} }, 260);
+    const htmlDoc = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><title>HJF 物资领用单</title><style>${buildPrintStyles()}</style></head><body>${pagesHtml}</body></html>`;
+
+    // 直接在当前页面通过隐藏 iframe 调起打印，不弹新浏览器窗口、无需手动关闭、不被弹窗拦截
+    const oldFrame = document.getElementById('gb-silent-print-frame');
+    if (oldFrame) oldFrame.remove();
+    const iframe = document.createElement('iframe');
+    iframe.id = 'gb-silent-print-frame';
+    iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;opacity:0;pointer-events:none;';
+    document.body.appendChild(iframe);
+
+    const idoc = iframe.contentDocument || (iframe.contentWindow && iframe.contentWindow.document);
+    if (!idoc || !iframe.contentWindow) {
+      iframe.remove();
+      return U.toast('打印初始化失败，请重试', 'warn');
+    }
+    idoc.open();
+    idoc.write(htmlDoc);
+    idoc.close();
+
+    const cleanup = () => { setTimeout(() => { try { iframe.remove(); } catch (_) {} }, 1000); };
+    try { iframe.contentWindow.addEventListener('afterprint', cleanup, { once: true }); } catch (_) {}
+    setTimeout(() => {
+      try {
+        iframe.contentWindow.focus();
+        iframe.contentWindow.print();
+      } catch (_) {}
+      setTimeout(() => { try { iframe.remove(); } catch (_) {} }, 60000);
+    }, 180);
 
     persistState();
     if (newlyAdded > 0) U.toast(`已打印并入总账 ${newlyAdded} 单`, 'success');
