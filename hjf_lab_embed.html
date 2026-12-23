@@ -7311,6 +7311,7 @@ async function handleHjfStockUpload(file) {
       const iSpec = findCol(["规格型号", "物料规格", "存货规格", "规格", "型号"], /规格|型号|spec/i);
       const iUnit = findCol(["主计量单位", "计量单位", "单位"], /单位/);
       const iWh = findCol(["仓库名称", "仓库"], /仓库/, /编码|代码/);
+      const iLoc = findCol(["货位编码", "货位", "库位", "仓位"], /货位|库位|仓位/);
       if (iCode < 0 || iQty < 0) continue;
 
       for (let i = hdrIdx + 1; i < aoa.length; i++) {
@@ -7319,11 +7320,12 @@ async function handleHjfStockUpload(file) {
         if (!code || /合计|总计|编码/.test(code)) continue;
         const qty = parseQtyValue(r[iQty]) || 0;
         const wh = iWh >= 0 ? String(r[iWh] ?? "").trim() : "";
+        const loc = iLoc >= 0 ? String(r[iLoc] ?? "").trim() : "";
         const name = iName >= 0 ? String(r[iName] ?? "").trim() : "";
         const spec = iSpec >= 0 ? String(r[iSpec] ?? "").trim() : "";
         const unit = iUnit >= 0 ? String(r[iUnit] ?? "").trim() : "";
         if (!agg.has(code)) {
-          agg.set(code, { code, baseQty: 0, name, spec, unit, whSet: new Set(), whPosSet: new Set() });
+          agg.set(code, { code, baseQty: 0, name, spec, unit, whSet: new Set(), whPosSet: new Set(), locSet: new Set(), locPosSet: new Set() });
         }
         const entry = agg.get(code);
         entry.baseQty = Math.round((entry.baseQty + qty) * 1e6) / 1e6;
@@ -7333,6 +7335,10 @@ async function handleHjfStockUpload(file) {
         if (wh) {
           entry.whSet.add(wh);
           if (qty > 0) entry.whPosSet.add(wh);
+        }
+        if (loc) {
+          entry.locSet.add(loc);
+          if (qty > 0) entry.locPosSet.add(loc);
         }
       }
     }
@@ -7347,7 +7353,9 @@ async function handleHjfStockUpload(file) {
       spec: x.spec,
       unit: x.unit,
       warehouses: Array.from(x.whSet).join(" / "),
-      whList: Array.from(x.whPosSet.size ? x.whPosSet : x.whSet)
+      whList: Array.from(x.whPosSet.size ? x.whPosSet : x.whSet),
+      locs: Array.from(x.locSet).join(" / "),
+      locList: Array.from(x.locPosSet.size ? x.locPosSet : x.locSet)
     }));
     try { localStorage.setItem("hjf_in_stock_filename_v1", file.name || ""); } catch (_) {}
     rebuildHjfStockMap();

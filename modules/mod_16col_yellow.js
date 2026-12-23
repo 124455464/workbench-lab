@@ -67,8 +67,6 @@
   ];
   const FIVE_GAS_WORDS = ['氧气', '乙炔', '氮气', '氩气', '二氧化碳', 'OKSIGEN', 'ASETILEN', 'OXYGEN', 'ACETYLENE', 'NITROGEN', 'ARGON', 'KARBONDIOKSIDA'];
   const KEEP_TOOL_WORDS = ['表', '管', '阀', '枪', '回火', '面罩', '灭火器', '检测仪', '报警'];
-  const STEEL_RE = /钢板|角钢|槽钢|工字钢|H型钢|C型钢|Z型钢|方管|钢管|圆钢|螺纹钢|无缝管|扁钢|钢卷|钢格栅|钢丝绳|钢筋|焊管|镀锌管|不锈钢管|不锈钢板|钢材|槽铁|角铁|铁板|花纹板|镀锌板|方通|钢轨|钢棒|钢锭|钢坯|钢带|扁铁/i;
-  const STEEL_GUARD_RE = /钢丝刷|钢丝球|钢锯|卷尺|直尺|钢卷尺|螺栓|螺母|垫片|垫圈|焊条|电极|玻璃钢|螺丝|钢钉|钢刷|管卡|卡箍|抱箍|喉箍|管箍|管夹|管件|弯头|三通|四通|异径|法兰|接头|活接|丝堵|补芯|对丝|阀门|球阀|闸阀|蝶阀|截止阀|止回阀|钢球|钢珠|钢化|钢盔|钢笔|不锈钢(?:盆|桶|杯|碗|勺|铲|壶|剪|刀|丝网|卡|扣|钩|链|锁|铰|合页|把手|拉手)/;
 
   const VALID_MODES = ['hjf', 'ost', 'kps', 'offbook', 'delivery'];
   const savedMode = localStorage.getItem(MODE_KEY) || 'hjf';
@@ -111,6 +109,17 @@
     page: 1,
     _focusRowId: '',
     _loaded: false
+  };
+
+  const STOCK_LOC_STORE_KEY = 'mod16_stock_loc_ref_v1';
+  const stockLocState = {
+    manualItems: [], // 手动导入现存量货位表：[{ code, loc }]
+    manualSource: '',
+    hjfDbItems: [], // 从 HJF_Ledger_DB_v292 自动读取的现存量货位
+    steelCodes: new Set(), // 6104CD 钢材类物料编码
+    oilCodes: new Set(), // 6105 / GD1-YZ 油脂类物料编码
+    codeLocMap: new Map(), // 编码 -> 命中的货位原文
+    lastSyncedAt: ''
   };
 
   const delivState = {
@@ -431,15 +440,164 @@
     return FIVE_GAS_WORDS.some(w => s.includes(w.toUpperCase()));
   }
 
-  function isOffbookSteel(name, model, remark) {
-    const n = String(name || '');
-    const m = String(model || '');
-    const r = String(remark || '');
-    if (n && STEEL_GUARD_RE.test(n)) return false;
-    if (STEEL_RE.test(n)) return true;
-    const nm = `${n} ${m}`;
-    if (STEEL_GUARD_RE.test(nm)) return false;
-    return STEEL_RE.test(`${nm} ${r}`);
+  /** 统一货位判别：6104CD=钢材(gen_1/P3)，6105 或 GD1-YZ=油脂(gen_2/P7)，彻底去掉按字猜测 */
+  function matchLocSteelOrOil(locRaw) {
+    const loc = String(locRaw || '').toUpperCase().trim();
+    if (!loc) return '';
+    if (loc.includes('6104CD')) return 'gen_1';
+    if (loc.includes('GD1-YZ') || /(^|[\s\-_,/])6105/.test(loc)) return 'gen_2';
+    return '';
+  }
+
+  function rebuildStockLocIndex() {
+    const steelCodes = new Set();
+    const oilCodes = new Set();
+    const codeLocMap = new Map();
+    const registerEntry = (codeRaw, locRaw) => {
+      const code = normP4Compact(codeRaw);
+      if (!code || code.length < 3 || P4_GENERIC_CODES.has(code)) return;
+      const locStr = String(locRaw || '').trim();
+      if (!locStr) return;
+      const parts = locStr.split(/[\/|,;；]+/).map(s => s.trim()).filter(Boolean);
+      const candidates = parts.length ? parts : [locStr];
+      for (const lp of candidates) {
+        const hit = matchLocSteelOrOil(lp);
+        if (hit === 'gen_1') {
+          steelCodes.add(code);
+          if (!codeLocMap.has(code)) codeLocMap.set(code, lp);
+        } else if (hit === 'gen_2') {
+          oilCodes.add(code);
+          if (!codeLocMap.has(code)) codeLocMap.set(code, lp);
+        }
+      }
+    };
+
+    // 1) 手动导入的现存量货位表
+    (stockLocState.manualItems || []).forEach(it => it && registerEntry(it.code, it.loc));
+    // 2) 自动读取的 HJF_Ledger_DB_v292 现存量（hjf_stock_base_v1 / hjf_off_stock_total_v1 / p3 / gd1）
+    (stockLocState.hjfDbItems || []).forEach(it => it && registerEntry(it.code, it.loc));
+    // 3) 已导入的 HJF 16列出库单（r[6]=物料编码, r[15]=货位编码）
+    (buckets.hjf.mainRows || []).forEach(r => {
+      if (Array.isArray(r) && r.length >= 16) registerEntry(r[6], r[15]);
+    });
+
+    stockLocState.steelCodes = steelCodes;
+    stockLocState.oilCodes = oilCodes;
+    stockLocState.codeLocMap = codeLocMap;
+  }
+
+  function lookupStockLocCategory(codeRaw) {
+    const code = normP4Compact(codeRaw);
+    if (!code || code.length < 3 || P4_GENERIC_CODES.has(code)) return null;
+    if (stockLocState.steelCodes.has(code)) {
+      return { catId: 'gen_1', source: '现存量', matchedLoc: stockLocState.codeLocMap.get(code) || '6104CD' };
+    }
+    if (stockLocState.oilCodes.has(code)) {
+      return { catId: 'gen_2', source: '现存量', matchedLoc: stockLocState.codeLocMap.get(code) || '6105' };
+    }
+    return null;
+  }
+
+  async function hydrateStockLocManual() {
+    try {
+      const saved = await WB.Store.load(STOCK_LOC_STORE_KEY);
+      if (saved && typeof saved === 'object') {
+        stockLocState.manualItems = Array.isArray(saved.items) ? saved.items : [];
+        stockLocState.manualSource = saved.sourceName || '';
+      }
+    } catch {}
+    rebuildStockLocIndex();
+  }
+
+  async function readHjfStockLocFromIdb() {
+    const found = [];
+    if (typeof indexedDB === 'undefined') return found;
+    try {
+      const db = await new Promise((resolve, reject) => {
+        const req = indexedDB.open('HJF_Ledger_DB_v292', 1);
+        req.onupgradeneeded = () => {
+          if (!req.result.objectStoreNames.contains('kv')) req.result.createObjectStore('kv');
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      const getKey = key => new Promise(resolve => {
+        try {
+          const tx = db.transaction('kv', 'readonly');
+          const req = tx.objectStore('kv').get(key);
+          req.onsuccess = () => resolve(req.result || null);
+          req.onerror = () => resolve(null);
+        } catch { resolve(null); }
+      });
+      const [inStock, offStock, p3Items, gd1Items] = await Promise.all([
+        getKey('hjf_stock_base_v1'),
+        getKey('hjf_off_stock_total_v1'),
+        getKey('hjf_p3_items_v292'),
+        getKey('hjf_gd1_items_v292')
+      ]);
+      try { db.close(); } catch {}
+
+      (Array.isArray(inStock) ? inStock : []).forEach(it => {
+        if (!it || !it.code) return;
+        const locs = Array.isArray(it.locList) && it.locList.length
+          ? it.locList.join(' / ')
+          : String(it.locs || it.loc || '');
+        if (locs) found.push({ code: it.code, loc: locs });
+      });
+      [offStock, p3Items, gd1Items].forEach(arr => {
+        (Array.isArray(arr) ? arr : []).forEach(it => {
+          if (!it || !it.code) return;
+          const loc = String(it.loc || it.location || '');
+          if (loc) found.push({ code: it.code, loc });
+        });
+      });
+    } catch {}
+    return found;
+  }
+
+  async function syncHjfStockLocIndex(silent = true) {
+    await hydrateStockLocManual();
+    const dbItems = await readHjfStockLocFromIdb();
+    stockLocState.hjfDbItems = dbItems;
+    stockLocState.lastSyncedAt = new Date().toTimeString().slice(0, 5);
+    rebuildStockLocIndex();
+    if (!silent) {
+      U.toast(`已同步现存量货位：6104CD ${stockLocState.steelCodes.size} 项 / 6105 ${stockLocState.oilCodes.size} 项`, 'success');
+    }
+    return { steel: stockLocState.steelCodes.size, oil: stockLocState.oilCodes.size };
+  }
+
+  async function processStockLocExcel(file) {
+    const parsed = await U.readSpreadsheet(file);
+    const items = [];
+    for (const sName of parsed.sheetNames) {
+      const aoa = parsed.sheets[sName] || [];
+      if (aoa.length < 2) continue;
+      let hdrIdx = -1;
+      for (let i = 0; i < Math.min(12, aoa.length); i++) {
+        const s = (aoa[i] || []).map(v => U.cleanStr(v)).join(' ');
+        if (/编码/.test(s) && /货位|库位|仓位/.test(s)) { hdrIdx = i; break; }
+      }
+      if (hdrIdx < 0) continue;
+      const h = aoa[hdrIdx].map(v => U.cleanStr(v));
+      const iCode = findCol(h, ['存货编码', '物料编码', '材料编码', '物资编码', '编码']);
+      const iLoc = findCol(h, ['货位编码', '货位', '库位', '仓位', '存货位置']);
+      if (iCode < 0 || iLoc < 0) continue;
+      for (let i = hdrIdx + 1; i < aoa.length; i++) {
+        const r = aoa[i];
+        if (!r) continue;
+        const code = U.formatCode(String(r[iCode] ?? '').replace(/^'+/, ''));
+        const loc = U.cleanStr(r[iLoc]);
+        if (!code || !loc || /合计|总计/.test(code)) continue;
+        if (matchLocSteelOrOil(loc)) items.push({ code, loc });
+      }
+    }
+    if (!items.length) throw new Error('未在表格中识别到包含 6104CD / 6105 / GD1-YZ 的「编码+货位」记录');
+    stockLocState.manualItems = items;
+    stockLocState.manualSource = file.name;
+    rebuildStockLocIndex();
+    WB.Store.save(STOCK_LOC_STORE_KEY, { items, sourceName: file.name, updatedAt: Date.now() });
+    U.toast(`现存量货位已导入：6104CD ${stockLocState.steelCodes.size} 项 / 6105 ${stockLocState.oilCodes.size} 项`, 'success');
   }
 
   const P4_GENERIC_CODES = new Set(['P4', 'P2', 'P3', 'P7', '206', '207', '221', 'GD1', 'OST-J', 'HJF-J', 'KP-J', 'BJ-J', '无', 'NONE', 'N/A', 'NA']);
@@ -561,42 +719,46 @@
     U.toast(`P4对照库已导入：${totalValid} 项（编码 ${offState.p4RefSets.codes.size} / 名称 ${offState.p4RefSets.names.size}）`, 'success');
   }
 
-  /** 不在帐分类（严格按图1报告 + 导入的 P4 不在帐对照库命中也归入 P4） */
-  function classifyOffbookCategory(item) {
-    const loc = String(item.loc || '').toUpperCase().trim();
-    const code = String(item.code || '').toUpperCase().trim();
+  /** 不在帐分类（纯货位 + P4对照库 + HJF现存量 6104CD/6105 反查，彻底去掉按字猜测钢材/油脂） */
+  function resolveOffbookCategory(item) {
+    const loc = String((item && item.loc) || '').toUpperCase().trim();
+    const code = String((item && item.code) || '').toUpperCase().trim();
     const combined = `${loc} ${code}`;
-    // 1) 辅料仓：不在帐货位/编码标注 辅料 / 207 / 206 / 221
+    // 1) 辅料仓：货位/编码标注 辅料 / 207 / 206 / 221
     if (/辅料|221仓库|207仓|206仓/.test(combined) || /(^|[\s\-_,/])(206|207|221)($|[\s\-_,/]|仓)/.test(combined)) {
-      return 'aux';
+      return { catId: 'aux', source: '', matchedLoc: '' };
     }
     // 2) 配件仓(P4)：显式标注 P4 或 命中已导入的 P4 不在帐对照库
     if (isExplicitP4Item(item) || isP4RefHit(item)) {
-      return 'parts';
+      return { catId: 'parts', source: '', matchedLoc: '' };
     }
-    // 3) 通用/综合二类(P7)：GD1-YZ-XX（不在帐的油脂）
-    if (combined.includes('GD1-YZ')) {
-      return 'gen_2';
+    // 3) 行内直接货位：6104CD=钢材(P3) / 6105 或 GD1-YZ=油脂(P7)
+    const directHit = matchLocSteelOrOil(combined);
+    if (directHit) {
+      return { catId: directHit, source: '', matchedLoc: loc };
     }
-    // 4) 通用/综合三类(P2)：不在帐的 P2
+    // 4) 自动反查 HJF 现存量货位（6104CD -> P3 钢材 / 6105 或 GD1-YZ -> P7 油脂）
+    const stockHit = lookupStockLocCategory(code);
+    if (stockHit) return stockHit;
+    // 5) 通用/综合三类(P2)：不在帐的 P2
     if (loc === 'P2' || code === 'P2' || /(^|[\s\-_,/])P2($|[\s\-_,/]|仓)/.test(combined)) {
-      return 'gen_3';
-    }
-    // 5) 通用/综合一类(P3)：不在帐的钢材
-    if (isOffbookSteel(item.name, item.model, item.remark)) {
-      return 'gen_1';
+      return { catId: 'gen_3', source: '', matchedLoc: '' };
     }
     // 6) 其余不在帐物资
-    return 'off_other';
+    return { catId: 'off_other', source: '', matchedLoc: '' };
   }
 
-  /** 在账 HJF / OST 分类（严格按图1报告 + OST 规则） */
-  function classifyInbookCategory(source, row) {
+  function classifyOffbookCategory(item) {
+    return resolveOffbookCategory(item).catId;
+  }
+
+  /** 在账 HJF / OST 分类（直接货位 + 自动反查 HJF 现存量 6104CD/6105） */
+  function resolveInbookCategory(source, row) {
     if (source === 'ost') {
       // OST 16列（无序号）: [单号, 日期, 仓库, 出库类别, 部门, 材料编码, 材料名称, 单位, 实发数量, 备注, 行备注, 是否配送, 黄单, 备注2, 欠请购, 货位]
       const r = (Array.isArray(row) && row.length === 17) ? row.slice(1) : row;
       const loc = String(r[15] || '').toUpperCase().trim();
-      return loc.includes('110105') ? 'gen_1' : 'gen_3';
+      return { catId: loc.includes('110105') ? 'gen_1' : 'gen_3', source: '', matchedLoc: loc };
     }
     // HJF: [组织, 单号, 日期, 仓库, 出入库类型, 领料部门, 物料编码, 物料名称, 单位, 实发数量, 备注, 行备注, 是否配送, 黄单, 欠请购, 货位]
     const wh = String(row[3] || '').trim();
@@ -605,14 +767,20 @@
     const name = String(row[7] || '').trim();
     const rem = `${row[10] || ''} ${row[11] || ''}`;
 
-    if (wh.includes('配件仓')) return 'parts';
-    if (wh.includes('辅料仓')) return 'aux';
+    if (wh.includes('配件仓')) return { catId: 'parts', source: '', matchedLoc: loc };
+    if (wh.includes('辅料仓')) return { catId: 'aux', source: '', matchedLoc: loc };
     if (wh.includes('通用仓') || wh.includes('综合仓')) {
-      if (loc.includes('6104CD')) return 'gen_1';
-      if (/(^|[\s\-_,/])6105/.test(loc)) return 'gen_2';
-      return 'gen_3';
+      const directHit = matchLocSteelOrOil(loc);
+      if (directHit) return { catId: directHit, source: '', matchedLoc: loc };
+      const stockHit = lookupStockLocCategory(code);
+      if (stockHit) return stockHit;
+      return { catId: 'gen_3', source: '', matchedLoc: loc };
     }
-    return classifyOffbookCategory({ loc, code, name, model: '', remark: rem });
+    return resolveOffbookCategory({ loc, code, name, model: '', remark: rem });
+  }
+
+  function classifyInbookCategory(source, row) {
+    return resolveInbookCategory(source, row).catId;
   }
 
   function findCol(headers, candidates) {
@@ -874,6 +1042,7 @@
 
     st.mainRows = mainRows;
     st.selfRows = selfRows;
+    if (mode === 'hjf') rebuildStockLocIndex();
     st.activeView = 'main';
     st.sourceName = file.name;
     st.lastTotalCount = allParsedMain.length;
@@ -1018,19 +1187,25 @@
    * - 若同一单号出现 >=2 种分类，直接报错进入 conflicts，且不计入任何正常分类
    */
   function computeDeliverySummary(dateFilter = 'ALL') {
+    rebuildStockLocIndex();
     const availDatesSet = new Set();
     const docMap = new Map(); // key = `${src}|${docNo}` -> { src, docNo, date, dept, cats: Set, items: [] }
+    let stockHitCount = 0;
 
-    const pushItem = (src, docNo, date, dept, wh, code, name, qty, unit, loc, rem, catId) => {
+    const pushItem = (src, docNo, date, dept, wh, code, name, qty, unit, loc, rem, res) => {
       if (date) availDatesSet.add(date);
       if (dateFilter !== 'ALL' && date !== dateFilter) return;
+      const catId = (res && typeof res === 'object') ? res.catId : res;
+      const catSource = (res && typeof res === 'object') ? (res.source || '') : '';
+      const matchedLoc = (res && typeof res === 'object') ? (res.matchedLoc || '') : '';
+      if (catSource === '现存量') stockHitCount++;
       const key = `${src}|${docNo}`;
       if (!docMap.has(key)) {
         docMap.set(key, { src, docNo, date, dept, cats: new Set(), items: [] });
       }
       const d = docMap.get(key);
       d.cats.add(catId);
-      d.items.push({ catId, catLabel: CAT_LABEL_MAP[catId] || catId, wh, code, name, qty, unit, loc, rem });
+      d.items.push({ catId, catLabel: CAT_LABEL_MAP[catId] || catId, catSource, matchedLoc, wh, code, name, qty, unit, loc, rem });
     };
 
     // 1) HJF 需配送
@@ -1050,8 +1225,8 @@
       if (wh === '自制材料仓' || dept === '施工管理部' || r[11] === 'KP-J' || r[11] === 'BJ-J') return;
       if (/自取|补单/.test(rem)) return;
       if (isFiveGasItem(name, code)) return;
-      const catId = classifyInbookCategory('hjf', r);
-      pushItem('hjf', docNo, dt, dept, wh, code, name, qty, unit, loc, rem, catId);
+      const res = resolveInbookCategory('hjf', r);
+      pushItem('hjf', docNo, dt, dept, wh, code, name, qty, unit, loc, rem, res);
     });
 
     // 2) OST 16列需配送（仅综合仓）
@@ -1072,8 +1247,8 @@
       if (dept === '施工管理部' || r[10] === 'KP-J' || r[10] === 'BJ-J') return;
       if (/自取|补单/.test(rem)) return;
       if (isFiveGasItem(name, code)) return;
-      const catId = classifyInbookCategory('ost', r);
-      pushItem('ost', docNo, dt, dept, wh, code, name, qty, unit, loc, rem, catId);
+      const res = resolveInbookCategory('ost', r);
+      pushItem('ost', docNo, dt, dept, wh, code, name, qty, unit, loc, rem, res);
     });
 
     // 3) 不在帐（仅 HJF + OST，排除气体/自取/补单/负数回冲；按 日期+部门+类别 计数：同部门同类别算1单）
@@ -1088,10 +1263,10 @@
         if (isSelf && (dateFilter === 'ALL' || it.isoDate === dateFilter)) offSelfCount++;
         return;
       }
-      const catId = classifyOffbookCategory(it);
+      const res = resolveOffbookCategory(it);
       const deptKey = normalizeOffbookDeptKey(it.deptPerson);
-      const groupDocKey = `${it.isoDate}|${deptKey}|${catId}`;
-      pushItem('offbook', groupDocKey, it.isoDate, deptKey, '不在帐', it.code, it.name, it.qty, it.unit, it.loc, it.remark, catId);
+      const groupDocKey = `${it.isoDate}|${deptKey}|${res.catId}`;
+      pushItem('offbook', groupDocKey, it.isoDate, deptKey, '不在帐', it.code, it.name, it.qty, it.unit, it.loc, it.remark, res);
     });
 
     const stats = {};
@@ -1135,6 +1310,7 @@
       conflicts,
       validDocs,
       offSelfCount,
+      stockHitCount,
       availDates: Array.from(availDatesSet).filter(Boolean).sort().reverse()
     };
   }
@@ -1277,7 +1453,7 @@
           d.catLabel,
           d.docNo,
           d.dept,
-          Array.from(new Set(d.items.map(x => x.loc).filter(Boolean))).join(' / '),
+          Array.from(new Set(d.items.map(x => x.catSource === '现存量' ? `${x.loc || '-'}[现存量→${x.matchedLoc}]` : x.loc).filter(Boolean))).join(' / '),
           d.items.length,
           d.items.map(x => `${x.name || x.code}×${x.qty}${x.unit || ''}`).join('；')
         ]);
@@ -1291,7 +1467,11 @@
                 <option value="ALL" ${delivState.dateFilter === 'ALL' ? 'selected' : ''}>全部日期</option>
                 ${sum.availDates.map(dt => `<option value="${dt}" ${delivState.dateFilter === dt ? 'selected' : ''}>${dt}</option>`).join('')}
               </select>
-              <button class="btn" id="d-sync-gb">🔄 同步气体/不在帐</button>
+              <span class="pill pill-blue" style="font-size:11.5px;" title="自动从 HJF 现存量与出库单识别 6104CD(钢材/P3) 与 6105(油脂/P7)">6104CD:${stockLocState.steelCodes.size} / 6105:${stockLocState.oilCodes.size}</span>
+              <button class="btn" id="d-sync-stock" title="从 HJF 现存量自动同步 6104CD / 6105 货位">🔄 现存量</button>
+              <button class="btn" id="d-stock-btn" title="${U.escHtml(stockLocState.manualSource || '导入现存量货位表（编码+货位）')}">📂 货位表${stockLocState.manualItems.length ? ` (${stockLocState.manualItems.length})` : ''}</button>
+              <input type="file" id="d-stock-in" accept=".xlsx,.xls,.csv" class="hidden-input" />
+              <button class="btn" id="d-sync-gb">🔄 不在帐</button>
               <button class="btn" id="d-p4-btn" title="${U.escHtml(offState.p4RefSource || '导入P4不在帐对照库')}">📂 P4库${offState.p4RefItems.length ? ` (${offState.p4RefItems.length})` : ''}</button>
               <input type="file" id="d-p4-in" accept=".xlsx,.xls,.csv" class="hidden-input" />
               <button class="btn btn-success" id="d-copy-rep">📋 复制汇总</button>
@@ -1359,7 +1539,7 @@
 
         <div class="panel">
           <div class="toolbar" style="justify-content:space-between;">
-            <span style="font-weight:700;font-size:13px;">${delivState.activeCat === 'ALL' ? '全部配送单据' : (CAT_LABEL_MAP[delivState.activeCat] || '')} (${docRows.length})</span>
+            <span style="font-weight:700;font-size:13px;">${delivState.activeCat === 'ALL' ? '全部配送单据' : (CAT_LABEL_MAP[delivState.activeCat] || '')} (${docRows.length})${sum.stockHitCount ? ` <span class="pill pill-green" style="font-size:11px;margin-left:4px;">现存量筛查命中 ${sum.stockHitCount} 行</span>` : ''}</span>
             <input id="d-search" value="${U.escHtml(delivState.searchQ)}" placeholder="搜索单号/部门/名称/货位..." style="height:28px;width:210px;border:1px solid #cbd5e1;border-radius:6px;padding:0 8px;font-size:12px;" />
           </div>
           <div id="d-table-box"></div>
@@ -1368,6 +1548,15 @@
 
       renderNavTabs(root);
       root.querySelector('#d-date-sel').onchange = e => { delivState.dateFilter = e.target.value; delivState.page = 1; renderModule(root); };
+      root.querySelector('#d-sync-stock').onclick = async () => { await syncHjfStockLocIndex(false); renderModule(root); };
+      const dStockIn = root.querySelector('#d-stock-in');
+      root.querySelector('#d-stock-btn').onclick = () => dStockIn.click();
+      dStockIn.onchange = async e => {
+        if (!e.target.files[0]) return;
+        try { await processStockLocExcel(e.target.files[0]); renderModule(root); }
+        catch (err) { U.toast('货位表导入失败：' + err.message, 'error'); }
+        e.target.value = '';
+      };
       root.querySelector('#d-sync-gb').onclick = async () => { await syncGasBorrowLinkedRows(false); renderModule(root); };
       const dP4In = root.querySelector('#d-p4-in');
       root.querySelector('#d-p4-btn').onclick = () => dP4In.click();
@@ -1394,7 +1583,8 @@
       if (sum.conflicts.length) {
         const cRows = [];
         sum.conflicts.forEach(cf => cf.items.forEach(it => {
-          cRows.push([cf.date, cf.src.toUpperCase(), cf.docNo, cf.dept, cf.catLabels.join(' / '), it.catLabel, it.wh, it.code, it.name, it.loc]);
+          const locDisp = it.catSource === '现存量' ? `${it.loc || '-'} [现存量→${it.matchedLoc}]` : it.loc;
+          cRows.push([cf.date, cf.src.toUpperCase(), cf.docNo, cf.dept, cf.catLabels.join(' / '), it.catLabel, it.wh, it.code, it.name, locDisp]);
         }));
         U.renderPagedTable(root.querySelector('#d-conflict-box'), {
           headers: ['日期', '来源', '单据号', '部门', '冲突分类', '本行分类', '仓库', '编码', '名称', '货位'],
@@ -1826,6 +2016,7 @@
       this._root = container;
       renderModule(container);
       await Promise.all([hydrateBucket('hjf'), hydrateBucket('ost'), hydrateBucket('kps'), hydrateOffbook(true)]);
+      await syncHjfStockLocIndex(true);
       renderModule(container);
     },
     async handleIncomingFiles(files) {
