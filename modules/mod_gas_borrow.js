@@ -59,10 +59,57 @@
     { std: '印方后勤维修', prefix: 'GA MTC TKI', persons: ['Stevaldo'], keys: ['后勤维修部', '后勤维修'] },
     { std: '后勤运输', prefix: 'GA Transport', persons: ['Nurlina'], keys: ['后勤运输部', '运输部'] },
     { std: '印方人事', prefix: 'HR TKI', persons: ['Ryan'], keys: ['人事部', '人事'] },
+    { std: '印方财务', prefix: 'FINANCE TKI', persons: [], keys: ['财务部', '财务'] },
+    { std: '消防队', prefix: 'diantar ke fire station P2', persons: [], keys: ['消防', 'fire station'] },
+    { std: '4*380电厂', prefix: 'OST 4*380Powerplant 电厂', persons: [], keys: ['4*380电厂', '4*380Powerplant'] },
     { std: 'IT', prefix: 'IT', persons: [], keys: ['IT部门', '信息部', '信息管理'] }
   ];
 
-  // OST 与 HJF 32 个车间 1:1 一致，唯独安环为 安环部 / HSE (SAFETY)；领料人独立缓存
+  const COMPANY_OPTIONS = ['HJF', 'OST', 'KPS', 'BJL', 'CKM'];
+  function normCompany(c) {
+    const up = String(c || '').trim().toUpperCase();
+    return COMPANY_OPTIONS.includes(up) ? up : 'HJF';
+  }
+
+  // 不在帐出库单「领料部门Borrowin」严格白名单（未列出的部门如中方食堂、生产调度室、印尼建工等一律留空不写）
+  const OFFBOOK_SLIP_DEPT_LABELS = [
+    { std: '电炉一车间', out: '电炉一车间 FURNACE 1', aliases: ['FURNACE 1'] },
+    { std: '电炉二车间', out: '电炉二车间 FURNACE 2', aliases: ['FURNACE 2'] },
+    { std: '回转窑一车间', out: '回转窑一车间 ROTARY KILN 1', aliases: ['ROTARY KILN 1'] },
+    { std: '回转窑二车间', out: '回转窑二车间 ROTARY KILN 2', aliases: ['ROTARY KILN 2'] },
+    { std: '机修车间', out: '机修车间 FABRIKASI', aliases: ['FABRIKASI'] },
+    { std: '维修车间', out: '维修车间 MAINTENANCE', aliases: ['MAINTENANCE'] },
+    { std: '煤气站一车间', out: '煤气站一车间 GAS STATION 1', aliases: ['GAS STATION 1'] },
+    { std: '煤气站二车间', out: '煤气站二车间 GAS STATION 2', aliases: ['GAS STATION 2'] },
+    { std: '原料一车间', out: '原料一车间 RAW MATRIAL 1', aliases: ['RAW MATRIAL 1', 'RAW MATERIAL 1'] },
+    { std: '原料二车间', out: '原料二车间 RAW MATEIAL 2', aliases: ['RAW MATEIAL 2', 'RAW MATERIAL 2'] },
+    { std: '施工管理部', out: '施工管理部 CIVIL ENGINEERING', aliases: ['CIVIL ENGINEERING'] },
+    { std: '质检部', out: '质检部 LABOLATORIUM', aliases: ['LABOLATORIUM', 'LABORATORIUM'] },
+    { std: '火法码头', out: '火法码头 JETTY HJF', aliases: ['JETTY HJF'] },
+    { std: '设备部', out: '设备部 EQUIPMENT', aliases: ['EQUIPMENT'] },
+    { std: '氧气站', out: '氧气站 OXYGEN STATION', aliases: ['OXYGEN STATION'] },
+    { std: '电仪部', out: '电仪部 ELEKTRIK', aliases: ['ELEKTRIK'] },
+    { std: '调度中心', out: '调度中心 DISPATCH', aliases: ['DISPATCH'] },
+    { std: '汽修厂', out: '汽修厂 WORKSHOP', aliases: ['WORKSHOP'] },
+    { std: '电厂', out: '电厂 POWERPLANT', aliases: ['POWERPLANT'] },
+    { std: '生产部', out: '生产部 PRODUKSI', aliases: ['PRODUKSI'] },
+    { std: '中方行政', out: '中方行政 ADM TKA', aliases: ['ADM TKA'] },
+    { std: '水系统', out: '水系统 POMPA AIR', aliases: ['POMPA AIR'] },
+    { std: '环境部', out: '环境部 ENVIRONMENT', aliases: ['ENVIRONMENT'] },
+    { std: '诊所', out: '诊所 KLINIK', aliases: ['KLINIK'] },
+    { std: 'IT', out: 'IT', aliases: ['IT'] },
+    { std: '印方财务', out: '印方财务 FINANCE TKI', aliases: ['FINANCE TKI'] },
+    { std: '印方后勤服务', out: '印方后勤服务 GA SERVICE TKI', aliases: ['GA SERVICE TKI'] },
+    { std: '印方后勤维修', out: '印方后勤维修 GA MTC TKI', aliases: ['GA MTC TKI'] },
+    { std: '印方人事', out: '印方人事 HR TKI', aliases: ['HR TKI'] },
+    { std: '安全部', out: '安全部 SAFETY', aliases: ['SAFETY'] },
+    { std: '后勤运输', out: '后勤运输 GA Transport', aliases: ['GA Transport'] },
+    { std: '消防队', out: '消防队 diantar ke fire station P2', aliases: ['diantar ke fire station P2'] },
+    { std: '安环部', out: 'OST HSE (SAFETY)', aliases: ['HSE (SAFETY)', 'OST HSE (SAFETY)'] },
+    { std: '4*380电厂', out: 'OST 4*380Powerplant 电厂', aliases: ['OST 4*380Powerplant 电厂', '4*380Powerplant'] }
+  ];
+
+  // OST 与 HJF 车间一致，唯独安环为 安环部 / HSE (SAFETY)；领料人独立缓存
   const OST_DEPT_DEFAULTS = HJF_DEPT_DEFAULTS.map(d => (
     d.std === '安全部'
       ? { std: '安环部', prefix: 'HSE (SAFETY)', persons: [], keys: ['安全部', '安全科', '安环', 'HSE(SAFETY)', 'HSE', 'SAFETY'] }
@@ -398,7 +445,7 @@
     const date = normIsoDate(opts.date);
     const code = String(opts.code || '').trim();
     const indo = String(opts.indo || '').trim();
-    const company = opts.company === 'OST' ? 'OST' : 'HJF';
+    const company = normCompany(opts.company);
 
     const items = [
       { code, name: gasType, indo, model: String(opts.model || '').trim(), unit: '瓶', qty: bottles, loc, extra1: String(opts.extra1 || '').trim(), extra2: String(opts.extra2 || '').trim(), remark },
@@ -431,7 +478,7 @@
     const dept = String(opts.dept || '').trim();
     const date = normIsoDate(opts.date);
     const person = String(opts.person || '').trim();
-    const company = opts.company === 'OST' ? 'OST' : 'HJF';
+    const company = normCompany(opts.company);
     const rawItems = Array.isArray(opts.items) ? opts.items : [];
     const cleaned = rawItems
       .filter(it => it && (it.name || it.code || it.model || it.qty || it.loc || it.remark))
@@ -779,15 +826,36 @@
   }
 
   function formatSlipDeptLabel(rec) {
-    const dept = String((rec && rec.dept) || '').trim();
-    if (!dept) return '';
-    // 仅限不在帐出库打印/导出时在部门后追加对应车间英文名（气体单、总账领料人列保持不变）
-    if (!rec || rec.kind !== 'offbook') return dept;
-    const comp = rec.company === 'OST' ? 'OST' : 'HJF';
-    const entry = matchDeptEntry(comp, dept);
-    if (!entry || !entry.prefix) return dept;
-    if (dept.toUpperCase().includes(entry.prefix.toUpperCase())) return dept;
-    return `${dept} ${entry.prefix}`;
+    const raw = String((rec && rec.dept) || '').trim();
+    if (!raw) return '';
+    // 气体单保持原样；仅限不在帐出库打印/导出按公司白名单格式化
+    if (!rec || rec.kind !== 'offbook') return raw;
+
+    let comp = normCompany(rec.company);
+    let deptClean = raw;
+    // 若用户已在部门前手输了公司名（如 "KPS 诊所" / "OST 诊所"），自动拆出公司前缀
+    const mComp = deptClean.match(/^(HJF|OST|KPS|BJL|CKM)\s+(.+)$/i);
+    if (mComp) {
+      comp = mComp[1].toUpperCase();
+      deptClean = mComp[2].trim();
+    }
+
+    const up = deptClean.toUpperCase();
+    const hit = OFFBOOK_SLIP_DEPT_LABELS.find(item => {
+      if (item.std.toUpperCase() === up) return true;
+      if (item.out.toUpperCase() === up) return true;
+      if (Array.isArray(item.aliases) && item.aliases.some(a => a.toUpperCase() === up)) return true;
+      return false;
+    });
+
+    // 不在公司部门白名单内（如中方食堂、生产调度室、印尼建工、仓储物流部等）→ 留空不写
+    if (!hit) return '';
+
+    const baseOut = hit.out;
+    // HJF 正常写；OST/KPS/BJL/CKM 在前面加分公司前缀（若白名单输出已自带公司前缀则不重复加）
+    if (comp === 'HJF') return baseOut;
+    if (/^(HJF|OST|KPS|BJL|CKM)\s+/i.test(baseOut)) return baseOut;
+    return `${comp} ${baseOut}`;
   }
 
   function renderSingleSlipHtml(rec) {
@@ -892,7 +960,7 @@
     rawList.forEach((r, idx) => {
       if (r.id === '__preview__') {
         if (state.activeTab === 'offbook') {
-          const comp = state.offForm.company === 'OST' ? 'OST' : 'HJF';
+          const comp = normCompany(state.offForm.company);
           learnDeptPersonOverride(comp, state.offForm.dept, state.offForm.person);
           const createdList = buildOffbookRecords({
             company: comp,
@@ -904,7 +972,7 @@
           if (createdList[0]) state.selectedRecordId = createdList[0].id;
         } else {
           const f = state.gasForm;
-          const comp = f.company === 'OST' ? 'OST' : 'HJF';
+          const comp = normCompany(f.company);
           learnDeptPersonOverride(comp, f.dept, f.person);
           const bottles = f.inputUnit === '升' ? Math.max(1, Math.round(parseQty(f.inputQty) / 40)) : (parseQty(f.inputQty) || 1);
           const created = buildGasRecord({
@@ -1150,11 +1218,11 @@
 
   function inferRecordCompany(rec) {
     if (!rec) return 'HJF';
-    if (rec.company === 'OST' || rec.company === 'HJF') return rec.company;
+    if (COMPANY_OPTIONS.includes(String(rec.company || '').toUpperCase())) return String(rec.company).toUpperCase();
     if (rec.source === 'ost') return 'OST';
     const items = Array.isArray(rec.items) ? rec.items : [];
     if (items.some(it => it && /^OST-/i.test(String(it.code || '').trim()))) return 'OST';
-    if (/HSE\s*\(?\s*SAFETY\s*\)?/i.test(String(rec.deptPersonOverride || rec.dept || rec.person || ''))) return 'OST';
+    if (/HSE\s*\(?\s*SAFETY\s*\)?|4\*380/i.test(String(rec.deptPersonOverride || rec.dept || rec.person || ''))) return 'OST';
     return 'HJF';
   }
 
@@ -1563,12 +1631,12 @@
     const recentOffChips = getRecentOffbookHistory(4);
     const modalOffList = historyModalOpen ? getRecentOffbookHistory(60, historyQuery) : [];
 
-    const gasComp = state.gasForm.company === 'OST' ? 'OST' : 'HJF';
-    const offComp = state.offForm.company === 'OST' ? 'OST' : 'HJF';
+    const gasComp = normCompany(state.gasForm.company);
+    const offComp = normCompany(state.offForm.company);
     const gasPersonOptions = resolveCachedPersons(gasComp, state.gasForm.dept);
     const offPersonOptions = resolveCachedPersons(offComp, state.offForm.dept);
     const gasDeptListId = gasComp === 'OST' ? 'gb-dept-list-ost' : 'gb-dept-list-hjf';
-    const offDeptListId = offComp === 'OST' ? 'gb-dept-list-ost' : 'gb-dept-list-hjf';
+    const offDeptListId = 'gb-dept-list-off';
 
     root.innerHTML = `
       <style>
@@ -1644,6 +1712,9 @@
       <datalist id="gb-dept-list-ost">
         ${OST_DEPT_DEFAULTS.map(d => `<option value="${esc(d.std)}"></option>`).join('')}
       </datalist>
+      <datalist id="gb-dept-list-off">
+        ${OFFBOOK_SLIP_DEPT_LABELS.map(d => `<option value="${esc(d.std)}">${esc(d.out)}</option>`).join('')}
+      </datalist>
       <datalist id="gb-gas-person-list">
         ${gasPersonOptions.map(p => `<option value="${esc(p)}"></option>`).join('')}
       </datalist>
@@ -1699,8 +1770,7 @@
                     <label>部门</label>
                     <div class="gb-dept-row">
                       <select id="gb-gas-company">
-                        <option value="HJF" ${gasComp === 'HJF' ? 'selected' : ''}>HJF</option>
-                        <option value="OST" ${gasComp === 'OST' ? 'selected' : ''}>OST</option>
+                        ${COMPANY_OPTIONS.map(c => `<option value="${c}" ${gasComp === c ? 'selected' : ''}>${c}</option>`).join('')}
                       </select>
                       <input id="gb-gas-dept" list="${gasDeptListId}" value="${esc(state.gasForm.dept)}" placeholder="选部门"/>
                     </div>
@@ -1734,8 +1804,7 @@
                     <label>部门</label>
                     <div class="gb-dept-row">
                       <select id="gb-off-company">
-                        <option value="HJF" ${offComp === 'HJF' ? 'selected' : ''}>HJF</option>
-                        <option value="OST" ${offComp === 'OST' ? 'selected' : ''}>OST</option>
+                        ${COMPANY_OPTIONS.map(c => `<option value="${c}" ${offComp === c ? 'selected' : ''}>${c}</option>`).join('')}
                       </select>
                       <input id="gb-off-dept" list="${offDeptListId}" value="${esc(state.offForm.dept)}" placeholder="选部门"/>
                     </div>
@@ -2033,7 +2102,7 @@
 
     const bindDeptAutoFill = (compSel, deptInp, personInp, personListEl, formObj, syncFn) => {
       const refreshPersonsList = (autoFillPerson) => {
-        const comp = formObj.company === 'OST' ? 'OST' : 'HJF';
+        const comp = normCompany(formObj.company);
         const cands = resolveCachedPersons(comp, formObj.dept);
         if (personListEl) {
           personListEl.innerHTML = cands.map(p => `<option value="${esc(p)}"></option>`).join('');
@@ -2049,15 +2118,17 @@
 
       if (compSel) {
         compSel.onchange = () => {
-          const prevComp = formObj.company === 'OST' ? 'OST' : 'HJF';
-          const nextComp = compSel.value === 'OST' ? 'OST' : 'HJF';
+          const prevComp = normCompany(formObj.company);
+          const nextComp = normCompany(compSel.value);
           const prevCands = resolveCachedPersons(prevComp, formObj.dept);
           const wasAutoPerson = !formObj.person || prevCands.includes(formObj.person);
           formObj.company = nextComp;
           if (nextComp === 'OST' && formObj.dept === '安全部') formObj.dept = '安环部';
           else if (nextComp === 'HJF' && formObj.dept === '安环部') formObj.dept = '安全部';
           if (deptInp) {
-            deptInp.setAttribute('list', nextComp === 'OST' ? 'gb-dept-list-ost' : 'gb-dept-list-hjf');
+            if (formObj !== state.offForm) {
+              deptInp.setAttribute('list', nextComp === 'OST' ? 'gb-dept-list-ost' : 'gb-dept-list-hjf');
+            }
             deptInp.value = formObj.dept;
           }
           if (wasAutoPerson) {
