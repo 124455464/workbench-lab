@@ -51,9 +51,9 @@
   const DELIV_CATS = [
     { id: 'aux',       label: '辅料仓' },
     { id: 'parts',     label: '配件仓' },
-    { id: 'gen_1',     label: '一类(6104CD/钢材/110105)' },
-    { id: 'gen_2',     label: '二类(6105/GD1-YZ)' },
-    { id: 'gen_3',     label: '三类(通用综合其他/P2)' },
+    { id: 'gen_1',     label: 'P3' },
+    { id: 'gen_2',     label: 'P7' },
+    { id: 'gen_3',     label: 'P2' },
     { id: 'off_other', label: '不在帐其他' }
   ];
   const CAT_LABEL_MAP = Object.fromEntries(DELIV_CATS.map(c => [c.id, c.label]));
