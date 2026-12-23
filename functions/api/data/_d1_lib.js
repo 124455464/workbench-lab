@@ -41,7 +41,7 @@ export function canAccessModKey(session, modKey) {
   if (modKey === 'hjf_ledger_db' || modKey.startsWith('hjf_')) {
     return allowed.includes('mod_hjf_embed');
   }
-  if (modKey === 'kps_14col_dedup_v1') {
+  if (modKey === 'kps_14col_dedup_v1' || modKey === 'ost_17col_dedup_v1' || modKey === 'offbook_12col_v1') {
     return allowed.includes('mod_16col_yellow') || allowed.includes('mod_kps_embed');
   }
   if (modKey === 'kps_yellow_slip_db') {
@@ -65,7 +65,7 @@ export function canAccessModKey(session, modKey) {
     return allowed.includes('mod_ost') || allowed.includes(modKey);
   }
   if (modKey === 'mod_gas_borrow') {
-    return allowed.includes('mod_gas_borrow') || allowed.includes('mod_hjf_embed');
+    return allowed.includes('mod_gas_borrow') || allowed.includes('mod_hjf_embed') || allowed.includes('mod_16col_yellow');
   }
   return allowed.includes(modKey);
 }
