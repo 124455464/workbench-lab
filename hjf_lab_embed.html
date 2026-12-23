@@ -4257,6 +4257,7 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
   // 气体自动补码 + 默认仓库 + 40 升/瓶换算 + 5大气体统一「空瓶换满瓶X瓶」纯净备注（严格按固定气体名称精确匹配，彻底杜绝氧气回火器/阀/表/灭火器等误命中）
   const pureGasName = kText(raw.name || fullName)
     .replace(/[\[【]\s*停用\s*[\]】]/g, "")
+    .split(/[\\\/]/)[0]
     .replace(/[（(][^）)]*[）)]/g, "")
     .replace(/\s+/g, "")
     .trim();
@@ -4279,6 +4280,22 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
     }
   }
   const isFiveGas = Boolean(matchedGasKey);
+  // 兼容源单数量格写成「1080（27瓶）」「27瓶」等带括号文本：自动提取纯数字，去掉括号并统一按40升/瓶换算备注
+  let parsedGasBottleHint = 0;
+  if (isFiveGas && (!Number.isFinite(qtyNum) || qtyNum <= 0 || /[（(]/.test(qtyStr))) {
+    const rawQtyTxt = kText(raw.qty);
+    const mBot = rawQtyTxt.match(/(\d+(?:\.\d+)?)\s*瓶/);
+    if (mBot) parsedGasBottleHint = Math.max(1, Math.round(Number(mBot[1])));
+    const leadPart = rawQtyTxt.replace(/[（(][^）)]*[）)]/g, "").trim();
+    const leadNum = parseQtyValue(leadPart);
+    if (leadNum !== null && leadNum > 0) {
+      qtyNum = leadNum;
+      qtyStr = formatQtyNum(qtyNum);
+    } else if (parsedGasBottleHint > 0) {
+      qtyNum = parsedGasBottleHint;
+      qtyStr = formatQtyNum(qtyNum);
+    }
+  }
   if (matchedGasCfg && (!code || code === matchedGasCfg.code || !wh || wh === "不在账" || wh === "不在帐")) {
     code = matchedGasCfg.code;
     wh = matchedGasCfg.warehouse;
@@ -4289,7 +4306,7 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
       const isInputLiter = /^(?:升|l|liter|litre)s?$/i.test(unit) || /升/.test(unit);
       const bottles = isInputLiter
         ? Math.max(1, Math.round(qtyNum / HJF_GAS_LITERS_PER_BOTTLE))
-        : Math.round(qtyNum);
+        : (parsedGasBottleHint > 0 && qtyNum === parsedGasBottleHint ? parsedGasBottleHint : Math.round(qtyNum));
       if (bottles > 0) {
         qtyNum = matchedGasCfg.isLiter ? bottles * HJF_GAS_LITERS_PER_BOTTLE : bottles;
         qtyStr = formatQtyNum(qtyNum);
@@ -4300,11 +4317,12 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
       unit = matchedGasCfg.unit;
     }
   } else if (isFiveGas && Number.isFinite(qtyNum) && qtyNum > 0) {
-    // 已有独立 ERP 编码/仓库的 5 大气体（含氩气等）：保留原编码/仓库/单位，备注统一改写为纯净「空瓶换满瓶X瓶」
+    // 已有独立 ERP 编码/仓库的 5 大气体（含氩气等）：保留原编码/仓库/单位，数量去括号，备注统一改写为纯净「空瓶换满瓶X瓶」
+    qtyStr = formatQtyNum(qtyNum);
     const isInputLiter = /^(?:升|l|liter|litre)s?$/i.test(unit) || /升/.test(unit);
     const bottles = isInputLiter
       ? Math.max(1, Math.round(qtyNum / HJF_GAS_LITERS_PER_BOTTLE))
-      : Math.round(qtyNum);
+      : (parsedGasBottleHint > 0 && qtyNum === parsedGasBottleHint ? parsedGasBottleHint : Math.round(qtyNum));
     if (bottles > 0) {
       remark = `空瓶换满瓶${bottles}瓶`;
     }
