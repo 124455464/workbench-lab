@@ -66,6 +66,7 @@
       dept: '',
       date: todayStr(),
       person: '',
+      addCC: true, // true = 不在帐（名字下方加CC）, false = 在账（不加CC）
       items: [makeBlankOffRow(), makeBlankOffRow(), makeBlankOffRow()]
     },
     _hydrated: false
@@ -207,17 +208,22 @@
       }));
     if (!cleaned.length) return [];
 
+    const addCC = opts.addCC !== false;
     const out = [];
-    const maxPerSlip = 6;
+    const maxPerSlip = (addCC && person) ? 4 : (person || addCC ? 5 : 6);
     const baseTs = opts.createdAt || Date.now();
     for (let i = 0; i < cleaned.length; i += maxPerSlip) {
       const chunk = cleaned.slice(i, i + maxPerSlip).map(x => ({ ...x }));
-      if (person && chunk.length < 6 && !chunk.some(it => it.loc === person)) {
+      if (person && !chunk.some(it => it.loc === person)) {
         chunk.push({ code: '', name: '', indo: '', model: '', unit: '', qty: '', loc: person, extra1: '', extra2: '', remark: '', _isPersonRow: true });
+      }
+      if (addCC) {
+        chunk.push({ code: '', name: '', indo: '', model: '', unit: '', qty: '', loc: 'CC', extra1: '', extra2: '', remark: '', _isCcRow: true });
       }
       out.push({
         id: (i === 0 && opts.id) ? opts.id : uid(),
         kind: 'offbook',
+        addCC,
         gasType: '',
         dept,
         date,
@@ -366,10 +372,11 @@
         dept: state.offForm.dept,
         date: state.offForm.date,
         person: state.offForm.person,
+        addCC: state.offForm.addCC !== false,
         items: state.offForm.items
       });
       return built[0] || {
-        id: '__preview__', kind: 'offbook',
+        id: '__preview__', kind: 'offbook', addCC: state.offForm.addCC !== false,
         dept: state.offForm.dept, date: state.offForm.date, person: state.offForm.person, items: []
       };
     }
@@ -385,7 +392,7 @@
     });
   }
 
-  /** 12 列统一总账：日期升序 → 同日内气体组(新加往下) → 不在帐组(新加往下) */
+  /** 12 列统一总账：日期升序 → 同日内气体组(新加往下) → 不在帐/在账组(新加往下) */
   function buildSortedLedgerRows(applyFilters = true) {
     const q = applyFilters ? (state.filterQuery || '').trim().toLowerCase() : '';
     const ds = applyFilters ? (state.filterDateStart || '').trim() : '';
@@ -427,7 +434,7 @@
         };
         if (!q || rowObj.cols.join(' ').toLowerCase().includes(q)) rows.push(rowObj);
       } else {
-        const validItems = (r.items || []).filter(it => it && !it._isPersonRow && (it.name || it.code || it.model || it.qty || it.remark));
+        const validItems = (r.items || []).filter(it => it && !it._isPersonRow && !it._isCcRow && (it.name || it.code || it.model || it.qty || it.remark));
         const list = validItems.length ? validItems : [{ code: '', name: '', indo: '', model: '', unit: '', qty: '', loc: r.loc || '', extra1: '', extra2: '', remark: r.remark || '' }];
         list.forEach(it => {
           const hasNum = it.qty !== '' && it.qty != null && !Number.isNaN(parseQty(it.qty));
@@ -562,6 +569,7 @@
         if (state.activeTab === 'offbook') {
           const createdList = buildOffbookRecords({
             dept: state.offForm.dept, date: state.offForm.date, person: state.offForm.person,
+            addCC: state.offForm.addCC !== false,
             items: state.offForm.items, inLedger: true, printedAt: nowStr, createdAt: nowTs + idx, source: 'manual'
           });
           createdList.forEach(c => { state.records.push(c); finalPrintList.push(c); newlyAdded++; });
@@ -1082,14 +1090,14 @@
                   <tr><td colspan="9" style="color:#94a3b8;padding:28px;">暂无待打单据</td></tr>
                 ` : queueRecords.map(r => {
                   const first = (r.items && r.items[0]) || {};
-                  const validCnt = (r.items || []).filter(x => x && !x._isPersonRow && (x.name || x.code)).length;
+                  const validCnt = (r.items || []).filter(x => x && !x._isPersonRow && !x._isCcRow && (x.name || x.code)).length;
                   const summary = r.kind === 'gas'
                     ? `${r.gasType || first.name} × ${r.bottles || first.qty} 瓶`
                     : `${first.name || first.code || ''}${validCnt > 1 ? ` 等${validCnt}项` : (first.qty ? ` × ${first.qty}${first.unit || ''}` : '')}`;
                   return `
                     <tr>
                       <td><input type="checkbox" class="gb-rec-chk" data-chk-id="${r.id}" ${checkedSet.has(r.id) ? 'checked' : ''}/></td>
-                      <td>${r.kind === 'gas' ? '⛽ 气体' : '📋 不在帐'}</td>
+                      <td>${r.kind === 'gas' ? '⛽ 气体' : (r.addCC === false ? '📘 在账' : '📋 不在帐')}</td>
                       <td>${esc(fmtCnDate(r.date))}</td>
                       <td><b>${esc(r.dept || '-')}</b></td>
                       <td class="gb-nc">${esc(summary)}</td>
@@ -1182,6 +1190,8 @@
       root.querySelector('#gb-off-dept').oninput = e => { state.offForm.dept = e.target.value; syncPreview(); };
       root.querySelector('#gb-off-date').onchange = e => { state.offForm.date = e.target.value; syncPreview(); };
       root.querySelector('#gb-off-person').oninput = e => { state.offForm.person = e.target.value; syncPreview(); };
+      const offCcEl = root.querySelector('#gb-off-cc');
+      if (offCcEl) offCcEl.onchange = e => { state.offForm.addCC = e.target.value === '1'; syncPreview(); };
       root.querySelector('#gb-off-addrow').onclick = () => { state.offForm.items.push(makeBlankOffRow()); renderModule(root); };
       root.querySelector('#gb-off-clear').onclick = () => { state.offForm.items = [makeBlankOffRow(), makeBlankOffRow(), makeBlankOffRow()]; renderModule(root); };
       root.querySelectorAll('[data-off-idx]').forEach(inp => {
