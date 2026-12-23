@@ -657,7 +657,207 @@
         return { sheetNames, sheets, fileName: file.name };
       }
 
-      const wb = XLSX.read(buf, { type: 'array', raw: false, cellDates: false, cellStyles: true });
+      const unwrapEjVal = (val) => {
+        if (val === null || val === undefined) return '';
+        if (val instanceof Date) {
+          return `${val.getUTCFullYear()}-${String(val.getUTCMonth() + 1).padStart(2, '0')}-${String(val.getUTCDate()).padStart(2, '0')}`;
+        }
+        if (typeof val === 'object') {
+          if (Array.isArray(val.richText)) return val.richText.map(t => t.text || '').join('');
+          if (val.result !== undefined) return unwrapEjVal(val.result);
+          if (val.text !== undefined) return String(val.text);
+          if (val.hyperlink && val.text === undefined) return String(val.hyperlink);
+          return '';
+        }
+        return String(val);
+      };
+
+      const readViaExcelJs = async (arrayBuf) => {
+        if (!global.ExcelJS) return null;
+        const ejWb = new global.ExcelJS.Workbook();
+        await ejWb.xlsx.load(arrayBuf.slice(0));
+        const ejSheets = {};
+        const ejNames = [];
+        ejWb.worksheets.forEach(ws => {
+          const rows = [];
+          const maxR = Math.min(ws.actualRowCount ? Math.max(ws.rowCount, ws.actualRowCount) : ws.rowCount, 50000);
+          let maxC = 0;
+          ws.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+            if (rowNumber > maxR) return;
+            const arr = [];
+            row.eachCell({ includeEmpty: false }, (cell, colNumber) => {
+              if (colNumber > 120) return;
+              arr[colNumber - 1] = unwrapEjVal(cell.value);
+              if (colNumber > maxC) maxC = colNumber;
+            });
+            rows[rowNumber - 1] = arr;
+          });
+          for (let r = 0; r < rows.length; r++) {
+            if (!rows[r]) rows[r] = [];
+            for (let c = 0; c < maxC; c++) {
+              if (rows[r][c] === undefined) rows[r][c] = '';
+            }
+          }
+          // 填充合并单元格
+          const merges = (ws.model && Array.isArray(ws.model.merges)) ? ws.model.merges : [];
+          merges.forEach(ref => {
+            const m = String(ref).match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i);
+            if (!m) return;
+            const colToIdx = s => s.toUpperCase().split('').reduce((a, ch) => a * 26 + (ch.charCodeAt(0) - 64), 0) - 1;
+            const c0 = colToIdx(m[1]), r0 = Number(m[2]) - 1, c1 = colToIdx(m[3]), r1 = Number(m[4]) - 1;
+            if (r0 < 0 || c0 < 0 || r1 - r0 > 200 || c1 - c0 > 30) return;
+            const v = (rows[r0] && rows[r0][c0] !== undefined) ? rows[r0][c0] : '';
+            if (v === '') return;
+            for (let r = r0; r <= r1; r++) {
+              if (!rows[r]) rows[r] = [];
+              for (let c = c0; c <= c1; c++) {
+                if (rows[r][c] === undefined || rows[r][c] === '') rows[r][c] = v;
+              }
+            }
+          });
+          ejNames.push(ws.name);
+          ejSheets[ws.name] = rows;
+        });
+        return ejNames.length ? { sheetNames: ejNames, sheets: ejSheets, fileName: file.name, wb: null } : null;
+      };
+
+      // 纯浏览器 ZIP Central Directory 容错读取器（专治 WPS/openpyxl/钉钉 等压缩头错位引发的 Bad compressed size）
+      const readViaCentralDirXlsx = async (arrayBuf) => {
+        if (typeof DecompressionStream === 'undefined' || typeof DOMParser === 'undefined') return null;
+        const u8 = new Uint8Array(arrayBuf);
+        const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+        let eocd = -1;
+        for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) {
+          if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+        }
+        if (eocd < 0) return null;
+        const cdSize = dv.getUint32(eocd + 12, true);
+        const cdOffset = dv.getUint32(eocd + 16, true);
+        const entries = new Map();
+        const td = new TextDecoder('utf-8');
+        let p = cdOffset;
+        while (p + 46 <= cdOffset + cdSize && p + 46 <= u8.length) {
+          if (dv.getUint32(p, true) !== 0x02014b50) break;
+          const method = dv.getUint16(p + 10, true);
+          const compSize = dv.getUint32(p + 20, true);
+          const nameLen = dv.getUint16(p + 28, true);
+          const extraLen = dv.getUint16(p + 30, true);
+          const commentLen = dv.getUint16(p + 32, true);
+          const localOff = dv.getUint32(p + 42, true);
+          const entryName = td.decode(u8.subarray(p + 46, p + 46 + nameLen));
+          entries.set(entryName.replace(/^\/+/, ''), { method, compSize, localOff });
+          p += 46 + nameLen + extraLen + commentLen;
+        }
+        const readEntryText = async (path) => {
+          const info = entries.get(path.replace(/^\/+/, ''));
+          if (!info || info.localOff + 30 > u8.length) return '';
+          const lh = info.localOff;
+          const lhNameLen = dv.getUint16(lh + 26, true);
+          const lhExtraLen = dv.getUint16(lh + 28, true);
+          const dataStart = lh + 30 + lhNameLen + lhExtraLen;
+          const comp = u8.subarray(dataStart, Math.min(u8.length, dataStart + info.compSize));
+          if (info.method === 0) return td.decode(comp);
+          if (info.method === 8) {
+            const ds = new DecompressionStream('deflate-raw');
+            const stream = new Blob([comp]).stream().pipeThrough(ds);
+            return await new Response(stream).text();
+          }
+          return '';
+        };
+        const dp = new DOMParser();
+        const parseXml = (txt) => txt ? dp.parseFromString(txt, 'application/xml') : null;
+        const sharedStrings = [];
+        const ssXml = parseXml(await readEntryText('xl/sharedStrings.xml'));
+        if (ssXml) {
+          ssXml.querySelectorAll('si').forEach(si => {
+            const parts = Array.from(si.querySelectorAll('t')).map(t => t.textContent || '');
+            sharedStrings.push(parts.join(''));
+          });
+        }
+        const wbXml = parseXml(await readEntryText('xl/workbook.xml'));
+        const relsXml = parseXml(await readEntryText('xl/_rels/workbook.xml.rels'));
+        if (!wbXml) return null;
+        const ridToTarget = {};
+        if (relsXml) {
+          relsXml.querySelectorAll('Relationship').forEach(rel => {
+            const id = rel.getAttribute('Id') || '';
+            let tgt = (rel.getAttribute('Target') || '').replace(/^\/+/, '');
+            if (tgt && !tgt.startsWith('xl/')) tgt = 'xl/' + tgt;
+            if (id && tgt) ridToTarget[id] = tgt;
+          });
+        }
+        const colIdxFromRef = ref => {
+          const m = String(ref || '').match(/^([A-Z]+)/i);
+          if (!m) return -1;
+          return m[1].toUpperCase().split('').reduce((a, ch) => a * 26 + (ch.charCodeAt(0) - 64), 0) - 1;
+        };
+        const outSheets = {};
+        const outNames = [];
+        const sheetEls = Array.from(wbXml.querySelectorAll('sheet'));
+        for (let idx = 0; idx < sheetEls.length; idx++) {
+          const el = sheetEls[idx];
+          const sName = el.getAttribute('name') || `Sheet${idx + 1}`;
+          const rid = el.getAttribute('r:id') || el.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id') || '';
+          const target = ridToTarget[rid] || `xl/worksheets/sheet${idx + 1}.xml`;
+          const wsXml = parseXml(await readEntryText(target));
+          if (!wsXml) continue;
+          const rows = [];
+          let maxC = 0;
+          wsXml.querySelectorAll('sheetData > row').forEach(rEl => {
+            const rNum = parseInt(rEl.getAttribute('r') || '0', 10);
+            const rIdx = rNum > 0 ? rNum - 1 : rows.length;
+            const arr = [];
+            rEl.querySelectorAll('c').forEach(cEl => {
+              const ref = cEl.getAttribute('r') || '';
+              const cIdx = ref ? colIdxFromRef(ref) : arr.length;
+              if (cIdx < 0 || cIdx > 120) return;
+              const t = cEl.getAttribute('t') || '';
+              let val = '';
+              if (t === 's') {
+                const vEl = cEl.querySelector('v');
+                const si = vEl ? parseInt(vEl.textContent || '-1', 10) : -1;
+                val = (si >= 0 && si < sharedStrings.length) ? sharedStrings[si] : '';
+              } else if (t === 'inlineStr') {
+                val = Array.from(cEl.querySelectorAll('t')).map(x => x.textContent || '').join('');
+              } else if (t === 'b') {
+                const vEl = cEl.querySelector('v');
+                val = vEl && vEl.textContent === '1' ? 'TRUE' : 'FALSE';
+              } else {
+                const vEl = cEl.querySelector('v');
+                val = vEl ? (vEl.textContent || '') : '';
+              }
+              arr[cIdx] = val;
+              if (cIdx + 1 > maxC) maxC = cIdx + 1;
+            });
+            rows[rIdx] = arr;
+          });
+          for (let r = 0; r < rows.length; r++) {
+            if (!rows[r]) rows[r] = [];
+            for (let c = 0; c < maxC; c++) {
+              if (rows[r][c] === undefined) rows[r][c] = '';
+            }
+          }
+          outNames.push(sName);
+          outSheets[sName] = rows;
+        }
+        return outNames.length ? { sheetNames: outNames, sheets: outSheets, fileName: file.name, wb: null } : null;
+      };
+
+      let wb = null;
+      try {
+        wb = XLSX.read(buf, { type: 'array', raw: false, cellDates: false, cellStyles: true });
+      } catch (xlsxErr) {
+        // SheetJS 遇到 WPS/openpyxl 非标准压缩头（如 Bad compressed size）时，依次降级到 ExcelJS 与 Central Directory 容错读取器
+        try {
+          const ejRes = await readViaExcelJs(buf);
+          if (ejRes) return ejRes;
+        } catch (_) { /* 继续尝试纯 JS Central Directory 读取 */ }
+        try {
+          const cdRes = await readViaCentralDirXlsx(buf);
+          if (cdRes) return cdRes;
+        } catch (_) { /* 全部失败则抛原错误 */ }
+        throw xlsxErr;
+      }
       const sheets = {};
       wb.SheetNames.forEach(name => {
         const ws = wb.Sheets[name];
