@@ -97,10 +97,13 @@
   };
 
   const offState = {
-    // 每项: { id, origin: 'excel'|'gas_borrow', isoDate, cnDate, code, name, indo, model, unit, qty, deptPerson, loc, extra1, extra2, remark, company, group: 'hjf_ost'|'kps_bjl_ckm', isDelivery, yellowRec, docKey }
+    // 每项: { id, origin: 'excel'|'gas_borrow', isoDate, cnDate, code, name, indo, model, unit, qty, deptPerson, loc, extra1, extra2, remark, company, group: 'hjf_ost'|'kps_bjl_ckm', isDelivery, isSelfPickup, yellowRec, docKey }
     excelRows: [],
     linkedRows: [],
-    activeGroup: 'hjf_ost', // 'hjf_ost' | 'kps_bjl_ckm' | 'all'
+    p4RefItems: [], // 导入的 P4 不在帐对照库：[{ code, name, model, loc }]
+    p4RefSource: '',
+    p4RefSets: { codes: new Set(), nameModels: new Set(), names: new Set() },
+    activeGroup: 'hjf_ost', // 'hjf_ost' | 'kps_bjl_ckm' | 'p4' | 'self' | 'all'
     sourceName: '',
     lastLinkedAt: '',
     page: 1,
@@ -169,6 +172,8 @@
       WB.Store.save('offbook_12col_v1', {
         excelRows: offState.excelRows,
         sourceName: offState.sourceName,
+        p4RefItems: offState.p4RefItems,
+        p4RefSource: offState.p4RefSource,
         activeGroup: offState.activeGroup
       });
       return;
@@ -211,7 +216,10 @@
       if (saved) {
         offState.excelRows = Array.isArray(saved.excelRows) ? saved.excelRows : [];
         offState.sourceName = saved.sourceName || '';
-        if (['hjf_ost', 'kps_bjl_ckm', 'self', 'all'].includes(saved.activeGroup)) offState.activeGroup = saved.activeGroup;
+        offState.p4RefItems = Array.isArray(saved.p4RefItems) ? saved.p4RefItems : [];
+        offState.p4RefSource = saved.p4RefSource || '';
+        rebuildP4RefSets();
+        if (['hjf_ost', 'kps_bjl_ckm', 'p4', 'self', 'all'].includes(saved.activeGroup)) offState.activeGroup = saved.activeGroup;
       }
       offState._loaded = true;
     }
@@ -391,7 +399,117 @@
     return STEEL_RE.test(`${nm} ${r}`);
   }
 
-  /** 不在帐分类（严格按图1报告） */
+  const P4_GENERIC_CODES = new Set(['P4', 'P2', 'P3', 'P7', '206', '207', '221', 'GD1', 'OST-J', 'HJF-J', 'KP-J', 'BJ-J', '无', 'NONE', 'N/A', 'NA']);
+  const P4_GENERIC_NAMES = new Set(['螺丝', '螺母', '垫片', '垫圈', '螺栓', '手套', '口罩', '胶带', '电池', '毛巾', '抹布', '塑料盆', '水桶', '扫把', '垃圾袋', '拖把', '焊条', '切割片']);
+
+  function normP4Token(v) {
+    return String(v || '').trim().replace(/\s+/g, ' ').toUpperCase();
+  }
+
+  function isValidP4Code(code) {
+    const c = normP4Token(code);
+    if (!c || c.length < 3 || P4_GENERIC_CODES.has(c)) return false;
+    if (/^(?:无|暂无|待补|\/|-+|—+)$/.test(c)) return false;
+    return true;
+  }
+
+  function isValidP4Name(name) {
+    const n = normP4Token(name);
+    if (!n || n.length < 2 || P4_GENERIC_NAMES.has(n)) return false;
+    if (/^(?:合计|总计|无|暂无|\/|-+)$/.test(n)) return false;
+    return true;
+  }
+
+  function rebuildP4RefSets() {
+    const codes = new Set();
+    const nameModels = new Set();
+    const names = new Set();
+    (Array.isArray(offState.p4RefItems) ? offState.p4RefItems : []).forEach(it => {
+      if (!it) return;
+      const c = normP4Token(it.code);
+      const n = normP4Token(it.name);
+      const m = normP4Token(it.model);
+      if (isValidP4Code(c)) codes.add(c);
+      if (n && m && n.length >= 2) nameModels.add(`${n}||${m}`);
+      if (isValidP4Name(n)) names.add(n);
+    });
+    offState.p4RefSets = { codes, nameModels, names };
+  }
+
+  function isP4RefHit(item) {
+    const sets = offState.p4RefSets;
+    if (!sets || (!sets.codes.size && !sets.nameModels.size && !sets.names.size)) return false;
+    const c = normP4Token(item && item.code);
+    const n = normP4Token(item && item.name);
+    const m = normP4Token(item && item.model);
+    if (isValidP4Code(c) && sets.codes.has(c)) return true;
+    if (n && m && sets.nameModels.has(`${n}||${m}`)) return true;
+    if (isValidP4Name(n) && sets.names.has(n)) return true;
+    return false;
+  }
+
+  function isExplicitP4Item(item) {
+    const loc = String((item && item.loc) || '').toUpperCase().trim();
+    const code = String((item && item.code) || '').toUpperCase().trim();
+    const combined = `${loc} ${code}`;
+    return loc === 'P4' || code === 'P4' || /(^|[\s\-_,/])P4($|[\s\-_,/]|仓)/.test(combined);
+  }
+
+  /** 导入「P4 不在帐对照库」Excel，后续命中的不在帐物资即使未标注 P4 也自动归入配件仓(P4) */
+  async function processP4RefExcel(file) {
+    await hydrateOffbook(false);
+    const parsed = await U.readSpreadsheet(file);
+    const preferred = parsed.sheetNames.find(s => /P4|配件/i.test(s)) || parsed.sheetNames[0];
+    const sheetOrder = [preferred, ...parsed.sheetNames.filter(s => s !== preferred)];
+    const uniqueMap = new Map();
+    let totalValid = 0;
+
+    for (const sName of sheetOrder) {
+      const aoa = parsed.sheets[sName] || [];
+      if (aoa.length < 2) continue;
+      let hdrIdx = -1;
+      for (let i = 0; i < Math.min(10, aoa.length); i++) {
+        const s = (aoa[i] || []).map(v => U.cleanStr(v)).join(' ');
+        if (/名称|存货|物资|物料|材料/.test(s) && /编码|原序号|货位|型号|规格|单位|数量/.test(s)) {
+          hdrIdx = i;
+          break;
+        }
+      }
+      if (hdrIdx < 0) continue;
+      const h = aoa[hdrIdx].map(v => U.cleanStr(v));
+      const iCode = findCol(h, ['物料编码', '材料编码', '物资编码', '存货编码', '编码', '原序号', '货号']);
+      const iName = findCol(h, ['物料名称', '材料名称', '物资名称', '存货名称', '名称']);
+      const iModel = findCol(h, ['规格型号', '规格', '型号']);
+      const iLoc = findCol(h, ['货位编码', '货位', '存货位置', '库位', '位置']);
+      if (iCode < 0 && iName < 0) continue;
+
+      for (let i = hdrIdx + 1; i < aoa.length; i++) {
+        const r = aoa[i];
+        if (!r || r.every(v => !U.cleanStr(v))) continue;
+        const code = iCode >= 0 ? U.formatCode(String(r[iCode] ?? '').replace(/^'+/, '')) : '';
+        const name = iName >= 0 ? U.cleanStr(r[iName]) : '';
+        const model = iModel >= 0 ? U.cleanStr(r[iModel]) : '';
+        const loc = iLoc >= 0 ? U.cleanStr(r[iLoc]) : '';
+        if (!code && !name) continue;
+        if (/^(合计|总计)$/.test(name) || /^(合计|总计)$/.test(code)) continue;
+        const key = `${normP4Token(code)}||${normP4Token(name)}||${normP4Token(model)}`;
+        if (!uniqueMap.has(key)) {
+          uniqueMap.set(key, { code, name, model, loc });
+          totalValid++;
+        }
+      }
+      if (totalValid > 0 && /P4|配件/i.test(sName)) break;
+    }
+
+    if (!totalValid) throw new Error('未在表格中识别到有效的编码或名称列');
+    offState.p4RefItems = Array.from(uniqueMap.values());
+    offState.p4RefSource = file.name;
+    rebuildP4RefSets();
+    persistState('offbook');
+    U.toast(`P4对照库已导入：${totalValid} 项（编码 ${offState.p4RefSets.codes.size} / 名称 ${offState.p4RefSets.names.size}）`, 'success');
+  }
+
+  /** 不在帐分类（严格按图1报告 + 导入的 P4 不在帐对照库命中也归入 P4） */
   function classifyOffbookCategory(item) {
     const loc = String(item.loc || '').toUpperCase().trim();
     const code = String(item.code || '').toUpperCase().trim();
@@ -400,19 +518,19 @@
     if (/辅料|221仓库|207仓|206仓/.test(combined) || /(^|[\s\-_,/])(206|207|221)($|[\s\-_,/]|仓)/.test(combined)) {
       return 'aux';
     }
-    // 2) 配件仓：不在帐货位/编码标注 P4
-    if (loc === 'P4' || code === 'P4' || /(^|[\s\-_,/])P4($|[\s\-_,/]|仓)/.test(combined)) {
+    // 2) 配件仓(P4)：显式标注 P4 或 命中已导入的 P4 不在帐对照库
+    if (isExplicitP4Item(item) || isP4RefHit(item)) {
       return 'parts';
     }
-    // 3) 通用/综合二类：GD1-YZ-XX（不在帐的油脂）
+    // 3) 通用/综合二类(P7)：GD1-YZ-XX（不在帐的油脂）
     if (combined.includes('GD1-YZ')) {
       return 'gen_2';
     }
-    // 4) 通用/综合三类：不在帐的 P2
+    // 4) 通用/综合三类(P2)：不在帐的 P2
     if (loc === 'P2' || code === 'P2' || /(^|[\s\-_,/])P2($|[\s\-_,/]|仓)/.test(combined)) {
       return 'gen_3';
     }
-    // 5) 通用/综合一类：不在帐的钢材
+    // 5) 通用/综合一类(P3)：不在帐的钢材
     if (isOffbookSteel(item.name, item.model, item.remark)) {
       return 'gen_1';
     }
@@ -1008,6 +1126,8 @@
                 ${sum.availDates.map(dt => `<option value="${dt}" ${delivState.dateFilter === dt ? 'selected' : ''}>${dt}</option>`).join('')}
               </select>
               <button class="btn" id="d-sync-gb">🔄 同步气体/不在帐</button>
+              <button class="btn" id="d-p4-btn" title="${U.escHtml(offState.p4RefSource || '导入P4不在帐对照库')}">📂 P4库${offState.p4RefItems.length ? ` (${offState.p4RefItems.length})` : ''}</button>
+              <input type="file" id="d-p4-in" accept=".xlsx,.xls,.csv" class="hidden-input" />
               <button class="btn btn-success" id="d-copy-rep">📋 复制汇总</button>
               <button class="btn btn-primary" id="d-exp-xlsx">💾 导出</button>
             </div>
@@ -1083,6 +1203,14 @@
       renderNavTabs(root);
       root.querySelector('#d-date-sel').onchange = e => { delivState.dateFilter = e.target.value; delivState.page = 1; renderModule(root); };
       root.querySelector('#d-sync-gb').onclick = async () => { await syncGasBorrowLinkedRows(false); renderModule(root); };
+      const dP4In = root.querySelector('#d-p4-in');
+      root.querySelector('#d-p4-btn').onclick = () => dP4In.click();
+      dP4In.onchange = async e => {
+        if (!e.target.files[0]) return;
+        try { await processP4RefExcel(e.target.files[0]); renderModule(root); }
+        catch (err) { U.toast('P4库导入失败：' + err.message, 'error'); }
+        e.target.value = '';
+      };
       root.querySelector('#d-copy-rep').onclick = async (ev) => {
         const txt = buildDeliveryReportText(sum, delivState.dateFilter);
         try {
@@ -1120,32 +1248,41 @@
       return;
     }
 
-    // ==================== 视图 B：不在帐（图2 导入 → 图3 12列模板，分 HJF+OST / KPS+BJL+CKM / 自取） ====================
+    // ==================== 视图 B：不在帐（图2 导入 → 图3 12列模板，分 HJF+OST / KPS+BJL+CKM / P4 / 自取） ====================
     if (isOff) {
       const merged = getMergedOffbookRows();
       const hoRows = merged.filter(x => x.group === 'hjf_ost');
       const kbRows = merged.filter(x => x.group === 'kps_bjl_ckm');
+      const p4Rows = merged.filter(x => !x.isGas && (isExplicitP4Item(x) || isP4RefHit(x)));
       const selfRows = merged.filter(x => Boolean(x.isSelfPickup) || isOffbookSelfPickup([x.remark, x.model, x.extra1, x.extra2, x.deptPerson, x.loc, x.name], ''));
       const shown = offState.activeGroup === 'all'
         ? merged
-        : (offState.activeGroup === 'kps_bjl_ckm' ? kbRows : (offState.activeGroup === 'self' ? selfRows : hoRows));
+        : (offState.activeGroup === 'kps_bjl_ckm'
+          ? kbRows
+          : (offState.activeGroup === 'p4' ? p4Rows : (offState.activeGroup === 'self' ? selfRows : hoRows)));
       const disp12 = shown.map(x => [x.cnDate, x.code, x.name, x.indo, x.model, x.unit, x.qty, x.deptPerson, x.loc, x.extra1, x.extra2, x.remark]);
 
       root.innerHTML = `
         <div class="panel">
           <div class="panel-title">
             ${tabsHtml}
-            <span class="pill pill-blue">${offState.sourceName ? U.escHtml(offState.sourceName) : '待导入不在帐表'}</span>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <span class="pill pill-blue">${offState.sourceName ? U.escHtml(offState.sourceName) : '待导入不在帐表'}</span>
+              ${offState.p4RefItems.length ? `<span class="pill pill-green" title="${U.escHtml(offState.p4RefSource)}">P4库：${offState.p4RefItems.length} 项</span>` : ''}
+            </div>
           </div>
           <div class="kpi-grid">
             <div class="kpi-card blue"><div class="kpi-label">HJF + OST</div><div class="kpi-val">${hoRows.length}</div></div>
             <div class="kpi-card green"><div class="kpi-label">KPS + BJL + CKM</div><div class="kpi-val">${kbRows.length}</div></div>
+            <div class="kpi-card"><div class="kpi-label">P4 命中</div><div class="kpi-val">${p4Rows.length}</div></div>
             <div class="kpi-card orange"><div class="kpi-label">自取</div><div class="kpi-val">${selfRows.length}</div></div>
-            <div class="kpi-card"><div class="kpi-label">总行数</div><div class="kpi-val">${merged.length}</div></div>
           </div>
-          <div class="toolbar" style="margin-bottom:0;">
+          <div class="toolbar" style="margin-bottom:0;flex-wrap:wrap;">
             <button class="btn btn-primary" id="off-up-btn">📂 导入不在帐</button>
             <input type="file" id="off-up-in" accept=".xlsx,.xls,.csv" class="hidden-input" />
+            <button class="btn" id="off-p4-btn">📂 导入P4库${offState.p4RefItems.length ? ` (${offState.p4RefItems.length})` : ''}</button>
+            <input type="file" id="off-p4-in" accept=".xlsx,.xls,.csv" class="hidden-input" />
+            ${offState.p4RefItems.length ? `<button class="btn" id="off-p4-clr" style="color:#dc2626;">× 清空P4库</button>` : ''}
             <button class="btn" id="off-sync-btn">🔄 同步总账</button>
             <span style="flex:1"></span>
             <button class="btn btn-success" id="off-copy-btn" ${!disp12.length ? 'disabled' : ''}>📋 复制</button>
@@ -1155,9 +1292,10 @@
         </div>
 
         <div class="panel">
-          <div class="toolbar" style="gap:6px;">
+          <div class="toolbar" style="gap:6px;flex-wrap:wrap;">
             <button class="btn ${offState.activeGroup === 'hjf_ost' ? 'btn-primary' : ''}" id="off-g-ho">HJF + OST (${hoRows.length})</button>
             <button class="btn ${offState.activeGroup === 'kps_bjl_ckm' ? 'btn-primary' : ''}" id="off-g-kb">KPS + BJL + CKM (${kbRows.length})</button>
+            <button class="btn ${offState.activeGroup === 'p4' ? 'btn-primary' : ''}" id="off-g-p4">P4命中 (${p4Rows.length})</button>
             <button class="btn ${offState.activeGroup === 'self' ? 'btn-primary' : ''}" id="off-g-self">自取 (${selfRows.length})</button>
             <button class="btn ${offState.activeGroup === 'all' ? 'btn-primary' : ''}" id="off-g-all">全部 (${merged.length})</button>
           </div>
@@ -1174,6 +1312,25 @@
         catch (err) { U.toast('导入失败：' + err.message, 'error'); }
         e.target.value = '';
       };
+      const offP4In = root.querySelector('#off-p4-in');
+      root.querySelector('#off-p4-btn').onclick = () => offP4In.click();
+      offP4In.onchange = async e => {
+        if (!e.target.files[0]) return;
+        try { await processP4RefExcel(e.target.files[0]); renderModule(root); }
+        catch (err) { U.toast('P4库导入失败：' + err.message, 'error'); }
+        e.target.value = '';
+      };
+      const offP4Clr = root.querySelector('#off-p4-clr');
+      if (offP4Clr) {
+        offP4Clr.onclick = () => {
+          offState.p4RefItems = [];
+          offState.p4RefSource = '';
+          rebuildP4RefSets();
+          persistState('offbook');
+          renderModule(root);
+          U.toast('已清空P4对照库', 'success');
+        };
+      }
       root.querySelector('#off-sync-btn').onclick = async () => { await syncGasBorrowLinkedRows(false); renderModule(root); };
       root.querySelector('#off-copy-btn').onclick = async () => {
         const ok = await U.copyAsTSV(OFF_HEADERS_12, disp12, false);
@@ -1188,6 +1345,7 @@
       };
       root.querySelector('#off-g-ho').onclick = () => { offState.activeGroup = 'hjf_ost'; offState.page = 1; persistState('offbook'); renderModule(root); };
       root.querySelector('#off-g-kb').onclick = () => { offState.activeGroup = 'kps_bjl_ckm'; offState.page = 1; persistState('offbook'); renderModule(root); };
+      root.querySelector('#off-g-p4').onclick = () => { offState.activeGroup = 'p4'; offState.page = 1; persistState('offbook'); renderModule(root); };
       root.querySelector('#off-g-self').onclick = () => { offState.activeGroup = 'self'; offState.page = 1; persistState('offbook'); renderModule(root); };
       root.querySelector('#off-g-all').onclick = () => { offState.activeGroup = 'all'; offState.page = 1; persistState('offbook'); renderModule(root); };
       U.renderPagedTable(root.querySelector('#off-table-box'), {
