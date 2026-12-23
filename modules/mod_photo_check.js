@@ -52,7 +52,9 @@
       .replace(/G/gi, '6')
       .replace(/Z/gi, '2');
 
-    // 1) 原文直接抓标准 10~11 位前导 0 编码 & 1001P 编码
+    const stripEdgeBorders = s => String(s || '').replace(/^[|\[\](){}!_]+|[|\[\](){}!_]+$/g, '');
+
+    // 1) 原文直接抓标准 10~11 位前导 0 编码 & 1001P 编码（兼容紧贴表格竖线 |05000102917|）
     (text.match(/(?<!\d)0[1-9]\d{8,9}(?!\d)/g) || []).forEach(c => out.add(c));
     (upper.match(/\b1001?P\d{5,12}\b/g) || []).forEach(c => out.add(c));
 
@@ -70,23 +72,41 @@
       });
     }
 
-    // 4) 逐行容错纠偏：先抓连续无空格词元，绝不把右侧数量粘进编码
+    // 4) 逐行容错纠偏：先剥离表格竖线边框，再抓连续/拆断词元，绝不把右侧数量粘进编码
     const lines = text.split(/[\r\n]+/);
     for (const line of lines) {
       const stripped = line.replace(/(?:[CGOQ0]{2}(?:[HN][FEP]|[KX][PF])|C[KH])\s*[0-9OIL\-]{8,24}/gi, ' ');
 
-      // 4a) 连续 10~11 位（含 O/Q/I/L/S/B/Z 误读）
-      const solidTokens = stripped.match(/[0-9OQDIlLSBGZ|]{10,12}/g) || [];
-      for (const tok of solidTokens) {
+      // 4a) 连续 10~14 位（允许左右紧贴表格竖线 | 或边框误读字符 !/l/I）
+      const solidTokens = stripped.match(/[0-9OQDIlLSBGZ|!\[\]()]{10,14}/g) || [];
+      for (const rawTok of solidTokens) {
+        const tok = stripEdgeBorders(rawTok);
+        if (!tok) continue;
         const n = normChunk(tok);
-        if (/^0[1-9]\d{8,9}$/.test(n)) out.add(n);
-        else if (/^[356789]00\d{7}$/.test(n)) out.add('0' + n);
+        if (/^0[1-9]\d{8,9}$/.test(n)) {
+          out.add(n);
+        } else if (/^[1-9]000\d{6}$/.test(n)) {
+          // 11位 ERP 编码漏掉首位 0（如 5000102917 -> 05000102917, 1000123456 -> 01000123456）
+          out.add('0' + n);
+        } else if (/^[356789]00\d{7}$/.test(n)) {
+          out.add('0' + n);
+        } else {
+          // 若紧贴竖线被识别成首/尾的 l/I/1（如 l05000102917 或 05000102917I），仅剥离有边框误读特征的一侧
+          const trimL = /^[|!lI]/.test(tok) ? tok.slice(1) : tok;
+          const trimR = /[|!lI]$/.test(trimL) ? trimL.slice(0, -1) : trimL;
+          const nTrimL = normChunk(trimL);
+          const nTrimR = normChunk(trimR);
+          const nTrimLR = normChunk(trimL.replace(/[|!lI]$/, ''));
+          if (/^0[1-9]\d{8,9}$/.test(nTrimL)) out.add(nTrimL);
+          else if (/^0[1-9]\d{8,9}$/.test(nTrimR)) out.add(nTrimR);
+          else if (/^0[1-9]\d{8,9}$/.test(nTrimLR)) out.add(nTrimLR);
+        }
       }
 
-      // 4b) 中间被 OCR 拆出 1 个空格的 10~11 位编码（如 "07000 002102"）
-      const splitTokens = stripped.match(/[0OQ][1-9OQDIlLSBGZ|][0-9OQDIlLSBGZ|]{1,5}\s+[0-9OQDIlLSBGZ|]{4,8}/g) || [];
+      // 4b) 中间被 OCR 拆出 1~3 个空格或点/短横的 10~11 位编码（如 "07000 002102" / "05000  102917" / "05000.102917"）
+      const splitTokens = stripped.match(/[0OQ][1-9OQDIlLSBGZ|][0-9OQDIlLSBGZ|]{1,5}[\s._-]{1,3}[0-9OQDIlLSBGZ|]{4,8}/g) || [];
       for (const tok of splitTokens) {
-        const n = normChunk(tok).replace(/\s+/g, '');
+        const n = normChunk(tok.replace(/[\s._-]+/g, ''));
         if (/^0[1-9]\d{8,9}$/.test(n)) out.add(n);
       }
     }
@@ -943,9 +963,92 @@
     return tmp;
   }
 
-  /** 精准裁剪指定区域并放大 + Bradley 二值化 */
-  function cropAndEnhanceCanvas(src, rect, scaleUp = 2.4) {
-    return preprocessScanCanvas(cropRawCanvas(src, rect, scaleUp), 0);
+  /** 快速擦除表格水平/垂直长实线（只抹掉长度远超字符笔画的边框线，绝不损伤数字） */
+  function stripTableGridLines(canvas) {
+    try {
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      const w = canvas.width, h = canvas.height;
+      if (w < 60 || h < 60) return canvas;
+      const imgData = ctx.getImageData(0, 0, w, h);
+      const d = imgData.data;
+      const minHRun = Math.max(90, Math.min(200, Math.round(w * 0.28)));
+      const minVRun = Math.max(90, Math.min(160, Math.round(h * 0.16)));
+
+      // 先标记水平长黑线（允许 1px 断墨容错）
+      const clearMask = new Uint8Array(w * h);
+      for (let y = 0; y < h; y++) {
+        let run = 0;
+        let gap = 0;
+        let start = 0;
+        const rowOff = y * w;
+        for (let x = 0; x <= w; x++) {
+          const isBlk = x < w && d[(rowOff + x) << 2] < 128;
+          if (isBlk) {
+            if (run === 0) start = x;
+            run++;
+            gap = 0;
+          } else if (run > 0 && gap < 2 && x < w) {
+            gap++;
+            run++;
+          } else {
+            if (run >= minHRun) {
+              const end = x - gap;
+              for (let k = start; k < end; k++) {
+                clearMask[rowOff + k] = 1;
+                if (y > 0) clearMask[(y - 1) * w + k] = 1;
+                if (y + 1 < h) clearMask[(y + 1) * w + k] = 1;
+              }
+            }
+            run = 0;
+            gap = 0;
+          }
+        }
+      }
+
+      // 再标记垂直长黑线（专治紧贴物料编码首位/末位的 | 竖线）
+      for (let x = 0; x < w; x++) {
+        let run = 0;
+        let gap = 0;
+        let start = 0;
+        for (let y = 0; y <= h; y++) {
+          const isBlk = y < h && d[(y * w + x) << 2] < 128;
+          if (isBlk) {
+            if (run === 0) start = y;
+            run++;
+            gap = 0;
+          } else if (run > 0 && gap < 2 && y < h) {
+            gap++;
+            run++;
+          } else {
+            if (run >= minVRun) {
+              const end = y - gap;
+              for (let k = start; k < end; k++) {
+                clearMask[k * w + x] = 1;
+                if (x > 0) clearMask[k * w + (x - 1)] = 1;
+                if (x + 1 < w) clearMask[k * w + (x + 1)] = 1;
+              }
+            }
+            run = 0;
+            gap = 0;
+          }
+        }
+      }
+
+      for (let i = 0; i < clearMask.length; i++) {
+        if (clearMask[i]) {
+          const p = i << 2;
+          d[p] = d[p + 1] = d[p + 2] = 255;
+        }
+      }
+      ctx.putImageData(imgData, 0, 0);
+    } catch { /* ignore */ }
+    return canvas;
+  }
+
+  /** 精准裁剪指定区域并放大 + Bradley 二值化 + 可选擦除表格框线 */
+  function cropAndEnhanceCanvas(src, rect, scaleUp = 2.4, stripLines = false) {
+    const out = preprocessScanCanvas(cropRawCanvas(src, rect, scaleUp), 0);
+    return stripLines ? stripTableGridLines(out) : out;
   }
 
   function getLocalTesseractBase() {
@@ -1049,7 +1152,7 @@
     return pool.length ? pool : null;
   }
 
-  function makePhotoPreviewUrl(srcCanvas, maxDim = 1100, quality = 0.68) {
+  function makePhotoPreviewUrl(srcCanvas, maxDim = 1400, quality = 0.78) {
     const sw = srcCanvas.width || 1, sh = srcCanvas.height || 1;
     const scale = Math.min(1, maxDim / Math.max(sw, sh));
     const c = document.createElement('canvas');
@@ -1061,10 +1164,10 @@
     return url;
   }
 
-  async function renderPdfPageAdaptive(pdfPage, targetLongEdge = 1600) {
+  async function renderPdfPageAdaptive(pdfPage, targetLongEdge = 2000) {
     const vp1 = pdfPage.getViewport({ scale: 1 });
     const longEdge = Math.max(vp1.width || 1, vp1.height || 1);
-    const scale = Math.max(0.8, Math.min(2.0, targetLongEdge / longEdge));
+    const scale = Math.max(0.8, Math.min(2.2, targetLongEdge / longEdge));
     const vp = pdfPage.getViewport({ scale });
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(vp.width));
@@ -1212,6 +1315,22 @@
           const pool = await getOcrWorkerPool((msg) => updateStatus(msg), ocrQueue.length);
           let qIdx = 0;
 
+          const FULL_WHITELIST = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-./: ';
+          const CODE_WHITELIST = '0123456789OQDILSBGZ-./ ';
+          const scopedCodePool = Array.from(new Set(
+            getScopedTickets().flatMap(t => (t.items || []).map(it => U.formatCode(it.code)).filter(c => isValidMaterialCode(c)))
+          ));
+          const hasScopedMatch = (codeSet) => {
+            if (!codeSet || !codeSet.size) return false;
+            if (!scopedCodePool.length) return true;
+            const pArr = Array.from(codeSet);
+            return scopedCodePool.some(tc => codeMatchScore(tc, pArr) >= 6);
+          };
+          const setWorkerWhitelist = async (w, list) => {
+            if (!w || typeof w.setParameters !== 'function') return;
+            try { await w.setParameters({ tessedit_char_whitelist: list }); } catch (_) {}
+          };
+
           async function runWorker(worker) {
             while (qIdx < ocrQueue.length) {
               const job = ocrQueue[qIdx++];
@@ -1219,24 +1338,35 @@
               let src = null;
               try {
                 const pdfPage = await job.pdf.getPage(job.p);
-                src = await renderPdfPageAdaptive(pdfPage, 1600);
-                job.pageEntry.url = makePhotoPreviewUrl(src, 1100, 0.68);
+                src = await renderPdfPageAdaptive(pdfPage, 2000);
+                job.pageEntry.url = makePhotoPreviewUrl(src, 1400, 0.78);
                 try { pdfPage.cleanup(); } catch (_) {}
 
                 const codeSet = new Set();
                 let combinedTxt = '';
 
-                // 1) 专扫左侧「物料编码 / 编码」列（扩宽至 x=1%~43%, y=14%~94%，同时覆盖带走纸孔的针式 ERP 单与不在帐领用单第3列短码）
-                const codeColCanvas = cropAndEnhanceCanvas(src, { x: 0.01, y: 0.14, w: 0.42, h: 0.80 }, 1.4);
-                const rCodeCol = await recognizeSafe(worker, codeColCanvas);
-                codeColCanvas.width = 0; codeColCanvas.height = 0;
-                const codeColTxt = rCodeCol.data.text || '';
-                combinedTxt += codeColTxt + '\n';
-                extractCodesFromText(codeColTxt).forEach(c => codeSet.add(c));
+                // 1) 主通道（高速且超清晰）：精准框选 ERP「物料 Code」列（避开左侧装订黑孔与右侧中文列名），去横竖框线 + 纯数字白名单
+                await setWorkerWhitelist(worker, CODE_WHITELIST);
+                const erpColCanvas = cropAndEnhanceCanvas(src, { x: 0.06, y: 0.16, w: 0.18, h: 0.78 }, 2.0, true);
+                const rErpCol = await recognizeSafe(worker, erpColCanvas);
+                erpColCanvas.width = 0; erpColCanvas.height = 0;
+                const erpColTxt = rErpCol.data.text || '';
+                combinedTxt += erpColTxt + '\n';
+                extractCodesFromText(erpColTxt).forEach(c => codeSet.add(c));
 
-                // 1b) 若二值化左列未检出编码，对清晰原图左列直接放大识别一次（防清晰黑字被二值化打断）
-                if (codeSet.size === 0) {
-                  const rawColCanvas = cropRawCanvas(src, { x: 0.01, y: 0.14, w: 0.42, h: 0.80 }, 1.3);
+                // 1b) 若窄列未命中当前底表任何有效编码（左移扫描件 / 助记码误干扰 / Borrow List 不在帐短码），扩宽至 x=1%~43% + 去框线复扫
+                if (!hasScopedMatch(codeSet)) {
+                  const codeColCanvas = cropAndEnhanceCanvas(src, { x: 0.01, y: 0.14, w: 0.42, h: 0.80 }, 1.9, true);
+                  const rCodeCol = await recognizeSafe(worker, codeColCanvas);
+                  codeColCanvas.width = 0; codeColCanvas.height = 0;
+                  const codeColTxt = rCodeCol.data.text || '';
+                  combinedTxt += codeColTxt + '\n';
+                  extractCodesFromText(codeColTxt).forEach(c => codeSet.add(c));
+                }
+
+                // 1c) 若二值化仍未命中底表编码，对清晰原图左列直接放大识别一次（防细笔画黑字被二值化打断）
+                if (!hasScopedMatch(codeSet)) {
+                  const rawColCanvas = cropRawCanvas(src, { x: 0.01, y: 0.14, w: 0.42, h: 0.80 }, 1.9);
                   const rRawCol = await recognizeSafe(worker, rawColCanvas);
                   rawColCanvas.width = 0; rawColCanvas.height = 0;
                   const rawColTxt = rRawCol.data.text || '';
@@ -1244,25 +1374,26 @@
                   extractCodesFromText(combinedTxt).forEach(c => codeSet.add(c));
                 }
 
-                // 2) 专扫表头单据号、版式与日期区（y=5%~45%，同时覆盖顶部《Borrow List》与 CamScanner 居中偏移表头）
-                const hdrCanvas = cropAndEnhanceCanvas(src, { x: 0.02, y: 0.05, w: 0.96, h: 0.40 }, 1.1);
+                // 2) 恢复全字符白名单，专扫表头单据号、版式与日期区（y=5%~45%）
+                await setWorkerWhitelist(worker, FULL_WHITELIST);
+                const hdrCanvas = cropAndEnhanceCanvas(src, { x: 0.02, y: 0.05, w: 0.96, h: 0.40 }, 1.4, true);
                 const rHdr = await recognizeSafe(worker, hdrCanvas);
                 hdrCanvas.width = 0; hdrCanvas.height = 0;
                 const hdrTxt = rHdr.data.text || '';
                 combinedTxt += hdrTxt + '\n';
                 extractCodesFromText(combinedTxt).forEach(c => codeSet.add(c));
 
-                // 3) 若左列未抓到编码（非标准排版/手机歪拍/横拍），兜底跑整页 + 90°旋转 OCR
-                if (codeSet.size === 0) {
-                  const enhanced = preprocessScanCanvas(src, 0);
+                // 3) 若仍未命中有效编码（非标准排版/手机歪拍/横拍），兜底跑去框线整页 + 90°旋转 OCR
+                if (!hasScopedMatch(codeSet)) {
+                  const enhanced = stripTableGridLines(preprocessScanCanvas(src, 0));
                   const rFull = await recognizeSafe(worker, enhanced);
                   enhanced.width = 0; enhanced.height = 0;
                   const fullTxt = rFull.data.text || '';
                   combinedTxt += fullTxt + '\n';
                   extractCodesFromText(combinedTxt).forEach(c => codeSet.add(c));
                 }
-                if (codeSet.size === 0) {
-                  const rot90 = preprocessScanCanvas(src, 90);
+                if (!hasScopedMatch(codeSet)) {
+                  const rot90 = stripTableGridLines(preprocessScanCanvas(src, 90));
                   const rRot = await recognizeSafe(worker, rot90);
                   rot90.width = 0; rot90.height = 0;
                   const rotTxt = rRot.data.text || '';
@@ -1281,6 +1412,7 @@
               } catch (_) {
                 // 单页异常不阻塞后续页
               } finally {
+                await setWorkerWhitelist(worker, FULL_WHITELIST);
                 if (src) { src.width = 0; src.height = 0; }
               }
               donePages++;
@@ -1317,8 +1449,16 @@
         const remainProblemPages = state.pdfPages.filter(p =>
           (!p.matchedTicketIds || !p.matchedTicketIds.length) && !p.aiScanned
         );
+        let aiAutoSummary = '';
         if (remainProblemPages.length > 0) {
-          await runAiRescanProblemPages(remainProblemPages, true);
+          const aiRes = await runAiRescanProblemPages(remainProblemPages, true);
+          if (aiRes && aiRes.abortedReason) {
+            aiAutoSummary = ` · AI补扫未启用(${aiRes.abortedReason})`;
+          } else if (aiRes && aiRes.failCnt > 0) {
+            aiAutoSummary = ` · AI补扫失败${aiRes.failCnt}页${aiRes.lastAiError ? `(${aiRes.lastAiError.slice(0, 40)})` : ''}`;
+          } else if (aiRes && aiRes.recovered > 0) {
+            aiAutoSummary = ` · AI补提${aiRes.recovered}页`;
+          }
         }
 
         const scoped = getScopedTickets();
@@ -1331,14 +1471,14 @@
           : `${state.startDate} ~ ${state.endDate}`;
 
         if (!scoped.length) {
-          state.scanLog = `⚠️ 已扫完 ${totalPages} 页 PDF（检出 ${foundCodes} 个物料编码），但当前选定日期 [${rangeTxt}] 在底表中无单据，请切换上方日期区间或先同步底表！`;
+          state.scanLog = `⚠️ 已扫完 ${totalPages} 页 PDF（检出 ${foundCodes} 个物料编码）${aiAutoSummary}，但当前选定日期 [${rangeTxt}] 在底表中无单据，请切换上方日期区间或先同步底表！`;
           setGlobalBgPill(`⚠️ 日期[${rangeTxt}]无底表单据`, true, true);
         } else {
-          state.scanLog = `✅ 核对完成 [${rangeTxt}]：共 ${totalPages} 页 PDF（检出 ${foundCodes} 个编码）｜ 平台已核销 ${autoCnt}/${scoped.length} 张单据，仅剩 ${remainCnt} 张待人工核对！`;
+          state.scanLog = `✅ 核对完成 [${rangeTxt}]：共 ${totalPages} 页 PDF（检出 ${foundCodes} 个编码）${aiAutoSummary}｜ 平台已核销 ${autoCnt}/${scoped.length} 张单据，仅剩 ${remainCnt} 张待人工核对！`;
           persistState();
           setGlobalBgPill(`✅ 核完[${rangeTxt}] · 剩${remainCnt}单`, true, true);
           setTimeout(() => { if (!state.scanning) setGlobalBgPill('', false); }, 12000);
-          U.toast(`[${rangeTxt}] 自动核销 ${autoCnt} 张，仅剩 ${remainCnt} 张未检索到需人工复核！`, 'success');
+          U.toast(`[${rangeTxt}] 自动核销 ${autoCnt} 张，仅剩 ${remainCnt} 张未检索到需人工复核！${aiAutoSummary}`, aiAutoSummary.includes('失败') || aiAutoSummary.includes('未启用') ? 'warn' : 'success');
         }
       } catch (err) {
         state.scanLog = `❌ 出库 PDF 核对异常：${err.message}`;
@@ -1537,6 +1677,7 @@
             : `✨ AI 二次精扫完成：有效补提 ${recovered}/${done} 页，当前剩余 ${remainCnt} 张待核对`),
           (abortedReason || (recovered === 0 && failCnt > 0)) ? 'warn' : 'success');
       }
+      return { done, recovered, failCnt, abortedReason, lastAiError };
     } finally {
       if (ownLock) {
         state.scanning = false;
