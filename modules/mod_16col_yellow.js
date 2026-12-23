@@ -100,6 +100,8 @@
     // 每项: { id, origin: 'excel'|'gas_borrow', isoDate, cnDate, code, name, indo, model, unit, qty, deptPerson, loc, extra1, extra2, remark, company, group: 'hjf_ost'|'kps_bjl_ckm', isDelivery, isSelfPickup, yellowRec, docKey }
     excelRows: [],
     linkedRows: [],
+    linkedOverrides: {}, // { [linkedId]: { ...patchedFields } }
+    hiddenLinkedIds: [], // 已从不在帐移除的联动行 ID（重新同步不复活）
     p4RefItems: [], // 导入的 P4 不在帐对照库：[{ code, name, model, loc }]
     p4RefSource: '',
     p4RefSets: { codes: new Set(), nameModels: new Set(), names: new Set() },
@@ -107,6 +109,7 @@
     sourceName: '',
     lastLinkedAt: '',
     page: 1,
+    _focusRowId: '',
     _loaded: false
   };
 
@@ -171,6 +174,8 @@
     if (mode === 'offbook') {
       WB.Store.save('offbook_12col_v1', {
         excelRows: offState.excelRows,
+        linkedOverrides: offState.linkedOverrides,
+        hiddenLinkedIds: offState.hiddenLinkedIds,
         sourceName: offState.sourceName,
         p4RefItems: offState.p4RefItems,
         p4RefSource: offState.p4RefSource,
@@ -215,6 +220,8 @@
       const saved = await WB.Store.load('offbook_12col_v1');
       if (saved) {
         offState.excelRows = Array.isArray(saved.excelRows) ? saved.excelRows : [];
+        offState.linkedOverrides = (saved.linkedOverrides && typeof saved.linkedOverrides === 'object') ? saved.linkedOverrides : {};
+        offState.hiddenLinkedIds = Array.isArray(saved.hiddenLinkedIds) ? saved.hiddenLinkedIds : [];
         offState.sourceName = saved.sourceName || '';
         offState.p4RefItems = Array.isArray(saved.p4RefItems) ? saved.p4RefItems : [];
         offState.p4RefSource = saved.p4RefSource || '';
@@ -835,9 +842,116 @@
     );
   }
 
+  function recomputeOffRowDerived(row) {
+    if (!row) return;
+    if (row.cnDate && !row.isoDate) row.isoDate = normIsoDateAny(row.cnDate);
+    if (row.isoDate) row.cnDate = fmtCnDate(row.isoDate);
+    row.isGas = isFiveGasItem(row.name, row.code);
+    const isSelf = isOffbookSelfPickup([row.remark, row.model, row.extra1, row.extra2, row.deptPerson, row.loc, row.name], '');
+    row.isSelfPickup = isSelf;
+    row.isDelivery = !row.isGas && !isSelf;
+    if (row.origin !== 'gas_borrow') {
+      row.docKey = `OFF:${row.isoDate || ''}|${normalizeOffbookDeptKey(row.deptPerson)}`;
+    }
+  }
+
+  function updateOffbookRowField(rowId, fieldKey, rawVal) {
+    const val = String(rawVal ?? '').trim();
+    const applyPatch = (target) => {
+      if (fieldKey === 'cnDate') {
+        const iso = normIsoDateAny(val);
+        target.isoDate = iso;
+        target.cnDate = fmtCnDate(iso);
+      } else if (fieldKey === 'qty') {
+        target.qty = val === '' ? '' : parseQty(val);
+      } else {
+        target[fieldKey] = val;
+      }
+      recomputeOffRowDerived(target);
+    };
+
+    const excelHit = offState.excelRows.find(r => r && r.id === rowId);
+    if (excelHit) {
+      applyPatch(excelHit);
+      persistState('offbook');
+      return true;
+    }
+    const linkedHit = offState.linkedRows.find(r => r && r.id === rowId);
+    if (linkedHit) {
+      const prev = offState.linkedOverrides[rowId] || {};
+      const merged = { ...linkedHit, ...prev };
+      applyPatch(merged);
+      const nextOv = { ...prev };
+      ['isoDate', 'cnDate', 'code', 'name', 'indo', 'model', 'unit', 'qty', 'deptPerson', 'loc', 'extra1', 'extra2', 'remark', 'isGas', 'isSelfPickup', 'isDelivery'].forEach(k => {
+        nextOv[k] = merged[k];
+      });
+      offState.linkedOverrides[rowId] = nextOv;
+      persistState('offbook');
+      return true;
+    }
+    return false;
+  }
+
+  function deleteOffbookRow(rowId) {
+    const idx = offState.excelRows.findIndex(r => r && r.id === rowId);
+    if (idx >= 0) {
+      offState.excelRows.splice(idx, 1);
+      persistState('offbook');
+      return true;
+    }
+    if (offState.linkedRows.some(r => r && r.id === rowId)) {
+      if (!offState.hiddenLinkedIds.includes(rowId)) offState.hiddenLinkedIds.push(rowId);
+      delete offState.linkedOverrides[rowId];
+      persistState('offbook');
+      return true;
+    }
+    return false;
+  }
+
+  function addOffbookBlankRow() {
+    const refRows = getMergedOffbookRows();
+    const lastDate = refRows.length ? refRows[refRows.length - 1].isoDate : '';
+    const d = new Date();
+    const fallbackIso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const isoDate = lastDate || fallbackIso;
+    const isKpsGroup = offState.activeGroup === 'kps_bjl_ckm';
+    const newRow = {
+      id: `manual_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      origin: 'excel',
+      isoDate,
+      cnDate: fmtCnDate(isoDate),
+      code: '',
+      name: '',
+      indo: '',
+      model: '',
+      unit: '',
+      qty: '',
+      deptPerson: '',
+      loc: offState.activeGroup === 'p4' ? 'P4' : '',
+      extra1: '',
+      extra2: '',
+      remark: offState.activeGroup === 'self' ? '自取' : '',
+      company: isKpsGroup ? 'KPS' : 'HJF',
+      group: isKpsGroup ? 'kps_bjl_ckm' : 'hjf_ost',
+      isDelivery: offState.activeGroup !== 'self',
+      isSelfPickup: offState.activeGroup === 'self',
+      yellowRec: '',
+      docKey: `OFF:${isoDate}|未知部门`,
+      isGas: false
+    };
+    offState.excelRows.push(newRow);
+    persistState('offbook');
+    return newRow;
+  }
+
   function getMergedOffbookRows() {
-    // 合并 Excel 导入与气体/不在帐总账联动行
-    const all = [...offState.excelRows, ...offState.linkedRows];
+    // 合并 Excel 导入/手动新增行 与 气体/不在帐总账联动行（应用非破坏性修改与隐藏）
+    const hiddenSet = new Set(Array.isArray(offState.hiddenLinkedIds) ? offState.hiddenLinkedIds : []);
+    const overrides = offState.linkedOverrides || {};
+    const visibleLinked = (offState.linkedRows || [])
+      .filter(r => r && !hiddenSet.has(r.id))
+      .map(r => (overrides[r.id] ? { ...r, ...overrides[r.id] } : r));
+    const all = [...offState.excelRows, ...visibleLinked];
     return all.sort((a, b) => {
       const da = a.isoDate || '', db = b.isoDate || '';
       if (da !== db) return da.localeCompare(db);
@@ -1262,7 +1376,34 @@
           : (offState.activeGroup === 'p4' ? p4Rows : (offState.activeGroup === 'self' ? selfRows : hoRows)));
       const disp12 = shown.map(x => [x.cnDate, x.code, x.name, x.indo, x.model, x.unit, x.qty, x.deptPerson, x.loc, x.extra1, x.extra2, x.remark]);
 
+      const pageSize = 100;
+      const totalPages = Math.max(1, Math.ceil(shown.length / pageSize));
+      if (offState._focusRowId) {
+        const fIdx = shown.findIndex(x => x.id === offState._focusRowId);
+        if (fIdx >= 0) offState.page = Math.floor(fIdx / pageSize) + 1;
+      }
+      if (offState.page > totalPages) offState.page = totalPages;
+      if (offState.page < 1) offState.page = 1;
+      const startIdx = (offState.page - 1) * pageSize;
+      const pageItems = shown.slice(startIdx, startIdx + pageSize);
+      const OFF_EDIT_FIELDS = ['cnDate', 'code', 'name', 'indo', 'model', 'unit', 'qty', 'deptPerson', 'loc', 'extra1', 'extra2', 'remark'];
+
       root.innerHTML = `
+        <style>
+          .m1-off-wrap { max-height: 62vh; overflow: auto; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; }
+          .m1-off-tbl { width: 100%; min-width: 1120px; border-collapse: collapse; font-size: 12px; }
+          .m1-off-tbl th, .m1-off-tbl td { border: 1px solid #e2e8f0; padding: 0; white-space: nowrap; }
+          .m1-off-tbl th { background: #f8fafc; color: #334155; font-weight: 700; padding: 6px 6px; text-align: center; position: sticky; top: 0; z-index: 2; }
+          .m1-off-tbl th.m1-off-name-hd { background: #fff2cc; }
+          .m1-off-tbl td.m1-off-rn { background: #f8fafc; color: #64748b; text-align: center; font-size: 11px; padding: 0 5px; width: 34px; }
+          .m1-off-tbl td.m1-off-name-td { background: #fffdf2; }
+          .m1-off-tbl tr:hover td { background: #f8fafc; }
+          .m1-off-inp { width: 100%; min-width: 44px; height: 29px; border: none; outline: none; padding: 0 6px; font-size: 12px; background: transparent; color: #0f172a; }
+          .m1-off-inp:focus { background: #eff6ff; box-shadow: inset 0 0 0 1.5px #2563eb; }
+          .m1-off-del { border: none; background: transparent; color: #e11d48; cursor: pointer; font-weight: 700; font-size: 14px; width: 28px; height: 28px; }
+          .m1-off-del:hover { background: #fee2e2; border-radius: 4px; }
+          .m1-off-pager { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; color: #475569; }
+        </style>
         <div class="panel">
           <div class="panel-title">
             ${tabsHtml}
@@ -1280,6 +1421,7 @@
           <div class="toolbar" style="margin-bottom:0;flex-wrap:wrap;">
             <button class="btn btn-primary" id="off-up-btn">📂 导入不在帐</button>
             <input type="file" id="off-up-in" accept=".xlsx,.xls,.csv" class="hidden-input" />
+            <button class="btn" id="off-add-btn">+ 新增</button>
             <button class="btn" id="off-p4-btn">📂 导入P4库${offState.p4RefItems.length ? ` (${offState.p4RefItems.length})` : ''}</button>
             <input type="file" id="off-p4-in" accept=".xlsx,.xls,.csv" class="hidden-input" />
             ${offState.p4RefItems.length ? `<button class="btn" id="off-p4-clr" style="color:#dc2626;">× 清空P4库</button>` : ''}
@@ -1299,7 +1441,50 @@
             <button class="btn ${offState.activeGroup === 'self' ? 'btn-primary' : ''}" id="off-g-self">自取 (${selfRows.length})</button>
             <button class="btn ${offState.activeGroup === 'all' ? 'btn-primary' : ''}" id="off-g-all">全部 (${merged.length})</button>
           </div>
-          <div id="off-table-box"></div>
+          <div class="m1-off-wrap">
+            <table class="m1-off-tbl">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th style="width:110px;">日期</th>
+                  <th style="width:88px;">编码</th>
+                  <th class="m1-off-name-hd" style="min-width:120px;">名称</th>
+                  <th style="width:76px;">印尼语</th>
+                  <th style="min-width:110px;">型号</th>
+                  <th style="width:52px;">单位</th>
+                  <th style="width:62px;">数量</th>
+                  <th style="min-width:155px;">领料人</th>
+                  <th style="min-width:118px;">货位</th>
+                  <th style="width:62px;"></th>
+                  <th style="width:62px;"></th>
+                  <th style="min-width:170px;">备注</th>
+                  <th style="width:34px;">删</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${pageItems.length === 0 ? `
+                  <tr><td colspan="14" style="text-align:center;color:#94a3b8;padding:28px;">暂无记录，点「+ 新增」或导入不在帐</td></tr>
+                ` : pageItems.map((it, rIdx) => `
+                  <tr data-off-row="${U.escHtml(it.id)}">
+                    <td class="m1-off-rn">${startIdx + rIdx + 1}</td>
+                    ${OFF_EDIT_FIELDS.map((fk, cIdx) => `
+                      <td class="${fk === 'name' ? 'm1-off-name-td' : ''}">
+                        <input class="m1-off-inp" data-off-id="${U.escHtml(it.id)}" data-off-fk="${fk}" data-off-r="${rIdx}" data-off-c="${cIdx}" value="${U.escHtml(String(it[fk] ?? ''))}" />
+                      </td>
+                    `).join('')}
+                    <td style="text-align:center;"><button type="button" class="m1-off-del" data-off-del-id="${U.escHtml(it.id)}" title="删除此行">×</button></td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+          ${totalPages > 1 ? `
+            <div class="m1-off-pager">
+              <button class="btn-sm" id="off-pg-prev" ${offState.page <= 1 ? 'disabled' : ''}>上一页</button>
+              <span>第 <b>${offState.page}</b> / ${totalPages} 页（共 ${shown.length} 行）</span>
+              <button class="btn-sm" id="off-pg-next" ${offState.page >= totalPages ? 'disabled' : ''}>下一页</button>
+            </div>
+          ` : ''}
         </div>
       `;
 
@@ -1311,6 +1496,11 @@
         try { await processOffbookExcel(e.target.files[0]); renderModule(root); }
         catch (err) { U.toast('导入失败：' + err.message, 'error'); }
         e.target.value = '';
+      };
+      root.querySelector('#off-add-btn').onclick = () => {
+        const added = addOffbookBlankRow();
+        offState._focusRowId = added.id;
+        renderModule(root);
       };
       const offP4In = root.querySelector('#off-p4-in');
       root.querySelector('#off-p4-btn').onclick = () => offP4In.click();
@@ -1348,13 +1538,55 @@
       root.querySelector('#off-g-p4').onclick = () => { offState.activeGroup = 'p4'; offState.page = 1; persistState('offbook'); renderModule(root); };
       root.querySelector('#off-g-self').onclick = () => { offState.activeGroup = 'self'; offState.page = 1; persistState('offbook'); renderModule(root); };
       root.querySelector('#off-g-all').onclick = () => { offState.activeGroup = 'all'; offState.page = 1; persistState('offbook'); renderModule(root); };
-      U.renderPagedTable(root.querySelector('#off-table-box'), {
-        headers: OFF_HEADERS_12,
-        rows: disp12,
-        page: offState.page,
-        pageSize: 100,
-        onPageChange: pg => { offState.page = pg; renderModule(root); }
+
+      const pgPrev = root.querySelector('#off-pg-prev');
+      const pgNext = root.querySelector('#off-pg-next');
+      if (pgPrev) pgPrev.onclick = () => { if (offState.page > 1) { offState.page--; renderModule(root); } };
+      if (pgNext) pgNext.onclick = () => { if (offState.page < totalPages) { offState.page++; renderModule(root); } };
+
+      root.querySelectorAll('.m1-off-inp').forEach(inp => {
+        const rid = inp.dataset.offId;
+        const fk = inp.dataset.offFk;
+        const rIdx = Number(inp.dataset.offR);
+        const cIdx = Number(inp.dataset.offC);
+        inp.onchange = () => {
+          updateOffbookRowField(rid, fk, inp.value);
+          if (['cnDate', 'code', 'name', 'model', 'deptPerson', 'loc', 'extra1', 'extra2', 'remark'].includes(fk)) {
+            renderModule(root);
+          }
+        };
+        inp.addEventListener('keydown', ev => {
+          if (ev.key === 'Enter' || ev.key === 'ArrowDown') {
+            ev.preventDefault();
+            inp.blur();
+            const next = root.querySelector(`.m1-off-inp[data-off-r="${rIdx + 1}"][data-off-c="${cIdx}"]`);
+            if (next) next.focus();
+          } else if (ev.key === 'ArrowUp' && rIdx > 0) {
+            ev.preventDefault();
+            inp.blur();
+            const prev = root.querySelector(`.m1-off-inp[data-off-r="${rIdx - 1}"][data-off-c="${cIdx}"]`);
+            if (prev) prev.focus();
+          }
+        });
       });
+
+      root.querySelectorAll('[data-off-del-id]').forEach(btn => {
+        btn.onclick = () => {
+          if (deleteOffbookRow(btn.dataset.offDelId)) {
+            renderModule(root);
+            U.toast('已删除', 'success');
+          }
+        };
+      });
+
+      if (offState._focusRowId) {
+        const target = root.querySelector(`.m1-off-inp[data-off-id="${offState._focusRowId}"][data-off-fk="name"]`);
+        offState._focusRowId = '';
+        if (target) {
+          target.focus();
+          target.scrollIntoView?.({ block: 'center' });
+        }
+      }
       return;
     }
 
