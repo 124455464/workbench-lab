@@ -836,29 +836,40 @@
 
     root.innerHTML = `
       <style>
-        .gb-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:8px 12px; margin-bottom:10px; }
-        .gb-actions { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
-        .gb-split { display:grid; grid-template-columns: minmax(420px, 520px) 1fr; gap:12px; align-items:start; }
-        @media (max-width: 1120px) { .gb-split { grid-template-columns: 1fr; } }
-        .gb-grid2 { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px; }
-        .gb-f label { display:block; font-size:11.5px; font-weight:700; color:#475569; margin-bottom:3px; }
-        .gb-f input, .gb-f select { width:100%; height:32px; padding:0 8px; border:1px solid #cbd5e1; border-radius:7px; font-size:13px; background:#fff; color:#0f172a; }
-        .gb-stage { background:#e2e8f0; border-radius:8px; padding:12px; overflow:auto; max-height:74vh; display:flex; justify-content:center; }
-        .gb-sheet { background:#fff; width:660px; min-width:600px; padding:16px 18px; box-shadow:0 4px 18px rgba(15,23,42,.15); border-radius:4px; color:#000; font-family:"SimSun","Songti SC","Microsoft YaHei",serif; }
+        .gb-scope, .gb-scope * { box-sizing: border-box; }
+        .gb-bar { display:flex !important; flex-direction:row !important; flex-wrap:wrap; align-items:center !important; justify-content:space-between !important; gap:10px; padding:10px 14px !important; margin-bottom:12px !important; background:#fff; border:1px solid #e2e8f0; border-radius:12px; text-align:left !important; }
+        .gb-bar .wb-flip-tabs { display:flex; flex-wrap:wrap; gap:6px; align-items:center; justify-content:flex-start !important; margin:0 !important; }
+        .gb-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:flex-end; margin-left:auto; }
+        .gb-btn-main { height:32px; padding:0 14px; border-radius:8px; border:none; background:#2563eb; color:#fff; font-weight:700; font-size:13px; cursor:pointer; display:inline-flex; align-items:center; gap:5px; box-shadow:0 1px 2px rgba(37,99,235,.25); }
+        .gb-btn-main:hover { background:#1d4ed8; }
+        .gb-btn-main:disabled { opacity:.45; cursor:not-allowed; }
+        .gb-btn-sub { height:32px; padding:0 12px; border-radius:8px; border:1px solid #cbd5e1; background:#fff; color:#1e293b; font-weight:600; font-size:13px; cursor:pointer; display:inline-flex; align-items:center; gap:5px; }
+        .gb-btn-sub:hover { background:#f8fafc; }
+        .gb-btn-sub:disabled { opacity:.45; cursor:not-allowed; }
+        .gb-split { display:grid; grid-template-columns: minmax(340px, 430px) minmax(0, 1fr); gap:14px; align-items:start; }
+        @media (max-width: 880px) { .gb-split { grid-template-columns: 1fr; } }
+        .gb-card-box { background:#fff; border:1px solid #e2e8f0; border-radius:12px; padding:14px; box-shadow:0 1px 3px rgba(15,23,42,.05); min-width:0; }
+        .gb-grid2 { display:grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap:10px; margin-bottom:10px; }
+        .gb-f { min-width:0; }
+        .gb-f label { display:block; font-size:12px; font-weight:700; color:#475569; margin-bottom:4px; }
+        .gb-f input, .gb-f select { width:100%; min-width:0; height:34px; padding:0 10px; border:1px solid #cbd5e1; border-radius:8px; font-size:13px; background:#fff; color:#0f172a; }
+        .gb-f input:focus, .gb-f select:focus { outline:none; border-color:#2563eb; box-shadow:0 0 0 2px rgba(37,99,235,.12); }
+        .gb-stage { background:#e2e8f0; border-radius:10px; padding:12px; overflow:auto; max-height:76vh; display:flex; justify-content:center; }
+        .gb-sheet { background:#fff; width:100%; max-width:650px; padding:16px 18px; box-shadow:0 4px 18px rgba(15,23,42,.15); border-radius:4px; color:#000; font-family:"SimSun","Songti SC","Microsoft YaHei",serif; }
         .gb-sheet .gb-slip { margin-bottom:18px; }
         .gb-sheet .gb-slip:last-child { margin-bottom:0; }
         .gb-sheet .gb-top-box { border:1px solid #000; border-bottom:none; display:flex; align-items:center; padding:4px 8px; min-height:44px; }
-        .gb-sheet .gb-logo-wrap { flex:0 0 120px; display:flex; align-items:center; }
-        .gb-sheet .gb-logo-img { max-width:114px; max-height:36px; width:auto; height:auto; display:block; object-fit:contain; }
-        .gb-sheet .gb-title { flex:1; text-align:center; font-size:14.5px; font-weight:900; padding-right:14px; font-family:"SimHei","Microsoft YaHei",serif; }
+        .gb-sheet .gb-logo-wrap { flex:0 0 116px; display:flex; align-items:center; }
+        .gb-sheet .gb-logo-img { max-width:110px; max-height:36px; width:auto; height:auto; display:block; object-fit:contain; }
+        .gb-sheet .gb-title { flex:1; text-align:center; font-size:14px; font-weight:900; padding-right:10px; font-family:"SimHei","Microsoft YaHei",serif; }
         .gb-sheet .gb-meta-bar { border:1px solid #000; border-bottom:none; padding:4px 8px; font-size:11px; }
-        .gb-sheet .gb-tbl { width:100%; border-collapse:collapse; table-layout:fixed; font-size:11px; }
-        .gb-sheet .gb-tbl th, .gb-sheet .gb-tbl td { border:1px solid #000; padding:2.5px 4px; height:21px; text-align:center; word-break:break-all; }
+        .gb-sheet .gb-tbl { width:100%; border-collapse:collapse; table-layout:fixed; font-size:10.5px; }
+        .gb-sheet .gb-tbl th, .gb-sheet .gb-tbl td { border:1px solid #000; padding:2.5px 3px; height:21px; text-align:center; word-break:break-all; }
         .gb-sheet .gb-tbl td.gb-l { text-align:left; }
         .gb-sheet .gb-notes { border:1px solid #000; border-top:none; padding:5px 7px; font-size:9px; line-height:1.45; color:#555; }
-        .gb-sheet .gb-sign-row { display:flex; justify-content:space-between; padding:5px 26px 0 4px; font-size:10.5px; font-weight:600; }
+        .gb-sheet .gb-sign-row { display:flex; justify-content:space-between; padding:5px 22px 0 4px; font-size:10.5px; font-weight:600; }
         .gb-xl-wrap { border:1px solid #94a3b8; border-radius:6px; overflow:auto; max-height:340px; background:#fff; }
-        .gb-xl-tbl { width:100%; min-width:680px; border-collapse:collapse; font-size:12px; }
+        .gb-xl-tbl { width:100%; min-width:660px; border-collapse:collapse; font-size:12px; }
         .gb-xl-tbl th { background:#f1f5f9; color:#334155; font-weight:700; border:1px solid #cbd5e1; padding:4px; text-align:center; position:sticky; top:0; z-index:2; white-space:nowrap; }
         .gb-xl-tbl td { border:1px solid #cbd5e1; padding:0; height:27px; background:#fff; }
         .gb-xl-tbl td.gb-rn { background:#f8fafc; color:#64748b; text-align:center; font-size:11px; width:24px; }
@@ -874,7 +885,7 @@
         .gb-qbtn:hover { background:#f1f5f9; }
       </style>
 
-      <div class="panel gb-bar" data-panel-key="gb_nav">
+      <div class="panel gb-scope gb-bar" data-panel-key="gb_nav">
         <div class="wb-flip-tabs" id="gb-subtabs">
           <button class="btn-sm ${state.activeTab === 'gas' ? 'active' : ''}" data-tab="gas">⛽ 气体</button>
           <button class="btn-sm ${state.activeTab === 'offbook' ? 'active' : ''}" data-tab="offbook">📋 不在帐</button>
@@ -883,23 +894,23 @@
         </div>
         <div class="gb-actions">
           ${state.activeTab === 'ledger' ? `
-            <button class="btn-sm" id="gb-copy-ledger">📋 复制</button>
-            <button class="btn-sm btn-primary" id="gb-exp-ledger">📥 导出总账</button>
+            <button class="gb-btn-sub" id="gb-copy-ledger">📋 复制</button>
+            <button class="gb-btn-main" id="gb-exp-ledger">📥 导出总账</button>
           ` : state.activeTab === 'queue' ? `
-            <button class="btn-sm btn-primary" id="gb-print-batch" ${checkedSet.size ? '' : 'disabled'}>🖨️ 打印(${checkedSet.size})</button>
-            <button class="btn-sm" id="gb-exp-batch" ${checkedSet.size ? '' : 'disabled'}>📥 导出(${checkedSet.size})</button>
-            <button class="btn-sm" id="gb-del-checked" ${checkedSet.size ? '' : 'disabled'} style="color:#e11d48;">🗑️ 删除</button>
+            <button class="gb-btn-main" id="gb-print-batch" ${checkedSet.size ? '' : 'disabled'}>🖨️ 打印 (${checkedSet.size})</button>
+            <button class="gb-btn-sub" id="gb-exp-batch" ${checkedSet.size ? '' : 'disabled'}>📥 导出 (${checkedSet.size})</button>
+            <button class="gb-btn-sub" id="gb-del-checked" ${checkedSet.size ? '' : 'disabled'} style="color:#e11d48;">🗑️ 删除</button>
           ` : `
-            <button class="btn-sm btn-primary" id="gb-print-cur">🖨️ 打印</button>
-            <button class="btn-sm" id="gb-exp-cur">📥 导出</button>
+            <button class="gb-btn-main" id="gb-print-cur">🖨️ 打印</button>
+            <button class="gb-btn-sub" id="gb-exp-cur">📥 导出</button>
           `}
         </div>
       </div>
 
       ${(state.activeTab === 'gas' || state.activeTab === 'offbook') ? `
-        <div class="panel" data-panel-key="gb_editor" style="padding:12px;">
+        <div class="panel gb-scope" data-panel-key="gb_editor" style="padding:0;background:transparent;border:none;box-shadow:none;">
           <div class="gb-split">
-            <div>
+            <div class="gb-card-box">
               ${state.activeTab === 'gas' ? `
                 <div class="gb-grid2">
                   <div class="gb-f">
@@ -928,7 +939,7 @@
                     <label>数量</label>
                     <div style="display:flex;gap:5px;">
                       <input type="number" step="any" min="0" id="gb-gas-qty" value="${esc(state.gasForm.inputQty)}" style="flex:1;"/>
-                      <select id="gb-gas-unit" style="width:64px;">
+                      <select id="gb-gas-unit" style="width:66px;flex:0 0 66px;">
                         <option value="瓶" ${state.gasForm.inputUnit === '瓶' ? 'selected' : ''}>瓶</option>
                         <option value="升" ${state.gasForm.inputUnit === '升' ? 'selected' : ''}>升</option>
                       </select>
@@ -950,13 +961,13 @@
                     <input type="date" id="gb-off-date" value="${esc(normIsoDate(state.offForm.date))}"/>
                   </div>
                 </div>
-                <div style="display:flex;gap:8px;align-items:flex-end;margin-bottom:8px;">
+                <div style="display:flex;gap:8px;align-items:flex-end;margin-bottom:10px;">
                   <div class="gb-f" style="flex:1;">
                     <label>领料人</label>
                     <input id="gb-off-person" value="${esc(state.offForm.person)}" placeholder="姓名"/>
                   </div>
-                  <button class="btn-sm" id="gb-off-addrow">+ 加行</button>
-                  <button class="btn-sm" id="gb-off-clear" style="color:#e11d48;">清空</button>
+                  <button class="gb-btn-sub" id="gb-off-addrow" style="height:34px;">+ 加行</button>
+                  <button class="gb-btn-sub" id="gb-off-clear" style="height:34px;color:#e11d48;">清空</button>
                 </div>
                 <div class="gb-xl-wrap">
                   <table class="gb-xl-tbl">
@@ -985,10 +996,12 @@
               `}
             </div>
 
-            <div class="gb-stage">
-              <div class="gb-sheet">
-                ${renderSingleSlipHtml(previewRec)}
-                ${renderSingleSlipHtml(previewRec)}
+            <div class="gb-card-box" style="padding:10px;">
+              <div class="gb-stage">
+                <div class="gb-sheet">
+                  ${renderSingleSlipHtml(previewRec)}
+                  ${renderSingleSlipHtml(previewRec)}
+                </div>
               </div>
             </div>
           </div>
