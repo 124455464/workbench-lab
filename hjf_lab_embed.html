@@ -36,6 +36,7 @@
     .no-select { user-select: none; -webkit-user-select: none; }
     .blank-sep-row td { background-color: #f8fafc; color: #94a3b8; height: 26px; }
     .pg-hit-badge { background-color: #ecfdf5; color: #047857; font-weight: 600; }
+    .wh-corrected-badge { background-color: #fef3c7; color: #b45309; font-weight: 700; }
     /* 全局信息面板 / 弹窗可点击单元格：悬停蓝框，单击直接复制并闪绿提示 */
     table:not(#workTable):not(#todayTable):not(#masterTable) tbody td {
       user-select: text;
@@ -4461,6 +4462,48 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
     if (!specials.includes("一捆2.44吨2520米")) specials.push("一捆2.44吨2520米");
   }
 
+  // 现存量仓库核对与错误/空白纠正（同编码多仓都有库存时优先领料仓库不算纠正；仅写错仓库或空白仓库且现存量可识别时自动纠正归仓并标注）
+  let whCorrectedNote = "";
+  if (!isFiveGas && code && typeof hjfStockMap !== "undefined" && hjfStockMap.has(code)) {
+    const _baseStock = hjfStockMap.get(code);
+    const _stockWhs = (_baseStock && Array.isArray(_baseStock.whList) && _baseStock.whList.length)
+      ? _baseStock.whList.slice()
+      : String((_baseStock && _baseStock.warehouses) || "").split(/\s*\/\s*/).map(s => s.trim()).filter(Boolean);
+    if (_stockWhs.length > 0) {
+      const _normWh = (w) => String(w || "").replace(/[（(][^）)]*[）)]/g, "").replace(/^HJF\s*/i, "").replace(/\s+/g, "").trim();
+      const _sameWh = (a, b) => {
+        const na = _normWh(a), nb = _normWh(b);
+        if (!na || !nb) return false;
+        if (na === nb) return true;
+        for (const kw of ["综合仓", "通用仓", "配件仓", "辅料仓", "自制材料仓", "劳保仓", "P3", "P4", "GD1"]) {
+          if (na.includes(kw) && nb.includes(kw)) return true;
+        }
+        return false;
+      };
+      const _declClean = _normWh(wh);
+      const _isOffBookDecl = /不在[帐账]/.test(_declClean);
+      if (!_declClean) {
+        const _bestWh = _stockWhs.slice().sort((a, b) => getWarehouseRank(a) - getWarehouseRank(b))[0];
+        if (_bestWh) {
+          wh = _bestWh;
+          whCorrectedNote = `空白→${_bestWh}`;
+          specials.push(`仓库纠正:${whCorrectedNote}`);
+        }
+      } else if (!_isOffBookDecl) {
+        const _matchedDecl = _stockWhs.some(sw => _sameWh(_declClean, sw));
+        if (!_matchedDecl) {
+          const _bestWh = _stockWhs.slice().sort((a, b) => getWarehouseRank(a) - getWarehouseRank(b))[0];
+          if (_bestWh) {
+            const _oldWh = wh;
+            wh = _bestWh;
+            whCorrectedNote = `${_oldWh}→${_bestWh}`;
+            specials.push(`仓库纠正:${whCorrectedNote}`);
+          }
+        }
+      }
+    }
+  }
+
   const pgHit = matchedGasCfg ? null : findPgMatch(code, fullName, raw.name, raw.spec);
   if (pgHit) {
     const whTag = pgHit.wh || pgHit.tag || "不在帐";
@@ -4496,7 +4539,9 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
     special: specials.join("；"),
     _deptRank: deptCfg.rank || 999,
     _origIdx: origIdx,
-    _pgHit: !!pgHit
+    _pgHit: !!pgHit,
+    _whCorrected: !!whCorrectedNote,
+    _whCorrectedNote: whCorrectedNote
   };
 }
 
@@ -6948,14 +6993,17 @@ async function handleHjfStockUpload(file) {
         const spec = iSpec >= 0 ? String(r[iSpec] ?? "").trim() : "";
         const unit = iUnit >= 0 ? String(r[iUnit] ?? "").trim() : "";
         if (!agg.has(code)) {
-          agg.set(code, { code, baseQty: 0, name, spec, unit, whSet: new Set() });
+          agg.set(code, { code, baseQty: 0, name, spec, unit, whSet: new Set(), whPosSet: new Set() });
         }
         const entry = agg.get(code);
         entry.baseQty = Math.round((entry.baseQty + qty) * 1e6) / 1e6;
         if (!entry.name && name) entry.name = name;
         if (!entry.spec && spec) entry.spec = spec;
         if (!entry.unit && unit) entry.unit = unit;
-        if (wh) entry.whSet.add(wh);
+        if (wh) {
+          entry.whSet.add(wh);
+          if (qty > 0) entry.whPosSet.add(wh);
+        }
       }
     }
 
@@ -6968,7 +7016,8 @@ async function handleHjfStockUpload(file) {
       name: x.name,
       spec: x.spec,
       unit: x.unit,
-      warehouses: Array.from(x.whSet).join(" / ")
+      warehouses: Array.from(x.whSet).join(" / "),
+      whList: Array.from(x.whPosSet.size ? x.whPosSet : x.whSet)
     }));
     try { localStorage.setItem("hjf_in_stock_filename_v1", file.name || ""); } catch (_) {}
     rebuildHjfStockMap();
@@ -8912,6 +8961,11 @@ function pushSelectedGasToBorrowModule() {
 window.pushSelectedGasToBorrowModule = pushSelectedGasToBorrowModule;
 
 window.__LEDGER_CFG__ = { module: "hjf", label: "HJF", steelWeightsKey: "hjf_steel_weights_v1" };
+</script>
+<script src="./shared_ledger_engine.js?v=20261214c"></script>
+</body>
+</html>
+"hjf_steel_weights_v1" };
 </script>
 <script src="./shared_ledger_engine.js?v=20261214c"></script>
 </body>
