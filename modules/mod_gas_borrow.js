@@ -778,6 +778,18 @@
       });
   }
 
+  function formatSlipDeptLabel(rec) {
+    const dept = String((rec && rec.dept) || '').trim();
+    if (!dept) return '';
+    // 仅限不在帐出库打印/导出时在部门后追加对应车间英文名（气体单、总账领料人列保持不变）
+    if (!rec || rec.kind !== 'offbook') return dept;
+    const comp = rec.company === 'OST' ? 'OST' : 'HJF';
+    const entry = matchDeptEntry(comp, dept);
+    if (!entry || !entry.prefix) return dept;
+    if (dept.toUpperCase().includes(entry.prefix.toUpperCase())) return dept;
+    return `${dept} ${entry.prefix}`;
+  }
+
   function renderSingleSlipHtml(rec) {
     const rows = Array.isArray(rec.items) ? rec.items.slice(0, 12) : [];
     const totalRows = Math.max(6, rows.length);
@@ -807,7 +819,7 @@
           <div class="gb-title">物资领用单Equipment (Materials) Borrow List</div>
         </div>
         <div class="gb-meta-bar">
-          <span>领料部门Borrowin：<b>${esc(rec.dept || '')}</b></span>
+          <span>领料部门Borrowin：<b>${esc(formatSlipDeptLabel(rec))}</b></span>
           <span style="margin-left:28px;">日期Date：<b>${esc(fmtDotDate(rec.date))}</b></span>
         </div>
         <table class="gb-tbl">
@@ -989,7 +1001,7 @@
     ws.mergeCells(rMeta, 1, rMeta, 8);
     ws.getRow(rMeta).height = 22;
     const cMeta = ws.getCell(rMeta, 1);
-    cMeta.value = `领料部门Borrowin: ${rec.dept || ''}     日期Date: ${fmtDotDate(rec.date)}`;
+    cMeta.value = `领料部门Borrowin: ${formatSlipDeptLabel(rec)}     日期Date: ${fmtDotDate(rec.date)}`;
     cMeta.font = { name: 'SimSun', size: 10, bold: true };
     cMeta.alignment = { horizontal: 'left', vertical: 'middle' };
     for (let c = 1; c <= 8; c++) ws.getCell(rMeta, c).border = allBorder;
@@ -1738,7 +1750,7 @@
                     <label>领料人</label>
                     <input id="gb-off-person" list="gb-off-person-list" value="${esc(state.offForm.person)}" placeholder="${offPersonOptions[0] ? esc(offPersonOptions[0]) : '姓名'}"/>
                   </div>
-                  <div class="gb-f" style="width:104px;flex:0 0 104px;">
+                  <div class="gb-f" style="width:124px;flex:0 0 124px;">
                     <label>账务</label>
                     <select id="gb-off-cc">
                       <option value="1" ${state.offForm.addCC !== false ? 'selected' : ''}>不在帐 (+CC)</option>
