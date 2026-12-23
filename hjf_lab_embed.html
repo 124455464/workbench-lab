@@ -1112,6 +1112,8 @@
       <button onclick="openHjfScreenshotTaskModal()" class="h-7 px-3 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-300 font-semibold rounded-lg whitespace-nowrap" title="粘贴/拖入物资截图自动识别编码、数量、备注、部门">📷 截图识单</button>
       <button onclick="openHjfStockModal()" class="h-7 px-3 bg-white hover:bg-indigo-50 text-indigo-800 border border-indigo-200 font-semibold rounded-lg whitespace-nowrap" title="查看/搜索在账与不在帐实时现存量">🔍 现存量</button>
       <button onclick="exportWorkbookWithLedger()" class="h-7 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg whitespace-nowrap" title="导出总账 .xlsx">💾 导出</button>
+      <button onclick="openSendSelectedToProcModal()" class="h-7 px-3 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-lg shadow-xs whitespace-nowrap" title="将工作台选中行转入请购审批">📨 请购</button>
+      <button onclick="autoLoadSteelAndGasFromWorktable()" class="h-7 px-3 bg-sky-600 hover:bg-sky-700 text-white font-bold rounded-lg shadow-xs whitespace-nowrap" title="一键自动识别并同时载入钢材 + 气体/不在帐">🔗 自动载入</button>
       <button onclick="toggleHjfToolsModal(true)" class="h-7 px-3 bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 font-semibold rounded-lg whitespace-nowrap" title="工具箱：云同步、维护车间/领料人、总账续接、防重开关、现存量导入">⚙️ 更多</button>
     </div>
   </div>
@@ -8963,54 +8965,45 @@ function pushSelectedGasToBorrowModule() {
 }
 window.pushSelectedGasToBorrowModule = pushSelectedGasToBorrowModule;
 
-function syncWorkStickyBarTop() {
-  const tabBar = document.getElementById("hjfStickyTabBar");
-  const workBar = document.getElementById("hjfWorkStickyBar");
-  if (!tabBar || !workBar) return;
-  const h = Math.ceil(tabBar.getBoundingClientRect().height || 42);
-  workBar.style.top = `${h + 4}px`;
-}
-window.addEventListener("resize", syncWorkStickyBarTop);
-window.addEventListener("DOMContentLoaded", () => {
-  syncWorkStickyBarTop();
-  const tabBar = document.getElementById("hjfStickyTabBar");
-  if (tabBar && typeof ResizeObserver !== "undefined") {
-    new ResizeObserver(syncWorkStickyBarTop).observe(tabBar);
+function autoLoadSteelAndGasFromWorktable() {
+  // 1) 自动载入钢材
+  if (typeof loadSteelRowsFromWorktable === "function") {
+    try { loadSteelRowsFromWorktable(); } catch (_) {}
   }
-});
-
-function quickLoadSteelFromToolbar() {
-  const body = document.getElementById("steelPanelBody");
-  const btn = document.getElementById("steelToggleBtn");
-  if (body && body.classList.contains("hidden")) {
-    body.classList.remove("hidden");
-    if (btn) btn.textContent = "▾ 收起";
+  const steelCnt = (typeof steelCalcRows !== "undefined" && Array.isArray(steelCalcRows)) ? steelCalcRows.length : 0;
+  if (steelCnt > 0) {
+    const sb = document.getElementById("steelPanelBody");
+    const stBtn = document.getElementById("steelToggleBtn");
+    if (sb && sb.classList.contains("hidden")) {
+      sb.classList.remove("hidden");
+      if (stBtn) stBtn.textContent = "▾ 收起";
+    }
   }
-  const hasSel = (typeof selState !== "undefined" && selState && selState.grid === "work" && selState.start && selState.end);
-  if (hasSel && typeof loadSelectedWorkRowsToSteel === "function") {
-    loadSelectedWorkRowsToSteel();
-  } else if (typeof loadSteelRowsFromWorktable === "function") {
-    loadSteelRowsFromWorktable();
-  }
-  const panel = document.getElementById("steelConverterPanel");
-  if (panel) panel.scrollIntoView({ behavior: "smooth", block: "start" });
-}
-window.quickLoadSteelFromToolbar = quickLoadSteelFromToolbar;
-
-function quickLoadGasFromToolbar() {
-  const body = document.getElementById("gasBorrowPanelBody");
-  const btn = document.getElementById("gasBorrowToggleBtn");
-  if (body && body.classList.contains("hidden")) {
-    body.classList.remove("hidden");
-    if (btn) btn.textContent = "▾ 收起";
-  }
+  // 2) 自动识别并载入气体 + 不在帐
   if (typeof refreshGasBorrowPanelFromWorktable === "function") {
-    refreshGasBorrowPanelFromWorktable(false);
+    try { refreshGasBorrowPanelFromWorktable(true); } catch (_) {}
   }
-  const panel = document.getElementById("gasBorrowPanel");
-  if (panel) panel.scrollIntoView({ behavior: "smooth", block: "start" });
+  const gasCnt = gasBorrowDetectedRows.filter(x => x.kind === "gas").length;
+  const offCnt = gasBorrowDetectedRows.filter(x => x.kind === "offbook").length;
+  if (gasCnt + offCnt > 0) {
+    const gb = document.getElementById("gasBorrowPanelBody");
+    const gBtn = document.getElementById("gasBorrowToggleBtn");
+    if (gb && gb.classList.contains("hidden")) {
+      gb.classList.remove("hidden");
+      if (gBtn) gBtn.textContent = "▾ 收起";
+    }
+  }
+  if (steelCnt + gasCnt + offCnt > 0) {
+    showToast(`✅ 已自动载入：钢材 ${steelCnt} 条 · 气体 ${gasCnt} 条 · 不在帐 ${offCnt} 条`);
+    const targetPanel = steelCnt > 0
+      ? document.getElementById("steelConverterPanel")
+      : document.getElementById("gasBorrowPanel");
+    if (targetPanel) targetPanel.scrollIntoView({ behavior: "smooth", block: "start" });
+  } else {
+    showToast("当前工作台未检出钢材、气体或不在帐物资");
+  }
 }
-window.quickLoadGasFromToolbar = quickLoadGasFromToolbar;
+window.autoLoadSteelAndGasFromWorktable = autoLoadSteelAndGasFromWorktable;
 
 window.__LEDGER_CFG__ = { module: "hjf", label: "HJF", steelWeightsKey: "hjf_steel_weights_v1" };
 </script>
