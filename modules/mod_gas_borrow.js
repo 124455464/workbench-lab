@@ -210,7 +210,7 @@
 
     const addCC = opts.addCC !== false;
     const out = [];
-    const maxPerSlip = (addCC && person) ? 4 : (person || addCC ? 5 : 6);
+    const maxPerSlip = (addCC && person) ? 8 : (person || addCC ? 9 : 10);
     const baseTs = opts.createdAt || Date.now();
     for (let i = 0; i < cleaned.length; i += maxPerSlip) {
       const chunk = cleaned.slice(i, i + maxPerSlip).map(x => ({ ...x }));
@@ -418,28 +418,38 @@
       if (de && isoDate > de) continue;
 
       const cnDate = fmtCnDate(isoDate);
-      const deptPerson = combineDeptPerson(r.dept, r.person);
+      const deptPerson = r.deptPersonOverride != null ? r.deptPersonOverride : combineDeptPerson(r.dept, r.person);
 
       if (r.kind === 'gas') {
         const first = (r.items && r.items[0]) || {};
         const rowObj = {
           recId: r.id,
+          itemIdx: 0,
           kind: 'gas',
           isoDate,
           cols: [
-            cnDate, '', r.gasType || first.name || '氧气', first.indo || '', '',
+            cnDate, first.code || '', r.gasType || first.name || '氧气', first.indo || '', first.model || '',
             first.unit || '瓶', parseQty(r.bottles || first.qty), deptPerson,
-            r.loc || first.loc || '', '', '', r.remark || `空瓶换满瓶${r.bottles || first.qty || 1}瓶`
+            r.loc || first.loc || '', first.extra1 || '', first.extra2 || '', r.remark || `空瓶换满瓶${r.bottles || first.qty || 1}瓶`
           ]
         };
         if (!q || rowObj.cols.join(' ').toLowerCase().includes(q)) rows.push(rowObj);
       } else {
-        const validItems = (r.items || []).filter(it => it && !it._isPersonRow && !it._isCcRow && (it.name || it.code || it.model || it.qty || it.remark));
-        const list = validItems.length ? validItems : [{ code: '', name: '', indo: '', model: '', unit: '', qty: '', loc: r.loc || '', extra1: '', extra2: '', remark: r.remark || '' }];
-        list.forEach(it => {
+        const indexedItems = [];
+        (r.items || []).forEach((it, idx) => {
+          if (it && !it._isPersonRow && !it._isCcRow && (it.name || it.code || it.model || it.qty || it.remark)) {
+            indexedItems.push({ it, idx });
+          }
+        });
+        if (!indexedItems.length) {
+          if (!Array.isArray(r.items) || !r.items.length) r.items = [makeBlankOffRow()];
+          indexedItems.push({ it: r.items[0], idx: 0 });
+        }
+        indexedItems.forEach(({ it, idx }) => {
           const hasNum = it.qty !== '' && it.qty != null && !Number.isNaN(parseQty(it.qty));
           const rowObj = {
             recId: r.id,
+            itemIdx: idx,
             kind: 'offbook',
             isoDate,
             cols: [
@@ -468,14 +478,16 @@
   }
 
   function renderSingleSlipHtml(rec) {
-    const rows = Array.isArray(rec.items) ? rec.items.slice(0, 6) : [];
+    const rows = Array.isArray(rec.items) ? rec.items.slice(0, 12) : [];
     const totalRows = Math.max(6, rows.length);
+    // 动态行高：6行时 10.6mm（两联共占 A4 纸约 85% 高度）；不在帐超出6行时自动按比例压缩行高，保持整体上下饱满一致
+    const rowHeightMm = Math.max(6.2, Math.round((64 / totalRows) * 10) / 10);
     const bodyTrs = [];
     for (let i = 0; i < totalRows; i++) {
       const r = rows[i] || {};
       const slipModel = r.model || (rec.kind === 'offbook' ? r.remark : '') || '';
       bodyTrs.push(`
-        <tr>
+        <tr style="height:${rowHeightMm}mm;">
           <td class="gb-c">${i + 1}</td>
           <td class="gb-c">${esc(r.code || '')}</td>
           <td class="gb-c">${esc(r.name || '')}</td>
@@ -522,35 +534,35 @@
 
   function buildPrintStyles() {
     return `
-      @page { size: A4 portrait; margin: 10mm; }
+      @page { size: A4 portrait; margin: 8mm 10mm; }
       * { box-sizing: border-box; }
       html, body { width: 100%; margin: 0; padding: 0; font-family: "SimSun", "Songti SC", "Microsoft YaHei", serif; color: #000; background: #fff; }
       .gb-a4-page {
         width: 100%;
-        max-width: 186mm;
-        min-height: 268mm;
+        max-width: 188mm;
+        min-height: 276mm;
         margin: 0 auto;
         display: flex;
         flex-direction: column;
         justify-content: center;
         align-items: center;
-        gap: 16mm;
+        gap: 12mm;
         page-break-after: always;
       }
       .gb-a4-page:last-child { page-break-after: auto; }
       .gb-slip { width: 100%; margin: 0 auto; }
-      .gb-top-box { border: 1px solid #000; border-bottom: none; display: flex; align-items: center; padding: 5px 10px; min-height: 50px; }
-      .gb-logo-wrap { flex: 0 0 130px; display: flex; align-items: center; }
-      .gb-logo-img { max-width: 124px; max-height: 40px; width: auto; height: auto; display: block; object-fit: contain; }
-      .gb-title { flex: 1; text-align: center; font-size: 16px; font-weight: 900; letter-spacing: 0.4px; padding-right: 26px; font-family: "SimHei", "Microsoft YaHei", serif; }
-      .gb-meta-bar { border: 1px solid #000; border-bottom: none; padding: 5px 8px; font-size: 11.5px; line-height: 1.4; }
-      .gb-tbl { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 11px; }
-      .gb-tbl th, .gb-tbl td { border: 1px solid #000; padding: 3px 4px; height: 24px; vertical-align: middle; word-break: break-all; }
-      .gb-tbl th { font-weight: 700; text-align: center; line-height: 1.25; background: #fff; }
+      .gb-top-box { border: 1px solid #000; border-bottom: none; display: flex; align-items: center; padding: 6px 10px; min-height: 54px; }
+      .gb-logo-wrap { flex: 0 0 134px; display: flex; align-items: center; }
+      .gb-logo-img { max-width: 128px; max-height: 44px; width: auto; height: auto; display: block; object-fit: contain; }
+      .gb-title { flex: 1; text-align: center; font-size: 16.5px; font-weight: 900; letter-spacing: 0.4px; padding-right: 26px; font-family: "SimHei", "Microsoft YaHei", serif; }
+      .gb-meta-bar { border: 1px solid #000; border-bottom: none; padding: 6px 8px; font-size: 12px; line-height: 1.45; }
+      .gb-tbl { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 11.5px; }
+      .gb-tbl th, .gb-tbl td { border: 1px solid #000; padding: 3px 4px; vertical-align: middle; word-break: break-all; }
+      .gb-tbl th { font-weight: 700; text-align: center; line-height: 1.3; height: 9.5mm; background: #fff; }
       .gb-c { text-align: center; }
       .gb-l { text-align: left; }
-      .gb-notes { border: 1px solid #000; border-top: none; padding: 6px 8px; font-size: 9.5px; line-height: 1.48; color: #555; }
-      .gb-sign-row { display: flex; justify-content: space-between; padding: 6px 42px 0 4px; font-size: 11px; font-weight: 600; }
+      .gb-notes { border: 1px solid #000; border-top: none; padding: 6px 8px; font-size: 9.8px; line-height: 1.5; color: #555; }
+      .gb-sign-row { display: flex; justify-content: space-between; padding: 7px 42px 0 4px; font-size: 11.5px; font-weight: 600; }
     `;
   }
 
@@ -664,10 +676,12 @@
       cell.border = allBorder;
     });
 
-    const items = Array.isArray(rec.items) ? rec.items.slice(0, 6) : [];
-    for (let i = 0; i < 6; i++) {
+    const items = Array.isArray(rec.items) ? rec.items.slice(0, 12) : [];
+    const totalRows = Math.max(6, items.length);
+    const dynRowPt = Math.max(18, Math.round(180 / totalRows));
+    for (let i = 0; i < totalRows; i++) {
       const rIdx = startRow + 3 + i;
-      ws.getRow(rIdx).height = 20;
+      ws.getRow(rIdx).height = dynRowPt;
       const it = items[i] || {};
       const slipModel = it.model || (rec.kind === 'offbook' ? it.remark : '') || '';
       [i + 1, it.code || '', it.name || '', it.indo || '', slipModel, it.unit || '', it.qty ?? '', it.loc || ''].forEach((v, cIdx) => {
@@ -679,7 +693,7 @@
       });
     }
 
-    const rNote = startRow + 9;
+    const rNote = startRow + 3 + totalRows;
     ws.mergeCells(rNote, 1, rNote, 8);
     ws.getRow(rNote).height = 54;
     const cNote = ws.getCell(rNote, 1);
@@ -688,14 +702,15 @@
     cNote.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
     for (let c = 1; c <= 8; c++) ws.getCell(rNote, c).border = allBorder;
 
-    const rSign = startRow + 10;
-    ws.getRow(rSign).height = 22;
+    const rSign = rNote + 1;
+    ws.getRow(rSign).height = 24;
     ws.mergeCells(rSign, 1, rSign, 3);
     ws.mergeCells(rSign, 4, rSign, 5);
     ws.mergeCells(rSign, 6, rSign, 8);
     const s1 = ws.getCell(rSign, 1); s1.value = '仓库员pihak warehouse'; s1.font = { name: 'SimSun', size: 10, bold: true }; s1.alignment = { horizontal: 'left', vertical: 'middle' };
     const s2 = ws.getCell(rSign, 4); s2.value = '领料人penerima'; s2.font = { name: 'SimSun', size: 10, bold: true }; s2.alignment = { horizontal: 'center', vertical: 'middle' };
     const s3 = ws.getCell(rSign, 6); s3.value = '仓储领导pimpinan warehouse'; s3.font = { name: 'SimSun', size: 10, bold: true }; s3.alignment = { horizontal: 'right', vertical: 'middle' };
+    return rSign;
   }
 
   async function exportRecordsExcel(recs) {
@@ -716,14 +731,14 @@
           pageSetup: {
             paperSize: 9, orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 1,
             horizontalCentered: true, verticalCentered: true,
-            margins: { left: 0.35, right: 0.35, top: 0.35, bottom: 0.35, header: 0.1, footer: 0.1 }
+            margins: { left: 0.35, right: 0.35, top: 0.3, bottom: 0.3, header: 0.1, footer: 0.1 }
           }
         });
         ws.columns = [{ width: 6 }, { width: 13 }, { width: 15 }, { width: 17 }, { width: 25 }, { width: 7 }, { width: 8 }, { width: 15 }];
-        writeOneSlipToExcelSheet(ws, rec, 1, logoImageId);
-        ws.getRow(12).height = 20;
-        ws.getRow(13).height = 14;
-        writeOneSlipToExcelSheet(ws, rec, 14, logoImageId);
+        const end1 = writeOneSlipToExcelSheet(ws, rec, 1, logoImageId);
+        ws.getRow(end1 + 1).height = 20;
+        ws.getRow(end1 + 2).height = 14;
+        writeOneSlipToExcelSheet(ws, rec, end1 + 3, logoImageId);
       });
       const buf = await wb.xlsx.writeBuffer();
       const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
@@ -1015,7 +1030,14 @@
           </div>
         </div>
       ` : state.activeTab === 'ledger' ? `
-        <div class="panel" data-panel-key="gb_ledger" style="padding:12px;">
+        <div class="panel gb-scope" data-panel-key="gb_ledger" style="padding:12px;">
+          <style>
+            .gb-ltbl td.gb-ec { padding:0; }
+            .gb-lcell { width:100%; min-width:44px; height:30px; border:none; outline:none; padding:0 6px; font-size:12px; background:transparent; color:#0f172a; text-align:center; }
+            .gb-lcell.gb-lc-left { text-align:left; }
+            .gb-lcell.gb-lc-bold { font-weight:700; }
+            .gb-lcell:focus { background:#eff6ff; box-shadow:inset 0 0 0 1.5px #2563eb; }
+          </style>
           <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
             <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
               <select id="gb-filter-kind" style="height:28px;border:1px solid #cbd5e1;border-radius:6px;padding:0 8px;font-size:12px;">
@@ -1037,14 +1059,14 @@
             </div>
           </div>
           <div style="max-height:66vh;overflow:auto;border:1px solid #cbd5e1;border-radius:8px;resize:vertical;">
-            <table class="gb-ltbl">
+            <table class="gb-ltbl" style="min-width:1040px;">
               <thead>
                 <tr>
                   <th style="width:34px;">#</th>
-                  <th>日期</th><th>编码</th><th style="background:#fff2cc;">名称</th>
-                  <th>印尼语</th><th>型号</th><th>单位</th><th>数量</th>
-                  <th>领料人</th><th>货位</th><th style="min-width:60px;"></th><th style="min-width:70px;"></th>
-                  <th>备注</th><th style="width:78px;">操作</th>
+                  <th style="width:112px;">日期</th><th style="width:82px;">编码</th><th style="background:#fff2cc;min-width:105px;">名称</th>
+                  <th style="width:80px;">印尼语</th><th style="width:100px;">型号</th><th style="width:52px;">单位</th><th style="width:62px;">数量</th>
+                  <th style="min-width:140px;">领料人</th><th style="width:100px;">货位</th><th style="width:76px;"></th><th style="width:92px;"></th>
+                  <th style="min-width:140px;">备注</th><th style="width:72px;">操作</th>
                 </tr>
               </thead>
               <tbody>
@@ -1053,18 +1075,9 @@
                 ` : ledgerRows.map((rowObj, idx) => `
                   <tr>
                     <td style="color:#94a3b8;">${idx + 1}</td>
-                    <td>${esc(rowObj.cols[0])}</td>
-                    <td>${esc(rowObj.cols[1])}</td>
-                    <td class="gb-nc">${esc(rowObj.cols[2])}</td>
-                    <td>${esc(rowObj.cols[3])}</td>
-                    <td>${esc(rowObj.cols[4])}</td>
-                    <td>${esc(rowObj.cols[5])}</td>
-                    <td><b>${esc(rowObj.cols[6])}</b></td>
-                    <td>${esc(rowObj.cols[7])}</td>
-                    <td>${esc(rowObj.cols[8])}</td>
-                    <td>${esc(rowObj.cols[9])}</td>
-                    <td>${esc(rowObj.cols[10])}</td>
-                    <td class="gb-l">${esc(rowObj.cols[11])}</td>
+                    ${rowObj.cols.map((val, cIdx) => `
+                      <td class="gb-ec${cIdx === 2 ? ' gb-nc' : ''}"><input class="gb-lcell${cIdx === 11 ? ' gb-lc-left' : ''}${cIdx === 2 || cIdx === 6 ? ' gb-lc-bold' : ''}" data-lrec="${rowObj.recId}" data-litem="${rowObj.itemIdx}" data-lcol="${cIdx}" value="${esc(val)}"/></td>
+                    `).join('')}
                     <td>
                       <button class="btn-sm" data-act-print="${rowObj.recId}" title="补打" style="padding:1px 5px;">🖨️</button>
                       <button class="btn-sm" data-act-del="${rowObj.recId}" title="删除" style="padding:1px 5px;color:#e11d48;">🗑️</button>
@@ -1227,6 +1240,46 @@
       root.querySelector('#gb-q-month').onclick = () => { state.filterDateStart = monthStartStr(); state.filterDateEnd = todayStr(); renderModule(root); };
       root.querySelector('#gb-q-all').onclick = () => { state.filterDateStart = ''; state.filterDateEnd = ''; renderModule(root); };
       root.querySelector('#gb-filter-q').oninput = e => { state.filterQuery = e.target.value; renderModule(root); };
+      root.querySelectorAll('.gb-lcell').forEach(inp => {
+        inp.onchange = () => {
+          const rec = state.records.find(r => r.id === inp.dataset.lrec);
+          if (!rec) return;
+          const iIdx = Number(inp.dataset.litem) || 0;
+          const col = Number(inp.dataset.lcol);
+          const val = inp.value.trim();
+          if (!Array.isArray(rec.items) || !rec.items[iIdx]) return;
+          const it = rec.items[iIdx];
+          if (col === 0) {
+            rec.date = normIsoDate(val);
+            persistState();
+            renderModule(root);
+            return;
+          } else if (col === 1) it.code = val;
+          else if (col === 2) { it.name = val; if (rec.kind === 'gas') rec.gasType = val; }
+          else if (col === 3) it.indo = val;
+          else if (col === 4) it.model = val;
+          else if (col === 5) it.unit = val;
+          else if (col === 6) {
+            const num = parseQty(val);
+            it.qty = val === '' ? '' : (Number.isFinite(num) ? num : val);
+            if (rec.kind === 'gas') rec.bottles = Number.isFinite(num) ? num : 0;
+          } else if (col === 7) {
+            rec.deptPersonOverride = val;
+          } else if (col === 8) {
+            it.loc = val;
+            if (rec.kind === 'gas') rec.loc = val;
+          } else if (col === 9) it.extra1 = val;
+          else if (col === 10) it.extra2 = val;
+          else if (col === 11) {
+            it.remark = val;
+            if (rec.kind === 'gas') {
+              rec.remark = val;
+              if (rec.items[1] && rec.items[1]._isGasNoteRow) rec.items[1].model = val;
+            }
+          }
+          persistState();
+        };
+      });
     } else if (state.activeTab === 'queue') {
       const chkAll = root.querySelector('#gb-chk-all');
       if (chkAll) {
