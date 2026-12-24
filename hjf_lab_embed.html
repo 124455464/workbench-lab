@@ -3120,8 +3120,8 @@ const AUX_PROD_KW = ["绿泥", "电极糊", "脱模剂", "铸铁模", "镁质炮
 const AUX_LONG_ASSET_KW = ["吨包袋", "吹氧管", "地包浇注料", "浇注料", "钻头", "钻杆", "取样瓢", "取样杆", "石棉绳", "玻璃丝加强硅酸铝纤维布", "快速测温热电偶", "快换接头", "泡泥烘箱", "连接体"];
 const AUX_PROJECT_KW = ["地包锚固钩", "硅酸铝纤维毡", "锚固钉", "耐火纤维"];
 
-// P3 / GD1 分层匹配词典：固定型号禁止模糊，通用日杂允许名称模糊
-const STRICT_SPEC_KW = ["扳手", "螺栓", "螺母", "垫片", "螺丝", "螺钉", "阀门", "球阀", "闸阀", "截止阀", "蝶阀", "法兰", "弯头", "三通", "接头", "轴承", "油封", "密封圈", "钻头", "钢管", "角钢", "槽钢", "工字钢", "钢板", "圆钢", "电缆", "电线", "开关", "断路器", "接触器", "继电器", "电机", "马达", "皮带", "链条", "滤芯", "仪表", "压力表", "热电偶", "焊条", "焊丝", "切割片", "磨光片"];
+// 不在帐分层匹配词典：仅刚需型号类（蝶阀/螺母/轴承等）禁止模糊，其余全部物资均支持名称 + 用途(备注/使用位置)模糊对照
+const STRICT_SPEC_KW = ["扳手", "螺栓", "螺母", "垫片", "螺丝", "螺钉", "阀门", "球阀", "闸阀", "截止阀", "蝶阀", "止回阀", "减压阀", "电磁阀", "安全阀", "法兰", "弯头", "三通", "接头", "轴承", "油封", "密封圈", "钻头", "钢管", "角钢", "槽钢", "工字钢", "钢板", "圆钢", "电缆", "电线", "开关", "断路器", "接触器", "继电器", "变压器", "变频器", "传感器", "气缸", "液压缸", "电机", "马达", "齿轮", "联轴器", "丝杠", "皮带", "链条", "滤芯", "仪表", "压力表", "热电偶", "焊条", "焊丝", "切割片", "磨光片"];
 const FUZZY_GENERAL_KW = ["笔", "本", "纸", "胶带", "胶水", "固体胶", "双面胶", "文件夹", "档案", "夹", "订书", "手套", "口罩", "安全帽", "雨衣", "雨鞋", "扫把", "拖把", "垃圾袋", "抹布", "擦机布", "毛巾", "洗洁精", "洗衣", "香皂", "铁丝网", "编织袋", "扎带", "记号笔", "白板"];
 
 // 仓库排序（严格按 v2.9.2 ranking.json：通用→综合→配件→辅料→自制材料仓→GD1→P3→空白/不在账）
@@ -3480,47 +3480,146 @@ function rebuildPgMap() {
   }
 }
 
+const OFF_PURPOSE_STOP_RE = /^(?:领取|领用|使用|现场|日常|维修|检修|备用|更换|车间|部门|公共|区域|自取|自提|补单|补领|补开|数量|今天|急用|需要|申请|工作|用于|配件|物资|材料|工具|设备|不在帐|不在账|生产|生活|办公|宿舍|食堂|施工|安装|仓库|通用|综合|辅料|以上|以下|全部|其他|停用|用品|物品)$/;
+
 function normMatchText(s) {
-  return kText(s).toLowerCase().replace(/[\s\-_\/\\()（）【】\[\],，.。]+/g, "");
+  return kText(s)
+    .replace(/[\[【]\s*停用\s*[\]】]/g, "")
+    .toLowerCase()
+    .replace(/[\s\-_\/\\()（）【】\[\],，.。:：;；]+/g, "");
 }
 
-function findPgMatch(code, fullName, rawName, rawSpec) {
+function extractOffStockPurposeTokens(text) {
+  const clean = kText(text).replace(/[\[【]\s*停用\s*[\]】]/g, " ");
+  if (!clean) return [];
+  const out = new Set();
+  const cjkRuns = clean.match(/[\u4e00-\u9fa5]{2,}/g) || [];
+  for (const run of cjkRuns) {
+    if (run.length <= 6 && !OFF_PURPOSE_STOP_RE.test(run)) out.add(run.toLowerCase());
+    for (let i = 0; i <= run.length - 2; i++) {
+      const bi = run.slice(i, i + 2);
+      if (!OFF_PURPOSE_STOP_RE.test(bi)) out.add(bi.toLowerCase());
+    }
+  }
+  const alnumRuns = clean.match(/[A-Za-z0-9]{2,}/g) || [];
+  for (const tok of alnumRuns) {
+    const low = tok.toLowerCase();
+    if (/^\d{4}$/.test(low) && low.startsWith("20")) continue;
+    if (/^\d+$/.test(low) && low.length <= 2) continue;
+    out.add(low);
+  }
+  return Array.from(out).slice(0, 32);
+}
+
+function findPgMatch(code, fullName, rawName, rawSpec, remarkText = "", usageText = "") {
   const normCode = normalizeOffStockCode(code);
   if (normCode && !isPlaceholderOffCode(normCode)) {
     const hit = pgMap.get(normCode) || pgMap.get(normCode.toUpperCase());
-    if (hit) return hit;
+    if (hit) return { ...hit, _pgMatchMode: "code" };
   }
   if (!pgList.length || !fullName) return null;
 
-  const isStrict = STRICT_SPEC_KW.some(k => fullName.includes(k));
-  const isFuzzyAllowed = !isStrict && FUZZY_GENERAL_KW.some(k => fullName.includes(k));
   const targetNameNorm = normMatchText(rawName || fullName);
   const targetSpecNorm = normMatchText(rawSpec || "");
   const targetFullNorm = normMatchText(fullName);
+  const isStrict = STRICT_SPEC_KW.some(k => fullName.includes(k) || String(rawName || "").includes(k));
 
+  // 1) 刚需型号类（蝶阀/球阀/螺母/螺栓/轴承等）：严禁模糊，必须名称 + 规格精确一致
   if (isStrict) {
     for (const it of pgList) {
       if (!it.name) continue;
       const itSpecClean = it.spec === "/" ? "" : it.spec;
       const itFullNorm = normMatchText(`${it.name}${itSpecClean}`);
-      if (itFullNorm && itFullNorm === targetFullNorm) return it;
+      if (itFullNorm && itFullNorm === targetFullNorm) return { ...it, _pgMatchMode: "strict" };
       if (targetSpecNorm && normMatchText(it.name) === targetNameNorm && normMatchText(itSpecClean) === targetSpecNorm) {
-        return it;
+        return { ...it, _pgMatchMode: "strict" };
       }
     }
     return null;
   }
 
-  if (isFuzzyAllowed && targetNameNorm.length >= 2) {
-    for (const it of pgList) {
-      if (!it.name) continue;
-      const itNameNorm = normMatchText(it.name);
-      if (itNameNorm && (itNameNorm.includes(targetNameNorm) || targetNameNorm.includes(itNameNorm))) {
-        return it;
-      }
+  // 2) 非刚需型号类（全部其余物资，不再受限于极小的 28 词白名单）：支持 名称 + 用途(remark/usage) 模糊对照
+  const purposeTokens = extractOffStockPurposeTokens(`${remarkText || ""} ${usageText || ""}`);
+  const nameBigrams = new Set();
+  if (targetNameNorm.length >= 2) {
+    for (let i = 0; i <= targetNameNorm.length - 2; i++) {
+      const bi = targetNameNorm.slice(i, i + 2);
+      if (!OFF_PURPOSE_STOP_RE.test(bi)) nameBigrams.add(bi);
     }
   }
-  return null;
+
+  let best = null;
+  let bestScore = 0;
+  let bestMode = "";
+
+  for (const it of pgList) {
+    if (!it.name) continue;
+    const itSpecClean = it.spec === "/" ? "" : it.spec;
+    // 防误碰：非刚需物资绝不模糊命中刚需型号类库存（如不会因为备注写了“水池”误配蝶阀/螺母）
+    const itIsStrict = STRICT_SPEC_KW.some(k => `${it.name}${itSpecClean}`.includes(k));
+    if (itIsStrict) continue;
+
+    const itNameNorm = normMatchText(it.name);
+    const itCatNorm = normMatchText(it.category || "");
+    const itSpecNorm = normMatchText(itSpecClean);
+    if (!itNameNorm) continue;
+
+    let nameScore = 0;
+    if (targetNameNorm && itNameNorm === targetNameNorm) {
+      nameScore = 100;
+    } else if (targetNameNorm.length >= 2 && (itNameNorm.includes(targetNameNorm) || targetNameNorm.includes(itNameNorm))) {
+      const minLen = Math.min(itNameNorm.length, targetNameNorm.length);
+      const maxLen = Math.max(itNameNorm.length, targetNameNorm.length);
+      nameScore = 60 + Math.round(25 * (minLen / maxLen));
+    } else if (nameBigrams.size > 0 && itNameNorm.length >= 2) {
+      let biHits = 0;
+      for (const bi of nameBigrams) {
+        if (itNameNorm.includes(bi)) biHits++;
+      }
+      const ratio = biHits / nameBigrams.size;
+      if (biHits >= 2 || (biHits >= 1 && ratio >= 0.5 && nameBigrams.size <= 3)) {
+        nameScore = Math.min(50, 20 + biHits * 10);
+      }
+    }
+
+    let purposeScore = 0;
+    let purposeHits = 0;
+    if (purposeTokens.length > 0) {
+      const seenHit = new Set();
+      for (const tok of purposeTokens) {
+        if (tok.length < 2 || seenHit.has(tok)) continue;
+        if (itNameNorm.includes(tok)) {
+          purposeScore += 22;
+          purposeHits++;
+          seenHit.add(tok);
+        } else if (itCatNorm && itCatNorm.includes(tok)) {
+          purposeScore += 18;
+          purposeHits++;
+          seenHit.add(tok);
+        } else if (itSpecNorm && itSpecNorm.includes(tok)) {
+          purposeScore += 10;
+          purposeHits++;
+          seenHit.add(tok);
+        }
+      }
+      purposeScore = Math.min(60, purposeScore);
+    }
+
+    const qualified =
+      nameScore >= 60 ||
+      (nameScore >= 25 && purposeScore >= 18) ||
+      (purposeHits >= 2 && purposeScore >= 40);
+    if (!qualified) continue;
+
+    const total = nameScore + purposeScore;
+    if (total > bestScore) {
+      bestScore = total;
+      best = it;
+      bestMode = nameScore >= 60 ? "name" : "usage";
+    }
+  }
+
+  return best ? { ...best, _pgMatchMode: bestMode } : null;
 }
 
 function isOffStockWorkbookMatrix(rows) {
@@ -4537,7 +4636,7 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
     }
   }
 
-  const pgHit = matchedGasCfg ? null : findPgMatch(code, fullName, raw.name, raw.spec);
+  const pgHit = matchedGasCfg ? null : findPgMatch(code, fullName, raw.name, raw.spec, remark, usage);
   if (pgHit) {
     const whTag = pgHit.wh || pgHit.tag || "不在帐";
     const idLabel = (pgHit.code && !isPlaceholderOffCode(pgHit.code))
