@@ -104,6 +104,7 @@
     p4RefSource: '',
     p4RefSets: { codes: new Set(), nameModels: new Set(), names: new Set() },
     activeGroup: 'hjf_ost', // 'hjf_ost' | 'kps_bjl_ckm' | 'p4' | 'self' | 'all'
+    dateFilter: 'ALL',
     sourceName: '',
     lastLinkedAt: '',
     page: 1,
@@ -142,6 +143,15 @@
   function normIsoDateAny(val) {
     if (val == null || val === '') return '';
     const s = String(val).trim();
+    if (/^\d{5}(?:\.\d+)?$/.test(s)) {
+      const serial = Number(s);
+      if (serial > 20000 && serial < 80000) {
+        const d = new Date(Date.UTC(1899, 11, 30) + Math.floor(serial) * 86400000);
+        if (!isNaN(d.getTime())) {
+          return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+        }
+      }
+    }
     const m4 = s.match(/(\d{4})[.\-\/年](\d{1,2})[.\-\/月](\d{1,2})/);
     if (m4) return `${m4[1]}-${String(m4[2]).padStart(2, '0')}-${String(m4[3]).padStart(2, '0')}`;
     const m2 = s.match(/^(\d{2})[.\-\/](\d{1,2})[.\-\/](\d{1,2})$/);
@@ -188,7 +198,8 @@
         sourceName: offState.sourceName,
         p4RefItems: offState.p4RefItems,
         p4RefSource: offState.p4RefSource,
-        activeGroup: offState.activeGroup
+        activeGroup: offState.activeGroup,
+        dateFilter: offState.dateFilter
       });
       return;
     }
@@ -272,6 +283,12 @@
         offState.p4RefSource = saved.p4RefSource || '';
         rebuildP4RefSets();
         if (['hjf_ost', 'kps_bjl_ckm', 'p4', 'self', 'all'].includes(saved.activeGroup)) offState.activeGroup = saved.activeGroup;
+        if (saved.dateFilter) {
+          offState.dateFilter = saved.dateFilter;
+        } else {
+          const xlDates = Array.from(new Set(offState.excelRows.map(x => x.isoDate).filter(Boolean)));
+          offState.dateFilter = xlDates.length === 1 ? xlDates[0] : 'ALL';
+        }
       }
       offState._loaded = true;
     }
@@ -889,11 +906,19 @@
     offState.excelRows = rows;
     offState.sourceName = file.name;
     offState.page = 1;
+    const xlDates = Array.from(new Set(rows.map(x => x.isoDate).filter(Boolean))).sort().reverse();
+    const fnDateMatch = String(file.name || '').match(/(20\d{2})-(\d{2})-(\d{2})/);
+    const fnDate = fnDateMatch ? `${fnDateMatch[1]}-${fnDateMatch[2]}-${fnDateMatch[3]}` : '';
+    offState.dateFilter = xlDates.length === 1 ? xlDates[0] : (xlDates.length > 1 ? 'ALL' : (fnDate || 'ALL'));
     persistState('offbook');
 
     const ho = rows.filter(x => x.group === 'hjf_ost').length;
     const kb = rows.filter(x => x.group === 'kps_bjl_ckm').length;
-    U.toast(`不在帐导入完成：HJF/OST ${ho} 行 · KPS/BJL/CKM ${kb} 行`, 'success');
+    if (fnDate && xlDates.length > 0 && !xlDates.includes(fnDate)) {
+      U.toast(`⚠️ 文件名为 ${fnDate}，但表内实际日期为 ${xlDates.join(' / ')}（已按表内日期筛选）`, 'warn');
+    } else {
+      U.toast(`不在帐导入完成：HJF/OST ${ho} 行 · KPS/BJL/CKM ${kb} 行`, 'success');
+    }
   }
 
   /** 导入 ERP 材料出库单（支持 HJF 16列 / OST 17列 / KPS 14列） */
@@ -1129,11 +1154,13 @@
   }
 
   function addOffbookBlankRow() {
-    const refRows = getMergedOffbookRows();
-    const lastDate = refRows.length ? refRows[refRows.length - 1].isoDate : '';
-    const d = new Date();
-    const fallbackIso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    const isoDate = lastDate || fallbackIso;
+    const todayIso = (typeof U.localTodayStr === 'function')
+      ? U.localTodayStr()
+      : (() => {
+        const d = new Date();
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      })();
+    const isoDate = (offState.dateFilter && offState.dateFilter !== 'ALL') ? offState.dateFilter : todayIso;
     const isKpsGroup = offState.activeGroup === 'kps_bjl_ckm';
     const newRow = {
       id: `manual_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
@@ -1174,7 +1201,7 @@
     const all = [...offState.excelRows, ...visibleLinked];
     return all.sort((a, b) => {
       const da = a.isoDate || '', db = b.isoDate || '';
-      if (da !== db) return da.localeCompare(db);
+      if (da !== db) return db.localeCompare(da); // 最新日期置顶，避免旧日记录压在最前面
       const ga = a.isGas ? 0 : 1, gb = b.isGas ? 0 : 1;
       if (ga !== gb) return ga - gb;
       return String(a.deptPerson || '').localeCompare(String(b.deptPerson || ''), 'zh-CN');
@@ -1333,14 +1360,17 @@
   }
 
   function exportOffbookWorkbook() {
-    const all = getMergedOffbookRows();
+    const allRaw = getMergedOffbookRows();
+    const df = offState.dateFilter || 'ALL';
+    const all = df === 'ALL' ? allRaw : allRaw.filter(x => x.isoDate === df);
     const to12 = arr => arr.map(x => [
       x.cnDate, x.code, x.name, x.indo, x.model, x.unit,
       x.qty, x.deptPerson, x.loc, x.extra1, x.extra2, x.remark
     ]);
     const ho = to12(all.filter(x => x.group === 'hjf_ost'));
     const kb = to12(all.filter(x => x.group === 'kps_bjl_ckm'));
-    const outName = `不在帐物资汇总（HJF+OST 与 KPS+BJL+CKM）.xlsx`;
+    const suffix = df === 'ALL' ? '' : `_${df}`;
+    const outName = `不在帐物资汇总（HJF+OST 与 KPS+BJL+CKM）${suffix}.xlsx`;
     U.exportWorkbook([
       { name: 'HJF+OST', headers: OFF_HEADERS_12, rows: ho, textCols: [0, 1, 8], numCols: [6], colWidths: OFF_COL_WIDTHS_12 },
       { name: 'KPS+BJL+CKM', headers: OFF_HEADERS_12, rows: kb, textCols: [0, 1, 8], numCols: [6], colWidths: OFF_COL_WIDTHS_12 }
@@ -1606,7 +1636,13 @@
 
     // ==================== 视图 B：不在帐（图2 导入 → 图3 12列模板，分 HJF+OST / KPS+BJL+CKM / P4 / 自取） ====================
     if (isOff) {
-      const merged = getMergedOffbookRows();
+      const mergedAll = getMergedOffbookRows();
+      const availDates = Array.from(new Set(mergedAll.map(x => x.isoDate).filter(Boolean))).sort().reverse();
+      if (offState.dateFilter && offState.dateFilter !== 'ALL' && availDates.length && !availDates.includes(offState.dateFilter)) {
+        offState.dateFilter = 'ALL';
+      }
+      const curDateFilter = offState.dateFilter || 'ALL';
+      const merged = curDateFilter === 'ALL' ? mergedAll : mergedAll.filter(x => x.isoDate === curDateFilter);
       const hoRows = merged.filter(x => x.group === 'hjf_ost');
       const kbRows = merged.filter(x => x.group === 'kps_bjl_ckm');
       const p4Rows = merged.filter(x => !x.isGas && (isExplicitP4Item(x) || isP4RefHit(x)));
@@ -1633,7 +1669,7 @@
       root.innerHTML = `
         <style>
           .m1-off-wrap { max-height: 62vh; overflow: auto; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; }
-          .m1-off-tbl { width: 100%; min-width: 1120px; border-collapse: collapse; font-size: 12px; }
+          .m1-off-tbl { width: 100%; min-width: 1160px; border-collapse: collapse; font-size: 12px; }
           .m1-off-tbl th, .m1-off-tbl td { border: 1px solid #e2e8f0; padding: 0; white-space: nowrap; }
           .m1-off-tbl th { background: #f8fafc; color: #334155; font-weight: 700; padding: 6px 6px; text-align: center; position: sticky; top: 0; z-index: 2; }
           .m1-off-tbl th.m1-off-name-hd { background: #fff2cc; }
@@ -1641,6 +1677,7 @@
           .m1-off-tbl td.m1-off-name-td { background: #fffdf2; }
           .m1-off-tbl tr:hover td { background: #f8fafc; }
           .m1-off-inp { width: 100%; min-width: 44px; height: 29px; border: none; outline: none; padding: 0 6px; font-size: 12px; background: transparent; color: #0f172a; }
+          .m1-off-inp[data-off-fk="cnDate"] { min-width: 124px; }
           .m1-off-inp:focus { background: #eff6ff; box-shadow: inset 0 0 0 1.5px #2563eb; }
           .m1-off-del { border: none; background: transparent; color: #e11d48; cursor: pointer; font-weight: 700; font-size: 14px; width: 28px; height: 28px; }
           .m1-off-del:hover { background: #fee2e2; border-radius: 4px; }
@@ -1650,6 +1687,10 @@
           <div class="panel-title">
             ${tabsHtml}
             <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <select id="off-date-sel" style="height:30px;border:1px solid #cbd5e1;border-radius:7px;padding:0 8px;font-size:12.5px;">
+                <option value="ALL" ${curDateFilter === 'ALL' ? 'selected' : ''}>全部日期 (${mergedAll.length})</option>
+                ${availDates.map(dt => `<option value="${dt}" ${curDateFilter === dt ? 'selected' : ''}>${dt} (${mergedAll.filter(x => x.isoDate === dt).length})</option>`).join('')}
+              </select>
               <span class="pill pill-blue">${offState.sourceName ? U.escHtml(offState.sourceName) : '待导入不在帐表'}</span>
               ${offState.p4RefItems.length ? `<span class="pill pill-green" title="${U.escHtml(offState.p4RefSource)}">P4库：${offState.p4RefItems.length} 项</span>` : ''}
             </div>
@@ -1688,7 +1729,7 @@
               <thead>
                 <tr>
                   <th>#</th>
-                  <th style="width:110px;">日期</th>
+                  <th style="width:132px;min-width:128px;">日期</th>
                   <th style="width:88px;">编码</th>
                   <th class="m1-off-name-hd" style="min-width:120px;">名称</th>
                   <th style="width:76px;">印尼语</th>
@@ -1705,7 +1746,7 @@
               </thead>
               <tbody>
                 ${pageItems.length === 0 ? `
-                  <tr><td colspan="14" style="text-align:center;color:#94a3b8;padding:28px;">暂无记录，点「+ 新增」或导入不在帐</td></tr>
+                  <tr><td colspan="14" style="text-align:center;color:#94a3b8;padding:28px;">暂无记录，点「+ 新增」或切换日期</td></tr>
                 ` : pageItems.map((it, rIdx) => `
                   <tr data-off-row="${U.escHtml(it.id)}">
                     <td class="m1-off-rn">${startIdx + rIdx + 1}</td>
@@ -1731,6 +1772,15 @@
       `;
 
       renderNavTabs(root);
+      const offDateSel = root.querySelector('#off-date-sel');
+      if (offDateSel) {
+        offDateSel.onchange = e => {
+          offState.dateFilter = e.target.value;
+          offState.page = 1;
+          persistState('offbook');
+          renderModule(root);
+        };
+      }
       const offIn = root.querySelector('#off-up-in');
       root.querySelector('#off-up-btn').onclick = () => offIn.click();
       offIn.onchange = async e => {

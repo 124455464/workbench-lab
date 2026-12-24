@@ -538,9 +538,14 @@
           : val;
         return `${adj.getFullYear()}-${String(adj.getMonth() + 1).padStart(2, '0')}-${String(adj.getDate()).padStart(2, '0')}`;
       }
-      if (typeof val === 'number' && val > 20000 && val < 80000) {
-        const d = new Date(Math.round((val - 25569) * 86400 * 1000));
-        if (!isNaN(d.getTime())) return d.toISOString().slice(0, 10);
+      const serialNum = (typeof val === 'number')
+        ? val
+        : ((typeof val === 'string' && /^\d{5}(?:\.\d+)?$/.test(val.trim())) ? Number(val.trim()) : NaN);
+      if (Number.isFinite(serialNum) && serialNum > 20000 && serialNum < 80000) {
+        const d = new Date(Date.UTC(1899, 11, 30) + Math.floor(serialNum) * 86400000);
+        if (!isNaN(d.getTime())) {
+          return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+        }
       }
       const s = Utils.cleanStr(val)
         .replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
