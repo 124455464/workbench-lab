@@ -215,6 +215,10 @@
     });
   }
 
+  function isCivilEngDept(deptRaw) {
+    return String(deptRaw || '').includes('施工管理部');
+  }
+
   function isSelfPickupRowByMode(row, mode) {
     if (!Array.isArray(row)) return false;
     const isKps = mode === 'kps';
@@ -227,7 +231,8 @@
     const lrem = String(row[isKps ? 9 : (isOst ? 10 : 11)] || '').trim();
     const loc = String(row[isKps ? 13 : 15] || '').trim();
     const combined = `${rem} ${lrem}`;
-    if (qty < 0 || dept === '施工管理部' || lrem === 'KP-J' || lrem === 'BJ-J') return false;
+    if (qty < 0 || lrem === 'KP-J' || lrem === 'BJ-J') return false;
+    if (isCivilEngDept(dept)) return true; // 施工管理部全部为自取（含「施工管理部公共」等）
     return (wh === '通用仓' || wh === '综合仓') && combined.includes('自取') && !combined.includes('补单')
       && !EXCLUDE_LOCS.has(loc) && !isExcludedGasOrOil(name);
   }
@@ -241,15 +246,18 @@
       if (mode === 'ost') {
         loadedMain = loadedMain.map(r => (Array.isArray(r) && r.length === 17) ? r.slice(1) : r);
       }
-      // 负数数量（回冲/退库）自动清空「是否配送」并将「黄单是否回收」标为「回冲」
+      // 负数数量（回冲/退库）自动清空「是否配送」并标「回冲」；施工管理部全部为自取（不计配送）
       loadedMain.forEach(r => {
         if (!Array.isArray(r)) return;
         const qIdx = mode === 'hjf' ? 9 : 8;
+        const deptIdx = (mode === 'kps' || mode === 'ost') ? 4 : 5;
         const dIdx = mode === 'kps' ? 10 : (mode === 'ost' ? 11 : 12);
         const yIdx = dIdx + 1;
         if (r[qIdx] !== '' && r[qIdx] != null && parseQty(r[qIdx]) < 0) {
           r[dIdx] = '';
           r[yIdx] = '回冲';
+        } else if (isCivilEngDept(r[deptIdx])) {
+          r[dIdx] = '';
         }
       });
       st.mainRows = loadedMain;
@@ -257,9 +265,27 @@
       if (mode === 'ost') {
         loadedSelf = loadedSelf.map(r => (Array.isArray(r) && r.length === 17) ? r.slice(1) : r);
       }
-      // 旧版 OST/KPS 缓存无 selfRows 时自动按 HJF 同口径从 mainRows 派生自取行
+      loadedSelf.forEach(r => {
+        if (!Array.isArray(r)) return;
+        const deptIdx = (mode === 'kps' || mode === 'ost') ? 4 : 5;
+        const dIdx = mode === 'kps' ? 10 : (mode === 'ost' ? 11 : 12);
+        if (isCivilEngDept(r[deptIdx])) r[dIdx] = '';
+      });
+      // 旧版 OST/KPS 缓存无 selfRows 时自动派生；已有缓存也补齐所有未收录的「施工管理部」自取行
       if (!loadedSelf.length && loadedMain.length && mode !== 'hjf') {
         loadedSelf = loadedMain.filter(r => isSelfPickupRowByMode(r, mode)).map(r => [...r]);
+      } else if (loadedMain.length) {
+        const selfKey = r => JSON.stringify(r);
+        const existingKeys = new Set(loadedSelf.map(selfKey));
+        loadedMain.forEach(r => {
+          if (isSelfPickupRowByMode(r, mode) && isCivilEngDept(r[(mode === 'kps' || mode === 'ost') ? 4 : 5])) {
+            const k = selfKey(r);
+            if (!existingKeys.has(k)) {
+              existingKeys.add(k);
+              loadedSelf.push([...r]);
+            }
+          }
+        });
       }
       st.selfRows = loadedSelf;
       st.sourceName = saved.sourceName || '';
@@ -417,7 +443,7 @@
     const d = String(delivRaw || '').trim();
     if (d === '否' || /自取|补单/.test(d)) return true;
     const joined = (Array.isArray(textParts) ? textParts : [textParts]).map(v => String(v || '')).join(' ');
-    return /自取|补单/.test(joined);
+    return /自取|补单|施工管理部/.test(joined);
   }
 
   function normalizeOffbookDeptKey(rawDeptPerson) {
@@ -1002,9 +1028,14 @@
       const combined = `${rem} ${lrem}`;
 
       const isNegative = Number(qty) < 0;
-      const forceNoDelivery = isNegative || (dept === '施工管理部') || (lrem === 'KP-J') || (lrem === 'BJ-J');
-      const isSelf = !forceNoDelivery && (wh === '通用仓' || wh === '综合仓') && combined.includes('自取') && !combined.includes('补单')
-        && !EXCLUDE_LOCS.has(loc) && !isExcludedGasOrOil(name);
+      const isCivilEng = isCivilEngDept(dept);
+      const forceNoDelivery = isNegative || isCivilEng || (lrem === 'KP-J') || (lrem === 'BJ-J');
+      const isSelf = !isNegative && (lrem !== 'KP-J') && (lrem !== 'BJ-J') && (
+        isCivilEng || (
+          (wh === '通用仓' || wh === '综合仓') && combined.includes('自取') && !combined.includes('补单')
+          && !EXCLUDE_LOCS.has(loc) && !isExcludedGasOrOil(name)
+        )
+      );
 
       if (isOst) {
         // 以 HJF 为基准，保留 OST 16列（无序号）模板：负数不算配送且标「回冲」；仅 综合仓 且不含 自取/补单/施工管理部/KP-J/BJ-J 才配送
@@ -1249,7 +1280,7 @@
       const deliv = String(r[12] || '').trim();
       const loc = String(r[15] || '').trim();
       if (!docNo || deliv !== '是' || parseQty(qty) < 0) return;
-      if (wh === '自制材料仓' || dept === '施工管理部' || r[11] === 'KP-J' || r[11] === 'BJ-J') return;
+      if (wh === '自制材料仓' || isCivilEngDept(dept) || r[11] === 'KP-J' || r[11] === 'BJ-J') return;
       if (/自取|补单/.test(rem)) return;
       if (isFiveGasItem(name, code)) return;
       const res = resolveInbookCategory('hjf', r);
@@ -1271,7 +1302,7 @@
       const deliv = String(r[11] || '').trim();
       const loc = String(r[15] || '').trim();
       if (!docNo || wh !== '综合仓' || deliv !== '是' || parseQty(qty) < 0) return;
-      if (dept === '施工管理部' || r[10] === 'KP-J' || r[10] === 'BJ-J') return;
+      if (isCivilEngDept(dept) || r[10] === 'KP-J' || r[10] === 'BJ-J') return;
       if (/自取|补单/.test(rem)) return;
       if (isFiveGasItem(name, code)) return;
       const res = resolveInbookCategory('ost', r);
