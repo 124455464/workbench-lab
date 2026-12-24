@@ -947,6 +947,59 @@
     `;
   }
 
+  /** 直接将当前「气体」或「不在帐」表单记入总账（不弹窗打印） */
+  function commitCurrentFormToLedger(root) {
+    const nowTs = Date.now();
+    if (state.activeTab === 'offbook') {
+      const comp = normCompany(state.offForm.company);
+      learnDeptPersonOverride(comp, state.offForm.dept, state.offForm.person);
+      const createdList = buildOffbookRecords({
+        company: comp,
+        dept: state.offForm.dept,
+        date: state.offForm.date,
+        person: state.offForm.person,
+        addCC: state.offForm.addCC !== false,
+        items: state.offForm.items,
+        inLedger: true,
+        printedAt: '',
+        createdAt: nowTs,
+        source: 'manual'
+      });
+      if (!createdList.length) return U.toast('请先填写物资', 'warn');
+      createdList.forEach(c => state.records.push(c));
+      if (createdList[0]) state.selectedRecordId = createdList[0].id;
+      persistState();
+      if (root) renderModule(root);
+      const itemCnt = createdList.reduce((s, r) => s + (Array.isArray(r.items) ? r.items.length : 0), 0);
+      U.toast(`已加入总账（${itemCnt} 行物资）`, 'success');
+      return createdList;
+    }
+    const f = state.gasForm;
+    const comp = normCompany(f.company);
+    learnDeptPersonOverride(comp, f.dept, f.person);
+    const bottles = f.inputUnit === '升' ? Math.max(1, Math.round(parseQty(f.inputQty) / 40)) : (parseQty(f.inputQty) || 1);
+    const created = buildGasRecord({
+      company: comp,
+      gasType: f.gasType,
+      dept: f.dept,
+      date: f.date,
+      person: f.person,
+      bottles,
+      loc: f.loc,
+      remark: f.remark || `空瓶换满瓶${bottles}瓶`,
+      inLedger: true,
+      printedAt: '',
+      ledgerSeq: nowTs,
+      source: 'manual'
+    });
+    state.records.push(created);
+    state.selectedRecordId = created.id;
+    persistState();
+    if (root) renderModule(root);
+    U.toast(`已加入总账（${created.gasType || f.gasType} ${bottles}瓶）`, 'success');
+    return [created];
+  }
+
   /** 统一打印入口：打印即自动记入总账（防重复） */
   function printRecordsAndRecordLedger(recs) {
     const rawList = (Array.isArray(recs) ? recs : [recs]).filter(Boolean);
@@ -1747,6 +1800,7 @@
             <button class="gb-btn-sub" id="gb-exp-batch" ${checkedSet.size ? '' : 'disabled'}>📥 导出 (${checkedSet.size})</button>
             <button class="gb-btn-sub" id="gb-del-checked" ${checkedSet.size ? '' : 'disabled'} style="color:#e11d48;">🗑️ 删除</button>
           ` : `
+            <button class="gb-btn-sub" id="gb-add-ledger">📒 入总账</button>
             <button class="gb-btn-main" id="gb-print-cur">🖨️ 打印</button>
             <button class="gb-btn-sub" id="gb-exp-cur">📥 导出</button>
           `}
@@ -2128,6 +2182,8 @@
     }
 
     // 顶部统一操作
+    const btnAddLedger = root.querySelector('#gb-add-ledger');
+    if (btnAddLedger) btnAddLedger.onclick = () => commitCurrentFormToLedger(root);
     const btnPrintCur = root.querySelector('#gb-print-cur');
     if (btnPrintCur) btnPrintCur.onclick = () => printRecordsAndRecordLedger([getActivePreviewRecord()]);
     const btnExpCur = root.querySelector('#gb-exp-cur');
