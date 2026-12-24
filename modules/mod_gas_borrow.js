@@ -1650,8 +1650,11 @@
         .gb-btn-sub { height:32px; padding:0 12px; border-radius:8px; border:1px solid #cbd5e1; background:#fff; color:#1e293b; font-weight:600; font-size:13px; cursor:pointer; display:inline-flex; align-items:center; gap:5px; }
         .gb-btn-sub:hover { background:#f8fafc; }
         .gb-btn-sub:disabled { opacity:.45; cursor:not-allowed; }
-        .gb-split { display:grid; grid-template-columns: minmax(340px, 450px) minmax(0, 1fr); gap:14px; align-items:start; }
-        @media (max-width: 880px) { .gb-split { grid-template-columns: 1fr; } }
+        .gb-split { display:grid; grid-template-columns: minmax(280px, var(--gb-left-pct, 50%)) 12px minmax(280px, 1fr); gap:0; align-items:start; }
+        .gb-splitter { position:relative; width:12px; min-height:220px; align-self:stretch; cursor:col-resize; display:flex; align-items:center; justify-content:center; user-select:none; touch-action:none; }
+        .gb-splitter::before { content:''; width:4px; height:52px; border-radius:999px; background:#cbd5e1; transition:background .15s ease, height .15s ease; }
+        .gb-splitter:hover::before, .gb-splitter.dragging::before { background:#2563eb; height:84px; }
+        @media (max-width: 880px) { .gb-split { grid-template-columns: 1fr; gap:12px; } .gb-splitter { display:none; } }
         .gb-card-box { background:#fff; border:1px solid #e2e8f0; border-radius:12px; padding:14px; box-shadow:0 1px 3px rgba(15,23,42,.05); min-width:0; }
         .gb-grid2 { display:grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap:10px; margin-bottom:10px; }
         .gb-f { min-width:0; }
@@ -1752,22 +1755,22 @@
 
       ${(state.activeTab === 'gas' || state.activeTab === 'offbook') ? `
         <div class="panel gb-scope" data-panel-key="gb_editor" style="padding:0;background:transparent;border:none;box-shadow:none;">
-          <div class="gb-split">
+          <div class="gb-split" id="gb-split" style="--gb-left-pct:${(() => { try { const v = Number(localStorage.getItem('gb_split_pct_v1')); return Number.isFinite(v) && v >= 28 && v <= 72 ? v : 50; } catch { return 50; } })()}%;">
             <div class="gb-card-box">
               ${state.activeTab === 'gas' ? `
-                <div class="gb-grid2">
-                  <div class="gb-f">
-                    <label>气体</label>
+                <div class="gb-grid2" data-wb-drag-group="gas_fields">
+                  <div class="gb-f" data-wb-drag-item="gasType">
+                    <label data-wb-label-key="gas_fields.gasType">气体</label>
                     <select id="gb-gas-type">
                       ${Object.keys(GAS_DEFAULTS).map(k => `<option value="${k}" ${state.gasForm.gasType === k ? 'selected' : ''}>${k}</option>`).join('')}
                     </select>
                   </div>
-                  <div class="gb-f">
-                    <label>货位</label>
+                  <div class="gb-f" data-wb-drag-item="loc">
+                    <label data-wb-label-key="gas_fields.loc">货位</label>
                     <input id="gb-gas-loc" value="${esc(state.gasForm.loc)}"/>
                   </div>
-                  <div class="gb-f">
-                    <label>部门</label>
+                  <div class="gb-f" data-wb-drag-item="dept">
+                    <label data-wb-label-key="gas_fields.dept">部门</label>
                     <div class="gb-dept-row">
                       <select id="gb-gas-company">
                         ${COMPANY_OPTIONS.map(c => `<option value="${c}" ${gasComp === c ? 'selected' : ''}>${c}</option>`).join('')}
@@ -1775,16 +1778,16 @@
                       <input id="gb-gas-dept" list="${gasDeptListId}" value="${esc(state.gasForm.dept)}" placeholder="选部门"/>
                     </div>
                   </div>
-                  <div class="gb-f">
-                    <label>日期</label>
+                  <div class="gb-f" data-wb-drag-item="date">
+                    <label data-wb-label-key="gas_fields.date">日期</label>
                     <input type="date" id="gb-gas-date" value="${esc(normIsoDate(state.gasForm.date))}"/>
                   </div>
-                  <div class="gb-f">
-                    <label>领料人</label>
+                  <div class="gb-f" data-wb-drag-item="person">
+                    <label data-wb-label-key="gas_fields.person">领料人</label>
                     <input id="gb-gas-person" list="gb-gas-person-list" value="${esc(state.gasForm.person)}" placeholder="${gasPersonOptions[0] ? esc(gasPersonOptions[0]) : '姓名'}"/>
                   </div>
-                  <div class="gb-f">
-                    <label>数量</label>
+                  <div class="gb-f" data-wb-drag-item="qty">
+                    <label data-wb-label-key="gas_fields.qty">数量</label>
                     <div style="display:flex;gap:5px;">
                       <input type="number" step="any" min="0" id="gb-gas-qty" value="${esc(state.gasForm.inputQty)}" style="flex:1;"/>
                       <select id="gb-gas-unit" style="width:66px;flex:0 0 66px;">
@@ -1793,15 +1796,15 @@
                       </select>
                     </div>
                   </div>
-                </div>
-                <div class="gb-f">
-                  <label>备注</label>
-                  <input id="gb-gas-remark" value="${esc(state.gasForm.remark)}"/>
+                  <div class="gb-f" data-wb-drag-item="remark" style="grid-column:1 / -1;">
+                    <label data-wb-label-key="gas_fields.remark">备注</label>
+                    <input id="gb-gas-remark" value="${esc(state.gasForm.remark)}"/>
+                  </div>
                 </div>
               ` : `
-                <div class="gb-grid2">
-                  <div class="gb-f">
-                    <label>部门</label>
+                <div class="gb-grid2" data-wb-drag-group="off_fields">
+                  <div class="gb-f" data-wb-drag-item="dept">
+                    <label data-wb-label-key="off_fields.dept">部门</label>
                     <div class="gb-dept-row">
                       <select id="gb-off-company">
                         ${COMPANY_OPTIONS.map(c => `<option value="${c}" ${offComp === c ? 'selected' : ''}>${c}</option>`).join('')}
@@ -1809,18 +1812,16 @@
                       <input id="gb-off-dept" list="${offDeptListId}" value="${esc(state.offForm.dept)}" placeholder="选部门"/>
                     </div>
                   </div>
-                  <div class="gb-f">
-                    <label>日期</label>
+                  <div class="gb-f" data-wb-drag-item="date">
+                    <label data-wb-label-key="off_fields.date">日期</label>
                     <input type="date" id="gb-off-date" value="${esc(normIsoDate(state.offForm.date))}"/>
                   </div>
-                </div>
-                <div style="display:flex;gap:6px;align-items:flex-end;margin-bottom:8px;">
-                  <div class="gb-f" style="flex:1;">
-                    <label>领料人</label>
+                  <div class="gb-f" data-wb-drag-item="person">
+                    <label data-wb-label-key="off_fields.person">领料人</label>
                     <input id="gb-off-person" list="gb-off-person-list" value="${esc(state.offForm.person)}" placeholder="${offPersonOptions[0] ? esc(offPersonOptions[0]) : '姓名'}"/>
                   </div>
-                  <div class="gb-f" style="width:124px;flex:0 0 124px;">
-                    <label>账务</label>
+                  <div class="gb-f" data-wb-drag-item="cc">
+                    <label data-wb-label-key="off_fields.cc">账务</label>
                     <select id="gb-off-cc">
                       <option value="1" ${state.offForm.addCC !== false ? 'selected' : ''}>不在帐 (+CC)</option>
                       <option value="0" ${state.offForm.addCC === false ? 'selected' : ''}>在账</option>
@@ -1865,6 +1866,8 @@
                 </div>
               `}
             </div>
+
+            <div class="gb-splitter" id="gb-splitter" title="左右拖动调整宽度比例（双击恢复对半分）"></div>
 
             <div class="gb-card-box" style="padding:10px;">
               <div class="gb-stage">
@@ -2084,6 +2087,44 @@
           idAttr: 'data-tab'
         });
       }
+    }
+
+    // 左右对半分中缝拖拽调宽（双击恢复 50/50）
+    const splitEl = root.querySelector('#gb-split');
+    const splitterEl = root.querySelector('#gb-splitter');
+    if (splitEl && splitterEl) {
+      splitterEl.onpointerdown = e => {
+        e.preventDefault();
+        e.stopPropagation();
+        splitterEl.classList.add('dragging');
+        try { splitterEl.setPointerCapture(e.pointerId); } catch {}
+        let lastPct = null;
+        const onMove = ev => {
+          const rect = splitEl.getBoundingClientRect();
+          if (!rect.width) return;
+          const pct = Math.max(28, Math.min(72, Math.round(((ev.clientX - rect.left) / rect.width) * 1000) / 10));
+          lastPct = pct;
+          splitEl.style.setProperty('--gb-left-pct', `${pct}%`);
+        };
+        const onUp = () => {
+          splitterEl.classList.remove('dragging');
+          splitterEl.onpointermove = null;
+          splitterEl.onpointerup = null;
+          splitterEl.onpointercancel = null;
+          if (lastPct !== null) {
+            try { localStorage.setItem('gb_split_pct_v1', String(lastPct)); } catch {}
+          }
+        };
+        splitterEl.onpointermove = onMove;
+        splitterEl.onpointerup = onUp;
+        splitterEl.onpointercancel = onUp;
+      };
+      splitterEl.ondblclick = e => {
+        e.preventDefault();
+        splitEl.style.setProperty('--gb-left-pct', '50%');
+        try { localStorage.setItem('gb_split_pct_v1', '50'); } catch {}
+        if (typeof U.toast === 'function') U.toast('已恢复左右对半分 (50/50)', 'info');
+      };
     }
 
     // 顶部统一操作

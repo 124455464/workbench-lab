@@ -42,7 +42,7 @@
 | 动效与滚动条 | `wbPaneIn` / `wbCopyPop` / `wbToastIn` / `wbToastBar` / `wbModalIn` | 切页 `180ms` 淡入、滚动条 `8px` 半透明胶囊、遵循 `prefers-reduced-motion` |
 
 ### 4. 全局持久化键名清单
-- `index.html`：`wb_lab_tab_order_v1`、`wb_lab_exp_active_tab`、`wb_sidebar_pinned_v2`、`wb_group_collapsed_v1`、`wb_lab_wp_state`、`wb_lab_layout_v1`、`wb_lab_panel_order_v1`、`wb_lab_panel_style_v1`、`wb_lab_sub_order_v1`、`wb_lab_sub_style_v1`
+- `index.html`：`wb_lab_tab_order_v1`、`wb_lab_exp_active_tab`、`wb_sidebar_pinned_v2`、`wb_group_collapsed_v1`、`wb_lab_wp_state`、`wb_lab_layout_v1`、`wb_lab_panel_order_v1`、`wb_lab_panel_style_v1`、`wb_lab_sub_order_v1`、`wb_lab_sub_style_v1`、`wb_lab_sub_labels_v1`、`wb_lab_sub_spans_v1`
 - `core_utils.js`：`wb_lab_exp_idb_v1`、`wb_lab_exp_cloud_cfg`、`wb_lab_local_only_mods_v1`、`wb_lab_col_order_v1`、`wb_col_widths_v1`、`wb_table_heights_v1`、`wb_ocr_bg_keepalive_lock`
 
 ---
