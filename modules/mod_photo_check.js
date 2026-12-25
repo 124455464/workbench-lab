@@ -10,11 +10,14 @@
   const U = WB.Utils;
   const SCHEMA_VER = 3;
   const COMPANY_MODE_KEY = 'wb_photo_company_mode_v1';
-  let companyMode = (localStorage.getItem(COMPANY_MODE_KEY) === 'kps') ? 'kps' : 'hjf';
-  const getPhotoStoreKey = () => (companyMode === 'kps' ? 'kps_photo_check_db' : 'mod_photo_check');
+  const _pcSavedMode = localStorage.getItem(COMPANY_MODE_KEY);
+  let companyMode = (_pcSavedMode === 'kps' || _pcSavedMode === 'ost_vnext') ? _pcSavedMode : 'hjf';
+  const getPhotoStoreKey = () => (companyMode === 'kps' ? 'kps_photo_check_db' : (companyMode === 'ost_vnext' ? 'ost_vnext_photo_check_db' : 'mod_photo_check'));
   const getLedgerCfg = () => (companyMode === 'kps'
     ? { dbName: 'KPS_Ledger_DB_v1', masterKey: 'kps_master_records_v1', brand: 'KPS' }
-    : { dbName: 'HJF_Ledger_DB_v292', masterKey: 'hjf_master_records_v292', brand: 'HJF' });
+    : (companyMode === 'ost_vnext'
+      ? { dbName: 'OST_Ledger_DB_v1', masterKey: 'ost_vnext_master_records_v1', brand: 'OST(新)' }
+      : { dbName: 'HJF_Ledger_DB_v292', masterKey: 'hjf_master_records_v292', brand: 'HJF' }));
 
   const GAS_KEYWORDS = ['氧气', '乙炔', '二氧化碳', '氩气', '氮气', '丙烷', '液化气', '混合气', '丁烷气', '丁烷'];
   const DOC_REGEX = /(?:CCHF|CCKP|CK)\d{10,22}/gi;
@@ -1724,7 +1727,8 @@
       : '全部日期';
 
     const isKpsMode = companyMode === 'kps';
-    const brand = isKpsMode ? 'KPS' : 'HJF';
+    const isOstVnMode = companyMode === 'ost_vnext';
+    const brand = isKpsMode ? 'KPS' : (isOstVnMode ? 'OST(新)' : 'HJF');
 
     root.innerHTML = `
       <div class="panel">
@@ -1732,7 +1736,8 @@
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
             <span>📑 ${brand} 出库 PDF 核对</span>
             <div class="wb-seg-toggle" style="display:inline-flex;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;background:#f8fafc;">
-              <button type="button" id="p-mode-hjf" class="btn-sm" style="border:none;border-radius:0;padding:4px 12px;${!isKpsMode ? 'background:#1d4ed8;color:#fff;' : 'background:transparent;color:#475569;'}">HJF (CCHF)</button>
+              <button type="button" id="p-mode-hjf" class="btn-sm" style="border:none;border-radius:0;padding:4px 12px;${(!isKpsMode && !isOstVnMode) ? 'background:#1d4ed8;color:#fff;' : 'background:transparent;color:#475569;'}">HJF (CCHF)</button>
+              <button type="button" id="p-mode-ost-vn" class="btn-sm" style="border:none;border-radius:0;padding:4px 12px;${isOstVnMode ? 'background:#d97706;color:#fff;' : 'background:transparent;color:#475569;'}" title="OST 新体系（直连 OST_Ledger_DB_v1 历史出库底表）">OST(新)</button>
               <button type="button" id="p-mode-kps" class="btn-sm" style="border:none;border-radius:0;padding:4px 12px;${isKpsMode ? 'background:#0f766e;color:#fff;' : 'background:transparent;color:#475569;'}">KPS (CCKP)</button>
             </div>
           </div>
@@ -1901,7 +1906,7 @@
     `;
 
     if (WB.activeModId === 'mod_photo_check' && typeof WB.setFormatScope === 'function') {
-      WB.setFormatScope(companyMode === 'kps' ? 'kps' : '', companyMode === 'kps' ? 'KPS 照片核对' : '');
+      WB.setFormatScope(companyMode === 'kps' ? 'kps' : (companyMode === 'ost_vnext' ? 'ost_vnext' : ''), companyMode === 'kps' ? 'KPS 照片核对' : (companyMode === 'ost_vnext' ? 'OST(新) 照片核对' : ''));
     }
 
     const switchPhotoCompany = async nextMode => {
@@ -1913,11 +1918,13 @@
       renderModule(root);
       await hydrateState();
       renderModule(root);
-      U.toast(`已切换至 ${companyMode === 'kps' ? 'KPS (CCKP)' : 'HJF (CCHF)'} 出库照片核对`, 'info');
+      U.toast(`已切换至 ${companyMode === 'kps' ? 'KPS (CCKP)' : (companyMode === 'ost_vnext' ? 'OST(新)' : 'HJF (CCHF)')} 出库照片核对`, 'info');
     };
     const btnPModeHjf = root.querySelector('#p-mode-hjf');
+    const btnPModeOstVn = root.querySelector('#p-mode-ost-vn');
     const btnPModeKps = root.querySelector('#p-mode-kps');
     if (btnPModeHjf) btnPModeHjf.onclick = () => switchPhotoCompany('hjf');
+    if (btnPModeOstVn) btnPModeOstVn.onclick = () => switchPhotoCompany('ost_vnext');
     if (btnPModeKps) btnPModeKps.onclick = () => switchPhotoCompany('kps');
 
     U.wireToolsTrigger(root, '#p-tools-btn', '#p-tools-vault', '出库 PDF 核对 · 工具箱', '手动导入总账与清空底表/PDF 记录');

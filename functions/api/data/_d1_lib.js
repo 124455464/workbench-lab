@@ -58,6 +58,15 @@ export function canAccessModKey(session, modKey) {
   ) {
     return allowed.includes('mod_kps_embed');
   }
+  if (modKey === 'ost_vnext_16col_dedup_v1') {
+    return allowed.includes('mod_16col_yellow') || allowed.includes('mod_ost_embed') || allowed.includes('mod_ost');
+  }
+  if (modKey === 'ost_vnext_yellow_slip_db') {
+    return allowed.includes('mod_yellow_slip') || allowed.includes('mod_ost_embed') || allowed.includes('mod_ost');
+  }
+  if (modKey === 'ost_vnext_photo_check_db') {
+    return allowed.includes('mod_photo_check') || allowed.includes('mod_ost_embed') || allowed.includes('mod_ost');
+  }
   if (
     modKey === 'ost_vnext_ledger_db' ||
     modKey === 'ost_vnext_today_summary' ||
@@ -73,7 +82,7 @@ export function canAccessModKey(session, modKey) {
     return allowed.includes('mod_ost') || allowed.includes(modKey);
   }
   if (modKey === 'mod_gas_borrow') {
-    return allowed.includes('mod_gas_borrow') || allowed.includes('mod_hjf_embed') || allowed.includes('mod_16col_yellow');
+    return allowed.includes('mod_gas_borrow') || allowed.includes('mod_hjf_embed') || allowed.includes('mod_ost_embed') || allowed.includes('mod_16col_yellow');
   }
   return allowed.includes(modKey);
 }

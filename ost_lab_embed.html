@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OST 领料核算（新体系 · 暂按 HJF 模板） v3.4（隐藏表过滤 + 智能数量列校准 + 多文件批量连算）</title>
+  <title>OST 物资出库核算（新体系） v3.4（隐藏表过滤 + 智能数量列校准 + 多文件批量连算）</title>
   <script defer src="./vendor/tailwind.min.js"></script>
   <script defer src="./vendor/xlsx.bundle.js"></script>
   <script defer src="./vendor/exceljs.min.js"></script>
@@ -1090,8 +1090,8 @@
   <!-- 顶部标题与状态（精简单行，次要工具统一收进 ⚙️ 工具箱弹窗） -->
   <div class="hjf-top-banner bg-gradient-to-r from-blue-800 to-blue-600 text-white px-4 py-2 sm:px-5 sm:rounded-t-xl flex flex-wrap items-center justify-between gap-2">
     <div class="flex items-center gap-2.5">
-      <h1 class="text-base font-bold tracking-wide">HJF 物资出库核算</h1>
-      <button type="button" id="hjfStockBadge" onclick="openHjfStockModal('in')" class="text-[11.5px] bg-white/15 hover:bg-white/25 px-2.5 py-0.5 rounded-full font-semibold cursor-pointer transition" title="点击查看/搜索 HJF 在账实时现存量">📦 HJF实时现存量：未导入</button>
+      <h1 class="text-base font-bold tracking-wide">OST 物资出库核算</h1>
+      <button type="button" id="hjfStockBadge" onclick="openHjfStockModal('in')" class="text-[11.5px] bg-white/15 hover:bg-white/25 px-2.5 py-0.5 rounded-full font-semibold cursor-pointer transition" title="点击查看/搜索 OST 在账实时现存量">📦 OST实时现存量：未导入</button>
     </div>
     <div class="flex flex-wrap items-center gap-2 text-xs">
       <span id="engineHealthBadge" class="hidden"></span>
@@ -1130,12 +1130,12 @@
     </div>
   </div>
 
-  <!-- ⚙️ HJF 工具箱弹窗（收纳同步、维护车间/领料人、续接总账、自动防重、总现存量导入） -->
+  <!-- ⚙️ OST 工具箱弹窗（收纳同步、维护车间/领料人、续接总账、自动防重、总现存量导入） -->
   <div id="hjfToolsModal" class="hidden fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-4" onclick="if(event.target===this) toggleHjfToolsModal(false)">
     <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden">
       <div class="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
         <div>
-          <h3 class="text-sm font-bold text-slate-900">⚙️ HJF 工具箱与现存量底表管理</h3>
+          <h3 class="text-sm font-bold text-slate-900">⚙️ OST 工具箱与现存量底表管理</h3>
           <p class="text-[11.5px] text-slate-500 mt-0.5">云同步、人员映射维护、总账续接、防重开关及在账/不在帐总现存量导入</p>
         </div>
         <button onclick="toggleHjfToolsModal(false)" class="px-2.5 py-1 text-xs font-semibold rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700">✕ ESC</button>
@@ -1175,7 +1175,7 @@
             </div>
             <div class="p-3 rounded-xl border border-indigo-200 bg-indigo-50/40 space-y-2">
               <div class="flex items-center justify-between gap-2">
-                <span class="font-bold text-indigo-900">📦 HJF 原始现存量（在账实时扣减）</span>
+                <span class="font-bold text-indigo-900">📦 OST 原始现存量（在账实时扣减）</span>
                 <button type="button" onclick="clearHjfStockBase()" class="text-[11px] text-rose-600 hover:underline font-semibold">清空</button>
               </div>
               <div id="hjfStockCardStatus" class="text-[11.5px] text-slate-500 leading-relaxed min-h-[32px]">⚪ 尚未导入</div>
@@ -1312,7 +1312,7 @@
             <button type="button" onclick="loadSteelRowsFromWorktable()" class="h-8 px-3 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg shadow-xs" title="自动扫描上方工作台中的钢材或单重库已收录物料">🔗 从上方工作台自动载入钢材</button>
             <button type="button" onclick="loadSelectedWorkRowsToSteel()" class="h-8 px-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg" title="把上方工作台当前选中的任意行载入换算">📥 载入上方选中行</button>
             <button type="button" onclick="addBlankSteelCalcRow()" class="h-8 px-2.5 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-semibold rounded-lg">+ 手动加一行</button>
-            <button type="button" onclick="toggleSteelPasteBox()" class="h-8 px-2.5 bg-white hover:bg-amber-50 border border-amber-300 text-amber-900 font-semibold rounded-lg">📋 粘贴 HJF 格式</button>
+            <button type="button" onclick="toggleSteelPasteBox()" class="h-8 px-2.5 bg-white hover:bg-amber-50 border border-amber-300 text-amber-900 font-semibold rounded-lg">📋 粘贴 OST 格式</button>
             <span class="text-slate-300">|</span>
             <button type="button" onclick="setAllSteelCalcMode('pcs')" class="h-7 px-2 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 rounded">全按根/个</button>
             <button type="button" onclick="setAllSteelCalcMode('kg')" class="h-7 px-2 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 rounded">全按kg</button>
@@ -1334,10 +1334,10 @@
           </div>
         </div>
 
-        <!-- HJF 格式粘贴区（默认折叠，点击「粘贴 HJF 格式」展开） -->
+        <!-- OST 格式粘贴区（默认折叠，点击「粘贴 OST 格式」展开） -->
         <div id="steelPasteBox" class="hidden bg-amber-50/70 border border-amber-200 rounded-lg p-3 space-y-2">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="text-amber-950 font-semibold">直接从 Excel 或 HJF 出库表复制粘贴（支持：<code>编码 | 物资名称 | 数量 | 单位</code>，自动识别 <b>根/个/kg/吨/米</b>）：</span>
+            <span class="text-amber-950 font-semibold">直接从 Excel 或 OST 出库表复制粘贴（支持：<code>编码 | 物资名称 | 数量 | 单位</code>，自动识别 <b>根/个/kg/吨/米</b>）：</span>
             <div class="flex items-center gap-2">
               <select id="steelPasteModeSel" class="h-7 px-2 border border-amber-300 rounded bg-white text-slate-800">
                 <option value="auto">按原单位自动识别（根/个/kg/吨/米）</option>
@@ -2207,7 +2207,7 @@ async function syncGistNow(manual = false) {
         method: "POST",
         headers,
         body: JSON.stringify({
-          description: "HJF Material Ledger Backup",
+          description: "OST Material Ledger Backup",
           public: false,
           files: { [GIST_FILENAME]: { content: payload } }
         })
@@ -4892,7 +4892,7 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
       ? _baseStock.whList.slice()
       : String((_baseStock && _baseStock.warehouses) || "").split(/\s*\/\s*/).map(s => s.trim()).filter(Boolean);
     if (_stockWhs.length > 0) {
-      const _normWh = (w) => String(w || "").replace(/[（(][^）)]*[）)]/g, "").replace(/^HJF\s*/i, "").replace(/\s+/g, "").trim();
+      const _normWh = (w) => String(w || "").replace(/[（(][^）)]*[）)]/g, "").replace(/^(?:OST|HJF)\s*/i, "").replace(/\s+/g, "").trim();
       const _sameWh = (a, b) => {
         const na = _normWh(a), nb = _normWh(b);
         if (!na || !nb) return false;
@@ -5823,7 +5823,7 @@ const existingKeys = new Set();
     ).join("");
     workRows = [];
     renderWorkTable();
-    return setStatusBox("warn", `⚠️ 在 <b>${targetDate}</b> 下未筛选出有效领料行。${excludedSkipped > 0 ? `（已过滤非 HJF/王雷 记录 ${excludedSkipped} 条）` : ""}${foundDates.size > 0 ? `<br/>表内检测到的日期：${dateBtns}` : ""}${buildDateAuditHtml(state, targetDate)}`);
+    return setStatusBox("warn", `⚠️ 在 <b>${targetDate}</b> 下未筛选出有效领料行。${excludedSkipped > 0 ? `（已过滤非 OST/王雷 记录 ${excludedSkipped} 条）` : ""}${foundDates.size > 0 ? `<br/>表内检测到的日期：${dateBtns}` : ""}${buildDateAuditHtml(state, targetDate)}`);
   }
 
   // 标记每条记录是否已在请购审批/未开单列表中（pending / unopened / approved / rejected）
@@ -5891,7 +5891,7 @@ const existingKeys = new Set();
   const dedupSummary = dedupEnabled
     ? `工作台展示 <b>${displayCandidates.length}</b> 条新增行（新入底表 ${newRealRows.length} 条${hiddenParts.length ? `，${hiddenParts.join("，")}` : ""}）`
     : `工作台展示全部 <b>${displayCandidates.length}</b> 条（防重已关闭，已开/请购行已在左侧行号标注）`;
-  setStatusBox("ok", `✅ 核算完成${modeNote}！${dedupSummary}。${qtyLockHtml}${state.zeroQtySkipped > 0 ? ` 已过滤0数量 ${state.zeroQtySkipped} 条。` : ""}${excludedSkipped > 0 ? ` 已过滤非 HJF/王雷 ${excludedSkipped} 条。` : ""}${pgHitCount > 0 ? ` 命中不在帐总现存量 ${pgHitCount} 条。` : ""}${buildDateAuditHtml(state, targetDate)}${alertHtml}`);
+  setStatusBox("ok", `✅ 核算完成${modeNote}！${dedupSummary}。${qtyLockHtml}${state.zeroQtySkipped > 0 ? ` 已过滤0数量 ${state.zeroQtySkipped} 条。` : ""}${excludedSkipped > 0 ? ` 已过滤非 OST/王雷 ${excludedSkipped} 条。` : ""}${pgHitCount > 0 ? ` 命中不在帐总现存量 ${pgHitCount} 条。` : ""}${buildDateAuditHtml(state, targetDate)}${alertHtml}`);
   } catch (err) {
     console.error("runAudit failed:", err);
     setStatusBox("error", `❌ 核算过程发生异常：${escapeHtml(err && err.message ? err.message : String(err))}（请核对源单异常行）`);
@@ -7005,7 +7005,7 @@ async function copyMatrixWithHjfFormat(matrix, colOffset = 0) {
       await navigator.clipboard.write([new ClipboardItem({ "text/html": htmlBlob, "text/plain": textBlob })]);
       return true;
     } catch (e) {
-      console.warn("[HJF RichCopy fallback]", e);
+      console.warn("[OST RichCopy fallback]", e);
     }
   }
   copyTextToClipboard(plainText);
@@ -7571,7 +7571,7 @@ async function bootApp() {
 }
 
 // =========================================================================
-// 13. HJF 原始现存量实时扣减引擎 + 请购审批记录 + 完整无截断请购询问图
+// 13. OST 原始现存量实时扣减引擎 + 请购审批记录 + 完整无截断请购询问图
 // =========================================================================
 let hjfStockBase = [];       // [{ code, baseQty, name, spec, unit, warehouses }]
 let hjfStockMap = new Map(); // code -> { baseQty, name, spec, unit, warehouses }
@@ -7649,7 +7649,7 @@ function renderHjfStockBadge() {
   const card = document.getElementById("hjfStockCardStatus");
   if (!hjfStockMap.size) {
     if (el) {
-      el.textContent = "📦 HJF实时现存量：未导入";
+      el.textContent = "📦 OST实时现存量：未导入";
       el.className = "text-[11.5px] px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-700 font-semibold cursor-pointer transition";
     }
     if (card) {
@@ -7667,7 +7667,7 @@ function renderHjfStockBadge() {
     }
   }
   if (el) {
-    el.textContent = `📦 HJF实时现存量：在账 ${hjfStockMap.size} 项（已实时扣减 ${deductedItems} 笔出库 / ${usedCodes.size} 编码）`;
+    el.textContent = `📦 OST实时现存量：在账 ${hjfStockMap.size} 项（已实时扣减 ${deductedItems} 笔出库 / ${usedCodes.size} 编码）`;
     el.className = "text-[11.5px] px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-800 font-bold cursor-pointer transition";
   }
   if (card) {
@@ -7680,10 +7680,10 @@ function renderHjfStockBadge() {
 
 async function clearHjfStockBase() {
   if (!hjfStockBase.length) {
-    showToast("HJF 在账现存量已为空");
+    showToast("OST 在账现存量已为空");
     return;
   }
-  if (!confirm(`确定清空当前全部 ${hjfStockBase.length} 个 HJF 在账现存量编码吗？`)) return;
+  if (!confirm(`确定清空当前全部 ${hjfStockBase.length} 个 OST 在账现存量编码吗？`)) return;
   hjfStockBase = [];
   rebuildHjfStockMap();
   try { localStorage.removeItem("ost_vnext_in_stock_filename_v1"); } catch (_) {}
@@ -7694,7 +7694,7 @@ async function clearHjfStockBase() {
   renderHjfStockBadge();
   renderProcApprovalTable();
   if (typeof renderHjfStockModalTable === "function") renderHjfStockModalTable();
-  showToast("🗑️ 已清空 HJF 在账现存量");
+  showToast("🗑️ 已清空 OST 在账现存量");
 }
 window.clearHjfStockBase = clearHjfStockBase;
 
@@ -7786,10 +7786,10 @@ async function handleHjfStockUpload(file) {
     if (_inqM && !_inqM.classList.contains("hidden")) {
       renderProcurementPreview();
     }
-    showToast(`✅ HJF 原始现存量载入成功：共 ${hjfStockBase.length} 个在账编码（已自动关联历史出库底表实时扣减）`);
+    showToast(`✅ OST 原始现存量载入成功：共 ${hjfStockBase.length} 个在账编码（已自动关联历史出库底表实时扣减）`);
   } catch (err) {
     console.error(err);
-    showToast("❌ HJF 现存量导入失败：" + err.message);
+    showToast("❌ OST 现存量导入失败：" + err.message);
   }
 }
 
@@ -8227,7 +8227,7 @@ function renderHjfStockModalTable() {
     return;
   }
 
-  // 默认：HJF 在账实时现存量
+  // 默认：OST 在账实时现存量
   if (thead) {
     thead.innerHTML = `<tr>
       <th class="px-2 py-2 text-left whitespace-nowrap">物料编码（点选复制）</th>
@@ -9396,7 +9396,7 @@ function renderProcurementPreview() {
   const deptPrefix = askDept ? `【${askDept}】` : "";
   ctx.fillStyle = "#1e3a8a";
   ctx.font = "bold 18px 'Microsoft YaHei', sans-serif";
-  ctx.fillText(`${deptPrefix}HJF ${whLabel} 领料请购确认清单（${bizDate} · 共 ${rows.length} 项）`, padX, 34);
+  ctx.fillText(`${deptPrefix}OST ${whLabel} 领料请购确认清单（${bizDate} · 共 ${rows.length} 项）`, padX, 34);
 
   let y = titleH;
   ctx.fillStyle = "#1e293b";
@@ -9508,7 +9508,7 @@ async function downloadProcurementImage() {
   const bizDate = document.getElementById("dateInput")?.value || "today";
   const a = document.createElement("a");
   a.href = canvas.toDataURL("image/png");
-  a.download = `HJF请购确认${askDept ? "_" + askDept : ""}_${bizDate}.png`;
+  a.download = `OST请购确认${askDept ? "_" + askDept : ""}_${bizDate}.png`;
   a.click();
 }
 window.downloadProcurementImage = downloadProcurementImage;

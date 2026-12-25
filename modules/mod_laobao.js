@@ -372,7 +372,13 @@
     ostHitsByCode: {},       // code -> [{ code, name, spec, wh, loc, locName, catCode, catName, qty }]
     ostCodeCount: 0,
     ostPersonMap: {},        // dept -> OST 领料人（与 HJF 完全独立，与 mod_ost.js 双向共用）
-    ostPersonCount: 0
+    ostPersonCount: 0,
+    ostVnextCodeByCat: {},   // OST(新) 14列 HJF模板现存量编码（直读 OST_Ledger_DB_v1）
+    ostVnextStockByCat: {},
+    ostVnextStockByCode: {},
+    ostVnextCodeCount: 0,
+    ostVnextPersonMap: {},   // OST(新) 领料人（合并 ost_dept_persons_v1 + ost_vnext_custom_person_maps_v1）
+    ostVnextPersonCount: 0
   };
 
   /** 与 hjf_lab_embed.html DEPT_MAPS 1:1 同步的 HJF 部门标准预设（项目号/产线/收支项目/英文前缀/默认领料人/排序） */
@@ -715,10 +721,46 @@
       const ostPm = indexPersonMaps((ostPersonList || []).map(m => ({ dept: m.std || m.dept, person: m.person })));
       extCache.ostPersonMap = ostPm.map;
       extCache.ostPersonCount = (ostPersonList || []).length;
+
+      // OST(新) 14列 HJF模板现存量与领料人缓存（独立读取 OST_Ledger_DB_v1，不与旧 OST 或 HJF 混淆）
+      let ostVnPersonRaw = null;
+      let ostVnStockBase = [];
+      let ostVnOffStock = [];
+      try {
+        const ostVnKv = await readIdbKvKeys('OST_Ledger_DB_v1', [
+          'ost_vnext_custom_person_maps_v1',
+          'ost_vnext_stock_base_v1',
+          'ost_vnext_off_stock_total_v1'
+        ]);
+        ostVnPersonRaw = ostVnKv.ost_vnext_custom_person_maps_v1;
+        ostVnStockBase = Array.isArray(ostVnKv.ost_vnext_stock_base_v1) ? ostVnKv.ost_vnext_stock_base_v1 : [];
+        ostVnOffStock = Array.isArray(ostVnKv.ost_vnext_off_stock_total_v1) ? ostVnKv.ost_vnext_off_stock_total_v1 : [];
+        if ((!ostVnPersonRaw || (typeof ostVnPersonRaw === 'object' && Object.keys(ostVnPersonRaw).length === 0)) && ostVnStockBase.length === 0) {
+          if (WB.Store && typeof WB.Store.checkD1Available === 'function' && await WB.Store.checkD1Available()) {
+            const r = await fetch('/api/data/ost_vnext_ledger_db', { credentials: 'same-origin' });
+            if (r.ok) {
+              const j = await r.json();
+              if (j && j.ok && j.exists && j.data) {
+                if (!ostVnPersonRaw && j.data.customPersonMaps) ostVnPersonRaw = j.data.customPersonMaps;
+                if (!ostVnStockBase.length && Array.isArray(j.data.hjfStockBase)) ostVnStockBase = j.data.hjfStockBase;
+                if (!ostVnOffStock.length && Array.isArray(j.data.offStockItems)) ostVnOffStock = j.data.offStockItems;
+              }
+            }
+          }
+        }
+      } catch (_) {}
+      const ostVnRes = buildStockCodeMap([...ostVnStockBase, ...ostVnOffStock]);
+      extCache.ostVnextCodeByCat = ostVnRes.codeByCat;
+      extCache.ostVnextStockByCat = ostVnRes.stockByCat;
+      extCache.ostVnextStockByCode = ostVnRes.stockByCode;
+      extCache.ostVnextCodeCount = Object.keys(ostVnRes.codeByCat).length;
+      const ostVnPm = indexPersonMaps(ostVnPersonRaw);
+      extCache.ostVnextPersonMap = { ...extCache.ostPersonMap, ...ostVnPm.map };
+      extCache.ostVnextPersonCount = Object.keys(extCache.ostVnextPersonMap).length;
       extCache.loaded = true;
 
       if (!silent) {
-        U.toast(`缓存已刷新：HJF领料人 ${extCache.hjfPersonCount}+${HJF_DEPT_PRESETS.length} / OST领料人 ${extCache.ostPersonCount} / HJF编码 ${extCache.hjfCodeCount} / OST现存量 ${extCache.ostCodeCount} 编码`, 'success');
+        U.toast(`缓存已刷新：HJF领料人 ${extCache.hjfPersonCount}+${HJF_DEPT_PRESETS.length} / OST领料人 ${extCache.ostPersonCount} / HJF编码 ${extCache.hjfCodeCount} / OST现存量 ${extCache.ostCodeCount} / OST(新)编码 ${extCache.ostVnextCodeCount}`, 'success');
       }
     } catch (err) {
       if (!silent) U.toast('刷新缓存失败：' + (err && err.message || err), 'warn');
@@ -840,6 +882,16 @@
       if (nk && extCache.ostPersonMap[nk]) return extCache.ostPersonMap[nk];
       return '';
     }
+    if (co === 'OST_VN') {
+      if (extCache.ostVnextPersonMap[clean]) return extCache.ostVnextPersonMap[clean];
+      const nk = normDeptKey(clean);
+      if (nk && extCache.ostVnextPersonMap[nk]) return extCache.ostVnextPersonMap[nk];
+      if (WB.OstDeptPersons && typeof WB.OstDeptPersons.resolveByDept === 'function') {
+        const hitList = WB.OstDeptPersons.resolveByDept(clean);
+        if (hitList && hitList.length) return hitList[0];
+      }
+      return '';
+    }
     if (extCache.hjfPersonMap[clean]) return extCache.hjfPersonMap[clean];
     const nk = normDeptKey(clean);
     if (nk && extCache.hjfPersonMap[nk]) return extCache.hjfPersonMap[nk];
@@ -860,6 +912,9 @@
       syncLiveOstStockIfNeeded();
       return extCache.ostCodeByCat[cat] || '';
     }
+    if (co === 'OST_VN') {
+      return extCache.ostVnextCodeByCat[cat] || '';
+    }
     return extCache.hjfCodeByCat[cat] || '';
   }
 
@@ -877,8 +932,9 @@
         stockQty: ostInfo.stockQty
       };
     }
-    const stockByCode = extCache.hjfStockByCode;
-    const stockByCat = extCache.hjfStockByCat;
+    const isOstVn = co === 'OST_VN';
+    const stockByCode = isOstVn ? extCache.ostVnextStockByCode : extCache.hjfStockByCode;
+    const stockByCat = isOstVn ? extCache.ostVnextStockByCat : extCache.hjfStockByCat;
     const catRec = stockByCat[cat] || null;
     const hasCodeStock = Boolean(code && Object.prototype.hasOwnProperty.call(stockByCode, code));
     return {
@@ -3754,6 +3810,8 @@
       const hjfOutRows = [];
       const hjfOutMeta = [];
       const ostOutRaw = [];
+      const ostVnextOutRows = [];
+      const ostVnextOutMeta = [];
       const defaultNextMonthRemark = getNextMonthLaobaoRemark();
 
       // 按 HJF 标准车间顺序排序（未命中的排在末尾），保证出库表顺序与 HJF 核算面板一致
@@ -3770,7 +3828,7 @@
         const label = wsObj.label;
         const isOst = (w.expectedCompany || 'HJF') === 'OST';
         const co = isOst ? 'OST' : 'HJF';
-        const preset = !isOst ? matchHjfDeptPreset(label) : null;
+        const preset = matchHjfDeptPreset(label);
         const isLogistics = /行政|人事|财务|后勤|食堂|宿舍|IT|信息|总经办|翻译|接待|综合部|法务|审计/i.test(label);
         const isPower = /电厂|动力/i.test(label);
         const isOxygen = /氧气站|空压站/i.test(label);
@@ -3859,6 +3917,56 @@
               usagePosVal
             ];
             ostOutRaw.push({ row, meta, stockWhHint: stockInfo.stockWhHint || wh });
+
+            // 同时生成 OST(新) 14列（按 HJF 模板，独立覆盖键与 OST_Ledger_DB_v1 缓存，不与旧 OST 互窜）
+            const vnRowKey = `OST_VN||${label}||${cat}`;
+            const vnCodeKey = `OST_VN||${cat}`;
+            const vnPersonKey = `OST_VN||${label}`;
+            const vnRf = ov.rowFields[vnRowKey] || {};
+            const vnCode = Object.prototype.hasOwnProperty.call(ov.codeByCat, vnCodeKey)
+              ? ov.codeByCat[vnCodeKey]
+              : (resolveCachedCode('OST_VN', cat) || reqMeta.code || '');
+            const vnStockInfo = resolveCachedStockInfo('OST_VN', cat, vnCode);
+            const vnRawPerson = sheetPerson || sanitizePersonName(resolveCachedPerson(label, 'OST_VN')) || '';
+            const vnPerson = Object.prototype.hasOwnProperty.call(ov.personByWs, vnPersonKey)
+              ? ov.personByWs[vnPersonKey]
+              : formatPersonWithWorkshopEn(label, vnRawPerson, 'OST');
+            const vnWh = vnRf.wh !== undefined ? vnRf.wh : (vnStockInfo.wh || '通用仓');
+            const vnUnit = vnRf.unit !== undefined ? vnRf.unit : defaultUnit;
+            const vnRemark = vnRf.remark !== undefined ? vnRf.remark : defaultNextMonthRemark;
+            // TODO(OST新规则确定后替换): 项目号/生产线/收支项目暂按 HJF 结构预填
+            const vnDefaultProj = preset
+              ? preset.project
+              : (isOxygen ? 'HF999999999YQ9999' : (isPower ? 'HF999999999DC9999' : (isLogistics ? 'HF99999999999SSRS' : 'HF999999999NT9999')));
+            const vnDefaultLine = preset
+              ? preset.line
+              : (isPower ? '电厂共用' : (isLogistics ? '无生产线' : '镍铁冶炼共用'));
+            const vnDefaultSubject = preset
+              ? preset.subject
+              : (isLogistics ? '660224' : '510129');
+            ostVnextOutRows.push([
+              label,
+              vnPerson,
+              vnWh,
+              vnCode,
+              cat,
+              U.fmtNum(dedQty),
+              vnUnit,
+              vnRf.proj !== undefined ? vnRf.proj : vnDefaultProj,
+              vnRf.line !== undefined ? vnRf.line : vnDefaultLine,
+              vnRf.usage !== undefined ? vnRf.usage : '劳保用品',
+              vnRf.subject !== undefined ? vnRf.subject : vnDefaultSubject,
+              vnRemark,
+              vnRf.delivery !== undefined ? vnRf.delivery : '',
+              vnRf.yellowSlip !== undefined ? vnRf.yellowSlip : ''
+            ]);
+            ostVnextOutMeta.push({
+              co: 'OST_VN', label, cat, rowKey: vnRowKey, codeKey: vnCodeKey, personKey: vnPersonKey,
+              origQty, dedQty, code: vnCode, stockQty: vnStockInfo.stockQty,
+              missingCode: !U.cleanStr(vnCode),
+              missingPerson: !U.cleanStr(vnPerson) || (/^[A-Za-z0-9\s()]+$/.test(U.cleanStr(vnPerson)) && !vnRawPerson && !Object.prototype.hasOwnProperty.call(ov.personByWs, vnPersonKey)),
+              totalDemand: 0, lowStock: false
+            });
           } else {
             const defaultProj = preset
               ? preset.project
@@ -3935,11 +4043,12 @@
 
       const hjfOutStats = finalizeStats(hjfOutMeta);
       const ostOutStats = finalizeStats(ostOutMeta);
+      const ostVnextOutStats = finalizeStats(ostVnextOutMeta);
 
-      return { hjfOutHeaders, hjfOutRows, hjfOutMeta, hjfOutStats, ostOutHeaders, ostOutRows, ostOutMeta, ostOutStats };
+      return { hjfOutHeaders, hjfOutRows, hjfOutMeta, hjfOutStats, ostOutHeaders, ostOutRows, ostOutMeta, ostOutStats, ostVnextOutRows, ostVnextOutMeta, ostVnextOutStats };
     }
 
-    const { hjfOutHeaders, hjfOutRows, hjfOutMeta, hjfOutStats, ostOutHeaders, ostOutRows, ostOutMeta, ostOutStats } = buildOutboundTables(perWsDed, allCats);
+    const { hjfOutHeaders, hjfOutRows, hjfOutMeta, hjfOutStats, ostOutHeaders, ostOutRows, ostOutMeta, ostOutStats, ostVnextOutRows, ostVnextOutMeta, ostVnextOutStats } = buildOutboundTables(perWsDed, allCats);
     const overrideCount = Object.keys(ov.codeByCat).length + Object.keys(ov.personByWs).length + Object.keys(ov.qtyByKey).length + Object.keys(ov.rowFields).length;
     const qtySourceNotes = scoped
       .filter(w => w.qtyDiffNote || (w.qtySource && w.qtySource !== '人员表累加'))
@@ -3971,6 +4080,7 @@
       overrideCount,
       hjfOutHeaders, hjfOutRows, hjfOutMeta, hjfOutStats,
       ostOutHeaders, ostOutRows, ostOutMeta, ostOutStats,
+      ostVnextOutRows, ostVnextOutMeta, ostVnextOutStats,
       qtySourceNotes,
       scopedCount: scoped.length
     };
@@ -4154,11 +4264,13 @@
           <button class="btn ${state.viewMode === 'workshops' ? 'btn-primary' : ''}" id="l-v-ws" title="已导入车间清单">车间 (${agg.scopedCount}${isAllMode ? '' : `/${state.workshops.length}`})</button>
           <button class="btn ${state.viewMode === 'detail' ? 'btn-primary' : ''}" id="l-v-detail" title="未休假发放明细">明细</button>
           <button class="btn ${state.viewMode === 'out_hjf' ? 'btn-primary' : ''}" id="l-v-out-hjf" style="${state.viewMode === 'out_hjf' ? '' : 'border-color:#93c5fd;color:#1d4ed8;background:#eff6ff;'}" title="HJF 劳保出库表">HJF出库 (${agg.hjfOutRows.length})</button>
-          <button class="btn ${state.viewMode === 'out_ost' ? 'btn-primary' : ''}" id="l-v-out-ost" style="${state.viewMode === 'out_ost' ? '' : 'border-color:#5eead4;color:#0f766e;background:#f0fdfa;'}" title="OST 劳保出库表">OST出库 (${agg.ostOutRows.length})</button>
+          <button class="btn ${state.viewMode === 'out_ost' ? 'btn-primary' : ''}" id="l-v-out-ost" style="${state.viewMode === 'out_ost' ? '' : 'border-color:#5eead4;color:#0f766e;background:#f0fdfa;'}" title="OST 劳保出库表（旧版）">OST出库 (${agg.ostOutRows.length})</button>
+          <button class="btn ${state.viewMode === 'out_ost_vnext' ? 'btn-primary' : ''}" id="l-v-out-ost-vn" style="${state.viewMode === 'out_ost_vnext' ? '' : 'border-color:#fcd34d;color:#92400e;background:#fffbeb;'}" title="OST(新) 劳保出库表（按 HJF 14 列模板）">OST(新)出库 (${agg.ostVnextOutRows.length})</button>
           ${state.viewMode === 'matrix' && agg.matrixRows.length > 0 ? `<span style="flex:1"></span><button class="btn" id="l-copy-matrix" style="border-color:#93c5fd;color:#1d4ed8;background:#eff6ff;" title="复制原总表到剪贴板">📋 复制</button>` : ''}
           ${state.viewMode === 'deducted' && agg.dedMatrixRows.length > 0 ? `<span style="flex:1"></span><button class="btn" id="l-copy-deducted" style="border-color:#5eead4;color:#0f766e;background:#f0fdfa;" title="复制扣减后总表到剪贴板">📋 复制</button>` : ''}
           ${state.viewMode === 'out_hjf' && agg.hjfOutRows.length > 0 ? `<span style="flex:1"></span><button class="btn" id="l-copy-out-hjf" style="border-color:#93c5fd;color:#1d4ed8;background:#eff6ff;" title="复制 HJF 出库表到剪贴板">📋 复制</button>` : ''}
           ${state.viewMode === 'out_ost' && agg.ostOutRows.length > 0 ? `<span style="flex:1"></span><button class="btn" id="l-copy-out-ost" style="border-color:#5eead4;color:#0f766e;background:#f0fdfa;" title="复制 OST 出库表到剪贴板">📋 复制</button>` : ''}
+          ${state.viewMode === 'out_ost_vnext' && agg.ostVnextOutRows.length > 0 ? `<span style="flex:1"></span><button class="btn" id="l-copy-out-ost-vn" style="border-color:#fcd34d;color:#92400e;background:#fffbeb;" title="复制 OST(新) 14 列劳保出库表到剪贴板">📋 复制</button>` : ''}
         </div>
       </div>
 
@@ -4192,9 +4304,10 @@
             ${state.deductFileName ? `<span class="pill pill-blue">${U.escHtml(state.deductFileName)}</span>` : ''}
           </div>
         ` : ''}
-        ${(state.viewMode === 'out_hjf' || state.viewMode === 'out_ost') ? (() => {
+        ${(state.viewMode === 'out_hjf' || state.viewMode === 'out_ost' || state.viewMode === 'out_ost_vnext') ? (() => {
           const isOstBar = state.viewMode === 'out_ost';
-          const st = isOstBar ? agg.ostOutStats : agg.hjfOutStats;
+          const isOstVnBar = state.viewMode === 'out_ost_vnext';
+          const st = isOstBar ? agg.ostOutStats : (isOstVnBar ? agg.ostVnextOutStats : agg.hjfOutStats);
           const curF = state.outFilter || 'ALL';
           const mkBtn = (key, text, warnStyle) => {
             const on = curF === key;
@@ -4209,7 +4322,7 @@
               ${isOstBar ? `<button class="btn" id="l-batch-date" title="一键统一设置当前 OST 全部出库行的日期（如 2026-12-20）">📅 填日期</button>` : ''}
               <button class="btn" id="l-refresh-cache" title="只读刷新 HJF 领料人缓存与 HJF/OST 现存量编码/货位/库存缓存">🔄 刷新</button>
               <button class="btn btn-danger" id="l-reset-out-edit" ${agg.overrideCount === 0 ? 'disabled' : ''} title="清空劳保出库表的手动与回导修改，恢复默认计算结果">↺ 重置${agg.overrideCount > 0 ? ` (${agg.overrideCount})` : ''}</button>
-              <span class="pill pill-blue" style="font-size:11.5px;" title="已加载外部编码与领料人缓存">HJF领料人 ${extCache.hjfPersonCount}+${HJF_DEPT_PRESETS.length} / OST领料人 ${extCache.ostPersonCount} / HJF编码 ${extCache.hjfCodeCount} / OST编码 ${extCache.ostCodeCount}</span>
+              <span class="pill pill-blue" style="font-size:11.5px;" title="已加载外部编码与领料人缓存">HJF领料人 ${extCache.hjfPersonCount}+${HJF_DEPT_PRESETS.length} / OST领料人 ${extCache.ostPersonCount} / HJF编码 ${extCache.hjfCodeCount} / OST编码 ${extCache.ostCodeCount} / OST(新)编码 ${extCache.ostVnextCodeCount}</span>
             </div>
             <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:11.5px;">
               <span style="color:#475569;font-weight:700;">排查：</span>
@@ -4575,6 +4688,8 @@
     root.querySelector('#l-v-detail').onclick = () => { state.viewMode = 'detail'; state.page = 1; persistState(); renderModule(root); };
     root.querySelector('#l-v-out-hjf').onclick = () => { state.viewMode = 'out_hjf'; state.page = 1; persistState(); renderModule(root); };
     root.querySelector('#l-v-out-ost').onclick = () => { state.viewMode = 'out_ost'; state.page = 1; persistState(); renderModule(root); };
+    const btnOutOstVn = root.querySelector('#l-v-out-ost-vn');
+    if (btnOutOstVn) btnOutOstVn.onclick = () => { state.viewMode = 'out_ost_vnext'; state.page = 1; persistState(); renderModule(root); };
 
     const copyMatrixRows = async (headers, rows, toastMsg) => {
       const lines = [
@@ -4620,6 +4735,14 @@
         agg.ostOutHeaders,
         agg.ostOutRows,
         `已复制 OST 劳保出库表（${agg.ostOutRows.length} 行），可直接粘贴至 Excel`
+      );
+    }
+    const btnCopyOutOstVn = root.querySelector('#l-copy-out-ost-vn');
+    if (btnCopyOutOstVn) {
+      btnCopyOutOstVn.onclick = () => copyMatrixRows(
+        agg.hjfOutHeaders,
+        agg.ostVnextOutRows,
+        `已复制 OST(新) 14 列劳保出库表（${agg.ostVnextOutRows.length} 行），可直接粘贴至 Excel`
       );
     }
 
@@ -4694,8 +4817,13 @@
 
       // 优先选择与当前公司匹配的出库表工作表
       const sheetOrder = parsed.sheetNames.slice().sort((a, b) => {
-        const sa = (targetCo === 'OST' ? (/OST.*出库/i.test(a) ? 10 : 0) : (/HJF.*出库/i.test(a) ? 10 : 0)) + (/出库/i.test(a) ? 5 : 0);
-        const sb = (targetCo === 'OST' ? (/OST.*出库/i.test(b) ? 10 : 0) : (/HJF.*出库/i.test(b) ? 10 : 0)) + (/出库/i.test(b) ? 5 : 0);
+        const scoreOf = (nm) => {
+          if (targetCo === 'OST_VN') return /OST\(新\).*出库|OST新.*出库/i.test(nm) ? 12 : (/OST.*出库/i.test(nm) ? 8 : 0);
+          if (targetCo === 'OST') return (!/OST\(新\)/i.test(nm) && /OST.*出库/i.test(nm)) ? 10 : 0;
+          return /HJF.*出库/i.test(nm) ? 10 : 0;
+        };
+        const sa = scoreOf(a) + (/出库/i.test(a) ? 5 : 0);
+        const sb = scoreOf(b) + (/出库/i.test(b) ? 5 : 0);
         return sb - sa;
       });
 
@@ -4823,7 +4951,7 @@
     const btnUpOutEdit = root.querySelector('#l-up-out-edit');
     const inOutEdit = root.querySelector('#l-in-out-edit');
     const handleOutEditFiles = async (files) => {
-      const targetCo = state.viewMode === 'out_ost' ? 'OST' : 'HJF';
+      const targetCo = state.viewMode === 'out_ost' ? 'OST' : (state.viewMode === 'out_ost_vnext' ? 'OST_VN' : 'HJF');
       for (const f of files) {
         try { await importEditedOutboundFile(f, targetCo); }
         catch (err) { U.toast('回导已修改出库表失败：' + err.message, 'error'); }
@@ -5073,6 +5201,9 @@
       if (agg.ostOutRows.length) {
         sheets.push({ name: 'OST劳保出库表', headers: agg.ostOutHeaders, rows: agg.ostOutRows, textCols: [3, 12], numCols: [5] });
       }
+      if (agg.ostVnextOutRows.length) {
+        sheets.push({ name: 'OST(新)劳保出库表(14列)', headers: agg.hjfOutHeaders, rows: agg.ostVnextOutRows, textCols: [3], numCols: [5] });
+      }
       sheets.push({ name: '各车间汇总对比', headers: ['来源文件', '工作表', '识别公司', '未休假人数', '中方/印方', '跳过休假人数', '问题人数', '数量来源与差额说明'], rows: agg.wsRows, numCols: [3, 5, 6] });
       if (agg.allIssues.length) {
         sheets.push({ name: '问题人员核对清单', headers: ['来源车间表', '序号', '岗位/部门', '姓名', 'ID卡号', '中/印方', '问题类型', '核对说明'], rows: agg.allIssues, textCols: [4] });
@@ -5198,15 +5329,16 @@
       const btnNext = box.querySelector('#l-iss-next');
       if (btnPrev) btnPrev.onclick = () => { state.page = Math.max(1, curPage - 1); renderModule(root); };
       if (btnNext) btnNext.onclick = () => { state.page = Math.min(totalPages, curPage + 1); renderModule(root); };
-    } else if (state.viewMode === 'out_hjf' || state.viewMode === 'out_ost') {
+    } else if (state.viewMode === 'out_hjf' || state.viewMode === 'out_ost' || state.viewMode === 'out_ost_vnext') {
       ensureOutGridStyles();
       const isOstView = state.viewMode === 'out_ost';
+      const isOstVnView = state.viewMode === 'out_ost_vnext';
       if (typeof WB.setActiveFmtSub === 'function') {
-        WB.setActiveFmtSub(isOstView ? 'out_ost' : 'out_hjf', isOstView ? 'OST劳保出库' : 'HJF劳保出库');
+        WB.setActiveFmtSub(isOstView ? 'out_ost' : (isOstVnView ? 'out_ost_vnext' : 'out_hjf'), isOstView ? 'OST劳保出库' : (isOstVnView ? 'OST(新)劳保出库' : 'HJF劳保出库'));
       }
       const headers = isOstView ? agg.ostOutHeaders : agg.hjfOutHeaders;
-      const rows = isOstView ? agg.ostOutRows : agg.hjfOutRows;
-      const metas = isOstView ? agg.ostOutMeta : agg.hjfOutMeta;
+      const rows = isOstView ? agg.ostOutRows : (isOstVnView ? agg.ostVnextOutRows : agg.hjfOutRows);
+      const metas = isOstView ? agg.ostOutMeta : (isOstVnView ? agg.ostVnextOutMeta : agg.hjfOutMeta);
 
       root.querySelectorAll('.l-out-flt').forEach(btn => {
         btn.onclick = () => {
@@ -5220,7 +5352,7 @@
       if (btnBatchRemark) {
         btnBatchRemark.onclick = () => {
           const curDefault = getNextMonthLaobaoRemark();
-          const val = window.prompt(`批量修改当前 ${isOstView ? 'OST' : 'HJF'} 全部 ${metas.length} 行备注为：`, curDefault);
+          const val = window.prompt(`批量修改当前 ${isOstView ? 'OST' : (isOstVnView ? 'OST(新)' : 'HJF')} 全部 ${metas.length} 行备注为：`, curDefault);
           if (val === null) return;
           pushOutUndo();
           const cleanVal = U.cleanStr(val);
@@ -5792,7 +5924,7 @@
 
         document.addEventListener('keydown', e => {
           if (WB.activeModId !== 'mod_laobao') return;
-          if (state.viewMode !== 'out_hjf' && state.viewMode !== 'out_ost') return;
+          if (state.viewMode !== 'out_hjf' && state.viewMode !== 'out_ost' && state.viewMode !== 'out_ost_vnext') return;
           const ctx = outGridState.ctx;
           if (!ctx || outGridState.editing) return;
           const ae = document.activeElement;
@@ -5856,7 +5988,7 @@
 
         document.addEventListener('paste', e => {
           if (WB.activeModId !== 'mod_laobao') return;
-          if (state.viewMode !== 'out_hjf' && state.viewMode !== 'out_ost') return;
+          if (state.viewMode !== 'out_hjf' && state.viewMode !== 'out_ost' && state.viewMode !== 'out_ost_vnext') return;
           const ctx = outGridState.ctx;
           if (!ctx || outGridState.editing || !outGridState.active) return;
           const ae = document.activeElement;

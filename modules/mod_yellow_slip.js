@@ -7,8 +7,9 @@
 
   const U = WB.Utils;
   const COMPANY_MODE_KEY = 'wb_ys_company_mode_v1';
-  let companyMode = (localStorage.getItem(COMPANY_MODE_KEY) === 'kps') ? 'kps' : 'hjf';
-  const getYellowStoreKey = () => (companyMode === 'kps' ? 'kps_yellow_slip_db' : 'mod_yellow_slip');
+  const _ysSavedMode = localStorage.getItem(COMPANY_MODE_KEY);
+  let companyMode = (_ysSavedMode === 'kps' || _ysSavedMode === 'ost_vnext') ? _ysSavedMode : 'hjf';
+  const getYellowStoreKey = () => (companyMode === 'kps' ? 'kps_yellow_slip_db' : (companyMode === 'ost_vnext' ? 'ost_vnext_yellow_slip_db' : 'mod_yellow_slip'));
   const HEADERS_16 = [
     '库存组织', '单据号', '出库日期', '仓库', '出入库类型', '领料部门',
     '物料编码', '物料名称', '单位', '实发数量', '备注', '行备注',
@@ -3783,14 +3784,18 @@
       const kSub = rawSub ? `kps_${rawSub}` : 'kps';
       const kLabel = rawSub === 'hjf' ? 'KPS 台账' : (rawSub ? `KPS·${SUB_FMT_LABELS[rawSub]}` : 'KPS 黄单');
       WB.setFormatScope(kSub, kLabel);
+    } else if (companyMode === 'ost_vnext') {
+      const oSub = rawSub ? `ost_vnext_${rawSub}` : 'ost_vnext';
+      const oLabel = rawSub === 'hjf' ? 'OST(新) 台账' : (rawSub ? `OST(新)·${SUB_FMT_LABELS[rawSub]}` : 'OST(新) 黄单');
+      WB.setFormatScope(oSub, oLabel);
     } else {
       WB.setFormatScope(rawSub, rawSub ? SUB_FMT_LABELS[rawSub] : '');
     }
   }
 
   function getSubFmtKey(subKey) {
-    const prefix = companyMode === 'kps' ? 'kps_' : '';
-    return SUB_FMT_LABELS[subKey] ? `mod_yellow_slip::${prefix}${subKey}` : (companyMode === 'kps' ? 'mod_yellow_slip::kps' : 'mod_yellow_slip');
+    const prefix = companyMode === 'kps' ? 'kps_' : (companyMode === 'ost_vnext' ? 'ost_vnext_' : '');
+    return SUB_FMT_LABELS[subKey] ? `mod_yellow_slip::${prefix}${subKey}` : (companyMode === 'kps' ? 'mod_yellow_slip::kps' : (companyMode === 'ost_vnext' ? 'mod_yellow_slip::ost_vnext' : 'mod_yellow_slip'));
   }
 
   function getSubFmtInfo(subKey) {
@@ -4421,7 +4426,8 @@
       : `background:#fff;color:#334155;border-color:#cbd5e1;`;
 
     const isKpsMode = companyMode === 'kps';
-    const primaryBrand = isKpsMode ? 'KPS' : 'HJF';
+    const isOstVnMode = companyMode === 'ost_vnext';
+    const primaryBrand = isKpsMode ? 'KPS' : (isOstVnMode ? 'OST(新)' : 'HJF');
 
     root.innerHTML = `
       <div class="panel" style="margin-bottom:10px;">
@@ -4429,7 +4435,8 @@
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
             <span>📄 黄单回收核对</span>
             <div class="wb-seg-toggle" style="display:inline-flex;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;background:#f8fafc;">
-              <button type="button" id="y-mode-hjf" class="btn-sm" style="border:none;border-radius:0;padding:4px 12px;${!isKpsMode ? 'background:#1d4ed8;color:#fff;' : 'background:transparent;color:#475569;'}">HJF (CCHF)</button>
+              <button type="button" id="y-mode-hjf" class="btn-sm" style="border:none;border-radius:0;padding:4px 12px;${(!isKpsMode && !isOstVnMode) ? 'background:#1d4ed8;color:#fff;' : 'background:transparent;color:#475569;'}">HJF (CCHF)</button>
+              <button type="button" id="y-mode-ost-vn" class="btn-sm" style="border:none;border-radius:0;padding:4px 12px;${isOstVnMode ? 'background:#d97706;color:#fff;' : 'background:transparent;color:#475569;'}" title="OST 新体系（按 HJF 16 列格式，旧 OST 保留不动）">OST(新)</button>
               <button type="button" id="y-mode-kps" class="btn-sm" style="border:none;border-radius:0;padding:4px 12px;${isKpsMode ? 'background:#0f766e;color:#fff;' : 'background:transparent;color:#475569;'}">KPS (CCKP)</button>
             </div>
           </div>
@@ -5099,11 +5106,13 @@
       renderModule(root);
       await hydrateState();
       renderModule(root);
-      U.toast(`已切换至 ${companyMode === 'kps' ? 'KPS (CCKP · 14列)' : 'HJF (CCHF · 16列)'} 黄单回收台账`, 'info');
+      U.toast(`已切换至 ${companyMode === 'kps' ? 'KPS (CCKP · 14列)' : (companyMode === 'ost_vnext' ? 'OST(新) (按 HJF 16列)' : 'HJF (CCHF · 16列)')} 黄单回收台账`, 'info');
     };
     const btnModeHjf = root.querySelector('#y-mode-hjf');
+    const btnModeOstVn = root.querySelector('#y-mode-ost-vn');
     const btnModeKps = root.querySelector('#y-mode-kps');
     if (btnModeHjf) btnModeHjf.onclick = () => switchYellowCompany('hjf');
+    if (btnModeOstVn) btnModeOstVn.onclick = () => switchYellowCompany('ost_vnext');
     if (btnModeKps) btnModeKps.onclick = () => switchYellowCompany('kps');
 
     // 复制与导出
@@ -5239,6 +5248,8 @@
         if (state.rows.length) {
           if (companyMode === 'kps') {
             sheets.push({ name: 'KPS黄单核对结果', fmtKey: getSubFmtKey('hjf'), headers: KPS_HEADERS_14, rows: state.rows.map(row16ToKps14), textCols: [0, 1, 5, 13], numCols: [8], colWidths: KPS_COL_WIDTHS_14 });
+          } else if (companyMode === 'ost_vnext') {
+            sheets.push({ name: 'OST(新)黄单核对结果', fmtKey: getSubFmtKey('hjf'), headers: HEADERS_16, rows: state.rows, textCols: [1, 2, 6, 15], numCols: [9], colWidths: COL_WIDTHS });
           } else {
             sheets.push({ name: 'HJF黄单核对结果', fmtKey: getSubFmtKey('hjf'), headers: HEADERS_16, rows: state.rows, textCols: [1, 2, 6, 15], numCols: [9], colWidths: COL_WIDTHS });
           }
@@ -5265,7 +5276,7 @@
         if (state.ostRecoveredList.length) sheets.push({ name: 'OST_CK分离单号', fmtKey: getSubFmtKey('ost'), headers: ['OST单据号(CK)', '识别日期', '来源页', '状态'], rows: state.ostRecoveredList.map(o => [o.doc, o.date || '', o.pageLabel || '', '是']), textCols: [0, 1], colWidths: [24, 14, 28, 10] });
         if (state.offLedgerList.length) sheets.push({ name: '不在帐扫出清单', fmtKey: getSubFmtKey('off'), headers: OFF_HEADERS_10, rows: offSlipTo10ColRows(state.offLedgerList), textCols: [0, 1], numCols: [6], colWidths: OFF_COL_WIDTHS_10 });
         if (!sheets.length) return;
-        const outName = companyMode === 'kps' ? 'KPS黄单回收核对结果.xlsx' : '黄单回收核对结果.xlsx';
+        const outName = companyMode === 'kps' ? 'KPS黄单回收核对结果.xlsx' : (companyMode === 'ost_vnext' ? 'OST(新)黄单回收核对结果.xlsx' : '黄单回收核对结果.xlsx');
         U.exportWorkbook(sheets, outName);
         U.toast(`已导出：${outName}`, 'success');
       };
