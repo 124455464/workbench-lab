@@ -2867,7 +2867,7 @@ function mergeRecordsById(localArr, remoteArr) {
     const nq = normalizeQtyKey(r.qty);
     const cleanedName = dedupMergedName(r.name);
     const id = r._id || `${r.date || ""}|${r.dept || ""}|${r.code || ""}|${nq}|${cleanedName}`;
-    const rec = { ...r, name: cleanedName, _id: id };
+    const rec = fixDuplicateUsageSubject({ ...r, name: cleanedName, _id: id });
     const code = String(r.code || "").trim();
     const exactKey = code
       ? `${r.date || ""}|${r.dept || ""}|${code}|${nq}|${String(r.remark || "").trim()}`
@@ -3165,7 +3165,24 @@ function getGroupOrder(row) {
 
 function isPureNumericSpecialCode(val) {
   const s = kText(val);
-  return /^\d{5,12}$/.test(s) && !/^20\d{6}$/.test(s);
+  return /^\d{5,12}$/.test(s) && !/^20\d{6}$/.test(s) && !/^(?:5101|6602|1604)\d*$/.test(s);
+}
+
+function fixDuplicateUsageSubject(rec) {
+  if (!rec || typeof rec !== "object" || rec._isBlank) return rec;
+  const u = kText(rec.usage);
+  const s = kText(rec.subject);
+  // 防错自愈：若「收支项目」误与纯数字「使用位置」编码重复（如 50302002 / 50301001），自动纠正为对应收支项目
+  if (u && s && u === s && isPureNumericSpecialCode(u)) {
+    const dCfg = typeof resolveDeptConfig === "function" ? resolveDeptConfig(rec.dept, rec.person) : null;
+    let fixedSubj = "51010605";
+    if (/^5030\d{4}$/.test(u)) fixedSubj = "51010605";
+    else if (dCfg && dCfg.type === "auto") fixedSubj = "51010606";
+    else if (dCfg && (dCfg.type === "admin" || dCfg.type === "canteen")) fixedSubj = "660206";
+    else if (dCfg && dCfg.type !== "maint") fixedSubj = "510107";
+    return { ...rec, usage: u, subject: fixedSubj };
+  }
+  return rec;
 }
 
 // =========================================================================
@@ -4704,7 +4721,7 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
     else if (isPureNumericSpecialCode(raw.rawDept)) maintSpecialCode = kText(raw.rawDept);
     else {
       const m = remark.match(/\b(\d{5,12})\b/);
-      if (m && !/^20\d{6}$/.test(m[1])) maintSpecialCode = m[1];
+      if (m && isPureNumericSpecialCode(m[1])) maintSpecialCode = m[1];
     }
   }
 
@@ -7186,7 +7203,18 @@ document.addEventListener("paste", e => {
       if (td) td.textContent = cols[j];
       changed++;
     }
-    if (!rows[r]._isBlank) syncMasterRowEdit(rows[r]);
+    if (!rows[r]._isBlank) {
+      const healed = fixDuplicateUsageSubject(rows[r]);
+      if (healed !== rows[r]) {
+        rows[r].usage = healed.usage;
+        rows[r].subject = healed.subject;
+        const uIdx = keys.indexOf("usage");
+        const sIdx = keys.indexOf("subject");
+        if (uIdx >= 0 && tbody?.children[r]?.children[uIdx + 1]) tbody.children[r].children[uIdx + 1].textContent = healed.usage;
+        if (sIdx >= 0 && tbody?.children[r]?.children[sIdx + 1]) tbody.children[r].children[sIdx + 1].textContent = healed.subject;
+      }
+      syncMasterRowEdit(rows[r]);
+    }
   }
   if (changed > 0) {
     persistAllState(true);
@@ -7436,13 +7464,13 @@ async function bootApp() {
 
   const rawMaster = await loadKv(STORAGE_KEYS.MASTER, []);
   masterRecords = mergeRecordsById([], rawMaster);
-  const masterChanged = masterRecords.length !== rawMaster.length || masterRecords.some((r, i) => rawMaster[i] && r.name !== rawMaster[i].name);
+  const masterChanged = masterRecords.length !== rawMaster.length || masterRecords.some((r, i) => rawMaster[i] && (r.name !== rawMaster[i].name || r.subject !== rawMaster[i].subject || r.usage !== rawMaster[i].usage));
   if (masterChanged) saveKv(STORAGE_KEYS.MASTER, masterRecords);
 
   const rawWork = await loadKv(STORAGE_KEYS.WORK, []);
   const workRealRaw = rawWork.filter(r => r && !r._isBlank);
   const workRealCleaned = mergeRecordsById([], workRealRaw);
-  const workChanged = workRealCleaned.length !== workRealRaw.length || workRealCleaned.some((r, i) => workRealRaw[i] && r.name !== workRealRaw[i].name);
+  const workChanged = workRealCleaned.length !== workRealRaw.length || workRealCleaned.some((r, i) => workRealRaw[i] && (r.name !== workRealRaw[i].name || r.subject !== workRealRaw[i].subject || r.usage !== workRealRaw[i].usage));
   workRows = workChanged ? sortAndInsertBlankRows(workRealCleaned) : rawWork;
   if (workChanged) saveKv(STORAGE_KEYS.WORK, workRows);
   offStockItems = await loadKv(STORAGE_KEYS.OFF_STOCK, []);

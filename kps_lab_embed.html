@@ -3185,7 +3185,7 @@ function getGroupOrder(row) {
 
 function isPureNumericSpecialCode(val) {
   const s = kText(val);
-  return /^\d{5,12}$/.test(s) && !/^20\d{6}$/.test(s);
+  return /^\d{5,12}$/.test(s) && !/^20\d{6}$/.test(s) && !/^(?:5101|6602|1604)\d*$/.test(s);
 }
 
 // =========================================================================
