@@ -1127,6 +1127,7 @@
   <!-- 8 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
   <script src="./modules/mod_hjf_embed.js?v=20261224g"></script>
   <script src="./modules/mod_kps_embed.js?v=20261224g"></script>
+  <script src="./modules/mod_ost_embed.js?v=20261225a"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261224b"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261223a"></script>
   <script src="./modules/mod_photo_check.js?v=20261223a"></script>
@@ -1157,7 +1158,7 @@
         pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
       }
 
-      const DEFAULT_ORDER = ['mod_hjf_embed', 'mod_kps_embed', 'mod_ost', 'mod_gas_borrow', 'mod_16col_yellow', 'mod_yellow_slip', 'mod_photo_check', 'mod_stagnant', 'mod_laobao'];
+      const DEFAULT_ORDER = ['mod_hjf_embed', 'mod_kps_embed', 'mod_ost_embed', 'mod_ost', 'mod_gas_borrow', 'mod_16col_yellow', 'mod_yellow_slip', 'mod_photo_check', 'mod_stagnant', 'mod_laobao'];
       const TAB_ORDER_KEY = 'wb_lab_tab_order_v1';
       let tabOrder = [...DEFAULT_ORDER];
       try {
@@ -1335,7 +1336,7 @@
         });
 
         const BILLING_GROUPS = [
-          { id: 'g_daily_billing', icon: '📝', title: '1. 日常开单', ids: ['mod_hjf_embed', 'mod_kps_embed', 'mod_ost', 'mod_gas_borrow'] },
+          { id: 'g_daily_billing', icon: '📝', title: '1. 日常开单', ids: ['mod_hjf_embed', 'mod_kps_embed', 'mod_ost_embed', 'mod_ost', 'mod_gas_borrow'] },
           { id: 'g_sheet_prep',    icon: '📊', title: '2. 制表整理', ids: ['mod_16col_yellow'] },
           { id: 'g_doc_verify',    icon: '✅', title: '3. 单据核销', ids: ['mod_yellow_slip', 'mod_photo_check'] },
           { id: 'g_special_ledg',  icon: '📁', title: '4. 专项台账', ids: ['mod_stagnant', 'mod_laobao'] }
@@ -1574,6 +1575,7 @@
       }
       function sendHjfCmd(cmd) { sendIframeCmd('wb-hjf-iframe', 'wb-hjf-cmd', 'HJF', cmd); }
       function sendKpsCmd(cmd) { sendIframeCmd('wb-kps-iframe', 'wb-kps-cmd', 'KPS', cmd); }
+      function sendOstEmbedCmd(cmd) { sendIframeCmd('wb-ost-embed-iframe', 'wb-ost-vnext-cmd', 'OST(新)', cmd); }
       function clickInActivePane(selector) {
         const pane = mountedPanes[activeId];
         if (!pane) return false;
@@ -1610,6 +1612,18 @@
               { title: '⚙️ 打开 KPS 工具箱', desc: '同步/人员维护/现存量/P10钢材', run: () => sendKpsCmd('openTools') },
               { title: '📋 切历史出库底表', desc: '查看 KPS 已开单出库历史', run: () => sendKpsCmd('switchMaster') },
               { title: '📌 切请购/未开单', desc: '管理 KPS 待审批与未开单', run: () => sendKpsCmd('switchProc') }
+            ];
+          case 'mod_ost_embed':
+            return [
+              { title: '📂 选单自动核算', desc: '选择 OST 申报单按 HJF 模板核算', cls: 'primary', run: () => sendOstEmbedCmd('quickPick') },
+              { title: '📷 截图识单录出库', desc: '贴物资截图生成 OST 14列', cls: 'primary', run: () => sendOstEmbedCmd('openShot') },
+              { title: '▶ 一键核算', desc: '执行当前 OST(新) 工作台核算', run: () => sendOstEmbedCmd('runAudit') },
+              { title: '🔍 查看现存量', desc: '检索 OST(新) 实时现存量', run: () => sendOstEmbedCmd('openStock') },
+              { title: '💾 导出总账 .xlsx', desc: '导出 OST 14 列与历史底表', cls: 'success', run: () => sendOstEmbedCmd('exportLedger') },
+              { title: '📨 选中行询问请购', desc: '将选中行送入请购审批', run: () => sendOstEmbedCmd('sendProc') },
+              { title: '⚙️ 打开工具箱', desc: '同步/人员维护/更新现存量', run: () => sendOstEmbedCmd('openTools') },
+              { title: '📋 切历史出库底表', desc: '查看 OST(新) 已开单出库历史', run: () => sendOstEmbedCmd('switchMaster') },
+              { title: '📌 切请购/未开单', desc: '管理待审批与未开单', run: () => sendOstEmbedCmd('switchProc') }
             ];
           case 'mod_ost':
             return [
@@ -1678,8 +1692,8 @@
 
         const sysCmds = [
           { title: '🔍 搜索 (Ctrl+K)', run: () => { const b = document.getElementById('wb-search-pill'); if (b) b.click(); } },
-          { title: '↩ 撤回', run: () => { if (activeId === 'mod_hjf_embed') sendHjfCmd('undo'); else if (activeId === 'mod_kps_embed') sendKpsCmd('undo'); else if (WB.Undo) WB.Undo.undo(activeId); } },
-          { title: '↪ 重做', run: () => { if (activeId === 'mod_hjf_embed') sendHjfCmd('redo'); else if (activeId === 'mod_kps_embed') sendKpsCmd('redo'); else if (WB.Undo) WB.Undo.redo(activeId); } },
+          { title: '↩ 撤回', run: () => { if (activeId === 'mod_hjf_embed') sendHjfCmd('undo'); else if (activeId === 'mod_kps_embed') sendKpsCmd('undo'); else if (activeId === 'mod_ost_embed') sendOstEmbedCmd('undo'); else if (WB.Undo) WB.Undo.undo(activeId); } },
+          { title: '↪ 重做', run: () => { if (activeId === 'mod_hjf_embed') sendHjfCmd('redo'); else if (activeId === 'mod_kps_embed') sendKpsCmd('redo'); else if (activeId === 'mod_ost_embed') sendOstEmbedCmd('redo'); else if (WB.Undo) WB.Undo.redo(activeId); } },
           { title: '☁️ 云同步', run: () => { const s = document.getElementById('wb-sync-pill'); if (s) s.click(); } },
           { title: '🧹 清内存', run: () => openMemoryManagerModal() },
           { title: '⚙️ 平台设置', run: () => openSettingsModal() }
@@ -1689,6 +1703,7 @@
           { title: '📝 1. 日常开单', items: [
             { id: 'mod_hjf_embed', desc: 'HJF 14列出库核算 / 现存量 / 请购' },
             { id: 'mod_kps_embed', desc: 'KPS 14列领料核算 / 现存量 / P10钢材' },
+            { id: 'mod_ost_embed', desc: 'OST 新体系 14列核算（暂按 HJF 模板）' },
             { id: 'mod_ost', desc: 'OST 每日筛选与 P9 核对' },
             { id: 'mod_gas_borrow', desc: '氧气/二氧化碳自动换算(瓶) + 不在帐领用单打印/导出' }
           ]},
@@ -2442,7 +2457,7 @@
               document.getElementById('sync-gist-id').value,
               document.getElementById('sync-token').value
             );
-            ['wb-hjf-iframe', 'wb-kps-iframe'].forEach(fid => {
+            ['wb-hjf-iframe', 'wb-kps-iframe', 'wb-ost-embed-iframe'].forEach(fid => {
               const f = document.getElementById(fid);
               if (f && f.contentWindow) {
                 try { f.contentWindow.postMessage({ type: 'wb-trigger-gist-sync' }, '*'); } catch (_) {}
@@ -2477,7 +2492,7 @@
         if (pullBtn) { pullBtn.disabled = true; pullBtn.textContent = '⏳ 同步中...'; }
         try {
           const updated = await WB.Store.pullAllFromCloud();
-          ['wb-hjf-iframe', 'wb-kps-iframe'].forEach(fid => {
+          ['wb-hjf-iframe', 'wb-kps-iframe', 'wb-ost-embed-iframe'].forEach(fid => {
             const f = document.getElementById(fid);
             if (f && f.contentWindow) {
               try { f.contentWindow.postMessage({ type: 'wb-trigger-gist-sync' }, '*'); } catch (_) {}
@@ -3404,7 +3419,7 @@
         };
 
         const postEditToHjfIframe = (msg) => {
-          ['wb-hjf-iframe', 'wb-kps-iframe'].forEach(fid => {
+          ['wb-hjf-iframe', 'wb-kps-iframe', 'wb-ost-embed-iframe'].forEach(fid => {
             try {
               const ifr = document.getElementById(fid);
               if (ifr && ifr.contentWindow) ifr.contentWindow.postMessage(msg, '*');
@@ -4007,9 +4022,9 @@
           mo.observe(mainEl, { childList: true, subtree: true });
         }
 
-        // HJF / KPS iframe 加载完后自动同步当前调整模式状态
+        // HJF / KPS / OST(新) iframe 加载完后自动同步当前调整模式状态
         window.addEventListener('message', (e) => {
-          if (e.data && (e.data.type === 'hjf-ready' || e.data.type === 'kps-ready')) {
+          if (e.data && (e.data.type === 'hjf-ready' || e.data.type === 'kps-ready' || e.data.type === 'ost-vnext-ready')) {
             postEditToHjfIframe({ type: 'wb-edit-mode', on: editMode });
           }
         });
@@ -4045,7 +4060,7 @@
           if (subChanged) saveSubStyles();
           const activePane = document.querySelector('.mod-pane.active');
           if (activePane) decoratePanePanels(activePane);
-          if (activeId === 'mod_hjf_embed' || activeId === 'mod_kps_embed') postEditToHjfIframe({ type: 'wb-edit-action', action: 'unhide' });
+          if (activeId === 'mod_hjf_embed' || activeId === 'mod_kps_embed' || activeId === 'mod_ost_embed') postEditToHjfIframe({ type: 'wb-edit-action', action: 'unhide' });
           WB.Utils.toast('已恢复显示本页所有隐藏功能块与小项目', 'info');
         };
         document.getElementById('wb-edit-reset-cols').onclick = () => {
@@ -4068,7 +4083,7 @@
           saveSubSpans();
           const activePane = document.querySelector('.mod-pane.active');
           if (activePane) decoratePanePanels(activePane);
-          if (activeId === 'mod_hjf_embed' || activeId === 'mod_kps_embed') postEditToHjfIframe({ type: 'wb-edit-action', action: 'reset' });
+          if (activeId === 'mod_hjf_embed' || activeId === 'mod_kps_embed' || activeId === 'mod_ost_embed') postEditToHjfIframe({ type: 'wb-edit-action', action: 'reset' });
           WB.Utils.toast('已恢复本页默认布局、大小、顺序与名称', 'info');
         };
 
