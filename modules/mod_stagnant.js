@@ -61,8 +61,7 @@
     return `第${toChineseNum(next)}次出库数量`;
   }
 
-  const RATE_USD_CNY = 7.23;
-  const AMOUNT_FACTOR = RATE_USD_CNY; // 仅按 ×7.23 计算
+  const AMOUNT_FACTOR = 1; // 直接显示原金额（数量 × 单价）
 
   let state = {
     viewMode: 'daily',       // 'daily'（每日出库+金额对比） | 'weekly'（每周核扣顺延）
@@ -147,6 +146,7 @@
       state.periodLabel = saved.periodLabel || (state.savedSheetNames.length ? detectNextRoundTitle(state.savedBaseSheets) : '');
       state.consumeLog = saved.consumeLog || [];
       state.matchedFlows = Array.isArray(saved.matchedFlows) ? saved.matchedFlows : [];
+      if (state.priceCount > 0) refreshAmountsAfterPriceLoad();
     }
   }
 
@@ -247,7 +247,7 @@
     state.priceCount = codeCount || Object.keys(byName).length;
     refreshAmountsAfterPriceLoad();
     persistState();
-    U.toast(`💰 已导入单价表：${file.name}（共 ${state.priceCount} 项，其中含有效单价 ${pricedCount} 项，金额将自动 ×${RATE_USD_CNY}）`, 'success');
+    U.toast(`💰 已导入单价表：${file.name}（共 ${state.priceCount} 项，其中含有效单价 ${pricedCount} 项，直接显示原金额）`, 'success');
   }
 
   /** 导入/更新单价表后，即时重算「消耗量统计表」与「各仓库呆滞表」的金额列（无需重导流水） */
@@ -360,13 +360,12 @@
       const unit = f.unit || info.unit || f.baseUnit || '';
       const qty = Math.round(Number(f.qty || 0) * 1e6) / 1e6;
       const price = info.price;
-      const rawAmt = price != null ? roundMoney(qty * price) : null;
-      const calcAmt = price != null ? roundMoney(qty * price * AMOUNT_FACTOR) : null;
+      const rawAmt = price != null ? roundMoney(qty * price * AMOUNT_FACTOR) : null;
       totalQty += qty;
       if (price != null) {
         pricedCnt++;
         totalRawAmt += rawAmt;
-        totalCalcAmt += calcAmt;
+        totalCalcAmt += rawAmt;
       }
       return [
         idx + 1,
@@ -378,7 +377,6 @@
         qty,
         price != null ? Number(price.toFixed(6)) : '',
         rawAmt != null ? rawAmt.toFixed(2) : '',
-        calcAmt != null ? calcAmt.toFixed(2) : '',
         info.matchTag
       ];
     });
@@ -665,7 +663,7 @@
     }
 
     // 严格按标准 10 列格式生成消耗量统计（原 9 列末尾直接追加 1 列「金额」）：
-    // 序号 | 日期 | 姓名 | 公司(固定HJF) | 物资编码 | 物资名称 | 单位 | 消耗数量(退库为负数) | 备注 | 金额(×7.23)
+    // 序号 | 日期 | 姓名 | 公司(固定HJF) | 物资编码 | 物资名称 | 单位 | 消耗数量(退库为负数) | 备注 | 金额
     const matchedRawEntries = rawFlowEntries.filter(e => matchedFlowKeys.has(e.key));
     const matchedFlows = matchedRawEntries.map(e => {
       const pInfo = lookupPriceAndUnit(e.code, e.name);
@@ -727,7 +725,7 @@
   }
 
   const CONSUME_HEADERS_10 = ['序号', '日期', '姓名', '公司', '物资编码', '物资名称', '单位', '消耗数量', '备注', '金额'];
-  const DAILY_HEADERS_11 = ['序号', '日期', '仓库', '物资编码', '物资名称', '单位', '出库数量', '单价', '原币金额', '折算金额(×7.23)', '匹配方式'];
+  const DAILY_HEADERS_10 = ['序号', '日期', '仓库', '物资编码', '物资名称', '单位', '出库数量', '单价', '金额', '匹配方式'];
 
   function renderModule(root) {
     const isDailyMode = state.viewMode === 'daily';
@@ -745,7 +743,7 @@
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
             <span>🧱 呆滞品出库统计</span>
             <div style="display:inline-flex;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;background:#f8fafc;">
-              <button type="button" id="s-mode-daily" class="btn-sm" style="border:none;border-radius:0;padding:4px 12px;font-weight:700;${isDailyMode ? 'background:#2563eb;color:#fff;' : 'background:transparent;color:#475569;'}" title="按天查看呆滞品出库物资、数量与单价折算金额（不区分第几次）">📅 每日出库</button>
+              <button type="button" id="s-mode-daily" class="btn-sm" style="border:none;border-radius:0;padding:4px 12px;font-weight:700;${isDailyMode ? 'background:#2563eb;color:#fff;' : 'background:transparent;color:#475569;'}" title="按天查看呆滞品出库物资、数量与金额（不区分第几次）">📅 每日出库</button>
               <button type="button" id="s-mode-weekly" class="btn-sm" style="border:none;border-radius:0;padding:4px 12px;font-weight:700;${!isDailyMode ? 'background:#0f766e;color:#fff;' : 'background:transparent;color:#475569;'}" title="每周顺延轮次核扣底表与原表无损导出">📦 每周核扣</button>
             </div>
           </div>
@@ -764,14 +762,14 @@
             <div class="kpi-card blue"><div class="kpi-label">命中明细笔数</div><div class="kpi-val">${dailyRpt.rows.length}</div></div>
             <div class="kpi-card green"><div class="kpi-label">出库总数量</div><div class="kpi-val">${U.fmtNum(dailyRpt.totalQty)}</div></div>
             <div class="kpi-card"><div class="kpi-label">已匹配单价</div><div class="kpi-val">${dailyRpt.pricedCnt}/${dailyRpt.rows.length}</div></div>
-            <div class="kpi-card orange"><div class="kpi-label">折算金额 (×7.23)</div><div class="kpi-val">${dailyRpt.totalCalcAmt.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div></div>
+            <div class="kpi-card orange"><div class="kpi-label">出库总金额</div><div class="kpi-val">${dailyRpt.totalCalcAmt.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div></div>
           </div>
         ` : `
           <div class="kpi-grid">
             <div class="kpi-card blue"><div class="kpi-label">当前表行数</div><div class="kpi-val">${cur ? cur.rows.length : 0}</div></div>
             <div class="kpi-card"><div class="kpi-label">导入流水</div><div class="kpi-val">${state.flowCount}</div></div>
             <div class="kpi-card green"><div class="kpi-label">命中核扣</div><div class="kpi-val">${state.matchedCount}</div></div>
-            <div class="kpi-card orange"><div class="kpi-label">折算金额 (×7.23)</div><div class="kpi-val">${dailyRpt.totalCalcAmt.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div></div>
+            <div class="kpi-card orange"><div class="kpi-label">出库总金额</div><div class="kpi-val">${dailyRpt.totalCalcAmt.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div></div>
           </div>
         `}
         <div class="toolbar" style="margin-bottom:0;">
@@ -779,7 +777,7 @@
           ${!isDailyMode ? `<input type="text" id="s-period" value="${U.escHtml(state.periodLabel)}" placeholder="轮次名称" style="width:150px;" />` : ''}
           <button class="btn ${hasSavedBase ? 'btn-primary' : ''}" id="s-up-flow" title="导入材料出库单（自动匹配呆滞品并按天/按周汇总）">📥 导入出库单</button>
           <input type="file" id="s-in-flow" accept=".xlsx,.xls,.csv" class="hidden-input" />
-          <button class="btn" id="s-up-price" style="background:#fefce8;color:#854d0e;border-color:#fde047;font-weight:700;" title="导入结存单价表（自动按编码/名称匹配单价与主单位，金额自动 ×7.23）">💰 ${hasPrice ? '更新单价表' : '导入单价表'}</button>
+          <button class="btn" id="s-up-price" style="background:#fefce8;color:#854d0e;border-color:#fde047;font-weight:700;" title="导入结存单价表（自动按编码/名称匹配单价与主单位，直接显示原金额）">💰 ${hasPrice ? '更新单价表' : '导入单价表'}</button>
           <input type="file" id="s-in-price" accept=".xlsx,.xls,.csv" class="hidden-input" />
           ${isDailyMode ? `
             <select id="s-daily-date" title="按自然日筛选呆滞品出库">
@@ -816,7 +814,7 @@
           <div class="panel-title">
             <span>📅 每日呆滞品出库与金额对比${dailyRpt.targetDate ? ` · ${dailyRpt.targetDate}` : ' · 全部日期'}</span>
             <span style="font-size:12px;color:#475569;">
-              原币合计：<b>${dailyRpt.totalRawAmt.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b> ｜ 折算合计 (×7.23)：<b style="color:#b45309;">${dailyRpt.totalCalcAmt.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b>
+              金额合计：<b style="color:#b45309;">${dailyRpt.totalRawAmt.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b>
             </span>
           </div>
           <div id="s-table-box"></div>
@@ -919,8 +917,8 @@
       if (btnCopyDaily) {
         btnCopyDaily.onclick = async () => {
           const rpt = buildDailyReport();
-          const ok = await U.copyAsTSV(DAILY_HEADERS_11, rpt.rows, true);
-          U.toast(ok ? `已复制 ${rpt.rows.length} 行每日呆滞品明细（折算合计 ${rpt.totalCalcAmt.toFixed(2)}）` : '复制失败', ok ? 'success' : 'error');
+          const ok = await U.copyAsTSV(DAILY_HEADERS_10, rpt.rows, true);
+          U.toast(ok ? `已复制 ${rpt.rows.length} 行每日呆滞品明细（金额合计 ${rpt.totalRawAmt.toFixed(2)}）` : '复制失败', ok ? 'success' : 'error');
         };
       }
       const btnExpDaily = root.querySelector('#s-exp-daily');
@@ -930,35 +928,35 @@
           const tag = rpt.targetDate || '全部日期';
           const outRows = [
             ...rpt.rows,
-            ['合计', tag, '', '', `共 ${rpt.rows.length} 笔（已匹配单价 ${rpt.pricedCnt} 笔）`, '', rpt.totalQty, '', rpt.totalRawAmt.toFixed(2), rpt.totalCalcAmt.toFixed(2), '']
+            ['合计', tag, '', '', `共 ${rpt.rows.length} 笔（已匹配单价 ${rpt.pricedCnt} 笔）`, '', rpt.totalQty, '', rpt.totalRawAmt.toFixed(2), '']
           ];
           U.exportWorkbook([{
             name: `呆滞品出库_${tag}`,
-            headers: DAILY_HEADERS_11,
+            headers: DAILY_HEADERS_10,
             rows: outRows,
             textCols: [1, 3],
-            numCols: [0, 6, 7, 8, 9],
-            colWidths: [8, 12, 12, 16, 26, 8, 12, 14, 14, 20, 14]
+            numCols: [0, 6, 7, 8],
+            colWidths: [8, 12, 12, 16, 26, 8, 12, 14, 16, 14]
           }], `呆滞品每日出库金额_${tag}.xlsx`);
-          U.toast(`✅ 已导出 呆滞品每日出库金额_${tag}.xlsx（折算总金额 ${rpt.totalCalcAmt.toFixed(2)}）`, 'success');
+          U.toast(`✅ 已导出 呆滞品每日出库金额_${tag}.xlsx（总金额 ${rpt.totalRawAmt.toFixed(2)}）`, 'success');
         };
       }
 
       if (dailyRpt.rows.length) {
         U.renderPagedTable(root.querySelector('#s-table-box'), {
-          headers: DAILY_HEADERS_11,
+          headers: DAILY_HEADERS_10,
           rows: dailyRpt.rows,
           page: state.page,
           pageSize: 100,
           rowClassFn: r => {
             if (Number(r[6]) < 0) return 'row-err';
-            if (String(r[10] || '').includes('未匹配')) return 'row-warn';
+            if (String(r[9] || '').includes('未匹配')) return 'row-warn';
             return '';
           },
           onPageChange: pg => { state.page = pg; renderModule(root); }
         });
       } else {
-        root.querySelector('#s-table-box').innerHTML = `<div class="empty-cell">${hasSavedBase ? '请导入材料出库单查看每日呆滞品出库与折算金额' : '请先导入呆滞品底表，再导入材料出库单与结存单价表'}</div>`;
+        root.querySelector('#s-table-box').innerHTML = `<div class="empty-cell">${hasSavedBase ? '请导入材料出库单查看每日呆滞品出库与金额' : '请先导入呆滞品底表，再导入材料出库单与结存单价表'}</div>`;
       }
       return;
     }
