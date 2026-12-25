@@ -271,16 +271,35 @@
     return best;
   }
 
-  function stripDeptPrefix(rawPerson, company) {
+  function stripDeptPrefix(rawPerson, company, rawDept = '') {
     let s = String(rawPerson || '').trim();
     if (!s) return '';
+    // 先剥离可能夹带的中文部门名（如 "调度中心 沈志聪"）
+    const dStr = String(rawDept || '').trim();
+    if (dStr && s.startsWith(dStr + ' ')) s = s.slice(dStr.length).trim();
+    // 剥离公司前缀（如 "OST HSE (SAFETY) Budi"）
+    s = s.replace(/^(?:HJF|OST|KPS|BJL|CKM)\s+/i, '').trim();
     const prefixes = [];
-    getDeptCatalog(company).forEach(d => { if (d.prefix) prefixes.push(d.prefix); });
-    prefixes.push('HSE (SAFETY)', 'HSE(SAFETY)', 'SAFETY', 'ELEKTRIK', 'ELEKTRIX');
+    getDeptCatalog(company).forEach(d => { if (d.prefix) prefixes.push(d.prefix); if (d.std) prefixes.push(d.std); });
+    if (typeof OFFBOOK_SLIP_DEPT_LABELS !== 'undefined') {
+      OFFBOOK_SLIP_DEPT_LABELS.forEach(item => {
+        if (item.out) prefixes.push(item.out);
+        if (item.std) prefixes.push(item.std);
+        (item.aliases || []).forEach(a => { if (a) prefixes.push(a); });
+      });
+    }
+    prefixes.push('HSE (SAFETY)', 'HSE(SAFETY)', 'SAFETY', 'ELEKTRIK', 'ELEKTRIX', 'DISPATCH');
     const uniq = Array.from(new Set(prefixes.filter(Boolean))).sort((a, b) => b.length - a.length);
-    for (const pf of uniq) {
-      if (s.toUpperCase().startsWith(pf.toUpperCase() + ' ')) {
-        return s.slice(pf.length).trim();
+    let changed = true;
+    while (changed) {
+      changed = false;
+      const up = s.toUpperCase();
+      for (const pf of uniq) {
+        if (up.startsWith(pf.toUpperCase() + ' ')) {
+          s = s.slice(pf.length).trim();
+          changed = true;
+          break;
+        }
       }
     }
     return s;
@@ -439,13 +458,13 @@
       ? Math.max(0.01, parseQty(opts.bottles) || 1)
       : calcGasBottles(opts.qty, opts.unit, opts.remark, gasType);
     const loc = String(opts.loc || '').trim() || cfg.loc;
-    const person = String(opts.person || '').trim();
-    const remark = String(opts.remark || '').trim() || `空瓶换满瓶${bottles}瓶`;
     const dept = String(opts.dept || '').trim();
+    const company = normCompany(opts.company);
+    const person = stripDeptPrefix(opts.person, company, dept);
+    const remark = String(opts.remark || '').trim() || `空瓶换满瓶${bottles}瓶`;
     const date = normIsoDate(opts.date);
     const code = String(opts.code || '').trim();
     const indo = String(opts.indo || '').trim();
-    const company = normCompany(opts.company);
 
     const items = [
       { code, name: gasType, indo, model: String(opts.model || '').trim(), unit: '瓶', qty: bottles, loc, extra1: String(opts.extra1 || '').trim(), extra2: String(opts.extra2 || '').trim(), remark },
@@ -477,8 +496,8 @@
   function buildOffbookRecords(opts) {
     const dept = String(opts.dept || '').trim();
     const date = normIsoDate(opts.date);
-    const person = String(opts.person || '').trim();
     const company = normCompany(opts.company);
+    const person = stripDeptPrefix(opts.person, company, dept);
     const rawItems = Array.isArray(opts.items) ? opts.items : [];
     const cleaned = rawItems
       .filter(it => it && (it.name || it.code || it.model || it.qty || it.loc || it.remark))
@@ -628,6 +647,31 @@
         if (ev && ev.detail && Array.isArray(ev.detail.items)) ostDynamicPersons = ev.detail.items.slice();
       });
     }
+    // 历史缓存自愈：剥离领料人里误带的车间英文前缀（如 "DISPATCH 沈志聪" → "沈志聪"），英文名仅保留在「领料部门」后
+    if (Array.isArray(state.records)) {
+      let cleanedAny = false;
+      state.records.forEach(r => {
+        if (!r || typeof r !== 'object') return;
+        const comp = inferRecordCompany(r);
+        const pure = stripDeptPrefix(r.person, comp, r.dept);
+        if (pure !== String(r.person || '').trim()) {
+          r.person = pure;
+          cleanedAny = true;
+        }
+        if (Array.isArray(r.items)) {
+          r.items.forEach(it => {
+            if (it && (it._isPersonRow || it._isGasNoteRow) && it.loc) {
+              const pLoc = stripDeptPrefix(it.loc, comp, r.dept);
+              if (pLoc !== String(it.loc || '').trim()) {
+                it.loc = pLoc;
+                cleanedAny = true;
+              }
+            }
+          });
+        }
+      });
+      if (cleanedAny) persistState();
+    }
     state._hydrated = true;
     consumeInboxIfAny(true);
   }
@@ -656,11 +700,14 @@
     const newRecs = [];
     const nowBase = Date.now();
     gasItems.forEach((g, idx) => {
+      const comp = g.source === 'ost' ? 'OST' : normCompany(g.company || 'HJF');
+      const purePerson = stripDeptPrefix(g.person, comp, g.dept);
       newRecs.push(buildGasRecord({
+        company: comp,
         gasType: g.gasType || g.name,
         dept: g.dept,
         date: g.date,
-        person: g.person,
+        person: purePerson,
         bottles: g.bottles,
         qty: g.qty,
         unit: g.unit,
@@ -677,9 +724,11 @@
     if (offItems.length) {
       const groups = new Map();
       for (const o of offItems) {
-        const key = `${String(o.dept || '').trim()}||${String(o.person || '').trim()}||${normIsoDate(o.date)}`;
+        const comp = o.source === 'ost' ? 'OST' : normCompany(o.company || 'HJF');
+        const purePerson = stripDeptPrefix(o.person, comp, o.dept);
+        const key = `${comp}||${String(o.dept || '').trim()}||${purePerson}||${normIsoDate(o.date)}`;
         if (!groups.has(key)) {
-          groups.set(key, { dept: o.dept || '', person: o.person || '', date: normIsoDate(o.date), source: o.source || 'hjf', items: [] });
+          groups.set(key, { company: comp, dept: o.dept || '', person: purePerson, date: normIsoDate(o.date), source: o.source || 'hjf', items: [] });
         }
         groups.get(key).items.push({
           code: o.code || '', name: o.name || '', indo: o.indo || '', model: o.model || '',

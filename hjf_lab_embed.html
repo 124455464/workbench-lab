@@ -1389,7 +1389,8 @@
             <input type="checkbox" id="gasBorrowShowAllNonGas" onchange="refreshGasBorrowPanelFromWorktable(true)" class="accent-amber-400" />
             <span>含全部非气体</span>
           </label>
-          <button type="button" onclick="refreshGasBorrowPanelFromWorktable(false)" class="h-7 px-2.5 bg-white/15 hover:bg-white/25 text-white font-semibold rounded-lg">🔄 检测</button>
+          <button type="button" onclick="refreshGasBorrowPanelFromWorktable(false)" class="h-7 px-2.5 bg-white/15 hover:bg-white/25 text-white font-semibold rounded-lg" title="自动检测工作台中的气体与不在帐记录">🔄 检测</button>
+          <button type="button" onclick="loadSelectedWorkRowsToGasBorrow()" class="h-7 px-2.5 bg-indigo-500 hover:bg-indigo-600 text-white font-semibold rounded-lg" title="把上方工作台当前选中的任意行载入推送列表">📥 载入选中行</button>
           <button type="button" onclick="pushSelectedGasToBorrowModule()" class="h-7 px-3 bg-emerald-500 hover:bg-emerald-600 text-white font-bold rounded-lg shadow-xs">🚀 推送</button>
           <button type="button" onclick="toggleGasBorrowPanelBody()" id="gasBorrowToggleBtn" class="h-7 px-2.5 bg-white/10 hover:bg-white/20 text-sky-100 rounded-lg font-semibold">▾ 收起</button>
         </div>
@@ -9497,6 +9498,82 @@ function calcGasBorrowBottles(qty, unit, remark, gasType) {
   return num > 0 ? Math.round(num * 100) / 100 : 1;
 }
 
+function stripGasBorrowPersonPrefix(rawPerson, rawDept = "") {
+  let s = String(rawPerson || "").trim();
+  if (!s) return "";
+  const dStr = String(rawDept || "").trim();
+  if (dStr && s.startsWith(dStr + " ")) s = s.slice(dStr.length).trim();
+  s = s.replace(/^(?:HJF|OST|KPS|BJL|CKM)\s+/i, "").trim();
+  const prefixes = [];
+  if (typeof DEPT_MAPS !== "undefined" && Array.isArray(DEPT_MAPS)) {
+    DEPT_MAPS.forEach(d => {
+      if (d && d.prefix) prefixes.push(d.prefix);
+      if (d && d.std) prefixes.push(d.std);
+    });
+  }
+  prefixes.push("HSE (SAFETY)", "HSE(SAFETY)", "SAFETY", "ELEKTRIK", "ELEKTRIX", "DISPATCH", "diantar ke fire station P2");
+  const uniq = Array.from(new Set(prefixes.filter(Boolean))).sort((a, b) => b.length - a.length);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const up = s.toUpperCase();
+    for (const pf of uniq) {
+      if (up.startsWith(pf.toUpperCase() + " ")) {
+        s = s.slice(pf.length).trim();
+        changed = true;
+        break;
+      }
+    }
+  }
+  return s;
+}
+
+function buildGasBorrowEntry(r, idx, bizDate, forceChecked = null) {
+  const dept = String(r.dept || "").trim();
+  const purePerson = stripGasBorrowPersonPrefix(r.person, dept);
+  const gasType = detectGasBorrowType(r);
+  if (gasType) {
+    const bottles = calcGasBorrowBottles(r.qty, r.unit, r.remark, gasType);
+    const defaultLoc = gasType === "氧气" ? "kps氧气站" : (gasType === "二氧化碳" ? "P7" : (r.warehouse || "综合仓"));
+    const isPrimary = gasType === "氧气" || gasType === "二氧化碳";
+    return {
+      idx,
+      kind: "gas",
+      checked: forceChecked !== null ? !!forceChecked : isPrimary,
+      dept,
+      person: purePerson,
+      code: "",
+      name: gasType,
+      gasType,
+      rawQty: String(r.qty ?? "").trim(),
+      rawUnit: String(r.unit || "").trim(),
+      bottles,
+      unit: "瓶",
+      loc: defaultLoc,
+      remark: `空瓶换满瓶${bottles}瓶`,
+      date: r.date || bizDate
+    };
+  }
+  const autoHit = !!(r._pgHit || /不在[帐账]/.test(String(r.warehouse || "")) || /不在[帐账]/.test(String(r.special || "")) || !String(r.code || "").trim());
+  return {
+    idx,
+    kind: "offbook",
+    checked: forceChecked !== null ? !!forceChecked : autoHit,
+    dept,
+    person: purePerson,
+    code: String(r.code || "").trim(),
+    name: String(r.name || "").trim(),
+    gasType: "",
+    rawQty: String(r.qty ?? "").trim(),
+    rawUnit: String(r.unit || "").trim(),
+    bottles: String(r.qty ?? "").trim(),
+    unit: String(r.unit || "").trim() || "个",
+    loc: String(r.warehouse || "").trim() || "不在帐",
+    remark: String(r.remark || "").trim(),
+    date: r.date || bizDate
+  };
+}
+
 function refreshGasBorrowPanelFromWorktable(silent = true) {
   const rows = Array.isArray(workRows) ? workRows : [];
   const bizDate = (document.getElementById("dateInput")?.value || "").trim() || getLocalTodayDateStr();
@@ -9504,49 +9581,8 @@ function refreshGasBorrowPanelFromWorktable(silent = true) {
   const next = [];
   rows.forEach((r, idx) => {
     if (!r || r._isBlank) return;
-    const gasType = detectGasBorrowType(r);
-    if (gasType) {
-      const bottles = calcGasBorrowBottles(r.qty, r.unit, r.remark, gasType);
-      const defaultLoc = gasType === "氧气" ? "kps氧气站" : (gasType === "二氧化碳" ? "P7" : (r.warehouse || "综合仓"));
-      const isPrimary = gasType === "氧气" || gasType === "二氧化碳";
-      next.push({
-        idx,
-        kind: "gas",
-        checked: isPrimary,
-        dept: String(r.dept || "").trim(),
-        person: String(r.person || "").trim(),
-        code: "",
-        name: gasType,
-        gasType,
-        rawQty: String(r.qty ?? "").trim(),
-        rawUnit: String(r.unit || "").trim(),
-        bottles,
-        unit: "瓶",
-        loc: defaultLoc,
-        remark: `空瓶换满瓶${bottles}瓶`,
-        date: r.date || bizDate
-      });
-      return;
-    }
-    if (isOffbookBorrowCandidate(r, showAllNonGas)) {
-      const autoHit = !!(r._pgHit || /不在[帐账]/.test(String(r.warehouse || "")) || /不在[帐账]/.test(String(r.special || "")) || !String(r.code || "").trim());
-      next.push({
-        idx,
-        kind: "offbook",
-        checked: autoHit,
-        dept: String(r.dept || "").trim(),
-        person: String(r.person || "").trim(),
-        code: String(r.code || "").trim(),
-        name: String(r.name || "").trim(),
-        gasType: "",
-        rawQty: String(r.qty ?? "").trim(),
-        rawUnit: String(r.unit || "").trim(),
-        bottles: String(r.qty ?? "").trim(),
-        unit: String(r.unit || "").trim() || "个",
-        loc: String(r.warehouse || "").trim() || "不在帐",
-        remark: String(r.remark || "").trim(),
-        date: r.date || bizDate
-      });
+    if (detectGasBorrowType(r) || isOffbookBorrowCandidate(r, showAllNonGas)) {
+      next.push(buildGasBorrowEntry(r, idx, bizDate, null));
     }
   });
   gasBorrowDetectedRows = next;
@@ -9554,10 +9590,48 @@ function refreshGasBorrowPanelFromWorktable(silent = true) {
   if (!silent) {
     const gCnt = next.filter(x => x.kind === "gas").length;
     const oCnt = next.filter(x => x.kind === "offbook").length;
-    showToast(next.length ? `✅ 已检出气体 ${gCnt} 条、不在帐 ${oCnt} 条` : "当前工作台未检测到气体或不在帐记录（可勾选「排除气体后全部列为不在帐」）");
+    showToast(next.length ? `✅ 已检出气体 ${gCnt} 条、不在帐 ${oCnt} 条` : "当前工作台未检测到气体或不在帐记录（也可框选任意行点「📥 载入选中行」）");
   }
 }
 window.refreshGasBorrowPanelFromWorktable = refreshGasBorrowPanelFromWorktable;
+
+function loadSelectedWorkRowsToGasBorrow() {
+  const b = typeof getSelBounds === "function" ? getSelBounds("work") : null;
+  if (!b) {
+    showToast("请先在上方工作台点击或框选要推送的行");
+    return;
+  }
+  const bizDate = (document.getElementById("dateInput")?.value || "").trim() || getLocalTodayDateStr();
+  let added = 0, updated = 0;
+  for (let rIdx = b.rMin; rIdx <= b.rMax; rIdx++) {
+    const r = workRows[rIdx];
+    if (!r || r._isBlank) continue;
+    const entry = buildGasBorrowEntry(r, rIdx, bizDate, true);
+    const existIdx = gasBorrowDetectedRows.findIndex(x => x.idx === rIdx);
+    if (existIdx >= 0) {
+      gasBorrowDetectedRows[existIdx] = entry;
+      updated++;
+    } else {
+      gasBorrowDetectedRows.push(entry);
+      added++;
+    }
+  }
+  if (!added && !updated) {
+    showToast("选中的区域没有有效物资行");
+    return;
+  }
+  const body = document.getElementById("gasBorrowPanelBody");
+  const btn = document.getElementById("gasBorrowToggleBtn");
+  if (body && body.classList.contains("hidden")) {
+    body.classList.remove("hidden");
+    if (btn) btn.textContent = "▾ 收起";
+  }
+  renderGasBorrowPanel();
+  const panel = document.getElementById("gasBorrowPanel");
+  if (panel && typeof panel.scrollIntoView === "function") panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  showToast(`📥 已载入选中的 ${added + updated} 行（勾选后点「🚀 推送」；领料人已仅保留姓名）`);
+}
+window.loadSelectedWorkRowsToGasBorrow = loadSelectedWorkRowsToGasBorrow;
 
 function renderGasBorrowPanel() {
   const badge = document.getElementById("gasBorrowBadge");
@@ -9614,30 +9688,33 @@ function pushSelectedGasToBorrowModule() {
     showToast("请先勾选至少一条气体或不在帐记录");
     return;
   }
-  const payload = picked.map(g => g.kind === "gas" ? ({
-    kind: "gas",
-    gasType: g.gasType,
-    dept: g.dept,
-    person: g.person,
-    bottles: Number(g.bottles) || 1,
-    loc: g.loc,
-    remark: g.remark,
-    date: g.date,
-    source: "hjf"
-  }) : ({
-    kind: "offbook",
-    dept: g.dept,
-    person: g.person,
-    code: g.code,
-    name: g.name,
-    qty: g.bottles,
-    unit: g.unit,
-    loc: g.loc,
-    model: g.remark,
-    remark: g.remark,
-    date: g.date,
-    source: "hjf"
-  }));
+  const payload = picked.map(g => {
+    const purePerson = stripGasBorrowPersonPrefix(g.person, g.dept);
+    return g.kind === "gas" ? ({
+      kind: "gas",
+      gasType: g.gasType,
+      dept: g.dept,
+      person: purePerson,
+      bottles: Number(g.bottles) || 1,
+      loc: g.loc,
+      remark: g.remark,
+      date: g.date,
+      source: "hjf"
+    }) : ({
+      kind: "offbook",
+      dept: g.dept,
+      person: purePerson,
+      code: g.code,
+      name: g.name,
+      qty: g.bottles,
+      unit: g.unit,
+      loc: g.loc,
+      model: g.remark,
+      remark: g.remark,
+      date: g.date,
+      source: "hjf"
+    });
+  });
   try {
     if (window.parent && window.parent !== window) {
       window.parent.postMessage({ type: "wb-push-gas-borrow", items: payload }, "*");
