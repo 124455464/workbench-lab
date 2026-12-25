@@ -62,8 +62,7 @@
   }
 
   const RATE_USD_CNY = 7.23;
-  const RATE_MULTIPLIER = 1.6;
-  const AMOUNT_FACTOR = RATE_USD_CNY * RATE_MULTIPLIER; // 7.23 * 1.6 = 11.568
+  const AMOUNT_FACTOR = RATE_USD_CNY; // 仅按 ×7.23 计算
 
   let state = {
     viewMode: 'daily',       // 'daily'（每日出库+金额对比） | 'weekly'（每周核扣顺延）
@@ -248,7 +247,7 @@
     state.priceCount = codeCount || Object.keys(byName).length;
     refreshAmountsAfterPriceLoad();
     persistState();
-    U.toast(`💰 已导入单价表：${file.name}（共 ${state.priceCount} 项，其中含有效单价 ${pricedCount} 项，金额将自动 ×${RATE_USD_CNY}×${RATE_MULTIPLIER}）`, 'success');
+    U.toast(`💰 已导入单价表：${file.name}（共 ${state.priceCount} 项，其中含有效单价 ${pricedCount} 项，金额将自动 ×${RATE_USD_CNY}）`, 'success');
   }
 
   /** 导入/更新单价表后，即时重算「消耗量统计表」与「各仓库呆滞表」的金额列（无需重导流水） */
@@ -666,7 +665,7 @@
     }
 
     // 严格按标准 10 列格式生成消耗量统计（原 9 列末尾直接追加 1 列「金额」）：
-    // 序号 | 日期 | 姓名 | 公司(固定HJF) | 物资编码 | 物资名称 | 单位 | 消耗数量(退库为负数) | 备注 | 金额(×7.23×1.6)
+    // 序号 | 日期 | 姓名 | 公司(固定HJF) | 物资编码 | 物资名称 | 单位 | 消耗数量(退库为负数) | 备注 | 金额(×7.23)
     const matchedRawEntries = rawFlowEntries.filter(e => matchedFlowKeys.has(e.key));
     const matchedFlows = matchedRawEntries.map(e => {
       const pInfo = lookupPriceAndUnit(e.code, e.name);
@@ -728,7 +727,7 @@
   }
 
   const CONSUME_HEADERS_10 = ['序号', '日期', '姓名', '公司', '物资编码', '物资名称', '单位', '消耗数量', '备注', '金额'];
-  const DAILY_HEADERS_11 = ['序号', '日期', '仓库', '物资编码', '物资名称', '单位', '出库数量', '单价', '原币金额', '折算金额(×7.23×1.6)', '匹配方式'];
+  const DAILY_HEADERS_11 = ['序号', '日期', '仓库', '物资编码', '物资名称', '单位', '出库数量', '单价', '原币金额', '折算金额(×7.23)', '匹配方式'];
 
   function renderModule(root) {
     const isDailyMode = state.viewMode === 'daily';
@@ -765,14 +764,14 @@
             <div class="kpi-card blue"><div class="kpi-label">命中明细笔数</div><div class="kpi-val">${dailyRpt.rows.length}</div></div>
             <div class="kpi-card green"><div class="kpi-label">出库总数量</div><div class="kpi-val">${U.fmtNum(dailyRpt.totalQty)}</div></div>
             <div class="kpi-card"><div class="kpi-label">已匹配单价</div><div class="kpi-val">${dailyRpt.pricedCnt}/${dailyRpt.rows.length}</div></div>
-            <div class="kpi-card orange"><div class="kpi-label">折算金额 (×7.23×1.6)</div><div class="kpi-val">${dailyRpt.totalCalcAmt.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div></div>
+            <div class="kpi-card orange"><div class="kpi-label">折算金额 (×7.23)</div><div class="kpi-val">${dailyRpt.totalCalcAmt.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div></div>
           </div>
         ` : `
           <div class="kpi-grid">
             <div class="kpi-card blue"><div class="kpi-label">当前表行数</div><div class="kpi-val">${cur ? cur.rows.length : 0}</div></div>
             <div class="kpi-card"><div class="kpi-label">导入流水</div><div class="kpi-val">${state.flowCount}</div></div>
             <div class="kpi-card green"><div class="kpi-label">命中核扣</div><div class="kpi-val">${state.matchedCount}</div></div>
-            <div class="kpi-card orange"><div class="kpi-label">折算金额 (×7.23×1.6)</div><div class="kpi-val">${dailyRpt.totalCalcAmt.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div></div>
+            <div class="kpi-card orange"><div class="kpi-label">折算金额 (×7.23)</div><div class="kpi-val">${dailyRpt.totalCalcAmt.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div></div>
           </div>
         `}
         <div class="toolbar" style="margin-bottom:0;">
@@ -780,7 +779,7 @@
           ${!isDailyMode ? `<input type="text" id="s-period" value="${U.escHtml(state.periodLabel)}" placeholder="轮次名称" style="width:150px;" />` : ''}
           <button class="btn ${hasSavedBase ? 'btn-primary' : ''}" id="s-up-flow" title="导入材料出库单（自动匹配呆滞品并按天/按周汇总）">📥 导入出库单</button>
           <input type="file" id="s-in-flow" accept=".xlsx,.xls,.csv" class="hidden-input" />
-          <button class="btn" id="s-up-price" style="background:#fefce8;color:#854d0e;border-color:#fde047;font-weight:700;" title="导入结存单价表（自动按编码/名称匹配单价与主单位，金额自动 ×7.23×1.6）">💰 ${hasPrice ? '更新单价表' : '导入单价表'}</button>
+          <button class="btn" id="s-up-price" style="background:#fefce8;color:#854d0e;border-color:#fde047;font-weight:700;" title="导入结存单价表（自动按编码/名称匹配单价与主单位，金额自动 ×7.23）">💰 ${hasPrice ? '更新单价表' : '导入单价表'}</button>
           <input type="file" id="s-in-price" accept=".xlsx,.xls,.csv" class="hidden-input" />
           ${isDailyMode ? `
             <select id="s-daily-date" title="按自然日筛选呆滞品出库">
@@ -817,7 +816,7 @@
           <div class="panel-title">
             <span>📅 每日呆滞品出库与金额对比${dailyRpt.targetDate ? ` · ${dailyRpt.targetDate}` : ' · 全部日期'}</span>
             <span style="font-size:12px;color:#475569;">
-              原币合计：<b>${dailyRpt.totalRawAmt.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b> ｜ 折算合计 (×7.23×1.6)：<b style="color:#b45309;">${dailyRpt.totalCalcAmt.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b>
+              原币合计：<b>${dailyRpt.totalRawAmt.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b> ｜ 折算合计 (×7.23)：<b style="color:#b45309;">${dailyRpt.totalCalcAmt.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b>
             </span>
           </div>
           <div id="s-table-box"></div>
