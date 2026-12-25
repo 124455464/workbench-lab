@@ -485,8 +485,7 @@ async function importSteelWeightExcel(evt) {
   const file = evt?.target?.files?.[0];
   if (!file) return;
   try {
-    const buf = await file.arrayBuffer();
-    const wb = clampWorkbookRefs(XLSX.read(buf, { type: "array", cellDates: false }));
+    const wb = await readWorkbookSafe(file, { cellDates: false });
     let imported = 0;
     for (const sName of wb.SheetNames) {
       const ws = wb.Sheets[sName];
