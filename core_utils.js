@@ -2789,17 +2789,124 @@
   const ScreenshotOcr = (() => {
     let tesseractPromise = null;
 
+    function getLocalTesseractBase() {
+      if (typeof location !== 'undefined' && location.origin && location.origin !== 'null') {
+        return `${location.origin}${location.pathname.replace(/[^/]*$/, '')}vendor/tesseract`;
+      }
+      return './vendor/tesseract';
+    }
+
+    function loadScriptWithTimeout(src, timeoutMs = 10000) {
+      return new Promise((resolve, reject) => {
+        let settled = false;
+        const s = document.createElement('script');
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          try { s.remove(); } catch {}
+          reject(new Error(`脚本加载超时 (${Math.round(timeoutMs / 1000)}s): ${src}`));
+        }, timeoutMs);
+        s.src = src;
+        s.onload = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        s.onerror = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          try { s.remove(); } catch {}
+          reject(new Error(`脚本加载失败: ${src}`));
+        };
+        document.head.appendChild(s);
+      });
+    }
+
     function ensureTesseract() {
       if (global.Tesseract) return Promise.resolve(global.Tesseract);
       if (tesseractPromise) return tesseractPromise;
-      tesseractPromise = new Promise((resolve, reject) => {
-        const s = document.createElement('script');
-        s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
-        s.onload = () => global.Tesseract ? resolve(global.Tesseract) : reject(new Error('Tesseract OCR 加载失败'));
-        s.onerror = () => reject(new Error('OCR 引擎加载失败（请检查网络连接）'));
-        document.head.appendChild(s);
-      });
+      const localBase = getLocalTesseractBase();
+      const sources = [
+        `${localBase}/tesseract.min.js`,
+        'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js'
+      ];
+      tesseractPromise = (async () => {
+        let lastErr = null;
+        for (const src of sources) {
+          try {
+            await loadScriptWithTimeout(src, 10000);
+            if (global.Tesseract) return global.Tesseract;
+          } catch (err) {
+            lastErr = err;
+          }
+        }
+        tesseractPromise = null;
+        throw new Error(lastErr ? `OCR 引擎加载失败（${lastErr.message}）` : 'Tesseract OCR 加载失败');
+      })();
       return tesseractPromise;
+    }
+
+    async function recognizeWithTimeout(Tesseract, canvas, lang = 'chi_sim+eng', opts = {}) {
+      const timeoutMs = Number(opts.timeoutMs) || (lang.includes('chi_sim') ? 28000 : 18000);
+      const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
+      const localBase = getLocalTesseractBase();
+      const logger = m => {
+        if (!onProgress || !m) return;
+        const pct = typeof m.progress === 'number' ? Math.round(m.progress * 100) : '';
+        if (m.status === 'loading tesseract core') onProgress(`加载 OCR 内核 ${pct}%...`);
+        else if (m.status === 'loading language traineddata') onProgress(lang.includes('chi_sim') ? `下载中文识别模型 ${pct}%...` : `加载识别模型 ${pct}%...`);
+        else if (m.status === 'initializing api') onProgress(`初始化识别引擎 ${pct}%...`);
+        else if (m.status === 'recognizing text') onProgress(`正在识别文字 ${pct}%...`);
+      };
+
+      let timer = null;
+      let worker = null;
+      let timedOut = false;
+
+      const task = (async () => {
+        if (Tesseract && typeof Tesseract.createWorker === 'function') {
+          const workerOpts = {
+            workerPath: `${localBase}/worker.min.js`,
+            corePath: localBase,
+            workerBlobURL: true,
+            logger,
+            cacheMethod: lang.includes('chi_sim') ? 'write' : 'none',
+            errorHandler: err => { if (onProgress) onProgress(`OCR 异常: ${err?.message || err}`); }
+          };
+          if (lang === 'eng') {
+            workerOpts.langPath = localBase;
+            workerOpts.gzip = true;
+          }
+          worker = await Tesseract.createWorker(lang, 1, workerOpts);
+          if (timedOut) { try { await worker.terminate(); } catch {} return null; }
+          const res = await worker.recognize(canvas);
+          try { await worker.terminate(); } catch {}
+          worker = null;
+          return res;
+        }
+        return await Tesseract.recognize(canvas, lang, { logger });
+      })();
+
+      const timeoutP = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          if (worker && typeof worker.terminate === 'function') {
+            try { worker.terminate(); } catch {}
+          }
+          reject(new Error(`本地 OCR 识别超时（>${Math.round(timeoutMs / 1000)}s${lang.includes('chi_sim') ? '，中文模型下载过慢或网络受限' : ''}）`));
+        }, timeoutMs);
+      });
+
+      try {
+        return await Promise.race([task, timeoutP]);
+      } finally {
+        if (timer) clearTimeout(timer);
+        if (worker && typeof worker.terminate === 'function') {
+          try { worker.terminate(); } catch {}
+        }
+      }
     }
 
     function loadImage(file) {
@@ -2889,9 +2996,10 @@
      * - 自动剔除贯穿整行/整列的 1~2px 黑色表格框线
      */
     function preprocessCanvas(img) {
-      const scale = Math.min(3.5, Math.max(2.0, 1600 / Math.max(img.width || 400, 320)));
-      const sw = Math.min(2600, Math.max(1, Math.round(img.width * scale)));
-      const sh = Math.min(2600, Math.max(1, Math.round(img.height * scale)));
+      const minHScale = (img.height && img.height < 120) ? (140 / img.height) : 1;
+      const scale = Math.min(4.0, Math.max(2.0, 1600 / Math.max(img.width || 400, 320), minHScale));
+      const sw = Math.min(2800, Math.max(1, Math.round(img.width * scale)));
+      const sh = Math.min(2800, Math.max(1, Math.round(img.height * scale)));
       const pad = 28;
 
       const canvas = document.createElement('canvas');
@@ -3099,7 +3207,8 @@
       };
     }
 
-    const UNIT_RE = /(?:^|[\s|｜,，])((?:根|支|个|件|套|张|块|条|卷|箱|框|包|桶|把|副|双|只|台|米|千克|公斤|吨|瓶|盒|袋|组|付|片|颗|粒|升|平米|㎡|m2|m3|kg|pcs|set|roll|box|pair|unit|batang|buah|lembar|meter|liter|btg|bh|lbr|dus)(?:\s*[a-zA-Z]{2,12})?)(?=$|[\s|｜,，\d])/i;
+    const UNIT_TOKEN_STR = '(?:立方米|立方|平米|千克|公斤|方|根|支|个|件|套|张|块|条|卷|箱|框|包|桶|把|副|双|只|台|米|吨|瓶|盒|袋|组|付|片|颗|粒|升|㎡|m2|m3|m³|kg|pcs|set|roll|box|pair|unit|batang|buah|lembar|meter|liter|btg|bh|lbr|dus)';
+    const UNIT_RE = new RegExp(`(?:^|[\\s|｜,，])(${UNIT_TOKEN_STR}(?:\\s*[a-zA-Z]{2,12})?)(?=$|[\\s|｜,，\\d])`, 'i');
 
     function isOcrNoiseLine(line) {
       const s = String(line || '').trim();
@@ -3157,17 +3266,24 @@
 
     async function fileToVisionPayload(file) {
       const img = await loadImage(file);
-      const maxEdge = 2000;
-      const scale = Math.min(1, maxEdge / Math.max(img.width || 1, img.height || 1));
+      const maxEdge = 2200;
+      let scale = Math.min(1, maxEdge / Math.max(img.width || 1, img.height || 1));
+      if (img.height && img.height < 120 && img.width) {
+        scale = Math.min(3.5, maxEdge / img.width, 160 / img.height);
+        if (scale < 1) scale = 1;
+      }
+      const pad = img.height && img.height < 120 ? 18 : 0;
       const w = Math.max(1, Math.round(img.width * scale));
       const h = Math.max(1, Math.round(img.height * scale));
       const canvas = document.createElement('canvas');
-      canvas.width = w;
-      canvas.height = h;
+      canvas.width = w + pad * 2;
+      canvas.height = h + pad * 2;
       const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, w, h);
-      ctx.drawImage(img, 0, 0, w, h);
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, pad, pad, w, h);
       // 表格截图优先 PNG 保持细小汉字/数字锐利；若体积偏大则回退高质量 JPEG
       let mimeType = 'image/png';
       let dataUrl = canvas.toDataURL('image/png');
@@ -3264,46 +3380,58 @@
       try {
         onStatus('☁️ 正在调用 AI 视觉引擎精准提取编码/名称/数量/备注...');
         const { imageBase64, mimeType } = await fileToVisionPayload(file);
-        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-        const timer = ctrl ? setTimeout(() => ctrl.abort(), 24000) : null;
-        let resp;
-        try {
-          resp = await fetch('/api/ocr-shot', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              imageBase64,
-              mimeType,
-              module: opts.module || 'ost',
-              mode: opts.mode || 'auto'
-            }),
-            signal: ctrl ? ctrl.signal : undefined
-          });
-        } finally {
-          if (timer) clearTimeout(timer);
+        let lastFallback = '';
+        for (let attempt = 0; attempt < 2; attempt++) {
+          if (attempt === 1) onStatus('☁️ 云端视觉波动，正在重试 (2/2)...');
+          const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const timer = ctrl ? setTimeout(() => ctrl.abort(), 24000) : null;
+          let resp;
+          try {
+            resp = await fetch('/api/ocr-shot', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                imageBase64,
+                mimeType,
+                module: opts.module || 'ost',
+                mode: opts.mode || 'auto'
+              }),
+              signal: ctrl ? ctrl.signal : undefined
+            });
+          } catch (err) {
+            lastFallback = err && err.name === 'AbortError' ? 'AI 视觉超时(24s)' : `网络异常(${err?.message || 'offline'})`;
+            if (attempt === 0) continue;
+            return { ok: false, fallbackNote: lastFallback };
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+          if (!resp || !resp.ok) {
+            lastFallback = `云端视觉接口 HTTP ${resp ? resp.status : 'ERR'}`;
+            if (attempt === 0 && resp && [429, 500, 502, 503, 504].includes(resp.status)) continue;
+            return { ok: false, fallbackNote: lastFallback };
+          }
+          const json = await resp.json();
+          if (json && json.ok && json.data) {
+            const rawPreview = `[☁️ AI 视觉识别 · ${json.model || json.engine || 'vision'}]\n` + JSON.stringify(json.data, null, 2);
+            return {
+              ok: true,
+              parsed: calibrateParsedWithStock({
+                ...json.data,
+                engine: json.engine || 'gemini-vision',
+                model: json.model || '',
+                rawText: rawPreview
+              }, opts)
+            };
+          }
+          lastFallback = (json && json.configured === false)
+            ? '未配置 GEMINI_API_KEY'
+            : (json && json.error ? json.error : 'AI 视觉暂不可用');
+          if (attempt === 0 && json && json.retryable) continue;
+          return { ok: false, fallbackNote: lastFallback };
         }
-        if (!resp || !resp.ok) {
-          return { ok: false, fallbackNote: `云端视觉接口 HTTP ${resp ? resp.status : 'ERR'}` };
-        }
-        const json = await resp.json();
-        if (json && json.ok && json.data) {
-          const rawPreview = `[☁️ AI 视觉识别 · ${json.model || json.engine || 'vision'}]\n` + JSON.stringify(json.data, null, 2);
-          return {
-            ok: true,
-            parsed: calibrateParsedWithStock({
-              ...json.data,
-              engine: json.engine || 'gemini-vision',
-              model: json.model || '',
-              rawText: rawPreview
-            }, opts)
-          };
-        }
-        const note = (json && json.configured === false)
-          ? '未配置 GEMINI_API_KEY，已自动切换本地引擎'
-          : (json && json.error ? json.error : 'AI 视觉暂不可用，已切换本地引擎');
-        return { ok: false, fallbackNote: note };
+        return { ok: false, fallbackNote: lastFallback || 'AI 视觉暂不可用' };
       } catch (err) {
-        return { ok: false, fallbackNote: err && err.name === 'AbortError' ? 'AI 视觉超时，已切换本地引擎' : '网络不可用，已切换本地引擎' };
+        return { ok: false, fallbackNote: err && err.name === 'AbortError' ? 'AI 视觉超时(24s)' : `网络不可用(${err?.message || 'err'})` };
       }
     }
 
@@ -3354,10 +3482,151 @@
         return false;
       };
 
+      const UNIT_CELL_RE = new RegExp(`^${UNIT_TOKEN_STR}(?:\\s*[a-zA-Z]{2,12})?$`, 'i');
+      const PURE_NUM_RE = /^\d+(?:[.,]\d+)?$/;
+      const WH_CELL_RE = /^(综合仓|配件仓|通用仓|辅料仓|自制材料仓|五金仓|备件仓|劳保仓)$/;
+      const SUBLOC_CELL_RE = /^(?:\d{2,4}仓库?|\d{2,4}#?仓|P\d+堆场|堆场|\d{3,4}[A-Z]{1,3}|(?!DN\d|PN\d)[A-Z]{1,3}\d{1,3}-[A-Z0-9-]+)$/i;
+      const SPEC_CELL_RE = /^(?:(?:高度|规格|型号|尺寸|长度|直径)\s*[:：].+|(?:DN|PN|M|Φ|φ|Ø)\d[\s\S]*|[A-Z]{1,5}\d{2,}[A-Z0-9\-/]*|\d+(?:\.\d+)?\s*[×xX*]\s*\d+(?:\.\d+)?(?:\s*[×xX*]\s*\d+(?:\.\d+)?)?(?:\s*(?:mm|cm|m|米|kg|L))?)$/i;
+      const REMARK_HINT_RE = /(使用|用途|生产|维修|检修|调节|放残铁|备用|更换|安装|施工|应急|临时|包\)|（.*包）|\(.*包\)|号炉|线|车间.*用|炉.*用|池.*用|项目|单号)/;
+      const DEPT_CELL_RE = /([\u4e00-\u9fa5A-Za-z0-9#]{2,10}(?:车间公共|车间|维修科|管理部|工程部|物流部|发电部|机电部|设备部|生产部|安全部|行政部|后勤部|诊所|食堂|码头|电厂|项目部|班组)|^水系统$)/;
+      const CODE_CELL_RE = /^(?:1001P\d{2,}|100P\d{2,}|0\d{6,11}|[1-9]\d{6,11})$/i;
+
+      function parseCellGridLine(line, personsToStrip) {
+        if (!line.includes('|')) return null;
+        const rawCells = line.split('|').map(c => c.replace(/\s+/g, ' ').trim()).filter(Boolean);
+        if (rawCells.length < 3) return null;
+
+        const cells = rawCells.map(raw => ({ raw, used: false }));
+        let code = '', name = '', spec = '', unit = '', qty = '', remark = '', dept = '', person = '', warehouse = '', pickupFlag = '';
+
+        const ordTags = [];
+        for (let i = 0; i < cells.length; i++) {
+          const val = cells[i].raw
+            .replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+            .replace(/(\d)\s*[．。·]\s*(\d)/g, '$1.$2')
+            .replace(/(\d)[,，](\d{1,2}|\d{4,})(?!\d)/g, '$1.$2');
+          cells[i].norm = val;
+
+          if (/^202\d\s*[-/\.年,，]\s*\d{1,2}\s*[-/\.月,，\s]\s*\d{1,2}日?$/.test(val)) { cells[i].used = true; continue; }
+          if (/^(补单|补领|补开)$/.test(val)) { pickupFlag = '补单'; cells[i].used = true; continue; }
+          if (/^(自取|自提)$/.test(val)) { pickupFlag = '自取'; cells[i].used = true; continue; }
+          if (personsToStrip.includes(val)) { if (!person) person = val; cells[i].used = true; continue; }
+          if (WH_CELL_RE.test(val)) { if (!warehouse) warehouse = val; cells[i].used = true; continue; }
+          if (SUBLOC_CELL_RE.test(val)) { cells[i].used = true; cells[i].isLoc = true; continue; }
+          if (CODE_CELL_RE.test(val.replace(/\s+/g, ''))) {
+            if (!code) code = val.replace(/\s+/g, '').toUpperCase();
+            cells[i].used = true;
+            continue;
+          }
+          if (/^(?:OST[A-Z0-9\-_]{5,}|HJF[A-Z0-9\-_]{4,}|TRHF[A-Z0-9\-_.]{4,}|CCHF[A-Z0-9\-_]{4,}|CCKP[A-Z0-9\-_]{4,}|PR[A-Z0-9\-_]{5,}|PO[A-Z0-9\-_]{5,}|[A-Z]{2,5}202\d[A-Z0-9\-_]{4,})$/i.test(val)) {
+            ordTags.push(val);
+            cells[i].used = true;
+            continue;
+          }
+          const dmCell = val.match(DEPT_CELL_RE);
+          if (dmCell && val.length <= 12 && !REMARK_HINT_RE.test(val) && !/(领料部门|领用部门)/.test(val)) {
+            if (!dept) dept = dmCell[1];
+            cells[i].used = true;
+            continue;
+          }
+        }
+
+        const pureNumIdxs = [];
+        for (let i = 0; i < cells.length; i++) {
+          if (!cells[i].used && PURE_NUM_RE.test(cells[i].norm)) pureNumIdxs.push(i);
+        }
+        if (!pureNumIdxs.length) return null;
+
+        let qtyIdx = -1;
+        for (const idx of pureNumIdxs) {
+          const left = idx > 0 && !cells[idx - 1].used ? cells[idx - 1].norm.replace(/\s+/g, '') : '';
+          const right = idx + 1 < cells.length && !cells[idx + 1].used ? cells[idx + 1].norm.replace(/\s+/g, '') : '';
+          if (UNIT_CELL_RE.test(left) || UNIT_CELL_RE.test(right)) { qtyIdx = idx; break; }
+        }
+        if (qtyIdx < 0) {
+          const nonLead = pureNumIdxs.filter(idx => idx > 0);
+          qtyIdx = nonLead.length ? nonLead[nonLead.length - 1] : pureNumIdxs[pureNumIdxs.length - 1];
+        }
+        const qtyVal = parseFloat(cells[qtyIdx].norm.replace(/,/g, '.'));
+        if (!Number.isFinite(qtyVal) || qtyVal <= 0 || qtyVal >= 1000000) return null;
+        qty = String(qtyVal);
+        cells[qtyIdx].used = true;
+        if (qtyIdx > 0 && cells.length >= 4 && !cells[0].used && /^\d{1,3}$/.test(cells[0].norm)) {
+          cells[0].used = true;
+        }
+
+        for (const ai of [qtyIdx - 1, qtyIdx + 1]) {
+          if (ai < 0 || ai >= cells.length || cells[ai].used) continue;
+          const candU = cells[ai].norm.replace(/\s+/g, '');
+          if (UNIT_CELL_RE.test(candU)) {
+            unit = candU;
+            cells[ai].used = true;
+            break;
+          }
+        }
+
+        for (let i = 0; i < cells.length; i++) {
+          if (!cells[i].used && SPEC_CELL_RE.test(cells[i].norm)) {
+            if (!spec) spec = cells[i].norm.trim();
+            cells[i].used = true;
+          }
+        }
+
+        const remCells = [];
+        for (let i = 0; i < cells.length; i++) {
+          if (!cells[i].used && cells[i].norm.trim()) remCells.push({ idx: i, text: cells[i].norm.trim() });
+        }
+        const uniqueTexts = [];
+        remCells.forEach(c => { if (!uniqueTexts.includes(c.text)) uniqueTexts.push(c.text); });
+
+        const remTags = [...ordTags];
+        if (uniqueTexts.length >= 2) {
+          let bestPos = -1;
+          let bestScore = -1;
+          for (const c of remCells) {
+            const score = (REMARK_HINT_RE.test(c.text) ? 100 : 0) + (c.text.length * 2) + (c.idx / 100);
+            if (score > bestScore) { bestScore = score; bestPos = c.idx; }
+          }
+          if (bestPos >= 0) {
+            remTags.push(cells[bestPos].norm.trim());
+            cells[bestPos].used = true;
+          }
+        } else if (uniqueTexts.length === 1 && REMARK_HINT_RE.test(uniqueTexts[0]) && code) {
+          remTags.push(uniqueTexts[0]);
+          remCells.forEach(c => { cells[c.idx].used = true; });
+        }
+
+        const nameList = [];
+        for (let i = 0; i < cells.length; i++) {
+          if (!cells[i].used && cells[i].norm.trim()) {
+            const t = cells[i].norm.trim();
+            if (!nameList.includes(t)) nameList.push(t);
+          }
+        }
+        name = nameList.join(' ').trim();
+        remark = remTags.filter(Boolean).join(' ').trim();
+        if (!code && !qty && !remark && !name) return null;
+
+        return {
+          code, name, spec, unit, qty, remark,
+          dept: dept || '', person: person || '', warehouse: warehouse || '', pickupFlag: pickupFlag || '',
+          stockHint: '', candidates: []
+        };
+      }
+
       const rows = [];
       for (const line of allLines) {
         if (isHeaderJunk(line) || isOcrNoiseLine(line)) continue;
         if (/^(?:日期|单据日期|领料部门|领用部门|部门|车间|领料人|领用人|仓库)\s*[:：]/.test(line) && !/\b\d{6,12}\b/.test(line)) {
+          continue;
+        }
+
+        const personsToStrip = [];
+        if (globalPerson && globalPerson.length >= 2) personsToStrip.push(globalPerson);
+        knownPersons.forEach(p => { if (!personsToStrip.includes(p)) personsToStrip.push(p); });
+        const gridRow = parseCellGridLine(line, personsToStrip);
+        if (gridRow) {
+          rows.push(gridRow);
           continue;
         }
 
@@ -3377,9 +3646,6 @@
         work = work.replace(/(?:^|[\s|])202\d\s*[-/\.年,，]\s*\d{1,2}\s*[-/\.月,，\s]\s*\d{1,2}日?(?=$|[\s|])/g, ' ');
 
         // 剥离行内已知领料人姓名，防止混入物资名称
-        const personsToStrip = [];
-        if (globalPerson && globalPerson.length >= 2) personsToStrip.push(globalPerson);
-        knownPersons.forEach(p => { if (!personsToStrip.includes(p)) personsToStrip.push(p); });
         for (const pName of personsToStrip) {
           if (work.includes(pName)) {
             if (!person) person = pName;
@@ -3438,8 +3704,8 @@
           work = work.replace(expQty[0], ' ');
         }
 
-        const uAfterQ = work.match(/(?:^|[\s|])(\d+(?:\.\d+)?)\s*(根|支|个|件|套|张|块|条|卷|箱|框|包|桶|把|副|双|只|台|米|千克|公斤|吨|瓶|盒|袋|组|付|片|颗|粒|升|kg|pcs|set|roll|box|pair|batang|buah|lembar)(?:\s*[a-zA-Z]{2,10})?(?=$|[\s|])/i);
-        const qAfterU = work.match(/(?:^|[\s|])((?:根|支|个|件|套|张|块|条|卷|箱|框|包|桶|把|副|双|只|台|米|千克|公斤|吨|瓶|盒|袋|组|付|片|颗|粒|升|kg|pcs|set|roll|box|pair|batang|buah|lembar)(?:\s*[a-zA-Z]{2,12})?)\s*\|?\s*(\d+(?:\.\d+)?)(?=$|[\s|])/i);
+        const uAfterQ = work.match(/(?:^|[\s|])(\d+(?:\.\d+)?)\s*(立方米|立方|平米|千克|公斤|方|根|支|个|件|套|张|块|条|卷|箱|框|包|桶|把|副|双|只|台|米|吨|瓶|盒|袋|组|付|片|颗|粒|升|m³|m3|kg|pcs|set|roll|box|pair|batang|buah|lembar)(?:\s*[a-zA-Z]{2,10})?(?=$|[\s|])/i);
+        const qAfterU = work.match(/(?:^|[\s|])((?:立方米|立方|平米|千克|公斤|方|根|支|个|件|套|张|块|条|卷|箱|框|包|桶|把|副|双|只|台|米|吨|瓶|盒|袋|组|付|片|颗|粒|升|m³|m3|kg|pcs|set|roll|box|pair|batang|buah|lembar)(?:\s*[a-zA-Z]{2,12})?)\s*\|?\s*(\d+(?:\.\d+)?)(?=$|[\s|])/i);
 
         let qtyEndIdx = -1;
         if (qAfterU) {
@@ -3560,56 +3826,63 @@
         fallbackNote = (cloudRes && cloudRes.fallbackNote) || '';
       }
 
-      onStatus(fallbackNote ? `💻 ${fallbackNote}，正在启动本地识别...` : '⏳ 正在加载本地 OCR 引擎并分析图像类型...');
+      const noteTag = fallbackNote ? `（云端跳过：${fallbackNote}）` : '';
+      onStatus(`💻 正在启动本地 OCR 引擎${noteTag}...`);
       const [Tesseract, img] = await Promise.all([ensureTesseract(), loadImage(file)]);
+      const showLocalProg = p => onStatus(`⏳ ${p}${noteTag}`);
 
       const isPortraitPhoto = (img.height >= img.width * 0.92 && img.width >= 360);
 
-      // 情况 A：用户指定「物料管制卡」或自动检测到竖拍纸质卡片 → 优先走 Bradley 自适应表头 + 编码区双通道精扫
-      if (mode === 'card' || (mode === 'auto' && isPortraitPhoto)) {
-        onStatus('⏳ 正在按实拍纸质单据自适应去阴影扫描表头（1/2）...');
-        const topCanvas = bradleyPreprocessCanvas(img, { x: 0, y: 0, w: 1, h: 0.52 }, 1500);
-        const topRes = await Tesseract.recognize(topCanvas, 'chi_sim+eng');
-        const topText = (topRes && topRes.data && topRes.data.text) ? topRes.data.text : '';
+      try {
+        // 情况 A：用户指定「物料管制卡」或自动检测到竖拍纸质卡片 → 优先走 Bradley 自适应表头 + 编码区双通道精扫
+        if (mode === 'card' || (mode === 'auto' && isPortraitPhoto)) {
+          onStatus(`⏳ 正在按实拍纸质单据自适应去阴影扫描表头（1/2）${noteTag}...`);
+          const topCanvas = bradleyPreprocessCanvas(img, { x: 0, y: 0, w: 1, h: 0.52 }, 1500);
+          const topRes = await recognizeWithTimeout(Tesseract, topCanvas, 'chi_sim+eng', { onProgress: showLocalProg });
+          const topText = (topRes && topRes.data && topRes.data.text) ? topRes.data.text : '';
 
-        if (mode === 'card' || isControlCardText(topText)) {
-          onStatus('📇 识别为【物料管制卡】→ 正在精扫手写物料编码区（2/2）...');
-          let codeCrop = { x: 0.14, y: 0.24, w: 0.62, h: 0.20 };
-          const ocrLines = (topRes && topRes.data && Array.isArray(topRes.data.lines)) ? topRes.data.lines : [];
-          const hitLine = ocrLines.find(ln => /(?:Kode\s*Bahan|物资编码|物料编码)/i.test(ln.text || ''));
-          if (hitLine && hitLine.bbox && topCanvas.height > 0) {
-            const padPx = 24;
-            const y0Norm = Math.max(0, ((hitLine.bbox.y0 - padPx) / (topCanvas.height - padPx * 2)) * 0.52 - 0.03);
-            const y1Norm = Math.min(0.55, ((hitLine.bbox.y1 - padPx) / (topCanvas.height - padPx * 2)) * 0.52 + 0.05);
-            if (y1Norm > y0Norm + 0.03) {
-              codeCrop = { x: 0.12, y: y0Norm, w: 0.70, h: Math.min(0.22, y1Norm - y0Norm) };
+          if (mode === 'card' || isControlCardText(topText)) {
+            onStatus('📇 识别为【物料管制卡】→ 正在精扫手写物料编码区（2/2）...');
+            let codeCrop = { x: 0.14, y: 0.24, w: 0.62, h: 0.20 };
+            const ocrLines = (topRes && topRes.data && Array.isArray(topRes.data.lines)) ? topRes.data.lines : [];
+            const hitLine = ocrLines.find(ln => /(?:Kode\s*Bahan|物资编码|物料编码)/i.test(ln.text || ''));
+            if (hitLine && hitLine.bbox && topCanvas.height > 0) {
+              const padPx = 24;
+              const y0Norm = Math.max(0, ((hitLine.bbox.y0 - padPx) / (topCanvas.height - padPx * 2)) * 0.52 - 0.03);
+              const y1Norm = Math.min(0.55, ((hitLine.bbox.y1 - padPx) / (topCanvas.height - padPx * 2)) * 0.52 + 0.05);
+              if (y1Norm > y0Norm + 0.03) {
+                codeCrop = { x: 0.12, y: y0Norm, w: 0.70, h: Math.min(0.22, y1Norm - y0Norm) };
+              }
             }
+            const codeCanvas = bradleyPreprocessCanvas(img, codeCrop, 1500);
+            const codeRes = await recognizeWithTimeout(Tesseract, codeCanvas, 'eng', { onProgress: showLocalProg });
+            const codeText = (codeRes && codeRes.data && codeRes.data.text) ? codeRes.data.text : '';
+            const cardRes = parseControlCardFields(topText, codeText, opts);
+            cardRes.engine = 'local-ocr';
+            cardRes.fallbackNote = fallbackNote;
+            return cardRes;
           }
-          const codeCanvas = bradleyPreprocessCanvas(img, codeCrop, 1500);
-          const codeRes = await Tesseract.recognize(codeCanvas, 'eng');
-          const codeText = (codeRes && codeRes.data && codeRes.data.text) ? codeRes.data.text : '';
-          const cardRes = parseControlCardFields(topText, codeText, opts);
+          onStatus(`⏳ 非管制卡，正在切换全图表格模式识别${noteTag}...`);
+        }
+
+        // 情况 B：所有非管制卡表格截图（Excel / 微信 / ERP 截图，含竖版长表）
+        const canvas = preprocessCanvas(img);
+        onStatus(`⏳ 正在本地识别表格${noteTag}...`);
+        const res = await recognizeWithTimeout(Tesseract, canvas, 'chi_sim+eng', { onProgress: showLocalProg });
+        const rawText = (res && res.data && res.data.text) ? res.data.text : '';
+        if (mode === 'auto' && isControlCardText(rawText)) {
+          const cardRes = parseControlCardFields(rawText, rawText, opts);
           cardRes.engine = 'local-ocr';
           cardRes.fallbackNote = fallbackNote;
           return cardRes;
         }
-        onStatus('⏳ 非管制卡，正在切换全图表格模式识别全部行、数量、备注与部门...');
+        const tblRes = parseOcrText(rawText, opts);
+        tblRes.fallbackNote = fallbackNote;
+        return tblRes;
+      } catch (err) {
+        const msg = err && err.message ? err.message : String(err || '未知错误');
+        throw new Error(fallbackNote ? `${msg}；云端原因：${fallbackNote}` : msg);
       }
-
-      // 情况 B：所有非管制卡表格截图（Excel / 微信 / ERP 截图，含竖版长表）
-      const canvas = preprocessCanvas(img);
-      onStatus('⏳ 正在本地识别表格中的编码、名称、数量、备注与部门...');
-      const res = await Tesseract.recognize(canvas, 'chi_sim+eng');
-      const rawText = (res && res.data && res.data.text) ? res.data.text : '';
-      if (mode === 'auto' && isControlCardText(rawText)) {
-        const cardRes = parseControlCardFields(rawText, rawText, opts);
-        cardRes.engine = 'local-ocr';
-        cardRes.fallbackNote = fallbackNote;
-        return cardRes;
-      }
-      const tblRes = parseOcrText(rawText, opts);
-      tblRes.fallbackNote = fallbackNote;
-      return tblRes;
     }
 
     /**

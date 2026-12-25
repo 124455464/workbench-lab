@@ -97,10 +97,11 @@ function buildVisionPrompt(moduleName, modeHint) {
     '1. 【绝不串列】严禁把日期（如 2026.12.14）、领料人姓名（如 卢亚辉、徐开通）、领料部门/使用区域（如 设备部、水系统）、仓库名、备注（如 水池调节水质用）或状态词（补单、自取）混进 name（物资名称）里！',
     '2. 【物料编码 code】完整保留全部前导 0（含 10~11 位 ERP 编码如 03000003169、05000119579、1001P...，以及不在帐领用单 3~7 位短编码如 0415、0343、0021、E010203、P224）；若该行确实没有编码则填空字符串 ""，绝不编造。',
     '3. 【物资名称 name 与规格 spec】name 只放纯净品名（如 非氧化性杀菌剂、缓蚀阻垢剂）；型号/规格（如 SCT991、ISCT3210、DN50）放 spec；若表中品名与规格写在同一列，name 放品名、spec 放规格（不重复堆砌）。',
-    '4. 【数量 qty 与单位 unit】严格按原数字提取（绝不能把 20 识别成 2，或把 4,00 识别成 400）；印尼逗号小数如 4,5 转为 "4.5"；unit 放纯净单位（吨、个、卷、升、套等）。',
+    '4. 【数量 qty 与单位 unit】严格按原数字提取（绝不能把 20 识别成 2，或把 4,00 识别成 400）；印尼逗号小数如 4,5 转为 "4.5"；unit 放纯净单位（吨、个、件、套、立方、方、m³、卷、升等）。',
     '5. 【备注 remark 与补单/自取 pickupFlag】表中“用途/备注/使用位置/说明/单号”等说明文字必须合并提取到 remark（如 "水系统 水池调节水质用"）；若出现“补单/补领/补开”则 pickupFlag 填 "补单"，出现“自取/自提”则 pickupFlag 填 "自取"，否则填 ""。若 remark 里原本带有“补单/自取”字样可一并保留或放 pickupFlag。',
     '6. 【合并单元格/省略日期/领料人向下继承】Excel 截图里如果仅第 1 行写了日期（如 2026.12.14）或领料人（如 卢亚辉），下方同行该格留白，请自动填入 meta.date / meta.person 并向下继承，绝不漏掉下方行！',
     '7. 跳过纯表头行、序号列和合计行。',
+    '8. 【单元格形式截图专项规则】若截图是裁切出来的 Excel 单元格行（可能有粉/灰/黄等背景色、黑框线、左上角绿三角或重复列）：① 单元格内**只有纯数字**的列固定作为 qty（数量），例如 | 4 | → qty:"4"；② 紧邻纯数字数量单元格（左邻或右邻）的短词单元格固定作为 unit（单位），例如 | 件 | 4 | → unit:"件", qty:"4"，| 立方 | 4 | → unit:"立方", qty:"4"；③ 除开规格型号外**文本最长**的单元格固定作为 remark（备注），例如 "3号炉放残铁使用"、"1.2.3.4号炉生产使用 （2包）"，绝不混入 name；④ 相邻重复品名列（如 "一级粘土砖 | 一级粘土砖"）去重只填 1 次 name；⑤ 仓库/库位列（如 "辅料仓"、"207仓库"、"P8堆场"）中主仓库填入 warehouse（如 "辅料仓"），若确实无编码则 code 留空 ""，严禁编造编码。',
     '',
     '请严格按以下 JSON 结构返回：',
     '{',
@@ -226,15 +227,26 @@ function normalizeVisionPayload(rawObj, modeHint) {
 }
 
 async function callGeminiEndpoint({ endpoint, apiKey, body }) {
-  const resp = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': apiKey
-    },
-    body: JSON.stringify(body)
-  });
-  const text = await resp.text();
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 20000) : null;
+  let resp, text;
+  try {
+    resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey
+      },
+      body: JSON.stringify(body),
+      signal: ctrl ? ctrl.signal : undefined
+    });
+    text = await resp.text();
+  } catch (err) {
+    if (err?.name === 'AbortError') throw new Error('upstream timeout (20s)');
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
   if (!resp.ok) {
     const err = new Error(`HTTP ${resp.status}: ${text.slice(0, 240)}`);
     err.status = resp.status;
