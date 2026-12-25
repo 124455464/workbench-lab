@@ -979,7 +979,12 @@
       let exportedInPlace = false;
       let nextRawBuf = null;
 
-      // 优先原表 100% 无损回填：直接加载原呆滞品底表 .xlsx，仅顺延追加本轮新列（含金额列）与新消耗行（末尾带金额列），原所有列样式/宽度/公式/配色 100% 不动
+      // 优先原表 100% 无损回填：直接加载原呆滞品底表 .xlsx，仅顺延追加本轮新列（含金额列）与新消耗行（末尾带金额列），所有字体统一强制为黑色（FF000000），杜绝从上一行继承蓝色字体
+      const forceBlackFont = cell => {
+        const baseFont = (cell.font && typeof cell.font === 'object') ? { ...cell.font } : {};
+        baseFont.color = { argb: 'FF000000' };
+        cell.font = baseFont;
+      };
       if (window.ExcelJS && rawBaseXlsxBuf && state.sheetNames.length) {
         try {
           const wb = new window.ExcelJS.Workbook();
@@ -1000,6 +1005,7 @@
                   const prevHdr = hdrRow.getCell(col1 - 1);
                   if (prevHdr.style) hdrCell.style = JSON.parse(JSON.stringify(prevHdr.style));
                 }
+                forceBlackFont(hdrCell);
                 ws.getColumn(col1).width = 15;
               }
               const origRows = rawBaseRowCounts[sn] || 0;
@@ -1026,6 +1032,15 @@
                     if (cIdx === 1 || cIdx === 4) cell.numFmt = '@';
                     if (isAmtCol) cell.numFmt = '0.00';
                   }
+                  forceBlackFont(cell);
+                }
+              }
+              // 统一将消耗统计表内已有数据行（含原本被标蓝的行）全部改为纯黑色字体
+              const totalRows = Math.min(Math.max(ws.rowCount, sh.rows.length + 1), sh.rows.length + 5);
+              for (let rn = 2; rn <= totalRows; rn++) {
+                const rObj = ws.getRow(rn);
+                for (let cIdx = 0; cIdx < sh.headers.length; cIdx++) {
+                  forceBlackFont(rObj.getCell(cIdx + 1));
                 }
               }
             } else {
@@ -1040,6 +1055,7 @@
                   const prevHdr = hdrRow.getCell(col1 - 1);
                   if (prevHdr.style) hdrCell.style = JSON.parse(JSON.stringify(prevHdr.style));
                 }
+                forceBlackFont(hdrCell);
                 const prevColW = col1 > 1 ? ws.getColumn(col1 - 1).width : 20;
                 ws.getColumn(col1).width = isAmtCol ? 16 : Math.max(20, prevColW || 20);
                 for (let rIdx = 0; rIdx < sh.rows.length; rIdx++) {
@@ -1055,6 +1071,7 @@
                     const prevCell = rowObj.getCell(col1 - 1);
                     if (prevCell.style) cell.style = JSON.parse(JSON.stringify(prevCell.style));
                   }
+                  forceBlackFont(cell);
                   if (isAmtCol) cell.numFmt = '0.00';
                 }
               }
@@ -1069,7 +1086,7 @@
             const hdrRow = cws.addRow(CONSUME_HEADERS_10);
             hdrRow.height = 24;
             hdrRow.eachCell(cell => {
-              cell.font = { name: '微软雅黑', size: 10, bold: true, color: { argb: 'FF1E293B' } };
+              cell.font = { name: '微软雅黑', size: 10, bold: true, color: { argb: 'FF000000' } };
               cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE8F0FE' } };
               cell.alignment = { vertical: 'middle', horizontal: 'center' };
               cell.border = border;
@@ -1081,7 +1098,7 @@
               const dr = cws.addRow(rowOut);
               dr.height = 20;
               dr.eachCell({ includeEmpty: true }, (cell, colNumber) => {
-                cell.font = { name: '微软雅黑', size: 10 };
+                cell.font = { name: '微软雅黑', size: 10, color: { argb: 'FF000000' } };
                 cell.border = border;
                 if (colNumber === 2 || colNumber === 5) cell.numFmt = '@';
                 if (colNumber === 10) cell.numFmt = '0.00';
