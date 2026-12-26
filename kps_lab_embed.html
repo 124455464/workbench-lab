@@ -1974,8 +1974,9 @@ function getGridDom(grid) {
   };
 }
 let customPersonMaps = [];
-let deptFileSnapshots = {}; // key: `${deptStd}::${YYYY-MM}` -> { dept, month, current, previous }
+let deptFileSnapshots = {}; // key: `${deptStd}::${YYYY-MM}` -> { dept, month, tracks: [{ id, sheetName, current, previous }] }
 const DEPT_SNAP_MAX_MONTHS = 2;
+const DEPT_SNAP_MAX_TRACKS = 3;
 
 function hashSnapshotDual(str) {
   let h1 = 0x811c9dc5;
@@ -2005,6 +2006,46 @@ function buildDeptSnapDigest(sigCounts) {
   return hashSnapshotDual(keys.map(k => `${k}=${sigCounts[k]}`).join(";"));
 }
 
+function normalizeSnapSlot(slot, fallbackKey = "") {
+  if (!slot || typeof slot !== "object") return null;
+  const dept = String(slot.dept || fallbackKey.split("::")[0] || "").trim();
+  const month = String(slot.month || fallbackKey.split("::")[1] || "").trim();
+  if (Array.isArray(slot.tracks)) {
+    const valid = slot.tracks.filter(t => t && t.current && t.current.sigCounts);
+    if (!valid.length) return null;
+    return { dept, month, tracks: valid.slice(0, DEPT_SNAP_MAX_TRACKS) };
+  }
+  if (slot.current && slot.current.sigCounts) {
+    return {
+      dept,
+      month,
+      tracks: [{
+        id: "t0",
+        sheetName: String(slot.current.sheetName || ""),
+        current: slot.current,
+        previous: slot.previous || null
+      }]
+    };
+  }
+  return null;
+}
+
+function getSlotLatestUpdatedAt(slot) {
+  const norm = normalizeSnapSlot(slot);
+  if (!norm) return 0;
+  return Math.max(...norm.tracks.map(t => Number(t.current?.updatedAt || 0)), 0);
+}
+
+function countSigOverlap(sigA, sigB) {
+  if (!sigA || !sigB) return 0;
+  let overlap = 0;
+  for (const [k, cntA] of Object.entries(sigA)) {
+    const cntB = sigB[k] || 0;
+    if (cntB > 0) overlap += Math.min(cntA, cntB);
+  }
+  return overlap;
+}
+
 function pickPrimaryMonthKey(dates, fallbackDate) {
   const counts = {};
   (dates || []).forEach(d => {
@@ -2027,15 +2068,15 @@ function pruneOldMonthSnapshots() {
     return 0;
   }
   const byDept = new Map();
-  for (const [k, slot] of Object.entries(deptFileSnapshots)) {
-    if (!slot || typeof slot !== "object" || !slot.current) {
+  for (const [k, rawSlot] of Object.entries(deptFileSnapshots)) {
+    const slot = normalizeSnapSlot(rawSlot, k);
+    if (!slot) {
       delete deptFileSnapshots[k];
       continue;
     }
-    const dept = String(slot.dept || k.split("::")[0] || "").trim();
-    const month = String(slot.month || k.split("::")[1] || "").trim();
-    if (!byDept.has(dept)) byDept.set(dept, []);
-    byDept.get(dept).push({ key: k, month });
+    deptFileSnapshots[k] = slot;
+    if (!byDept.has(slot.dept)) byDept.set(slot.dept, []);
+    byDept.get(slot.dept).push({ key: k, month: slot.month });
   }
   let removed = 0;
   byDept.forEach(list => {
@@ -2050,12 +2091,19 @@ function pruneOldMonthSnapshots() {
 }
 
 function mergeDeptFileSnapshots(localObj, remoteObj) {
-  const out = { ...(localObj && typeof localObj === "object" ? localObj : {}) };
+  const out = {};
+  if (localObj && typeof localObj === "object") {
+    for (const [k, lSlot] of Object.entries(localObj)) {
+      const norm = normalizeSnapSlot(lSlot, k);
+      if (norm) out[k] = norm;
+    }
+  }
   if (remoteObj && typeof remoteObj === "object") {
-    for (const [k, rSlot] of Object.entries(remoteObj)) {
-      if (!rSlot || typeof rSlot !== "object" || !rSlot.current) continue;
+    for (const [k, rSlotRaw] of Object.entries(remoteObj)) {
+      const rSlot = normalizeSnapSlot(rSlotRaw, k);
+      if (!rSlot) continue;
       const lSlot = out[k];
-      if (!lSlot || !lSlot.current || Number(rSlot.current.updatedAt || 0) > Number(lSlot.current.updatedAt || 0)) {
+      if (!lSlot || getSlotLatestUpdatedAt(rSlot) > getSlotLatestUpdatedAt(lSlot)) {
         out[k] = rSlot;
       }
     }
@@ -2080,10 +2128,11 @@ function diffAndUpdateDeptSnapshot(deptStd, monthKey, fileName, sheetName, activ
     return sig;
   });
   const digest = buildDeptSnapDigest(sigCounts);
+  const cleanSheet = String(sheetName || "").trim();
   const curSnap = {
     digest,
     fileName: String(fileName || ""),
-    sheetName: String(sheetName || ""),
+    sheetName: cleanSheet,
     updatedAt: Date.now(),
     rowCount: activeItems.length,
     distinctDates: distinctDateSet.size,
@@ -2091,10 +2140,14 @@ function diffAndUpdateDeptSnapshot(deptStd, monthKey, fileName, sheetName, activ
   };
 
   if (!deptFileSnapshots || typeof deptFileSnapshots !== "object") deptFileSnapshots = {};
-  const existing = deptFileSnapshots[snapKey];
+  const slot = normalizeSnapSlot(deptFileSnapshots[snapKey], snapKey);
 
-  if (!existing || !existing.current || !existing.current.sigCounts) {
-    deptFileSnapshots[snapKey] = { dept, month: monthKey, current: curSnap, previous: null };
+  // 1) 该部门本月首次导入：建立基准快照
+  if (!slot || !slot.tracks.length) {
+    deptFileSnapshots[snapKey] = {
+      dept, month: monthKey,
+      tracks: [{ id: "t0", sheetName: cleanSheet, current: curSnap, previous: null }]
+    };
     pruneOldMonthSnapshots();
     return {
       skipped: false, snapKey, dept, month: monthKey,
@@ -2103,8 +2156,53 @@ function diffAndUpdateDeptSnapshot(deptStd, monthKey, fileName, sheetName, activ
     };
   }
 
-  const sameFile = (existing.current.digest === digest);
-  const baselineSnap = sameFile ? existing.previous : existing.current;
+  // 2) 多分表智能匹配轨道（支持同部门改名升级文件自动命中原轨道，也隔离「配件仓/通用仓」等不同分表防误报）
+  let matchedTrackIdx = slot.tracks.findIndex(t => t.current.digest === digest);
+  if (matchedTrackIdx < 0) {
+    let bestIdx = -1;
+    let bestScore = -1;
+    slot.tracks.forEach((t, idx) => {
+      const ov = countSigOverlap(t.current.sigCounts, sigCounts);
+      const denom = Math.max(1, Math.min(Number(t.current.rowCount || 0), curSnap.rowCount));
+      const ratio = ov / denom;
+      const sameSheet = Boolean(cleanSheet && t.sheetName && cleanSheet === t.sheetName);
+      if (ov > 0 && ratio >= 0.2) {
+        const score = ratio * 100 + (sameSheet ? 10 : 0) + ov * 0.01;
+        if (score > bestScore) { bestScore = score; bestIdx = idx; }
+      } else if (sameSheet && bestScore < 0) {
+        bestScore = 1;
+        bestIdx = idx;
+      }
+    });
+    if (bestIdx >= 0) {
+      matchedTrackIdx = bestIdx;
+    } else {
+      // 0 重叠：若是小份单日补单（如临时 1~5 行），仍归入主轨道做增量合并；若是另一张多日独立分表（如 配件仓 vs 通用仓），新建独立轨道防误报！
+      const mainTrack = slot.tracks[0];
+      const mainCnt = Number(mainTrack.current.rowCount || 0);
+      const mainDates = Number(mainTrack.current.distinctDates || 0);
+      const isDistinctMultiRowSheet = (
+        mainCnt >= 3 && curSnap.rowCount >= 3 &&
+        cleanSheet && mainTrack.sheetName && cleanSheet !== mainTrack.sheetName &&
+        !(mainCnt >= 10 && mainDates >= 2 && curSnap.distinctDates <= 1 && curSnap.rowCount < mainCnt * 0.5)
+      );
+      if (isDistinctMultiRowSheet && slot.tracks.length < DEPT_SNAP_MAX_TRACKS) {
+        slot.tracks.push({ id: `t${slot.tracks.length}`, sheetName: cleanSheet, current: curSnap, previous: null });
+        deptFileSnapshots[snapKey] = slot;
+        pruneOldMonthSnapshots();
+        return {
+          skipped: false, snapKey, dept, month: monthKey,
+          isBaseline: true, sameFile: false, replaced: false, mergedAdditive: false,
+          rowCount: curSnap.rowCount, sheetLabel: cleanSheet, newlyAddedIndices: new Set()
+        };
+      }
+      matchedTrackIdx = 0;
+    }
+  }
+
+  const track = slot.tracks[matchedTrackIdx];
+  const sameFile = (track.current.digest === digest);
+  const baselineSnap = sameFile ? track.previous : track.current;
   const newlyAddedIndices = new Set();
 
   if (baselineSnap && baselineSnap.sigCounts) {
@@ -2122,11 +2220,11 @@ function diffAndUpdateDeptSnapshot(deptStd, monthKey, fileName, sheetName, activ
   let replaced = false;
   let mergedAdditive = false;
   if (!sameFile) {
-    const oldCnt = Number(existing.current.rowCount || 0);
-    const oldDates = Number(existing.current.distinctDates || 0);
+    const oldCnt = Number(track.current.rowCount || 0);
+    const oldDates = Number(track.current.distinctDates || 0);
     const isSmallSingleDaySupplement = (oldCnt >= 10 && oldDates >= 2 && curSnap.distinctDates <= 1 && curSnap.rowCount < oldCnt * 0.5);
     if (isSmallSingleDaySupplement) {
-      const mergedSigCounts = { ...existing.current.sigCounts };
+      const mergedSigCounts = { ...track.current.sigCounts };
       let addedCount = 0;
       newlyAddedIndices.forEach(idx => {
         const s = itemSigs[idx];
@@ -2134,11 +2232,11 @@ function diffAndUpdateDeptSnapshot(deptStd, monthKey, fileName, sheetName, activ
         addedCount++;
       });
       if (addedCount > 0) {
-        deptFileSnapshots[snapKey] = {
-          dept, month: monthKey,
-          previous: existing.current,
+        slot.tracks[matchedTrackIdx] = {
+          ...track,
+          previous: track.current,
           current: {
-            ...existing.current,
+            ...track.current,
             digest: buildDeptSnapDigest(mergedSigCounts),
             updatedAt: Date.now(),
             rowCount: oldCnt + addedCount,
@@ -2148,42 +2246,51 @@ function diffAndUpdateDeptSnapshot(deptStd, monthKey, fileName, sheetName, activ
         mergedAdditive = true;
       }
     } else {
-      deptFileSnapshots[snapKey] = {
-        dept, month: monthKey,
-        previous: existing.current,
+      slot.tracks[matchedTrackIdx] = {
+        ...track,
+        sheetName: cleanSheet || track.sheetName,
+        previous: track.current,
         current: curSnap
       };
       replaced = true;
     }
+    deptFileSnapshots[snapKey] = slot;
     pruneOldMonthSnapshots();
   }
 
   return {
     skipped: false, snapKey, dept, month: monthKey,
     isBaseline: false, sameFile, replaced, mergedAdditive,
-    rowCount: curSnap.rowCount, newlyAddedIndices
+    rowCount: curSnap.rowCount, sheetLabel: cleanSheet, newlyAddedIndices
   };
 }
 
 function renderDeptSnapshotStatus() {
   const el = document.getElementById("deptSnapshotStatusText");
   if (!el) return;
-  const slots = Object.values(deptFileSnapshots || {}).filter(s => s && s.current);
+  const slots = Object.entries(deptFileSnapshots || {})
+    .map(([k, s]) => normalizeSnapSlot(s, k))
+    .filter(Boolean);
   if (!slots.length) {
     el.textContent = "⚪ 尚未缓存任何车间月度文件（核算后自动按车间+月份建立）";
     return;
   }
   const byMonth = {};
+  let totalTracks = 0;
   slots.forEach(s => {
     const m = s.month || "未知月";
     byMonth[m] = (byMonth[m] || 0) + 1;
+    totalTracks += s.tracks.length;
   });
   const summary = Object.entries(byMonth)
     .sort((a, b) => b[0].localeCompare(a[0]))
     .map(([m, cnt]) => `${m}(${cnt}个车间)`)
     .join(" / ");
-  const sampleDepts = slots.slice(0, 5).map(s => `${s.dept}:${s.current.rowCount}行`).join("、");
-  el.textContent = `🟢 已缓存 ${slots.length} 份：${summary} ｜ ${sampleDepts}${slots.length > 5 ? "…" : ""}`;
+  const sampleDepts = slots.slice(0, 5).map(s => {
+    const rows = s.tracks.reduce((acc, t) => acc + Number(t.current?.rowCount || 0), 0);
+    return s.tracks.length > 1 ? `${s.dept}:${rows}行(${s.tracks.length}表)` : `${s.dept}:${rows}行`;
+  }).join("、");
+  el.textContent = `🟢 已缓存 ${slots.length} 份(${totalTracks}张表)：${summary} ｜ ${sampleDepts}${slots.length > 5 ? "…" : ""}`;
 }
 window.renderDeptSnapshotStatus = renderDeptSnapshotStatus;
 
@@ -5705,7 +5812,8 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
         continue;
       }
       const remQtyMatch = finalRemark.match(/(\d+(?:\.\d+)?)\s*(根|支|张|块|条|卷|箱|框|包|桶|套|把|副|双|只|个|台|米|m|kg|千克|吨)/i);
-      const hasOwnTargetDate = (c.date >= 0 && pDate(row[c.date], true) === targetDate);
+      const effectiveRowDateForRescue = ent._crossDateAdded ? ent._actualRowDate : targetDate;
+      const hasOwnTargetDate = (c.date >= 0 && pDate(row[c.date], true) === effectiveRowDateForRescue);
       if (remQtyMatch) {
         qtyRaw = remQtyMatch[1];
         unitVal = remQtyMatch[2];
@@ -5776,9 +5884,9 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
       item._alreadyInMaster = true;
       state.dupSkipped++;
     }
-    if (item._crossDateAdded && !item._alreadyInMaster) {
+    if (item._crossDateAdded && (!item._alreadyInMaster || !dedupEnabled)) {
       if (!state.crossDateAlerts) state.crossDateAlerts = [];
-      state.crossDateAlerts.push({ dept: item.dept, date: item._actualRowDate, code: item.code, name: item.name, qty: item.qty, unit: item.unit });
+      state.crossDateAlerts.push({ dept: item.dept, date: item._actualRowDate, code: item.code, name: item.name, qty: item.qty, unit: item.unit, alreadyInMaster: !!item._alreadyInMaster });
     }
     state.candidates.push(item);
   }
@@ -5819,7 +5927,7 @@ function buildCrossDateAlertHtml(state, targetDate) {
   const lines = Array.from(grouped.values())
     .sort((a, b) => (a.date || "").localeCompare(b.date || "") || (a.dept || "").localeCompare(b.dept || "", "zh-CN"))
     .map(g => {
-      const sample = g.items.slice(0, 3).map(x => `${escapeHtml(x.name || x.code)}${x.qty ? ` × ${escapeHtml(x.qty)}${escapeHtml(x.unit || "")}` : ""}`).join("、");
+      const sample = g.items.slice(0, 3).map(x => `${escapeHtml(x.name || x.code)}${x.qty ? ` × ${escapeHtml(x.qty)}${escapeHtml(x.unit || "")}` : ""}${x.alreadyInMaster ? "(已入底表)" : ""}`).join("、");
       return `<div>• <b>${escapeHtml(g.dept)}</b> 在 <span class="px-1.5 py-0.5 rounded bg-rose-600 text-white font-bold">${escapeHtml(g.date)}</span> 额外新增 <b>${g.items.length}</b> 条（${sample}${g.items.length > 3 ? " 等" : ""}）</div>`;
     }).join("");
   return `<div class="mt-2 p-2.5 rounded-lg border-2 border-rose-400 bg-rose-50 text-rose-950">
