@@ -931,9 +931,11 @@
 
   /** 解析从 WPS 金山文档 / Excel 复制的 HTML 表格或 TSV 文本为二维数组（保留前导0，支持单元格内换行） */
   function parseClipboardTableToAoa(plainText, htmlText = '') {
+    const cleanStrike = s => (U.stripStrikethroughText ? U.stripStrikethroughText(s) : String(s ?? '').replace(/[\u0334-\u0338\u20d2\u20d3\u20eb]/g, ''));
+    const cleanStrikeHtml = h => (U.stripStrikethroughHtml ? U.stripStrikethroughHtml(h) : String(h ?? '').replace(/<\/?(?:s|del|strike)\b[^>]*>/gi, '').replace(/text-decoration(?:-line)?\s*:\s*[^;"']*line-through[^;"']*/gi, 'text-decoration:none;text-decoration-line:none').replace(/[\u0334-\u0338\u20d2\u20d3\u20eb]/g, ''));
     if (htmlText && /<table[\s>]/i.test(htmlText)) {
       try {
-        const doc = new DOMParser().parseFromString(htmlText, 'text/html');
+        const doc = new DOMParser().parseFromString(cleanStrikeHtml(htmlText), 'text/html');
         const trs = Array.from(doc.querySelectorAll('tr'));
         if (trs.length > 0) {
           const grid = [];
@@ -945,7 +947,7 @@
               while (grid[r][c] !== undefined) c++;
               const rs = Math.max(1, Math.min(200, parseInt(td.getAttribute('rowspan') || '1', 10) || 1));
               const cs = Math.max(1, Math.min(30, parseInt(td.getAttribute('colspan') || '1', 10) || 1));
-              const txt = (td.textContent || '').replace(/\u00a0/g, ' ').trim();
+              const txt = cleanStrike(td.textContent || '').replace(/\u00a0/g, ' ').trim();
               for (let dr = 0; dr < rs; dr++) {
                 const rr = r + dr;
                 if (!grid[rr]) grid[rr] = [];
@@ -963,7 +965,7 @@
         }
       } catch (_) {}
     }
-    const text = String(plainText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    const text = cleanStrike(plainText).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
     if (!text.trim()) return [];
     // 标准 TSV 解析器（兼容带双引号包裹的多行单元格）
     const rows = [];

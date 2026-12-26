@@ -1141,6 +1141,7 @@
                       name: (cFmt && cFmt.fontName) || fmt.fontName || '宋体',
                       size: Number((cFmt && cFmt.fontSize) || fmt.fontSize) || 11,
                       bold: !!(cFmt && cFmt.bold),
+                      strike: false,
                       color: toArgb(cFmt && cFmt.color) ? { argb: toArgb(cFmt.color) } : undefined
                     };
                     cell.alignment = {
@@ -1154,14 +1155,14 @@
                     const wantB = (cFmt && typeof cFmt.border === 'boolean') ? cFmt.border : (fmt.border !== false);
                     if (wantB) cell.border = thinBorder;
                   } else if (tData && (tData.font || tData.alignment || tData.border || tData.fill)) {
-                    cell.font = tData.font || { name: '宋体', size: 11 };
+                    cell.font = { ...(tData.font || { name: '宋体', size: 11 }), strike: false };
                     cell.alignment = tData.alignment
                       ? { ...tData.alignment, vertical: tData.alignment.vertical || 'middle', wrapText: !!tData.alignment.wrapText }
                       : { horizontal: 'left', vertical: 'middle', wrapText: false };
                     if (tData.fill) cell.fill = tData.fill;
                     cell.border = tData.border || thinBorder;
                   } else {
-                    cell.font = { name: '宋体', size: 11 };
+                    cell.font = { name: '宋体', size: 11, strike: false };
                     cell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: false };
                     cell.border = thinBorder;
                   }
@@ -1224,6 +1225,19 @@
       XLSX.writeFile(wb, fileName);
     },
 
+    /** 剥离 Unicode 组合删除线字符，完整保留原始文字 */
+    stripStrikethroughText(text) {
+      return String(text ?? '').replace(/[\u0334-\u0338\u20d2\u20d3\u20eb]/g, '');
+    },
+
+    /** 剥离 HTML 删除线标签与 line-through 样式（保留内部全部文字） */
+    stripStrikethroughHtml(html) {
+      return String(html ?? '')
+        .replace(/<\/?(?:s|del|strike)\b[^>]*>/gi, '')
+        .replace(/text-decoration(?:-line)?\s*:\s*[^;"']*line-through[^;"']*/gi, 'text-decoration:none;text-decoration-line:none')
+        .replace(/[\u0334-\u0338\u20d2\u20d3\u20eb]/g, '');
+    },
+
     needsExcelTextFormat(s) {
       const t = String(s ?? '').trim();
       if (!t) return false;
@@ -1232,14 +1246,15 @@
     },
 
     async copyText(text) {
-      const raw = String(text ?? '');
+      const raw = Utils.stripStrikethroughText(text);
       if (typeof ClipboardItem !== 'undefined' && navigator.clipboard && navigator.clipboard.write) {
         try {
           const rows = raw.split(/\r?\n/).map(line => line.split('\t'));
           const hasTextRisk = rows.some(r => r.some(c => Utils.needsExcelTextFormat(c)));
-          if (hasTextRisk) {
-            const html = '<html><head><meta charset="utf-8"></head><body><table>'
-              + rows.map(r => '<tr>' + r.map(c => `<td${Utils.needsExcelTextFormat(c) ? ` style="mso-number-format:'\\@'"` : ''}>${Utils.escHtml(c)}</td>`).join('') + '</tr>').join('')
+          const isTableLike = rows.length > 1 || (rows[0] && rows[0].length > 1);
+          if (hasTextRisk || isTableLike) {
+            const html = '<html><head><meta charset="utf-8"></head><body><table style="border-collapse:collapse;text-decoration:none;text-decoration-line:none;">'
+              + rows.map(r => '<tr>' + r.map(c => `<td style="text-decoration:none;text-decoration-line:none${Utils.needsExcelTextFormat(c) ? `;mso-number-format:'\\@'` : ''}">${Utils.escHtml(c)}</td>`).join('') + '</tr>').join('')
               + '</table></body></html>';
             await navigator.clipboard.write([
               new ClipboardItem({
@@ -1268,16 +1283,18 @@
     },
 
     async copyAsTSV(headers, rows, includeHeader = false, colOffset = 0, fmtKeyOverride = '') {
+      const cleanCell = v => Utils.stripStrikethroughText(v).replace(/[\t\r\n]+/g, ' ');
       const lines = [];
       if (includeHeader && headers) {
-        lines.push(headers.map(h => String(h ?? '').replace(/[\t\r\n]+/g, ' ')).join('\t'));
+        lines.push(headers.map(cleanCell).join('\t'));
       }
       for (const row of rows) {
-        lines.push(row.map(v => String(v ?? '').replace(/[\t\r\n]+/g, ' ')).join('\t'));
+        lines.push(row.map(cleanCell).join('\t'));
       }
       const plainText = lines.join('\n');
 
-      // 无论是否开启格式刷，只要浏览器支持 ClipboardItem，就写入带 mso-number-format:'\@' 的 HTML 表格，彻底防止 2-05 变 Feb-05 或前导 0 丢失
+      // 无论是否开启格式刷，只要浏览器支持 ClipboardItem，就写入带 mso-number-format:'\@' 与 text-decoration:none 的 HTML 表格，
+      // 彻底防止 2-05 变 Feb-05 / 前导 0 丢失，并在粘贴进 Excel/WPS 时清除删除线、保留全部文本
       const fmt = Format.get(fmtKeyOverride || Format.getActiveKey());
       const useFmt = !!(fmt && fmt.enabled);
       if (typeof ClipboardItem !== 'undefined' && navigator.clipboard && navigator.clipboard.write) {
@@ -1286,6 +1303,8 @@
             `font-family:'${cFmt.fontName || fmt.fontName || '宋体'}',sans-serif`,
             `font-size:${Number(cFmt.fontSize) || Number(fmt.fontSize) || 11}pt`,
             cFmt.bold ? 'font-weight:bold' : 'font-weight:normal',
+            'text-decoration:none',
+            'text-decoration-line:none',
             `text-align:${cFmt.align || fmt.align || 'left'}`,
             'vertical-align:middle',
             cFmt.wrapText === true ? 'white-space:normal' : (cFmt.wrapText === false ? 'white-space:nowrap' : ''),
@@ -1295,25 +1314,24 @@
             'padding:2px 4px'
           ].filter(Boolean).join(';');
 
-          const defaultTdStyle = useFmt ? buildStyle(fmt) : '';
+          const defaultTdStyle = useFmt ? buildStyle(fmt) : 'text-decoration:none;text-decoration-line:none';
           const hasCols = useFmt && Array.isArray(fmt.colStyles) && fmt.colStyles.length > 0;
           const rowHtPt = useFmt && Number(fmt.rowHeight) > 0 ? Number(fmt.rowHeight) : 0;
           const trStyle = rowHtPt ? ` style="height:${rowHtPt}pt;mso-height-source:userset"` : '';
           const trAttr = rowHtPt ? `${trStyle} height="${Math.round(rowHtPt * 96 / 72)}"` : '';
 
-          const parts = ['<html><head><meta charset="utf-8"></head><body><table style="border-collapse:collapse;">'];
+          const parts = ['<html><head><meta charset="utf-8"></head><body><table style="border-collapse:collapse;text-decoration:none;text-decoration-line:none;">'];
           if (includeHeader && headers) {
-            const thBase = useFmt ? `${defaultTdStyle};font-weight:bold;background:#f1f5f9` : 'font-weight:bold;background:#f1f5f9';
-            parts.push(`<tr${trAttr}>` + headers.map(h => `<th style="${thBase}">${Utils.escHtml(h)}</th>`).join('') + '</tr>');
+            const thBase = useFmt ? `${defaultTdStyle};font-weight:bold;background:#f1f5f9` : 'font-weight:bold;background:#f1f5f9;text-decoration:none;text-decoration-line:none';
+            parts.push(`<tr${trAttr}>` + headers.map(h => `<th style="${thBase}">${Utils.escHtml(Utils.stripStrikethroughText(h))}</th>`).join('') + '</tr>');
           }
           for (const row of rows) {
             parts.push(`<tr${trAttr}>` + row.map((v, cIdx) => {
-              const s = String(v ?? '');
+              const s = Utils.stripStrikethroughText(v);
               const cFmt = (hasCols && fmt.colStyles[cIdx + colOffset]) ? fmt.colStyles[cIdx + colOffset] : fmt;
-              const tdStyle = useFmt ? (hasCols ? buildStyle(cFmt) : defaultTdStyle) : '';
-              const forceText = Utils.needsExcelTextFormat(s) ? (tdStyle ? `;mso-number-format:'\\@'` : `mso-number-format:'\\@'`) : '';
-              const styleAttr = (tdStyle || forceText) ? ` style="${tdStyle}${forceText}"` : '';
-              return `<td${styleAttr}>${Utils.escHtml(s)}</td>`;
+              const tdStyle = useFmt ? (hasCols ? buildStyle(cFmt) : defaultTdStyle) : 'text-decoration:none;text-decoration-line:none';
+              const forceText = Utils.needsExcelTextFormat(s) ? `;mso-number-format:'\\@'` : '';
+              return `<td style="${tdStyle}${forceText}">${Utils.escHtml(s)}</td>`;
             }).join('') + '</tr>');
           }
           parts.push('</table></body></html>');
@@ -4416,6 +4434,27 @@
         cell._wbCopyTimer = setTimeout(() => cell.classList.remove('wb-cell-copied'), 750);
         Utils.toast(`📋 已复制：${txt.length > 42 ? txt.slice(0, 42) + '…' : txt}`, 'success');
       }).catch(() => {});
+    });
+    // 全局 Ctrl+C 复制净化：自动去掉删除线（<s>/<del>/<strike>、line-through、Unicode 组合删除线），完整保留所有文本
+    document.addEventListener('copy', e => {
+      if (e.defaultPrevented || !e.clipboardData) return;
+      const sel = window.getSelection ? window.getSelection() : null;
+      if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+      const rawPlain = sel.toString();
+      if (!rawPlain) return;
+      try {
+        const box = document.createElement('div');
+        for (let i = 0; i < sel.rangeCount; i++) {
+          box.appendChild(sel.getRangeAt(i).cloneContents());
+        }
+        const rawHtml = box.innerHTML;
+        const hasStrikeHtml = /<\/?(?:s|del|strike)\b|line-through/i.test(rawHtml);
+        const hasStrikeText = /[\u0334-\u0338\u20d2\u20d3\u20eb]/.test(rawPlain);
+        if (!hasStrikeHtml && !hasStrikeText) return;
+        e.preventDefault();
+        e.clipboardData.setData('text/plain', Utils.stripStrikethroughText(rawPlain));
+        e.clipboardData.setData('text/html', Utils.stripStrikethroughHtml(rawHtml));
+      } catch (_) {}
     });
   }
 })(window);

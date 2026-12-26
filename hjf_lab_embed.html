@@ -2047,7 +2047,7 @@ function openIdb() {
 }
 
 function copyTextToClipboard(text) {
-  const str = String(text ?? "");
+  const str = String(text ?? "").replace(/[\u0334-\u0338\u20d2\u20d3\u20eb]/g, "");
   let ok = false;
   try {
     const ta = document.createElement("textarea");
@@ -6865,7 +6865,7 @@ function getHjfSavedFormatCfg() {
 }
 
 function buildHjfCopyPayload(matrix, colOffset = 0) {
-  const plainText = matrix.map(row => row.map(v => String(v ?? "").replace(/[\t\r\n]+/g, " ")).join("\t")).join("\n");
+  const plainText = matrix.map(row => row.map(v => String(v ?? "").replace(/[\u0334-\u0338\u20d2\u20d3\u20eb]/g, "").replace(/[\t\r\n]+/g, " ")).join("\t")).join("\n");
   const fmt = getHjfSavedFormatCfg();
   const useFmt = !!fmt;
   const rowHtPt = (useFmt && Number(fmt.rowHeight) > 0) ? Number(fmt.rowHeight) : 20;
@@ -6883,6 +6883,8 @@ function buildHjfCopyPayload(matrix, colOffset = 0) {
       `font-family:'${f.fontName || (fmt && fmt.fontName) || "宋体"}',sans-serif`,
       `font-size:${Number(f.fontSize) || Number(fmt && fmt.fontSize) || 11}pt`,
       f.bold ? "font-weight:bold" : "font-weight:normal",
+      "text-decoration:none",
+      "text-decoration-line:none",
       `text-align:${f.align || (fmt && fmt.align) || "left"}`,
       "vertical-align:middle",
       wrap,
@@ -6898,10 +6900,10 @@ function buildHjfCopyPayload(matrix, colOffset = 0) {
   const defaultStyle = buildStyle(fmt || {});
   const trAttr = ` style="height:${rowHtPt}pt;mso-height-source:userset" height="${rowHtPx}"`;
   const tblBorder = wantBorder(fmt) ? ' border="1"' : '';
-  const parts = [`<html><head><meta charset="utf-8"></head><body><table${tblBorder} cellspacing="0" cellpadding="0" style="border-collapse:collapse;table-layout:fixed;">`];
+  const parts = [`<html><head><meta charset="utf-8"></head><body><table${tblBorder} cellspacing="0" cellpadding="0" style="border-collapse:collapse;table-layout:fixed;text-decoration:none;text-decoration-line:none;">`];
   for (const row of matrix) {
     parts.push(`<tr${trAttr}>` + row.map((v, cIdx) => {
-      const s = String(v ?? "").replace(/[\r\n]+/g, " ");
+      const s = String(v ?? "").replace(/[\u0334-\u0338\u20d2\u20d3\u20eb]/g, "").replace(/[\r\n]+/g, " ");
       const cFmt = (hasCols && fmt.colStyles[cIdx + colOffset]) ? fmt.colStyles[cIdx + colOffset] : fmt;
       const tdStyle = hasCols ? buildStyle(cFmt) : defaultStyle;
       const tTrim = s.trim();
@@ -7047,7 +7049,23 @@ document.addEventListener("copy", e => {
     showToast(`已复制选中的 ${selRes.b.rMax - selRes.b.rMin + 1} 行 × ${selRes.b.cMax - selRes.b.cMin + 1} 列区域`);
     return;
   }
-  if (window.getSelection()?.toString().trim()) return;
+  if (window.getSelection()?.toString().trim()) {
+    try {
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed && sel.rangeCount && e.clipboardData) {
+        const box = document.createElement("div");
+        for (let i = 0; i < sel.rangeCount; i++) box.appendChild(sel.getRangeAt(i).cloneContents());
+        const rawHtml = box.innerHTML;
+        const rawPlain = sel.toString();
+        if (/<\/?(?:s|del|strike)\b|line-through/i.test(rawHtml) || /[\u0334-\u0338\u20d2\u20d3\u20eb]/.test(rawPlain)) {
+          e.preventDefault();
+          e.clipboardData.setData("text/plain", rawPlain.replace(/[\u0334-\u0338\u20d2\u20d3\u20eb]/g, ""));
+          e.clipboardData.setData("text/html", rawHtml.replace(/<\/?(?:s|del|strike)\b[^>]*>/gi, "").replace(/text-decoration(?:-line)?\s*:\s*[^;"']*line-through[^;"']*/gi, "text-decoration:none;text-decoration-line:none").replace(/[\u0334-\u0338\u20d2\u20d3\u20eb]/g, ""));
+        }
+      }
+    } catch (_) {}
+    return;
+  }
   if (grid === "work" && workRows.length > 0 && e.clipboardData) {
     const matrix = workRows.map(r => COLS_14.map(k => r[k] ?? ""));
     const { plainText, htmlText } = buildHjfCopyPayload(matrix, 0);
@@ -7182,7 +7200,7 @@ document.addEventListener("paste", e => {
   const grid = activeGrid;
   const b = getSelBounds(grid);
   if (!b) return;
-  const text = e.clipboardData?.getData("text/plain");
+  const text = e.clipboardData?.getData("text/plain")?.replace(/[\u0334-\u0338\u20d2\u20d3\u20eb]/g, "");
   if (!text) return;
 
   e.preventDefault();
