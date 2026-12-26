@@ -272,6 +272,9 @@
 
     paddleMode: loadSavedPaddleMode(),
     cropFocusMode: loadSavedCropFocusMode(),
+    syncPhotoOnScan: (() => { try { return localStorage.getItem('wb_ys_sync_photo_v1') !== '0'; } catch { return true; } })(),
+    viewDateStart: '',
+    viewDateEnd: '',
     tailSearch: '',
     unrecReasons: {},
     showFilledUnrec: false,
@@ -409,6 +412,8 @@
     state.pdfDateInfo = { start: '', end: '', dates: [] };
     state.unmatchedThumbs = {};
     state.unrecReasons = {};
+    state.viewDateStart = '';
+    state.viewDateEnd = '';
     state.pdfLog = '';
     state.page = 1;
     state._hydrated = false;
@@ -442,6 +447,8 @@
       pdfDateInfo: state.pdfDateInfo,
       unmatchedThumbs: state.unmatchedThumbs,
       unrecReasons: state.unrecReasons,
+      viewDateStart: state.viewDateStart,
+      viewDateEnd: state.viewDateEnd,
       pdfLog: state.pdfLog
     });
   }
@@ -476,6 +483,8 @@
       state.pdfDateInfo = saved.pdfDateInfo || { start: '', end: '', dates: [] };
       state.unmatchedThumbs = (saved.unmatchedThumbs && typeof saved.unmatchedThumbs === 'object') ? saved.unmatchedThumbs : {};
       state.unrecReasons = saved.unrecReasons || {};
+      state.viewDateStart = saved.viewDateStart || '';
+      state.viewDateEnd = saved.viewDateEnd || '';
       state.pdfLog = saved.pdfLog || '';
       applyYellowAndReasons();
     }
@@ -2423,6 +2432,28 @@
   function createPaddleModuleWorker() {
     const workerCode = `
       let svc = null;
+      const CACHE_NAME = 'wb-ocr-models-v1';
+      if (typeof self !== 'undefined' && typeof self.fetch === 'function' && typeof caches !== 'undefined') {
+        const origFetch = self.fetch.bind(self);
+        self.fetch = async (input, init) => {
+          const url = typeof input === 'string' ? input : (input && input.url) || '';
+          const method = (init && init.method) || (typeof input !== 'string' && input && input.method) || 'GET';
+          const cacheable = method === 'GET' && /\\.(?:onnx|wasm|txt|json|mjs|js)(?:\\?|$)|onnxruntime|paddle|ppocr/i.test(url);
+          if (!cacheable) return origFetch(input, init);
+          try {
+            const cache = await caches.open(CACHE_NAME);
+            const hit = await cache.match(url);
+            if (hit && hit.ok) return hit.clone();
+            const resp = await origFetch(input, init);
+            if (resp && resp.ok) {
+              try { await cache.put(url, resp.clone()); } catch (_) {}
+            }
+            return resp;
+          } catch (_) {
+            return origFetch(input, init);
+          }
+        };
+      }
       const URLS = [
         'https://esm.sh/ppu-paddle-ocr@6/web',
         'https://cdn.jsdelivr.net/npm/ppu-paddle-ocr@6/web/+esm'
@@ -2656,6 +2687,90 @@
     return { rawText: text, codes: allCodes, date: dates[0] || '', dept };
   }
 
+  function normIsoYmd(v) {
+    const t = String(v ?? '').trim();
+    if (!t) return '';
+    const m4 = t.match(/(\d{4})[.\-\/年](\d{1,2})[.\-\/月](\d{1,2})/);
+    if (m4) return `${m4[1]}-${String(m4[2]).padStart(2, '0')}-${String(m4[3]).padStart(2, '0')}`;
+    const f = U.formatDate ? U.formatDate(t) : '';
+    const mf = String(f || '').match(/(\d{4})[.\-\/](\d{1,2})[.\-\/](\d{1,2})/);
+    return mf ? `${mf[1]}-${String(mf[2]).padStart(2, '0')}-${String(mf[3]).padStart(2, '0')}` : '';
+  }
+
+  function extractShortSlipNos(text) {
+    const out = new Set();
+    const raw = String(text || '').toUpperCase().replace(/[—–_]/g, '-');
+    const re = /\b((?:NB|QT)\d{6})-?(\d{2,3})\b/g;
+    let m;
+    while ((m = re.exec(raw)) !== null) {
+      out.add(`${m[1]}-${m[2]}`);
+    }
+    return Array.from(out);
+  }
+
+  function isRowInViewDateRange(rawDate) {
+    if (!state.viewDateStart && !state.viewDateEnd) return true;
+    const d = normIsoYmd(rawDate);
+    if (!d) return true;
+    if (state.viewDateStart && d < state.viewDateStart) return false;
+    if (state.viewDateEnd && d > state.viewDateEnd) return false;
+    return true;
+  }
+
+  /** 上传 PDF 完成后：自动筛选「底表最早日期（或PDF最早日期）→ 当天今日」，哪怕照片最后只到昨天也延伸到今天 */
+  function autoLockViewDateRangeToToday() {
+    const today = U.localTodayStr();
+    const ledgerDates = [];
+    const pushDt = v => { const d = normIsoYmd(v); if (d) ledgerDates.push(d); };
+    (state.rows || []).forEach(r => pushDt(r && r[2]));
+    (state.ostRows || []).forEach(r => pushDt(r && r[2]));
+    const offDateCol = state.offTableMeta && state.offTableMeta.dateCol >= 0 ? state.offTableMeta.dateCol : 0;
+    (state.offTableRows || []).forEach(r => pushDt(r && r[offDateCol]));
+    ledgerDates.sort();
+    const earliestLedger = ledgerDates[0] || '';
+    const pdfStart = (state.pdfDateInfo && state.pdfDateInfo.start) ? normIsoYmd(state.pdfDateInfo.start) : '';
+    const pdfEnd = (state.pdfDateInfo && state.pdfDateInfo.end) ? normIsoYmd(state.pdfDateInfo.end) : '';
+    let start = earliestLedger || pdfStart || today;
+    if (earliestLedger && pdfStart && pdfStart < earliestLedger) start = pdfStart;
+    const end = (pdfEnd && pdfEnd > today) ? pdfEnd : today;
+    state.viewDateStart = start;
+    state.viewDateEnd = end;
+  }
+
+  async function dispatchPhotoAuditSync(fileNames, photoAuditPages) {
+    if (!state.syncPhotoOnScan || !Array.isArray(photoAuditPages) || !photoAuditPages.length) return null;
+    const payload = {
+      companyMode,
+      fileNames: (fileNames || []).slice(0, 20),
+      pages: photoAuditPages.slice(0, 300),
+      dateStart: (state.pdfDateInfo && state.pdfDateInfo.start) || '',
+      dateEnd: (state.pdfDateInfo && state.pdfDateInfo.end) || '',
+      ts: Date.now()
+    };
+    try {
+      const lite = {
+        ...payload,
+        pages: payload.pages.map(p => ({
+          pageLabel: p.pageLabel,
+          docs: (p.docs || []).slice(0, 6),
+          codes: (p.codes || []).slice(0, 25),
+          dates: (p.dates || []).slice(0, 4),
+          rawText: String(p.rawText || '').slice(0, 450)
+        }))
+      };
+      localStorage.setItem('wb_photo_sync_inbox_v1', JSON.stringify(lite));
+    } catch (_) {}
+    if (WB.Bus && typeof WB.Bus.emit === 'function') {
+      const results = await WB.Bus.emit('yellow:pdf-scanned', payload);
+      const hit = (results || []).find(x => x && typeof x.newlyAuto === 'number');
+      if (hit) {
+        try { localStorage.removeItem('wb_photo_sync_inbox_v1'); } catch (_) {}
+        return hit;
+      }
+    }
+    return null;
+  }
+
   function startBackgroundPdfScan(pdfFiles) {
     const files = Array.from(pdfFiles || []);
     if (!files.length) return;
@@ -2675,7 +2790,17 @@
     U.toast(`黄单 PDF 已转入后台识别（${modeLabel}）！`, 'info');
 
     (async () => {
-      let totalPages = 0, donePages = 0, newlyFound = 0, newlyOst = 0, newlyAmbiguous = 0, newlyOffLedger = 0, paddleRescued = 0;
+      let totalPages = 0, donePages = 0, newlyFound = 0, newlyOst = 0, newlyAmbiguous = 0, newlyOffLedger = 0, paddleRescued = 0, shortCodeHits = 0;
+      const photoAuditPages = [];
+      const shortSlipMap = new Map();
+      try {
+        const gbSaved = await WB.Store.load('mod_gas_borrow');
+        const gbRecs = (gbSaved && Array.isArray(gbSaved.records)) ? gbSaved.records : [];
+        gbRecs.forEach(rec => {
+          const sn = String((rec && rec.slipNo) || '').trim().toUpperCase();
+          if (sn) shortSlipMap.set(sn, rec);
+        });
+      } catch (_) {}
       const docIndex = buildYellowDocIndex();
       const pdfDatesSet = new Set([...(state.pdfDateInfo.dates || []), ...extractDatesFromPdfFileNames(files.map(f => f.name))]);
 
@@ -3022,7 +3147,50 @@
                 if (pageLabel) setDocPreview(pageLabel, { thumbUrl, fullUrl, pageLabel });
               }
 
+              photoAuditPages.push({
+                pageLabel,
+                docs: fullDocs.slice(0, 6),
+                codes: Array.from(new Set([...pageCodes, ...offCodes])).slice(0, 25),
+                dates: (allTextDates.length ? allTextDates : pageDates).slice(0, 4),
+                rawText: String(headerTxtAll || '').slice(0, 500)
+              });
               let pageHandled = res.matchedAny;
+              if (!pageHandled && shortSlipMap.size > 0) {
+                const shortNos = extractShortSlipNos(headerTxtAll);
+                for (const sn of shortNos) {
+                  const gbRec = shortSlipMap.get(sn);
+                  if (!gbRec) continue;
+                  const gbCodes = (gbRec.items || []).map(it => U.cleanStr(it && it.code)).filter(Boolean);
+                  const gbItems = (gbRec.items || []).filter(it => it && !it._isPersonRow && !it._isCcRow && !it._isGasNoteRow && (it.name || it.code)).map(it => ({
+                    code: U.cleanStr(it.code),
+                    name: U.cleanStr(it.name),
+                    spec: U.cleanStr(it.model || ''),
+                    qty: String(it.qty ?? ''),
+                    unit: U.cleanStr(it.unit || ''),
+                    loc: U.cleanStr(it.loc || '')
+                  }));
+                  if (!state.offLedgerList.some(x => x.doc === sn)) {
+                    state.offLedgerList.push({
+                      id: `sc_${sn}_${Date.now()}`,
+                      doc: sn,
+                      date: gbRec.date || pageDates[0] || '',
+                      dept: `${gbRec.dept || ''} ${gbRec.person || ''}`.trim(),
+                      codes: gbCodes,
+                      items: gbItems,
+                      pageLabel,
+                      note: `短编码直配 (${sn})`,
+                      source: 'shortcode'
+                    });
+                    newlyOffLedger++;
+                    shortCodeHits++;
+                  }
+                  const thumbUrl = makeThumbDataUrl(canvas, 340, 0.45);
+                  const fullUrl = makeThumbDataUrl(canvas, 1100, 0.72);
+                  setDocPreview(sn, { thumbUrl, fullUrl, pageLabel });
+                  if (pageLabel) setDocPreview(pageLabel, { thumbUrl, fullUrl, pageLabel });
+                  pageHandled = true;
+                }
+              }
               if (!pageHandled && (finalIsOff || ckDocs.length > 0 || (offCodes.length > 0 && fullDocs.length === 0))) {
                 // 混合 PDF 里发现的不在帐页：送入不在帐中英文精扫队列，提取物资名称 + 车间 + 编码！
                 offLedgerQueue.push({
@@ -3254,10 +3422,14 @@
         clearTimeout(flushTimer);
         applyYellowAndReasons();
         updateDateInfo();
+        autoLockViewDateRangeToToday();
+        const photoSyncRes = await dispatchPhotoAuditSync(files.map(f => f.name), photoAuditPages);
+        const photoSyncNote = (photoSyncRes && photoSyncRes.newlyAuto >= 0) ? ` · 📷 同步照片核销 +${photoSyncRes.newlyAuto}单` : '';
+        const scNote = shortCodeHits > 0 ? ` · 🏷️ 短编码直配 ${shortCodeHits}张` : '';
         const dRangeTxt = formatDateRangeLabel();
         const dateNote = dRangeTxt ? `📅 ${dRangeTxt}（${state.pdfDateInfo.dates.length}天）｜ ` : '';
         const paddleNote = paddleRescued > 0 ? ` · 🧠 补刀救回 ${paddleRescued}页` : (paddleFailedReason ? ` · ⚠️ 深度引擎未连通` : '');
-        state.pdfLog = `✅ 完成：${dateNote}共 ${files.length} 个 PDF（${totalPages} 页），HJF/台账 +${newlyFound} · OST(CK) +${newlyOst} · 不在帐 +${newlyOffLedger}${paddleNote}${state.unrecognizedPages.length ? ` · 未识别 ${state.unrecognizedPages.length}页` : ''}`;
+        state.pdfLog = `✅ 完成：${dateNote}共 ${files.length} 个 PDF（${totalPages} 页），HJF/台账 +${newlyFound} · OST(CK) +${newlyOst} · 不在帐 +${newlyOffLedger}${scNote}${paddleNote}${photoSyncNote}${state.unrecognizedPages.length ? ` · 未识别 ${state.unrecognizedPages.length}页` : ''}`;
         persistState();
         setGlobalBgPill(`✅ 黄单完成 (在帐+${newlyFound}/OST+${newlyOst}/不在帐+${newlyOffLedger})`, true, true);
         setTimeout(() => { if (!state.scanning) setGlobalBgPill('', false); }, 10000);
@@ -4067,6 +4239,10 @@
                 <option value="rec" ${state.filterMode === 'rec' ? 'selected' : ''}>仅看：已回收 (N=是)</option>
                 <option value="delivery" ${state.filterMode === 'delivery' ? 'selected' : ''}>仅看：需配送 (M=是)</option>
               </select>
+              <input type="date" id="y-date-start" value="${U.escHtml(state.viewDateStart)}" title="起始日期（上传PDF自动从最早日期筛到今日）" style="padding:3px 6px;font-size:12px;" />
+              <span style="font-size:12px;color:#64748b;">~</span>
+              <input type="date" id="y-date-end" value="${U.escHtml(state.viewDateEnd)}" title="截止日期（默认延伸至今日）" style="padding:3px 6px;font-size:12px;" />
+              ${(state.viewDateStart || state.viewDateEnd) ? `<button type="button" class="btn-sm" id="y-date-reset" title="清除日期筛选，显示全部日期">全部日期</button>` : ''}
               <span style="font-size:12px;color:#16a34a;font-weight:600;">已回填「是」：${isOst ? ostRecRows : hjfRecRows} 行</span>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
@@ -4202,6 +4378,10 @@
                 <option value="unrec" ${state.filterMode === 'unrec' ? 'selected' : ''}>仅看：未回收 (回收列≠是)</option>
                 <option value="rec" ${state.filterMode === 'rec' ? 'selected' : ''}>仅看：已回收 (回收列=是)</option>
               </select>
+              <input type="date" id="y-date-start" value="${U.escHtml(state.viewDateStart)}" title="起始日期" style="padding:3px 6px;font-size:12px;" />
+              <span style="font-size:12px;color:#64748b;">~</span>
+              <input type="date" id="y-date-end" value="${U.escHtml(state.viewDateEnd)}" title="截止日期（默认延伸至今日）" style="padding:3px 6px;font-size:12px;" />
+              ${(state.viewDateStart || state.viewDateEnd) ? `<button type="button" class="btn-sm" id="y-date-reset" title="清除日期筛选">全部日期</button>` : ''}
               <span style="font-size:12px;color:#16a34a;font-weight:600;">已回填「是」：${offRecRows} 行</span>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
@@ -4474,7 +4654,12 @@
             <input type="checkbox" id="y-crop4-mode" ${state.cropFocusMode ? 'checked' : ''} />
             <span>🎯 四要素放大裁切</span>
           </label>
+          <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:600;color:#1d4ed8;cursor:pointer;" title="上传黄单 PDF 扫描完成后，后台自动同步推送结果给【出库照片核对】核销，无需把 80MB PDF 传两遍">
+            <input type="checkbox" id="y-sync-photo-mode" ${state.syncPhotoOnScan ? 'checked' : ''} />
+            <span>📷 扫PDF同步核对出库照片</span>
+          </label>
           <button class="btn" id="y-paste-docs">📋 手动粘贴单号补录</button>
+          <button class="btn" id="y-clr-ocr-cache" title="清理本机持久化的中文离线 OCR 模型缓存（通常无需清理）">🧹 清OCR缓存</button>
           <button class="btn btn-danger" id="y-clr-all" ${!hasAnyData ? 'disabled' : ''} title="一键清空 HJF/OST/不在帐表格与 PDF 记录">🗑️ 清空全部数据</button>
         </div>
 
@@ -4641,6 +4826,25 @@
         state.cropFocusMode = !!e.target.checked;
         saveCropFocusMode(state.cropFocusMode);
         U.toast(state.cropFocusMode ? '🎯 已开启【四要素放大裁切】整图识别与联合防错' : '已切换为全单常规分区扫描', 'info');
+      };
+    }
+    const btnClrOcrCache = root.querySelector('#y-clr-ocr-cache');
+    if (btnClrOcrCache) {
+      btnClrOcrCache.onclick = async () => {
+        try {
+          if (typeof caches !== 'undefined') await caches.delete('wb-ocr-models-v1');
+          U.toast('🧹 已清理离线 OCR 模型缓存，下次扫描将重新下载并缓存', 'info');
+        } catch (err) {
+          U.toast('清理失败：' + err.message, 'warn');
+        }
+      };
+    }
+    const syncPhotoChk = root.querySelector('#y-sync-photo-mode');
+    if (syncPhotoChk) {
+      syncPhotoChk.onchange = e => {
+        state.syncPhotoOnScan = !!e.target.checked;
+        try { localStorage.setItem('wb_ys_sync_photo_v1', state.syncPhotoOnScan ? '1' : '0'); } catch (_) {}
+        U.toast(state.syncPhotoOnScan ? '📷 已开启：扫 PDF 时后台同步核对出库照片' : '已关闭同步核对出库照片', 'info');
       };
     }
 
@@ -5286,6 +5490,12 @@
 
     const fltSel = root.querySelector('#y-filter');
     if (fltSel) fltSel.onchange = e => { state.filterMode = e.target.value; state.page = 1; renderModule(root); };
+    const dtStartInp = root.querySelector('#y-date-start');
+    const dtEndInp = root.querySelector('#y-date-end');
+    const dtResetBtn = root.querySelector('#y-date-reset');
+    if (dtStartInp) dtStartInp.onchange = e => { state.viewDateStart = e.target.value || ''; state.page = 1; persistState(); renderModule(root); };
+    if (dtEndInp) dtEndInp.onchange = e => { state.viewDateEnd = e.target.value || ''; state.page = 1; persistState(); renderModule(root); };
+    if (dtResetBtn) dtResetBtn.onclick = () => { state.viewDateStart = ''; state.viewDateEnd = ''; state.page = 1; persistState(); renderModule(root); };
 
     // 渲染当前页签表格
     const tblBox = root.querySelector('#y-table-box');
@@ -5294,10 +5504,10 @@
         const isOstTab = state.activeTab === 'ost';
         const activeRows = isOstTab ? state.ostRows : state.rows;
         const useOst13 = isOstTab && isOst13Layout(activeRows);
-        let displayRows = activeRows;
-        if (state.filterMode === 'delivery') displayRows = activeRows.filter(r => r[12] === '是');
-        else if (state.filterMode === 'rec') displayRows = activeRows.filter(r => isRecYesVal(r[13]));
-        else if (state.filterMode === 'unrec') displayRows = activeRows.filter(r => !isRecYesVal(r[13]));
+        let displayRows = activeRows.filter(r => isRowInViewDateRange(r[2]));
+        if (state.filterMode === 'delivery') displayRows = displayRows.filter(r => r[12] === '是');
+        else if (state.filterMode === 'rec') displayRows = displayRows.filter(r => isRecYesVal(r[13]));
+        else if (state.filterMode === 'unrec') displayRows = displayRows.filter(r => !isRecYesVal(r[13]));
 
         const recColIdx = useKps14Main ? 11 : (useOst13 ? 12 : 13);
         const delivColIdx = useKps14Main ? 10 : (useOst13 ? 11 : 12);
@@ -5321,9 +5531,10 @@
       } else if (state.activeTab === 'off') {
         const rc = state.offTableMeta.recCol;
         const dc = state.offTableMeta.delivCol;
-        let displayRows = state.offTableRows;
-        if (rc >= 0 && state.filterMode === 'rec') displayRows = state.offTableRows.filter(r => isRecYesVal(r[rc]));
-        else if (rc >= 0 && state.filterMode === 'unrec') displayRows = state.offTableRows.filter(r => !isRecYesVal(r[rc]));
+        const offDc = state.offTableMeta && state.offTableMeta.dateCol >= 0 ? state.offTableMeta.dateCol : 0;
+        let displayRows = state.offTableRows.filter(r => isRowInViewDateRange(r[offDc]));
+        if (rc >= 0 && state.filterMode === 'rec') displayRows = displayRows.filter(r => isRecYesVal(r[rc]));
+        else if (rc >= 0 && state.filterMode === 'unrec') displayRows = displayRows.filter(r => !isRecYesVal(r[rc]));
 
         U.renderPagedTable(tblBox, {
           headers: state.offTableHeaders.length ? state.offTableHeaders : OFF_HEADERS_10,
@@ -5394,6 +5605,17 @@
         if (key.startsWith('mod_yellow_slip')) refreshIfVisible();
       });
     }
+  }
+
+  if (WB.Bus && typeof WB.Bus.on === 'function') {
+    WB.Bus.on('yellow:ledger-updated', async payload => {
+      if (!payload || payload.storeKey !== getYellowStoreKey()) return;
+      if (state.scanning) return;
+      state._hydrated = false;
+      await hydrateState();
+      applyYellowAndReasons();
+      refreshIfVisible();
+    });
   }
 
   WB.register({

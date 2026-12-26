@@ -2163,6 +2163,70 @@
     };
   }
 
+  async function ingestYellowScannedBatch(payload, silent = false) {
+    if (!payload || !Array.isArray(payload.pages) || !payload.pages.length) return { newlyAuto: 0 };
+    if (payload.companyMode && payload.companyMode !== companyMode) {
+      // 仅在相同公司模式下同步（避免 KPS/HJF/OST(新) 交叉污染）
+      return null;
+    }
+    if (!state._hydrated) await hydrateState();
+    if (!state.manualFileLoaded) await syncFromHjfLedger(true);
+
+    // 同步文件记录与页面索引（按 pageLabel 去重）
+    (payload.fileNames || []).forEach(fn => {
+      if (fn && !state.pdfNames.includes(fn)) state.pdfNames.push(fn);
+    });
+    const existLabels = new Set((state.pdfPages || []).map(p => p.pageLabel));
+    let nextPageNum = (state.pdfPages || []).length + 1;
+    payload.pages.forEach(p => {
+      const label = U.cleanStr(p && p.pageLabel) || `黄单同步 第${nextPageNum}页`;
+      if (existLabels.has(label)) return;
+      existLabels.add(label);
+      state.pdfPages.push({
+        pageNum: nextPageNum++,
+        pageLabel: label,
+        fileName: (payload.fileNames && payload.fileNames[0]) || '黄单同步PDF',
+        codes: Array.isArray(p.codes) ? p.codes.filter(Boolean) : [],
+        docs: Array.isArray(p.docs) ? p.docs.filter(Boolean) : [],
+        dates: Array.isArray(p.dates) ? p.dates.filter(Boolean) : [],
+        rawText: String(p.rawText || ''),
+        matchedTicketIds: [],
+        matchReason: '',
+        fromYellowSync: true
+      });
+    });
+
+    if (payload.dateStart && state.availDates && state.availDates.length) {
+      const todayIso = U.localTodayStr();
+      const minAvail = state.availDates[state.availDates.length - 1] || payload.dateStart;
+      state.startDate = payload.dateStart < minAvail ? minAvail : payload.dateStart;
+      state.endDate = todayIso;
+    }
+    const newlyAuto = runAutoMatchScoped();
+    state.scanLog = `📷 已从黄单同步 ${payload.pages.length} 页 PDF，自动核销 +${newlyAuto} 张`;
+    persistState();
+    refreshIfVisible();
+    if (!silent && newlyAuto > 0) {
+      U.toast(`📷 同步核对出库照片完成：自动核销 +${newlyAuto} 张`, 'success');
+    }
+    return { newlyAuto };
+  }
+
+  async function drainPhotoSyncInbox() {
+    try {
+      const raw = localStorage.getItem('wb_photo_sync_inbox_v1');
+      if (!raw) return;
+      const payload = JSON.parse(raw);
+      if (!payload || (payload.companyMode && payload.companyMode !== companyMode)) return;
+      localStorage.removeItem('wb_photo_sync_inbox_v1');
+      await ingestYellowScannedBatch(payload, false);
+    } catch (_) {}
+  }
+
+  if (WB.Bus && typeof WB.Bus.on === 'function') {
+    WB.Bus.on('yellow:pdf-scanned', payload => ingestYellowScannedBatch(payload, true));
+  }
+
   WB.register({
     id: 'mod_photo_check',
     icon: '📑',
@@ -2174,6 +2238,7 @@
       await hydrateState();
       // 每次切进本板块，自动静默从同源 HJF「2. 历史出库底表」拉取最新出库记录（不覆盖当次手动导入的总账文件）
       if (!state.manualFileLoaded) await syncFromHjfLedger(true);
+      await drainPhotoSyncInbox();
       if (activeRoot === container && container.isConnected) {
         renderModule(container);
       }

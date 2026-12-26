@@ -7780,9 +7780,16 @@ async function ensureHjfRequestersLoaded() {
       applyPayload(custom);
       return;
     }
+    const cachedVendor = await loadKv("hjf_requesters_vendor_cache_v20261201p");
+    if (cachedVendor && typeof cachedVendor === "object" && cachedVendor.m && Array.isArray(cachedVendor.d)) {
+      applyPayload(cachedVendor);
+      return;
+    }
     const resp = await fetch("./vendor/hjf_requesters.json?v=20261201p");
     if (resp.ok) {
-      applyPayload(await resp.json());
+      const payload = await resp.json();
+      applyPayload(payload);
+      saveKv("hjf_requesters_vendor_cache_v20261201p", payload).catch(() => {});
     }
   } catch (err) {
     console.warn("[hjf_requesters] load failed:", err);
@@ -9789,6 +9796,6 @@ window.autoLoadSteelAndGasFromWorktable = autoLoadSteelAndGasFromWorktable;
 
 window.__LEDGER_CFG__ = { module: "hjf", label: "HJF", steelWeightsKey: "hjf_steel_weights_v1" };
 </script>
-<script src="./shared_ledger_engine.js?v=20261224d"></script>
+<script src="./shared_ledger_engine.js?v=20261226b"></script>
 </body>
 </html>

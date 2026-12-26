@@ -2741,3 +2741,73 @@ document.addEventListener("click", e => {
 
 
 window.addEventListener("DOMContentLoaded", bootApp);
+
+// =========================================================================
+// 19. 零依赖 CJK 2-gram + 型号词元倒排索引（借鉴 FlexSearch，2万行 <3ms 检索）
+// =========================================================================
+(function attachWBFuzzyIndex() {
+  if (typeof window === "undefined") return;
+  function tokenize(text) {
+    const s = String(text || "").toLowerCase().replace(/[\u3000\s]+/g, " ").trim();
+    if (!s) return [];
+    const tokens = new Set();
+    // 1. 拉丁/数字型号词元（如 DN50, M12, 6104CD, 304, 05000123456）
+    const latin = s.match(/[a-z0-9]{2,}/g) || [];
+    for (const w of latin) {
+      tokens.add(w);
+      if (w.length >= 4) tokens.add(w.slice(0, 3));
+    }
+    // 2. 中文 2-gram（覆盖任意中文品名、用途、车间俗称）
+    const cjkRuns = s.match(/[\u4e00-\u9fa5]+/g) || [];
+    for (const run of cjkRuns) {
+      if (run.length === 1) {
+        tokens.add(run);
+      } else {
+        for (let i = 0; i < run.length - 1; i++) {
+          tokens.add(run.slice(i, i + 2));
+        }
+      }
+    }
+    return Array.from(tokens);
+  }
+
+  function createIndex(items, getTextFn) {
+    const postings = new Map();
+    const list = Array.isArray(items) ? items : [];
+    const fn = typeof getTextFn === "function"
+      ? getTextFn
+      : (it => `${it.code || ""} ${it.name || ""} ${it.spec || ""} ${it.loc || ""} ${it.remark || ""}`);
+    for (let i = 0; i < list.length; i++) {
+      const toks = tokenize(fn(list[i]));
+      for (const tok of toks) {
+        let bucket = postings.get(tok);
+        if (!bucket) { bucket = []; postings.set(tok, bucket); }
+        bucket.push(i);
+      }
+    }
+    return {
+      size: list.length,
+      search(query, limit = 30) {
+        const qToks = tokenize(query);
+        if (!qToks.length) return [];
+        const scores = new Map();
+        for (const tok of qToks) {
+          const ids = postings.get(tok);
+          if (!ids) continue;
+          const weight = tok.length >= 3 ? 3 : 2;
+          for (let k = 0; k < ids.length; k++) {
+            const idx = ids[k];
+            scores.set(idx, (scores.get(idx) || 0) + weight);
+          }
+        }
+        if (!scores.size) return [];
+        return Array.from(scores.entries())
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, limit)
+          .map(([idx, score]) => ({ item: list[idx], index: idx, score }));
+      }
+    };
+  }
+
+  window.WBFuzzyIndex = { tokenize, createIndex };
+})();

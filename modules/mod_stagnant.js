@@ -62,6 +62,57 @@
   }
 
   const AMOUNT_FACTOR = 1; // 直接显示原金额（数量 × 单价）
+  const STAGNANT_INBOX_LS_KEY = 'wb_stagnant_daily_inbox_v1';
+  // 固定每周循环锚点：周五 -> 下周四（2026-12-25 周五 ~ 2026-12-31 周四 = 第十六次）
+  const DEFAULT_WEEK_ANCHOR = { roundNo: 16, startDate: '2026-12-25' };
+
+  function parseUtcDayMs(iso) {
+    const m = String(iso || '').trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (!m) return NaN;
+    return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  }
+  function fmtUtcDay(ms) {
+    const d = new Date(ms);
+    return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+  }
+  function getCycleForDate(isoDate, anchorInput) {
+    const anc = (anchorInput && anchorInput.startDate && Number(anchorInput.roundNo) > 0)
+      ? anchorInput : DEFAULT_WEEK_ANCHOR;
+    const baseMs = parseUtcDayMs(anc.startDate);
+    const targetMs = parseUtcDayMs(isoDate || U.localTodayStr());
+    if (isNaN(baseMs) || isNaN(targetMs)) {
+      return { roundNo: anc.roundNo || 16, start: anc.startDate || '2026-12-25', end: '2026-12-31', shortLabel: `第${toChineseNum(anc.roundNo || 16)}次 (12-25~12-31)`, colTitle: `第${toChineseNum(anc.roundNo || 16)}次出库数量`, key: `${anc.roundNo || 16}|${anc.startDate}|2026-12-31` };
+    }
+    const offsetWeeks = Math.floor((targetMs - baseMs) / (7 * 86400000));
+    const roundNo = Math.max(1, Number(anc.roundNo) + offsetWeeks);
+    const startMs = baseMs + offsetWeeks * 7 * 86400000;
+    const endMs = startMs + 6 * 86400000;
+    const start = fmtUtcDay(startMs);
+    const end = fmtUtcDay(endMs);
+    return {
+      roundNo,
+      start,
+      end,
+      shortLabel: `第${toChineseNum(roundNo)}次 (${start.slice(5)}~${end.slice(5)})`,
+      colTitle: `第${toChineseNum(roundNo)}次出库数量`,
+      key: `${roundNo}|${start}|${end}`
+    };
+  }
+  function getAvailableWeeklyCycles() {
+    const anc = state.weekAnchor || DEFAULT_WEEK_ANCHOR;
+    const map = new Map();
+    const cur = getCycleForDate(U.localTodayStr(), anc);
+    map.set(cur.key, { ...cur, count: 0 });
+    const prev = getCycleForDate(fmtUtcDay(parseUtcDayMs(cur.start) - 86400000), anc);
+    map.set(prev.key, { ...prev, count: 0 });
+    (state.dailyFlowPool || []).forEach(it => {
+      if (!it || !it.date) return;
+      const c = getCycleForDate(it.date, anc);
+      if (!map.has(c.key)) map.set(c.key, { ...c, count: 0 });
+      map.get(c.key).count++;
+    });
+    return Array.from(map.values()).sort((a, b) => b.roundNo - a.roundNo);
+  }
 
   let state = {
     viewMode: 'daily',       // 'daily'（每日出库+金额对比） | 'weekly'（每周核扣顺延）
@@ -88,7 +139,10 @@
     periodLabel: '',
     page: 1,
     consumeLog: [],
-    matchedFlows: []     // [{ date, wh, code, name, unit, qty, baseUnit }] 供每日筛选与导入单价表后即时重算金额
+    matchedFlows: [],    // [{ date, wh, code, name, unit, qty, baseUnit }] 供每日筛选与导入单价表后即时重算金额
+    dailyFlowPool: [],   // 每日从 16 列或手动导入累计的出库流水池（按单号+日期+仓+编码+数量防重）
+    weekAnchor: { ...DEFAULT_WEEK_ANCHOR },
+    selectedCycleKey: ''
   };
 
   // 原表无损回填导出所需的原 .xlsx 二进制及各 Sheet 原始行列基线
@@ -118,7 +172,10 @@
       matchedCount: state.matchedCount,
       periodLabel: state.periodLabel,
       consumeLog: state.consumeLog,
-      matchedFlows: state.matchedFlows
+      matchedFlows: state.matchedFlows,
+      dailyFlowPool: state.dailyFlowPool,
+      weekAnchor: state.weekAnchor,
+      selectedCycleKey: state.selectedCycleKey
     });
   }
 
@@ -146,8 +203,13 @@
       state.periodLabel = saved.periodLabel || (state.savedSheetNames.length ? detectNextRoundTitle(state.savedBaseSheets) : '');
       state.consumeLog = saved.consumeLog || [];
       state.matchedFlows = Array.isArray(saved.matchedFlows) ? saved.matchedFlows : [];
+      state.dailyFlowPool = Array.isArray(saved.dailyFlowPool) ? saved.dailyFlowPool : [];
+      state.weekAnchor = (saved.weekAnchor && saved.weekAnchor.startDate && Number(saved.weekAnchor.roundNo) > 0)
+        ? saved.weekAnchor : { ...DEFAULT_WEEK_ANCHOR };
+      state.selectedCycleKey = saved.selectedCycleKey || '';
       if (state.priceCount > 0) refreshAmountsAfterPriceLoad();
     }
+    drainStagnantDailyInbox(true);
   }
 
   function normPriceName(name) {
@@ -508,20 +570,112 @@
     persistState();
   }
 
-  async function applyFlowFile(file) {
-    if (!state.savedSheetNames.length && !state.sheetNames.length) {
-      U.toast('尚无留存底表，请先导入一次呆滞品底表', 'warn');
-      return;
+  function mergeIntoDailyFlowPool(entries) {
+    if (!Array.isArray(entries) || !entries.length) return 0;
+    if (!Array.isArray(state.dailyFlowPool)) state.dailyFlowPool = [];
+    const seen = new Set(state.dailyFlowPool.map(x => x.sig));
+    let added = 0;
+    entries.forEach((e, idx) => {
+      const code = U.formatCode(e.code, true);
+      const qty = Number(e.qty || 0);
+      if (!code || Math.abs(qty) < 1e-9) return;
+      const date = U.formatDate ? U.formatDate(e.date || '') : String(e.date || '').trim();
+      const wh = U.cleanStr(e.wh || '');
+      const docNo = U.cleanStr(e.docNo || '');
+      const sig = docNo ? `${docNo}|${date}|${wh}|${code}|${qty}` : `M|${date}|${wh}|${code}|${qty}|${e.seq || idx}`;
+      if (seen.has(sig)) return;
+      seen.add(sig);
+      state.dailyFlowPool.push({
+        sig,
+        docNo,
+        date,
+        wh,
+        code,
+        name: U.cleanStr(e.name || ''),
+        unit: U.cleanStr(e.unit || ''),
+        qty: Math.round(qty * 1e6) / 1e6
+      });
+      added++;
+    });
+    if (state.dailyFlowPool.length > 20000) {
+      state.dailyFlowPool = state.dailyFlowPool.slice(-20000);
     }
-    // 铁律：每次导入材料出库单都从「留存默认底表」干净克隆重算，可无限次重复筛选绝不扣重！
-    if (state.savedSheetNames.length) {
-      state.baseSheets = deepCloneSheets(state.savedBaseSheets);
-      state.sheetNames = [...state.savedSheetNames];
-    } else {
-      state.savedBaseSheets = deepCloneSheets(state.baseSheets);
-      state.savedSheetNames = [...state.sheetNames];
-    }
+    return added;
+  }
 
+  function matchEntriesAgainstBaseOnly(entries) {
+    const sheets = state.savedSheetNames.length ? state.savedBaseSheets : state.baseSheets;
+    const names = state.savedSheetNames.length ? state.savedSheetNames : state.sheetNames;
+    if (!names.length) return [];
+    const whCodeIndex = [];
+    const baseUnitByCode = new Map();
+    names.forEach(sn => {
+      if (sn.includes('消耗') || sn.includes('统计')) return;
+      const sh = sheets[sn];
+      if (!sh || !sh.headers) return;
+      const { codeCol } = detectCols(sh.headers);
+      const unitCol = sh.headers.findIndex(h => /主单位|单位/.test(h));
+      const cleanSn = sn.replace(/呆滞.*/, '').trim();
+      const codes = new Set();
+      (sh.rows || []).forEach(row => {
+        const c = U.formatCode(U.cleanStr(row[codeCol]), true);
+        if (!c || /合计|总计/.test(c)) return;
+        codes.add(c);
+        if (unitCol >= 0 && U.cleanStr(row[unitCol]) && !baseUnitByCode.has(c)) {
+          baseUnitByCode.set(c, U.cleanStr(row[unitCol]));
+        }
+      });
+      whCodeIndex.push({ sn, cleanSn, codes });
+    });
+    const out = [];
+    (entries || []).forEach(e => {
+      const hit = whCodeIndex.some(info => info.codes.has(e.code) && (!e.wh || info.sn.includes(e.wh) || (info.cleanSn && e.wh.includes(info.cleanSn))));
+      if (!hit) return;
+      const pInfo = lookupPriceAndUnit(e.code, e.name);
+      const baseUnit = baseUnitByCode.get(e.code) || '';
+      out.push({
+        date: e.date || '',
+        wh: e.wh || '',
+        code: e.code,
+        name: e.name || '',
+        unit: e.unit || pInfo.unit || baseUnit || '',
+        baseUnit,
+        qty: Math.round(Number(e.qty || 0) * 1e6) / 1e6
+      });
+    });
+    return out;
+  }
+
+  function ingestDailyFlowsFromExternal(entries, sourceLabel, silent = false) {
+    const added = mergeIntoDailyFlowPool(entries);
+    if (!added && silent) return 0;
+    if (state.savedSheetNames.length || state.sheetNames.length) {
+      const matched = matchEntriesAgainstBaseOnly(state.dailyFlowPool);
+      if (matched.length || state.dailyFlowPool.length) {
+        state.matchedFlows = matched;
+      }
+    }
+    persistState();
+    if (!silent && added > 0) {
+      U.toast(`🧱 呆滞品每日流水已累计 +${added} 笔（来自 ${sourceLabel || '16列'}）`, 'success');
+    }
+    return added;
+  }
+
+  function drainStagnantDailyInbox(silent = true) {
+    try {
+      const raw = localStorage.getItem(STAGNANT_INBOX_LS_KEY);
+      if (!raw) return 0;
+      const list = JSON.parse(raw);
+      localStorage.removeItem(STAGNANT_INBOX_LS_KEY);
+      if (Array.isArray(list) && list.length) {
+        return ingestDailyFlowsFromExternal(list, '16列出库单', silent);
+      }
+    } catch (_) {}
+    return 0;
+  }
+
+  async function applyFlowFile(file) {
     const parsed = await U.readSpreadsheet(file);
     const aoa = parsed.sheets[parsed.sheetNames[0]] || [];
     let hdrIdx = 0;
@@ -529,6 +683,7 @@
       if (aoa[i].join(' ').includes('编码')) { hdrIdx = i; break; }
     }
     const fh = aoa[hdrIdx].map(v => U.cleanStr(v));
+    const iDoc = fh.findIndex(h => /单据号|出库单号/.test(h));
     const iWh = fh.findIndex(h => h.includes('仓库'));
     const iCode = fh.findIndex(h => /物料编码|存货编码|材料编码|物资编码/.test(h));
     const iQty = fh.findIndex(h => /实发数量|出库主数量|出库数量|数量/.test(h));
@@ -541,32 +696,68 @@
       : fh.findIndex(h => /单位/.test(h) && !/领用单位|组织/.test(h));
     if (iCode < 0 || iQty < 0) throw new Error('流水账未找到物料编码或数量列');
 
-    const autoNext = detectNextRoundTitle(state.savedBaseSheets);
-    const colTitle = (state.periodLabel || '').trim() || autoNext;
-    state.periodLabel = colTitle;
-    const flowByWhCode = new Map();
-    let flowCount = 0;
     const rawFlowEntries = [];
-
     for (let i = hdrIdx + 1; i < aoa.length; i++) {
       const r = aoa[i];
       const code = U.formatCode(r[iCode], true);
       const qty = U.parseNum(r[iQty]);
       if (!code || /合计|总计/.test(code) || Math.abs(qty) < 1e-9) continue;
-      flowCount++;
       const wh = iWh >= 0 ? U.cleanStr(r[iWh]) : '';
-      const key = `${wh}||${code}`;
-      flowByWhCode.set(key, (flowByWhCode.get(key) || 0) + qty);
       rawFlowEntries.push({
-        key,
+        key: `${wh}||${code}`,
+        docNo: iDoc >= 0 ? U.cleanStr(r[iDoc]) : '',
         date: iDate >= 0 ? U.formatDate(r[iDate]) : '',
         wh,
         code,
         name: iName >= 0 ? U.cleanStr(r[iName]) : '',
         unit: iUnit >= 0 ? U.cleanStr(r[iUnit]) : '',
-        qty
+        qty,
+        seq: i
       });
     }
+    mergeIntoDailyFlowPool(rawFlowEntries);
+    return applyRawFlowEntries(rawFlowEntries, file.name, '');
+  }
+
+  function applyRawFlowEntries(rawFlowEntriesInput, sourceLabel, forcedColTitle = '') {
+    if (!state.savedSheetNames.length && !state.sheetNames.length) {
+      U.toast('尚无留存底表，请先导入一次呆滞品底表', 'warn');
+      return;
+    }
+    // 铁律：每次核扣都从「留存默认底表」干净克隆重算，可无限次重复筛选绝不扣重！
+    if (state.savedSheetNames.length) {
+      state.baseSheets = deepCloneSheets(state.savedBaseSheets);
+      state.sheetNames = [...state.savedSheetNames];
+    } else {
+      state.savedBaseSheets = deepCloneSheets(state.baseSheets);
+      state.savedSheetNames = [...state.sheetNames];
+    }
+
+    const autoNext = detectNextRoundTitle(state.savedBaseSheets);
+    const colTitle = (forcedColTitle || '').trim() || (state.periodLabel || '').trim() || autoNext;
+    state.periodLabel = colTitle;
+    const flowByWhCode = new Map();
+    let flowCount = 0;
+    const rawFlowEntries = [];
+
+    (rawFlowEntriesInput || []).forEach(e => {
+      const code = U.formatCode(e.code, true);
+      const qty = Number(e.qty || 0);
+      if (!code || Math.abs(qty) < 1e-9) return;
+      flowCount++;
+      const wh = U.cleanStr(e.wh || '');
+      const key = `${wh}||${code}`;
+      flowByWhCode.set(key, (flowByWhCode.get(key) || 0) + qty);
+      rawFlowEntries.push({
+        key,
+        date: e.date || '',
+        wh,
+        code,
+        name: U.cleanStr(e.name || ''),
+        unit: U.cleanStr(e.unit || ''),
+        qty
+      });
+    });
 
     // 收集底表同编码的默认主单位（流水缺少单位时自动兜底补全）
     const baseUnitByCode = new Map();
@@ -710,7 +901,7 @@
     }
 
     state.hasPendingRun = true;
-    state.flowFileName = file.name;
+    state.flowFileName = sourceLabel || '每日累计流水';
     state.flowCount = flowCount;
     state.matchedCount = matched;
     state.consumeLog = consumeLog;
@@ -736,6 +927,8 @@
     const hasSavedBase = state.savedSheetNames.length > 0;
     const hasPrice = state.priceCount > 0;
     const dailyRpt = buildDailyReport();
+    const weeklyCycles = getAvailableWeeklyCycles();
+    const activeCycle = weeklyCycles.find(c => c.key === state.selectedCycleKey) || weeklyCycles[0] || getCycleForDate(U.localTodayStr(), state.weekAnchor);
 
     root.innerHTML = `
       <div class="panel">
@@ -774,7 +967,13 @@
         `}
         <div class="toolbar" style="margin-bottom:0;">
           ${!hasSavedBase ? `<button class="btn btn-primary" id="s-up-base" title="导入初始呆滞品底表 (.xlsx)">📂 导入底表</button>` : ''}
-          ${!isDailyMode ? `<input type="text" id="s-period" value="${U.escHtml(state.periodLabel)}" placeholder="轮次名称" style="width:150px;" />` : ''}
+          ${!isDailyMode ? `
+            <select id="s-week-cycle" title="固定每周循环：周五至下周四（锚点可在 ⚙️更多 微调）" style="max-width:230px;">
+              ${weeklyCycles.map(c => `<option value="${U.escHtml(c.key)}" ${c.key === activeCycle.key ? 'selected' : ''}>${U.escHtml(c.shortLabel)} · ${c.count}笔</option>`).join('')}
+            </select>
+            ${activeCycle.count > 0 ? `<button class="btn btn-primary" id="s-run-week-cycle" title="用本周期（${activeCycle.start} 周五 ~ ${activeCycle.end} 周四）内每日累计的 ${activeCycle.count} 笔流水一键核扣">⚡ 本周核扣</button>` : ''}
+            <input type="text" id="s-period" value="${U.escHtml(state.periodLabel || activeCycle.colTitle)}" placeholder="轮次名称" style="width:140px;" />
+          ` : ''}
           <button class="btn ${hasSavedBase ? 'btn-primary' : ''}" id="s-up-flow" title="导入材料出库单（自动匹配呆滞品并按天/按周汇总）">📥 导入出库单</button>
           <input type="file" id="s-in-flow" accept=".xlsx,.xls,.csv" class="hidden-input" />
           <button class="btn" id="s-up-price" style="background:#fefce8;color:#854d0e;border-color:#fde047;font-weight:700;" title="导入结存单价表（自动按编码/名称匹配单价与主单位，直接显示原金额）">💰 ${hasPrice ? '更新单价表' : '导入单价表'}</button>
@@ -805,6 +1004,15 @@
             导出后自动更新默认底表
           </label>
           ${hasPrice ? `<button class="btn btn-danger" id="s-clear-price">🗑️ 清空单价表 (${U.escHtml(state.priceFileName || state.priceCount + '项')})</button>` : ''}
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 10px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;font-size:12px;">
+            <span style="font-weight:700;color:#334155;">📅 周循环锚点(周五~下周四)：</span>
+            <span>第</span>
+            <input type="number" id="s-anc-round" min="1" max="999" value="${Number((state.weekAnchor && state.weekAnchor.roundNo) || 16)}" style="width:62px;padding:3px 6px;" />
+            <span>次起</span>
+            <input type="date" id="s-anc-start" value="${U.escHtml((state.weekAnchor && state.weekAnchor.startDate) || '2026-12-25')}" style="padding:3px 6px;" />
+            <button type="button" class="btn-sm" id="s-anc-save">保存</button>
+          </div>
+          ${(state.dailyFlowPool && state.dailyFlowPool.length) ? `<button class="btn btn-danger" id="s-clear-pool">🗑️ 清空每日流水池 (${state.dailyFlowPool.length}笔)</button>` : ''}
           ${hasSavedBase ? `<button class="btn btn-danger" id="s-clear-base">🗑️ 清空留存底表</button>` : ''}
         </div>
       </div>
@@ -836,6 +1044,53 @@
 
     const periodInp = root.querySelector('#s-period');
     if (periodInp) periodInp.oninput = e => { state.periodLabel = e.target.value; };
+    const selCycle = root.querySelector('#s-week-cycle');
+    if (selCycle) {
+      selCycle.onchange = e => {
+        state.selectedCycleKey = e.target.value;
+        const chosen = weeklyCycles.find(c => c.key === state.selectedCycleKey);
+        if (chosen) state.periodLabel = chosen.colTitle;
+        persistState();
+        renderModule(root);
+      };
+    }
+    const btnRunWeek = root.querySelector('#s-run-week-cycle');
+    if (btnRunWeek) {
+      btnRunWeek.onclick = () => {
+        try {
+          const slice = (state.dailyFlowPool || []).filter(x => x.date && x.date >= activeCycle.start && x.date <= activeCycle.end);
+          if (!slice.length) return U.toast(`周期 ${activeCycle.start} ~ ${activeCycle.end} 内暂无累计流水`, 'warn');
+          applyRawFlowEntries(slice, `${activeCycle.shortLabel} 累计流水`, activeCycle.colTitle);
+          renderModule(root);
+        } catch (err) {
+          U.toast('周循环核扣失败：' + err.message, 'error');
+        }
+      };
+    }
+    const btnAncSave = root.querySelector('#s-anc-save');
+    if (btnAncSave) {
+      btnAncSave.onclick = () => {
+        const rn = parseInt(root.querySelector('#s-anc-round')?.value || '16', 10);
+        const sd = U.cleanStr(root.querySelector('#s-anc-start')?.value || '2026-12-25');
+        if (!(rn > 0) || !/^\d{4}-\d{2}-\d{2}$/.test(sd)) return U.toast('请输入有效轮次号与起始周五日期', 'warn');
+        state.weekAnchor = { roundNo: rn, startDate: sd };
+        const curC = getCycleForDate(U.localTodayStr(), state.weekAnchor);
+        state.selectedCycleKey = curC.key;
+        state.periodLabel = curC.colTitle;
+        persistState();
+        renderModule(root);
+        U.toast(`已更新周循环锚点：第${toChineseNum(rn)}次起于 ${sd}（当前：${curC.shortLabel}）`, 'success');
+      };
+    }
+    const btnClearPool = root.querySelector('#s-clear-pool');
+    if (btnClearPool) {
+      btnClearPool.onclick = () => {
+        state.dailyFlowPool = [];
+        persistState();
+        renderModule(root);
+        U.toast('已清空每日流水累计池', 'info');
+      };
+    }
     root.querySelector('#s-autosave-exp').onchange = e => {
       state.autoSaveOnExport = e.target.checked;
       persistState();
@@ -1183,6 +1438,19 @@
     } else {
       root.querySelector('#s-table-box').innerHTML = `<div class="empty-cell">请导入呆滞品底表开始核扣</div>`;
     }
+  }
+
+  if (WB.Bus && typeof WB.Bus.on === 'function') {
+    WB.Bus.on('16col:daily-flows', async payload => {
+      if (!payload || !Array.isArray(payload.entries) || !payload.entries.length) return;
+      if (!state.savedSheetNames.length && !state.sheetNames.length) {
+        await hydrateState();
+      }
+      ingestDailyFlowsFromExternal(payload.entries, payload.sourceLabel || '16列出库单', true);
+      if (WB.activeModId === 'mod_stagnant' && WB.modules.mod_stagnant && WB.modules.mod_stagnant._root) {
+        renderModule(WB.modules.mod_stagnant._root);
+      }
+    });
   }
 
   WB.register({

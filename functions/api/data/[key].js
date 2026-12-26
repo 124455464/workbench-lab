@@ -35,7 +35,13 @@ async function handleWrite({ request, env, params }) {
 
   let rawText = '';
   try {
-    rawText = await request.text();
+    const enc = String(request.headers.get('X-WB-Encoding') || request.headers.get('Content-Encoding') || '').toLowerCase();
+    if (enc.includes('gzip') && typeof DecompressionStream !== 'undefined' && request.body) {
+      const decompressed = request.body.pipeThrough(new DecompressionStream('gzip'));
+      rawText = await new Response(decompressed).text();
+    } else {
+      rawText = await request.text();
+    }
     if (!rawText) return jsonResp({ ok: false, error: '请求体为空' }, 400);
     // Validate JSON format before storing
     JSON.parse(rawText);
@@ -43,8 +49,12 @@ async function handleWrite({ request, env, params }) {
     return jsonResp({ ok: false, error: '无效的 JSON 数据' }, 400);
   }
 
+  const baseUpdatedAt = Number(request.headers.get('X-Base-Updated-At') || 0) || 0;
   try {
-    const res = await writeModData(env.DB, key, rawText, session.username);
+    const res = await writeModData(env.DB, key, rawText, session.username, { baseUpdatedAt });
+    if (res && res.conflict) {
+      return jsonResp(res, 409);
+    }
     return jsonResp(res);
   } catch (err) {
     return jsonResp({ ok: false, error: err && err.message ? err.message : 'D1 写入失败' }, 500);

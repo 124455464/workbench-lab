@@ -96,6 +96,40 @@ export async function listModMeta(db, session) {
   return rows.filter(r => canAccessModKey(session, r.mod_key));
 }
 
+const GZIP_PREFIX = '__GZIP_B64__:';
+
+async function compressTextToB64(str) {
+  if (typeof CompressionStream === 'undefined' || str.length < 16384) return null;
+  try {
+    const cs = new CompressionStream('gzip');
+    const writer = cs.writable.getWriter();
+    writer.write(new TextEncoder().encode(str));
+    writer.close();
+    const buf = await new Response(cs.readable).arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    }
+    return GZIP_PREFIX + btoa(bin);
+  } catch {
+    return null;
+  }
+}
+
+async function decompressB64ToText(raw) {
+  if (!raw || !raw.startsWith(GZIP_PREFIX)) return raw;
+  if (typeof DecompressionStream === 'undefined') return raw;
+  const bin = atob(raw.slice(GZIP_PREFIX.length));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const ds = new DecompressionStream('gzip');
+  const writer = ds.writable.getWriter();
+  writer.write(bytes);
+  writer.close();
+  return await new Response(ds.readable).text();
+}
+
 export async function readModData(db, modKey) {
   await ensureDataSchema(db);
   const meta = await db.prepare(
@@ -108,7 +142,15 @@ export async function readModData(db, modKey) {
     'SELECT chunk_data FROM wb_chunks WHERE mod_key = ? ORDER BY chunk_idx ASC'
   ).bind(modKey).all();
   const parts = (chunksRes.results || []).map(r => r.chunk_data || '');
-  const raw = parts.join('');
+  const joined = parts.join('');
+  let raw = joined;
+  if (joined.startsWith(GZIP_PREFIX)) {
+    try {
+      raw = await decompressB64ToText(joined);
+    } catch {
+      raw = '';
+    }
+  }
   let parsed = null;
   try {
     parsed = raw ? JSON.parse(raw) : null;
@@ -120,17 +162,39 @@ export async function readModData(db, modKey) {
     data: parsed,
     updatedAt: Number(meta.updated_at) || 0,
     updatedBy: meta.updated_by || '',
-    byteSize: Number(meta.byte_size) || raw.length
+    byteSize: Number(meta.byte_size) || raw.length,
+    compressed: joined.startsWith(GZIP_PREFIX)
   };
 }
 
-export async function writeModData(db, modKey, dataObj, updatedBy = '') {
+export async function writeModData(db, modKey, dataObj, updatedBy = '', opts = {}) {
   await ensureDataSchema(db);
+  const baseUpdatedAt = Number(opts && opts.baseUpdatedAt) || 0;
+  if (baseUpdatedAt > 0) {
+    const cur = await db.prepare(
+      'SELECT updated_at, updated_by FROM wb_store WHERE mod_key = ?'
+    ).bind(modKey).first();
+    const curTs = cur ? (Number(cur.updated_at) || 0) : 0;
+    if (curTs > baseUpdatedAt) {
+      const latest = await readModData(db, modKey);
+      return {
+        ok: false,
+        conflict: true,
+        key: modKey,
+        serverUpdatedAt: curTs,
+        serverUpdatedBy: (cur && cur.updated_by) || '',
+        latest
+      };
+    }
+  }
+
   const jsonStr = typeof dataObj === 'string' ? dataObj : JSON.stringify(dataObj);
+  const gzStr = await compressTextToB64(jsonStr);
+  const storedStr = (gzStr && gzStr.length < jsonStr.length * 0.9) ? gzStr : jsonStr;
   const now = Date.now();
   const chunks = [];
-  for (let i = 0; i < jsonStr.length; i += CHUNK_SIZE) {
-    chunks.push(jsonStr.slice(i, i + CHUNK_SIZE));
+  for (let i = 0; i < storedStr.length; i += CHUNK_SIZE) {
+    chunks.push(storedStr.slice(i, i + CHUNK_SIZE));
   }
   if (chunks.length === 0) chunks.push('{}');
 
@@ -152,7 +216,7 @@ export async function writeModData(db, modKey, dataObj, updatedBy = '') {
         byte_size = excluded.byte_size,
         updated_at = excluded.updated_at,
         updated_by = excluded.updated_by
-    `).bind(modKey, chunks.length, jsonStr.length, now, String(updatedBy || ''))
+    `).bind(modKey, chunks.length, storedStr.length, now, String(updatedBy || ''))
   );
 
   await db.batch(stmts);
@@ -161,7 +225,9 @@ export async function writeModData(db, modKey, dataObj, updatedBy = '') {
     key: modKey,
     updatedAt: now,
     updatedBy: String(updatedBy || ''),
-    byteSize: jsonStr.length,
+    byteSize: storedStr.length,
+    rawSize: jsonStr.length,
+    compressed: storedStr !== jsonStr,
     chunkCount: chunks.length
   };
 }

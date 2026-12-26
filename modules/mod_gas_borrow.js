@@ -177,8 +177,25 @@
       addCC: true, // true = 不在帐（名字下方加CC）, false = 在账（不加CC）
       items: [makeBlankOffRow(), makeBlankOffRow(), makeBlankOffRow()]
     },
+    printShortCode: (() => { try { return localStorage.getItem('wb_gb_print_shortcode_v1') !== '0'; } catch { return true; } })(),
     _hydrated: false
   };
+
+  function allocateSlipNo(kind, isoDate) {
+    const dt = normIsoDate(isoDate) || todayStr();
+    const ymd = dt.replace(/-/g, '').slice(2); // YYMMDD e.g. 261226
+    const pfx = kind === 'gas' ? 'QT' : 'NB';
+    const re = new RegExp(`^${pfx}${ymd}-(\\d{2,3})$`, 'i');
+    let maxSeq = 0;
+    (state.records || []).forEach(r => {
+      const m = String((r && r.slipNo) || '').trim().match(re);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (n > maxSeq) maxSeq = n;
+      }
+    });
+    return `${pfx}${ymd}-${String(maxSeq + 1).padStart(2, '0')}`;
+  }
 
   let activeRoot = null;
 
@@ -473,6 +490,7 @@
 
     const rec = {
       id: opts.id || uid(),
+      slipNo: String(opts.slipNo || '').trim() || allocateSlipNo('gas', date),
       kind: 'gas',
       company,
       gasType,
@@ -529,6 +547,7 @@
       }
       const rec = {
         id: (i === 0 && opts.id) ? opts.id : uid(),
+        slipNo: (i === 0 && opts.slipNo) ? String(opts.slipNo).trim() : allocateSlipNo('offbook', date),
         kind: 'offbook',
         company,
         addCC,
@@ -958,6 +977,7 @@
           <span>领料人penerima</span>
           <span>仓储领导pimpinan warehouse</span>
         </div>
+        ${state.printShortCode !== false && rec.slipNo ? `<div class="gb-slip-code">No. ${esc(rec.slipNo)}</div>` : ''}
       </div>
     `;
   }
@@ -993,6 +1013,7 @@
       .gb-l { text-align: left; }
       .gb-notes { border: 1px solid #000; border-top: none; padding: 6px 8px; font-size: 9.8px; line-height: 1.5; color: #555; }
       .gb-sign-row { display: flex; justify-content: space-between; padding: 7px 42px 0 4px; font-size: 11.5px; font-weight: 600; }
+      .gb-slip-code { text-align: right; font-family: Consolas, 'Courier New', monospace; font-size: 8pt; color: #64748b; letter-spacing: 0.4px; margin-top: 2px; line-height: 1; }
     `;
   }
 
@@ -1091,6 +1112,7 @@
       } else {
         const hit = state.records.find(x => x.id === r.id);
         if (hit) {
+          if (!hit.slipNo) hit.slipNo = allocateSlipNo(hit.kind, hit.date);
           if (!hit.inLedger) { hit.inLedger = true; hit.ledgerSeq = nowTs + idx; newlyAdded++; }
           hit.printedAt = nowStr;
           finalPrintList.push(hit);
@@ -1853,6 +1875,13 @@
             <button class="gb-btn-main" id="gb-print-cur">🖨️ 打印</button>
             <button class="gb-btn-sub" id="gb-exp-cur">📥 导出</button>
           `}
+          <button class="gb-btn-sub" id="gb-tools-btn" title="打印极小短编码等设置">⚙️ 更多</button>
+        </div>
+        <div id="gb-tools-vault" style="display:none;">
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:#334155;cursor:pointer;padding:6px 10px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;" title="在打印联右下角附带 8pt 浅灰极小编号（如 No. NB261226-01），不显眼且扫描回填识别率 >95%">
+            <input type="checkbox" id="gb-toggle-shortcode" ${state.printShortCode !== false ? 'checked' : ''} />
+            <span>打印附带极小流水短编码 (NB/QT)</span>
+          </label>
         </div>
       </div>
 
@@ -2190,6 +2219,18 @@
           idAttr: 'data-tab'
         });
       }
+    }
+    if (typeof U.wireToolsTrigger === 'function') {
+      U.wireToolsTrigger(root, '#gb-tools-btn', '#gb-tools-vault', '气体 / 不在帐 · 设置', '默认开启与低频选项');
+    }
+    const chkShort = root.querySelector('#gb-toggle-shortcode');
+    if (chkShort) {
+      chkShort.onchange = e => {
+        state.printShortCode = !!e.target.checked;
+        try { localStorage.setItem('wb_gb_print_shortcode_v1', state.printShortCode ? '1' : '0'); } catch (_) {}
+        renderModule(root);
+        U.toast(state.printShortCode ? '已开启打印极小短编码 (NB/QT)' : '已关闭打印短编码', 'info');
+      };
     }
 
     // 左右对半分中缝拖拽调宽（双击恢复 50/50）

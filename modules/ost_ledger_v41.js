@@ -1025,7 +1025,21 @@
       return parseHtmlOrXmlTableText(decodeTextAuto(ab));
     }
     if (typeof window.XLSX === 'undefined') throw new Error('SheetJS 解析库尚未加载完成，请稍后重试');
-    const wb = window.XLSX.read(new Uint8Array(ab), { type: 'array', raw: false, cellDates: false });
+    let wb = null;
+    try {
+      wb = window.XLSX.read(new Uint8Array(ab), { type: 'array', raw: false, cellDates: false });
+    } catch (xlsxErr) {
+      if (window.WB && window.WB.Utils && typeof window.WB.Utils.readSpreadsheet === 'function') {
+        const parsed = await window.WB.Utils.readSpreadsheet(file);
+        if (parsed && Array.isArray(parsed.sheetNames) && parsed.sheetNames.length) {
+          return parsed.sheetNames.map(sheetName => ({
+            sheetName,
+            grid: (parsed.sheets && parsed.sheets[sheetName]) || []
+          }));
+        }
+      }
+      throw xlsxErr;
+    }
     return wb.SheetNames.map(sheetName => {
       const ws = wb.Sheets[sheetName];
       if (ws && ws['!ref']) {

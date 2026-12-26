@@ -196,9 +196,115 @@
     return getLocalOnlyMods().includes(modId);
   }
 
-  // 页面加载后静默探测 D1 后端可用性
+  const lastServerUpdatedAt = {};
+  const customMergers = {};
+  let lastVisibilityCheckAt = 0;
+
+  async function buildGzipBodyIfBeneficial(jsonStr) {
+    if (typeof CompressionStream === 'undefined' || !jsonStr || jsonStr.length < 16384) {
+      return { body: jsonStr, headers: { 'Content-Type': 'application/json' } };
+    }
+    try {
+      const cs = new CompressionStream('gzip');
+      const writer = cs.writable.getWriter();
+      writer.write(new TextEncoder().encode(jsonStr));
+      writer.close();
+      const buf = await new Response(cs.readable).arrayBuffer();
+      if (buf.byteLength > 0 && buf.byteLength < jsonStr.length * 0.88) {
+        return {
+          body: new Uint8Array(buf),
+          headers: { 'Content-Type': 'application/octet-stream', 'X-WB-Encoding': 'gzip' }
+        };
+      }
+    } catch (_) {}
+    return { body: jsonStr, headers: { 'Content-Type': 'application/json' } };
+  }
+
+  function mergeConflictPayload(modId, localData, remoteData) {
+    if (!remoteData || typeof remoteData !== 'object') return localData;
+    if (!localData || typeof localData !== 'object') return remoteData;
+    if (typeof customMergers[modId] === 'function') {
+      try { return customMergers[modId](localData, remoteData); } catch (_) {}
+    }
+    const merged = { ...remoteData, ...localData };
+    // 1. 气体 / 不在帐总账：按 record.id 合并，保留双方新增，同 ID 取更新记录
+    if (modId === 'mod_gas_borrow') {
+      const byId = new Map();
+      (Array.isArray(remoteData.records) ? remoteData.records : []).forEach(r => r && r.id && byId.set(r.id, r));
+      (Array.isArray(localData.records) ? localData.records : []).forEach(r => {
+        if (!r || !r.id) return;
+        const prev = byId.get(r.id);
+        if (!prev || (Number(r.ledgerSeq || r.createdAt || 0) >= Number(prev.ledgerSeq || prev.createdAt || 0))) {
+          byId.set(r.id, r);
+        }
+      });
+      merged.records = Array.from(byId.values());
+      merged.deptPersonOverrides = { ...(remoteData.deptPersonOverrides || {}), ...(localData.deptPersonOverrides || {}) };
+    }
+    // 2. 黄单回收台账：并集合并已回收单号、不在帐扫出记录与未回收说明，绝不丢已标「是」
+    if (modId.includes('yellow_slip')) {
+      const recSet = new Set([...(remoteData.recoveredList || []), ...(localData.recoveredList || [])]);
+      merged.recoveredList = Array.from(recSet);
+      merged.unrecReasons = { ...(remoteData.unrecReasons || {}), ...(localData.unrecReasons || {}) };
+      const mergeYesCol = (remRows, locRows) => {
+        if (!Array.isArray(locRows) || !locRows.length) return remRows || [];
+        if (!Array.isArray(remRows) || !remRows.length) return locRows;
+        const yesDocs = new Set();
+        remRows.forEach(r => { if (r && r[1] && String(r[13] || '').trim() === '是') yesDocs.add(String(r[1]).trim().toUpperCase()); });
+        return locRows.map(r => {
+          if (r && r[1] && !String(r[13] || '').trim() && yesDocs.has(String(r[1]).trim().toUpperCase())) {
+            const cp = r.slice(); cp[13] = '是'; return cp;
+          }
+          return r;
+        });
+      };
+      merged.rows = mergeYesCol(remoteData.rows, localData.rows);
+      merged.ostRows = mergeYesCol(remoteData.ostRows, localData.ostRows);
+    }
+    // 3. 呆滞品：按 sig 并集合并每日流水池
+    if (modId === 'mod_stagnant') {
+      const seen = new Set();
+      const pool = [];
+      [...(Array.isArray(remoteData.dailyFlowPool) ? remoteData.dailyFlowPool : []), ...(Array.isArray(localData.dailyFlowPool) ? localData.dailyFlowPool : [])].forEach(it => {
+        if (!it || !it.sig || seen.has(it.sig)) return;
+        seen.add(it.sig);
+        pool.push(it);
+      });
+      merged.dailyFlowPool = pool.slice(-20000);
+    }
+    merged._updatedAt = Date.now();
+    return merged;
+  }
+
+  async function syncChangedMetaOnFocus() {
+    if (!d1Available || document.hidden) return;
+    const now = Date.now();
+    if (now - lastVisibilityCheckAt < 45000) return;
+    lastVisibilityCheckAt = now;
+    try {
+      const r = await fetchWithTimeout('/api/data', { credentials: 'same-origin' }, 6000);
+      if (!r.ok) return;
+      const j = await r.json();
+      const items = (j && j.ok && Array.isArray(j.items)) ? j.items : [];
+      for (const it of items) {
+        const k = it.mod_key;
+        const srvTs = Number(it.updated_at) || 0;
+        const knownTs = Number(lastServerUpdatedAt[k]) || 0;
+        if (knownTs > 0 && srvTs > knownTs && !isLocalOnlyMod(k) && !pushTimers[k]) {
+          Store.load(k, { forceRemote: true }).catch(() => {});
+        }
+      }
+    } catch (_) {}
+  }
+
+  // 页面加载后静默探测 D1 后端可用性，并监听切回页面自动无感同步
   if (typeof window !== 'undefined' && !isLocalHost && location.protocol !== 'file:') {
     window.addEventListener('DOMContentLoaded', () => { checkD1Available(); });
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) syncChangedMetaOnFocus();
+      });
+    }
   }
 
   const Store = {
@@ -209,8 +315,10 @@
     isD1Active: () => d1Available,
     getLocalOnlyMods,
     isLocalOnlyMod,
+    registerMerger(modId, fn) { if (modId && typeof fn === 'function') customMergers[modId] = fn; },
+    mergeConflictPayload,
 
-    /** 保存单个模块状态：优先直连 Cloudflare D1 后端，兼顾本机 IndexedDB 缓存与旧 Gist 兜底 */
+    /** 保存单个模块状态：优先直连 Cloudflare D1 后端（带 Gzip 压缩与乐观锁防覆盖），兼顾本机 IndexedDB 缓存 */
     async save(modId, payload) {
       if (Undo && !Undo.applying) Undo.record(modId, payload);
       const wrapped = { ...payload, _updatedAt: Date.now() };
@@ -223,21 +331,49 @@
         return;
       }
 
-      // 0. 优先直连 Cloudflare D1 后端（登录即自动同步，无需任何 Gist Token）
+      // 0. 优先直连 Cloudflare D1 后端（登录即自动同步，带 Gzip 压缩 + 乐观锁自动合并）
       if (await checkD1Available()) {
         setSyncPill('🟡 正在保存至 D1 后端云库...', 'syncing');
         clearTimeout(pushTimers[modId]);
         pushTimers[modId] = setTimeout(async () => {
-          try {
-            const res = await fetchWithTimeout(`/api/data/${encodeURIComponent(modId)}`, {
+          delete pushTimers[modId];
+          const doPut = async (obj, baseTs) => {
+            const reqPayload = await buildGzipBodyIfBeneficial(JSON.stringify(obj));
+            const headers = { ...reqPayload.headers };
+            if (baseTs > 0) headers['X-Base-Updated-At'] = String(baseTs);
+            return await fetchWithTimeout(`/api/data/${encodeURIComponent(modId)}`, {
               method: 'PUT',
               credentials: 'same-origin',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(wrapped)
-            }, 15000);
+              headers,
+              body: reqPayload.body
+            }, 20000);
+          };
+          try {
+            let res = await doPut(wrapped, lastServerUpdatedAt[modId] || 0);
+            if (res.status === 409) {
+              const conflictJson = await res.json().catch(() => null);
+              const remoteObj = conflictJson && conflictJson.latest && conflictJson.latest.data;
+              const serverTs = Number((conflictJson && (conflictJson.serverUpdatedAt || (conflictJson.latest && conflictJson.latest.updatedAt))) || 0);
+              const mergedObj = mergeConflictPayload(modId, wrapped, remoteObj);
+              await idbSet(modId, mergedObj);
+              res = await doPut(mergedObj, serverTs);
+              if (res.ok) {
+                const okJ = await res.json().catch(() => null);
+                if (okJ && okJ.updatedAt) lastServerUpdatedAt[modId] = Number(okJ.updatedAt);
+                const t = new Date().toTimeString().slice(0, 8);
+                setSyncPill(`🟢 已自动合并多人修改并同步 ${t}`, 'ok');
+                if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+                  try { window.dispatchEvent(new CustomEvent('wb-store-updated', { detail: { modId, data: mergedObj } })); } catch (_) {}
+                }
+                return;
+              }
+            }
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const okJson = await res.json().catch(() => null);
+            if (okJson && okJson.updatedAt) lastServerUpdatedAt[modId] = Number(okJson.updatedAt);
             const t = new Date().toTimeString().slice(0, 8);
-            setSyncPill(`🟢 已实时存入 D1 后端 ${t}`, 'ok');
+            const gzTag = okJson && okJson.compressed ? ' · Gzip' : '';
+            setSyncPill(`🟢 已实时存入 D1 后端 ${t}${gzTag}`, 'ok');
           } catch (e) {
             setSyncPill('🔴 D1 写入失败（已存本机缓存）', 'err');
             console.warn('[D1 Push]', e);
@@ -322,6 +458,7 @@
               if (!r.ok) return null;
               const j = await r.json();
               if (j && j.ok && j.exists && j.data) {
+                if (j.updatedAt) lastServerUpdatedAt[modId] = Number(j.updatedAt);
                 const remoteTs = j.data._updatedAt || j.updatedAt || 0;
                 const latestLocal = await idbGet(modId);
                 const localTs = (latestLocal && latestLocal._updatedAt) || 0;
@@ -2441,7 +2578,12 @@
       }
 
       // 兜底：若为旧版 .xls 等非 ZIP 格式，则退回 SheetJS
-      const wb = XLSX.read(buf, { type: 'array', cellStyles: true });
+      let wb;
+      try {
+        wb = XLSX.read(buf, { type: 'array', cellStyles: true });
+      } catch (err) {
+        throw new Error('该 Excel 压缩头异常，请改用「直接从 Excel 复制整行后 Ctrl+V 粘贴」提取样式');
+      }
       const sn = wb.SheetNames[0];
       const ws = wb.Sheets[sn];
       if (!ws || !ws['!ref']) throw new Error('工作表为空');
@@ -4410,6 +4552,26 @@
       }
     },
     modules: {},
+    Bus: (() => {
+      const listeners = {};
+      return {
+        on(evt, fn) {
+          if (!evt || typeof fn !== 'function') return () => {};
+          if (!listeners[evt]) listeners[evt] = new Set();
+          listeners[evt].add(fn);
+          return () => listeners[evt] && listeners[evt].delete(fn);
+        },
+        async emit(evt, payload) {
+          const set = listeners[evt];
+          if (!set || !set.size) return [];
+          const out = [];
+          for (const fn of Array.from(set)) {
+            try { out.push(await fn(payload)); } catch (e) { console.warn('[WB.Bus]', evt, e); }
+          }
+          return out;
+        }
+      };
+    })(),
     register(mod) {
       this.modules[mod.id] = mod;
       if (mod && mod.id && mod.id !== 'mod_hjf_embed' && mod.id !== 'mod_kps_embed' && typeof mod.mount === 'function') {

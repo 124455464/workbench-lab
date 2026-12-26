@@ -999,6 +999,137 @@
     }
   }
 
+  const AUTO_YELLOW_KEY = 'wb_16col_auto_yellow_v1';
+  const AUTO_STAGNANT_KEY = 'wb_16col_auto_stagnant_v1';
+  const STAGNANT_INBOX_LS_KEY = 'wb_stagnant_daily_inbox_v1';
+  const isAutoYellowOn = () => { try { return localStorage.getItem(AUTO_YELLOW_KEY) !== '0'; } catch { return true; } };
+  const isAutoStagnantOn = () => { try { return localStorage.getItem(AUTO_STAGNANT_KEY) !== '0'; } catch { return true; } };
+
+  function toYellowRow16(mode, r) {
+    if (!Array.isArray(r)) return null;
+    if (mode === 'ost') {
+      const row = r.length === 17 ? r.slice(1) : r;
+      return ['', row[0] ?? '', row[1] ?? '', row[2] ?? '', row[3] ?? '', row[4] ?? '', row[5] ?? '', row[6] ?? '', row[7] ?? '', row[8] ?? '', row[9] ?? '', row[10] ?? '', row[11] ?? '', row[12] ?? '', row[14] ?? '', row[15] ?? ''];
+    }
+    if (mode === 'kps') {
+      return ['PT. KARUNIA PERMAI SENTOSA', r[0] ?? '', r[1] ?? '', r[2] ?? '', r[3] ?? '', r[4] ?? '', r[5] ?? '', r[6] ?? '', r[7] ?? '', r[8] ?? '', r[12] ?? '', r[9] ?? '', r[10] ?? '', r[11] ?? '', '', r[13] ?? ''];
+    }
+    const out = r.slice(0, 16);
+    while (out.length < 16) out.push('');
+    return out;
+  }
+
+  function makeYellowRowSig(r16) {
+    return [
+      U.cleanStr(r16[1]).toUpperCase(),
+      U.cleanStr(r16[2]),
+      U.cleanStr(r16[3]),
+      U.cleanStr(r16[5]),
+      U.cleanStr(r16[6]).replace(/^'+/, '').toUpperCase(),
+      String(parseQty(r16[9]))
+    ].join('|');
+  }
+
+  /** 将每天导入的 16 列增量累计到黄单回收底表（防重、永不覆盖已核销的「是」/「回冲」） */
+  async function push16ColToYellowLedger(mode, rawRows, sourceName) {
+    if (!Array.isArray(rawRows) || !rawRows.length) return { added: 0 };
+    const storeKey = mode === 'kps' ? 'kps_yellow_slip_db' : (mode === 'ost_vnext' ? 'ost_vnext_yellow_slip_db' : 'mod_yellow_slip');
+    const isOstField = mode === 'ost';
+    const fieldName = isOstField ? 'ostRows' : 'rows';
+    const origField = isOstField ? 'origRecOst' : 'origRecHjf';
+    const srcField = isOstField ? 'ostSourceName' : 'sourceName';
+
+    const existing = (await WB.Store.load(storeKey)) || {};
+    const prevRows = Array.isArray(existing[fieldName]) ? existing[fieldName].slice() : [];
+    const prevOrig = Array.isArray(existing[origField]) ? existing[origField].slice() : prevRows.map(r => U.cleanStr(r[13]));
+
+    // 按出现次数计数防重（兼容同单同编码多行，同时避免同一天重复导表产生重复行）
+    const prevCounts = new Map();
+    prevRows.forEach(r => {
+      const k = makeYellowRowSig(r);
+      prevCounts.set(k, (prevCounts.get(k) || 0) + 1);
+    });
+    const batchCounts = new Map();
+    let added = 0;
+    rawRows.forEach(r => {
+      const r16 = toYellowRow16(mode, r);
+      if (!r16 || !U.cleanStr(r16[1])) return;
+      const k = makeYellowRowSig(r16);
+      const nextOrd = (batchCounts.get(k) || 0) + 1;
+      batchCounts.set(k, nextOrd);
+      if (nextOrd <= (prevCounts.get(k) || 0)) return;
+      prevRows.push(r16);
+      prevOrig.push(U.cleanStr(r16[13]));
+      added++;
+    });
+
+    if (added > 0) {
+      const nextPayload = {
+        ...existing,
+        [fieldName]: prevRows,
+        [origField]: prevOrig,
+        [srcField]: existing[srcField] ? `累计底表(${prevRows.length}行 · 含${sourceName || mode.toUpperCase()})` : (sourceName || `16列累计(${mode.toUpperCase()})`)
+      };
+      await WB.Store.save(storeKey, nextPayload);
+      if (WB.Bus && typeof WB.Bus.emit === 'function') {
+        await WB.Bus.emit('yellow:ledger-updated', { storeKey, mode, added, total: prevRows.length });
+      }
+    }
+    return { added, total: prevRows.length };
+  }
+
+  /** 将当日材料出库单流水推送至呆滞品每日流水池（支持 HJF / OST(新)） */
+  async function push16ColToStagnant(mode, rawRows, sourceName) {
+    if (mode !== 'hjf' && mode !== 'ost_vnext') return { count: 0 };
+    const entries = [];
+    (rawRows || []).forEach((r, idx) => {
+      const code = U.formatCode ? U.formatCode(r[6], true) : U.cleanStr(r[6]);
+      const qty = parseQty(r[9]);
+      if (!code || Math.abs(qty) < 1e-9) return;
+      entries.push({
+        docNo: U.cleanStr(r[1]),
+        date: normIsoDateAny(r[2]) || U.cleanStr(r[2]),
+        wh: U.cleanStr(r[3]),
+        code,
+        name: U.cleanStr(r[7]),
+        unit: U.cleanStr(r[8]),
+        qty,
+        seq: idx
+      });
+    });
+    if (!entries.length) return { count: 0 };
+    // 先写入本地 inbox 兜底（防止呆滞品模块尚未打开时丢消息），若已注册总线则即时消费
+    try {
+      const prev = JSON.parse(localStorage.getItem(STAGNANT_INBOX_LS_KEY) || '[]');
+      const merged = (Array.isArray(prev) ? prev : []).concat(entries).slice(-10000);
+      localStorage.setItem(STAGNANT_INBOX_LS_KEY, JSON.stringify(merged));
+    } catch (_) {}
+    if (WB.Bus && typeof WB.Bus.emit === 'function') {
+      const res = await WB.Bus.emit('16col:daily-flows', { entries, sourceLabel: sourceName || `${mode.toUpperCase()} 16列` });
+      if (res && res.length > 0) {
+        try { localStorage.removeItem(STAGNANT_INBOX_LS_KEY); } catch (_) {}
+      }
+    }
+    return { count: entries.length };
+  }
+
+  async function sync16ColDownstream(mode, rowsToSync, sourceName, force = false) {
+    const notes = [];
+    if (force || isAutoYellowOn()) {
+      try {
+        const yRes = await push16ColToYellowLedger(mode, rowsToSync, sourceName);
+        if (yRes.added > 0) notes.push(`黄单底表 +${yRes.added} 行`);
+      } catch (e) { console.warn('[16col->yellow]', e); }
+    }
+    if ((force || isAutoStagnantOn()) && (mode === 'hjf' || mode === 'ost_vnext')) {
+      try {
+        const sRes = await push16ColToStagnant(mode, rowsToSync, sourceName);
+        if (sRes.count > 0) notes.push(`呆滞品每日流水 +${sRes.count} 笔`);
+      } catch (e) { console.warn('[16col->stagnant]', e); }
+    }
+    return notes;
+  }
+
   /** 导入 ERP 材料出库单（支持 HJF 16列 / OST 17列 / KPS 14列） */
   async function processExcelFile(file, mode) {
     if (mode === 'offbook') return processOffbookExcel(file);
@@ -1158,11 +1289,13 @@
     st.page = 1;
     persistState(mode);
 
-    const label = mode.toUpperCase();
+    const syncNotes = await sync16ColDownstream(mode, allParsedMain, file.name, false);
+    const syncSuffix = syncNotes.length ? ` ｜ 已自动同步：${syncNotes.join('、')}` : '';
+    const label = mode === 'ost_vnext' ? 'OST(新)' : mode.toUpperCase();
     U.toast(
-      st.dedupEnabled && hasPrevSeen
+      (st.dedupEnabled && hasPrevSeen
         ? `${label} 新增 ${mainRows.length} 行（跳过重复 ${skipped} 行）`
-        : `${label} 导入完成：共 ${mainRows.length} 行`,
+        : `${label} 导入完成：共 ${mainRows.length} 行`) + syncSuffix,
       'success'
     );
   }
@@ -2055,6 +2188,15 @@
           <button class="btn" id="btn-toggle-dedup" style="${st.dedupEnabled ? 'background:#0f766e;color:#fff;border-color:#0f766e;' : 'background:#f1f5f9;color:#475569;border-color:#cbd5e1;'}">
             🛡️ ${modeTitle}防重：${st.dedupEnabled ? '开' : '关'}
           </button>
+          <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#1e40af;cursor:pointer;padding:5px 9px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;" title="每天导入16列时自动增量累计入黄单回收底表（防重且永久保留已标是）">
+            <input type="checkbox" id="m1-auto-yellow" ${isAutoYellowOn() ? 'checked' : ''} />
+            <span>自动累计入黄单底表</span>
+          </label>
+          <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#0f766e;cursor:pointer;padding:5px 9px;background:#f0fdfa;border:1px solid #99f6e4;border-radius:8px;" title="每天导入16列时自动推送至呆滞品每日流水池（支持按周五~下周四周循环核扣）">
+            <input type="checkbox" id="m1-auto-stagnant" ${isAutoStagnantOn() ? 'checked' : ''} />
+            <span>自动推呆滞品每日流水</span>
+          </label>
+          <button class="btn" id="btn-manual-sync-down" ${!mainRows.length ? 'disabled' : ''} title="将当前已加载的表格立即同步到黄单底表与呆滞品每日流水">➡️ 立即同步至黄单/呆滞品</button>
           <button class="btn" id="btn-clear-dedup" ${!seenTotal ? 'disabled' : ''}>🧹 重置防重 (${seenTotal})</button>
           <button class="btn btn-danger" id="btn-clear-table" ${!mainRows.length ? 'disabled' : ''}>🗑️ 清空</button>
         </div>
@@ -2083,6 +2225,27 @@
       e.target.value = '';
     };
 
+    const chkAutoY = root.querySelector('#m1-auto-yellow');
+    if (chkAutoY) {
+      chkAutoY.onchange = e => {
+        try { localStorage.setItem(AUTO_YELLOW_KEY, e.target.checked ? '1' : '0'); } catch (_) {}
+        U.toast(e.target.checked ? '已开启：每日16列自动累计入黄单底表' : '已关闭自动累计入黄单', 'info');
+      };
+    }
+    const chkAutoS = root.querySelector('#m1-auto-stagnant');
+    if (chkAutoS) {
+      chkAutoS.onchange = e => {
+        try { localStorage.setItem(AUTO_STAGNANT_KEY, e.target.checked ? '1' : '0'); } catch (_) {}
+        U.toast(e.target.checked ? '已开启：每日16列自动推呆滞品每日流水' : '已关闭自动推呆滞品', 'info');
+      };
+    }
+    const btnManualSync = root.querySelector('#btn-manual-sync-down');
+    if (btnManualSync) {
+      btnManualSync.onclick = async () => {
+        const notes = await sync16ColDownstream(companyMode, mainRows, st.sourceName || modeTitle, true);
+        U.toast(notes.length ? `✅ 已同步：${notes.join('、')}` : '当前数据均已在下游底表中（无需重复追加）', 'success');
+      };
+    }
     root.querySelector('#btn-toggle-dedup').onclick = () => {
       st.dedupEnabled = !st.dedupEnabled;
       persistState(companyMode);
