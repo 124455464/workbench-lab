@@ -17,11 +17,11 @@
             <span class="pill" style="background:#fef3c7;color:#92400e;border:1px solid #fcd34d;font-size:11px;padding:1px 8px;">规则待替换</span>
           </div>
           <div style="display:flex;gap:8px;">
-            <a href="./ost_lab_embed.html?v=20261226b" target="_blank" class="btn-sm" style="text-decoration:none;" title="在新标签页全屏打开 OST 新体系核算">↗ 全屏</a>
+            <a href="./ost_lab_embed.html?v=20261226c" target="_blank" class="btn-sm" style="text-decoration:none;" title="在新标签页全屏打开 OST 新体系核算">↗ 全屏</a>
           </div>
         </div>
         <div class="hjf-iframe-shell" style="background:transparent;border:1px solid rgba(203,213,225,0.55);border-radius:10px;overflow:hidden;height:calc(100vh - 175px);min-height:680px;">
-          <iframe id="wb-ost-embed-iframe" src="./ost_lab_embed.html?v=20261226b" allow="clipboard-write; clipboard-read" allowtransparency="true" style="width:100%;height:100%;border:none;display:block;background:transparent;" title="OST 物资出库核算（新体系）"></iframe>
+          <iframe id="wb-ost-embed-iframe" src="./ost_lab_embed.html?v=20261226c" allow="clipboard-write; clipboard-read" allowtransparency="true" style="width:100%;height:100%;border:none;display:block;background:transparent;" title="OST 物资出库核算（新体系）"></iframe>
         </div>
       `;
     },

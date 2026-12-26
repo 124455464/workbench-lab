@@ -1033,6 +1033,7 @@
         if (show) {
           if (typeof renderHjfStockBadge === 'function') renderHjfStockBadge();
           if (typeof rebuildPgMap === 'function') rebuildPgMap();
+          if (typeof renderDeptSnapshotStatus === 'function') renderDeptSnapshotStatus();
         }
       };
       // 把无冲突快捷键从 HJF iframe 实时透传给父工作台，彻底解决焦点在 iframe 内时按键没反应
@@ -1155,6 +1156,16 @@
           <button id="dedupToggleBtn" onclick="toggleDedupMode()" class="h-8 px-4 bg-teal-600 hover:bg-teal-700 text-white font-bold rounded-lg">
             <span>🛡️ 自动防重：已开启</span>
           </button>
+        </div>
+        <div class="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <span class="font-bold text-slate-700">📸 部门月度领料单缓存（跨日新增对比）</span>
+            <div id="deptSnapshotStatusText" class="text-[11px] text-slate-500 mt-0.5">⚪ 尚未缓存任何车间月度文件（核算后自动按车间+月份建立）</div>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button type="button" onclick="clearDeptSnapshots(true)" class="h-8 px-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg">🗓️ 清理旧月</button>
+            <button type="button" onclick="clearDeptSnapshots(false)" class="h-8 px-2.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-semibold rounded-lg">🧹 清空快照</button>
+          </div>
         </div>
         <div class="pt-3 border-t border-slate-200 space-y-2.5">
           <div class="font-bold text-slate-700">📦 更新现存量底表（每日更新一次即可）</div>
@@ -1931,6 +1942,7 @@ const STORAGE_KEYS = {
   GD1: "ost_vnext_gd1_items_v1",
   CUSTOM_MAP: "ost_vnext_custom_person_maps_v1",
   GIST_TOKEN: "ost_vnext_gist_token_v1",
+  DEPT_SNAPSHOTS: "ost_vnext_dept_file_snapshots_v1",
   GIST_ID: "ost_vnext_gist_id_v1"
 };
 const GIST_FILENAME = "ost_vnext_ledger_db.json";
@@ -2028,6 +2040,248 @@ function getGridDom(grid) {
   };
 }
 let customPersonMaps = [];
+let deptFileSnapshots = {}; // key: `${deptStd}::${YYYY-MM}` -> { dept, month, current, previous }
+const DEPT_SNAP_MAX_MONTHS = 2;
+
+function hashSnapshotDual(str) {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x811c9dc5 ^ 0x9e3779b9;
+  const s = String(str || "");
+  for (let i = 0; i < s.length; i++) {
+    const ch = s.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= (ch + (i & 0xff));
+    h2 = Math.imul(h2, 0x01000193);
+  }
+  return ((h1 >>> 0).toString(36)) + "_" + ((h2 >>> 0).toString(36));
+}
+
+function makeDeptSnapRowSig(rowDate, code, name, spec, qtyNorm) {
+  const c = (typeof normalizeMaterialCode === "function") ? normalizeMaterialCode(code || "") : String(code || "").trim();
+  const n = String(name || "").replace(/\s+/g, " ").trim().toUpperCase();
+  const sp = String(spec || "").replace(/\s+/g, " ").trim().toUpperCase();
+  const q = String(qtyNorm || "").trim();
+  const raw = c ? `${rowDate}|C:${c}|Q:${q}` : `${rowDate}|N:${n}|S:${sp}|Q:${q}`;
+  return hashSnapshotDual(raw);
+}
+
+function buildDeptSnapDigest(sigCounts) {
+  const keys = Object.keys(sigCounts || {}).sort();
+  return hashSnapshotDual(keys.map(k => `${k}=${sigCounts[k]}`).join(";"));
+}
+
+function pickPrimaryMonthKey(dates, fallbackDate) {
+  const counts = {};
+  (dates || []).forEach(d => {
+    if (/^20\d{2}-\d{2}-\d{2}$/.test(d || "")) {
+      const m = d.slice(0, 7);
+      counts[m] = (counts[m] || 0) + 1;
+    }
+  });
+  const entries = Object.entries(counts);
+  if (!entries.length) {
+    return /^20\d{2}-\d{2}/.test(fallbackDate || "") ? String(fallbackDate).slice(0, 7) : "UNKNOWN";
+  }
+  entries.sort((a, b) => (b[1] - a[1]) || b[0].localeCompare(a[0]));
+  return entries[0][0];
+}
+
+function pruneOldMonthSnapshots() {
+  if (!deptFileSnapshots || typeof deptFileSnapshots !== "object") {
+    deptFileSnapshots = {};
+    return 0;
+  }
+  const byDept = new Map();
+  for (const [k, slot] of Object.entries(deptFileSnapshots)) {
+    if (!slot || typeof slot !== "object" || !slot.current) {
+      delete deptFileSnapshots[k];
+      continue;
+    }
+    const dept = String(slot.dept || k.split("::")[0] || "").trim();
+    const month = String(slot.month || k.split("::")[1] || "").trim();
+    if (!byDept.has(dept)) byDept.set(dept, []);
+    byDept.get(dept).push({ key: k, month });
+  }
+  let removed = 0;
+  byDept.forEach(list => {
+    if (list.length <= DEPT_SNAP_MAX_MONTHS) return;
+    list.sort((a, b) => b.month.localeCompare(a.month));
+    list.slice(DEPT_SNAP_MAX_MONTHS).forEach(item => {
+      delete deptFileSnapshots[item.key];
+      removed++;
+    });
+  });
+  return removed;
+}
+
+function mergeDeptFileSnapshots(localObj, remoteObj) {
+  const out = { ...(localObj && typeof localObj === "object" ? localObj : {}) };
+  if (remoteObj && typeof remoteObj === "object") {
+    for (const [k, rSlot] of Object.entries(remoteObj)) {
+      if (!rSlot || typeof rSlot !== "object" || !rSlot.current) continue;
+      const lSlot = out[k];
+      if (!lSlot || !lSlot.current || Number(rSlot.current.updatedAt || 0) > Number(lSlot.current.updatedAt || 0)) {
+        out[k] = rSlot;
+      }
+    }
+  }
+  deptFileSnapshots = out;
+  pruneOldMonthSnapshots();
+  return deptFileSnapshots;
+}
+
+function diffAndUpdateDeptSnapshot(deptStd, monthKey, fileName, sheetName, activeItems) {
+  const dept = String(deptStd || "").trim();
+  if (!dept || !monthKey || monthKey === "UNKNOWN" || !Array.isArray(activeItems) || activeItems.length === 0) {
+    return { skipped: true, isBaseline: false, newlyAddedIndices: new Set() };
+  }
+  const snapKey = `${dept}::${monthKey}`;
+  const sigCounts = {};
+  const distinctDateSet = new Set();
+  const itemSigs = activeItems.map(it => {
+    if (it.rowDate) distinctDateSet.add(it.rowDate);
+    const sig = makeDeptSnapRowSig(it.rowDate, it.code, it.name, it.spec, it.qtyNorm);
+    sigCounts[sig] = (sigCounts[sig] || 0) + 1;
+    return sig;
+  });
+  const digest = buildDeptSnapDigest(sigCounts);
+  const curSnap = {
+    digest,
+    fileName: String(fileName || ""),
+    sheetName: String(sheetName || ""),
+    updatedAt: Date.now(),
+    rowCount: activeItems.length,
+    distinctDates: distinctDateSet.size,
+    sigCounts
+  };
+
+  if (!deptFileSnapshots || typeof deptFileSnapshots !== "object") deptFileSnapshots = {};
+  const existing = deptFileSnapshots[snapKey];
+
+  if (!existing || !existing.current || !existing.current.sigCounts) {
+    deptFileSnapshots[snapKey] = { dept, month: monthKey, current: curSnap, previous: null };
+    pruneOldMonthSnapshots();
+    return {
+      skipped: false, snapKey, dept, month: monthKey,
+      isBaseline: true, sameFile: false, replaced: false, mergedAdditive: false,
+      rowCount: curSnap.rowCount, newlyAddedIndices: new Set()
+    };
+  }
+
+  const sameFile = (existing.current.digest === digest);
+  const baselineSnap = sameFile ? existing.previous : existing.current;
+  const newlyAddedIndices = new Set();
+
+  if (baselineSnap && baselineSnap.sigCounts) {
+    const rem = { ...baselineSnap.sigCounts };
+    for (let i = 0; i < itemSigs.length; i++) {
+      const s = itemSigs[i];
+      if ((rem[s] || 0) > 0) {
+        rem[s]--;
+      } else {
+        newlyAddedIndices.add(i);
+      }
+    }
+  }
+
+  let replaced = false;
+  let mergedAdditive = false;
+  if (!sameFile) {
+    const oldCnt = Number(existing.current.rowCount || 0);
+    const oldDates = Number(existing.current.distinctDates || 0);
+    const isSmallSingleDaySupplement = (oldCnt >= 10 && oldDates >= 2 && curSnap.distinctDates <= 1 && curSnap.rowCount < oldCnt * 0.5);
+    if (isSmallSingleDaySupplement) {
+      const mergedSigCounts = { ...existing.current.sigCounts };
+      let addedCount = 0;
+      newlyAddedIndices.forEach(idx => {
+        const s = itemSigs[idx];
+        mergedSigCounts[s] = (mergedSigCounts[s] || 0) + 1;
+        addedCount++;
+      });
+      if (addedCount > 0) {
+        deptFileSnapshots[snapKey] = {
+          dept, month: monthKey,
+          previous: existing.current,
+          current: {
+            ...existing.current,
+            digest: buildDeptSnapDigest(mergedSigCounts),
+            updatedAt: Date.now(),
+            rowCount: oldCnt + addedCount,
+            sigCounts: mergedSigCounts
+          }
+        };
+        mergedAdditive = true;
+      }
+    } else {
+      deptFileSnapshots[snapKey] = {
+        dept, month: monthKey,
+        previous: existing.current,
+        current: curSnap
+      };
+      replaced = true;
+    }
+    pruneOldMonthSnapshots();
+  }
+
+  return {
+    skipped: false, snapKey, dept, month: monthKey,
+    isBaseline: false, sameFile, replaced, mergedAdditive,
+    rowCount: curSnap.rowCount, newlyAddedIndices
+  };
+}
+
+function renderDeptSnapshotStatus() {
+  const el = document.getElementById("deptSnapshotStatusText");
+  if (!el) return;
+  const slots = Object.values(deptFileSnapshots || {}).filter(s => s && s.current);
+  if (!slots.length) {
+    el.textContent = "⚪ 尚未缓存任何车间月度文件（核算后自动按车间+月份建立）";
+    return;
+  }
+  const byMonth = {};
+  slots.forEach(s => {
+    const m = s.month || "未知月";
+    byMonth[m] = (byMonth[m] || 0) + 1;
+  });
+  const summary = Object.entries(byMonth)
+    .sort((a, b) => b[0].localeCompare(a[0]))
+    .map(([m, cnt]) => `${m}(${cnt}个车间)`)
+    .join(" / ");
+  const sampleDepts = slots.slice(0, 5).map(s => `${s.dept}:${s.current.rowCount}行`).join("、");
+  el.textContent = `🟢 已缓存 ${slots.length} 份：${summary} ｜ ${sampleDepts}${slots.length > 5 ? "…" : ""}`;
+}
+window.renderDeptSnapshotStatus = renderDeptSnapshotStatus;
+
+function clearDeptSnapshots(onlyOldMonths = false) {
+  const slots = Object.entries(deptFileSnapshots || {});
+  if (!slots.length) return showToast("当前没有可清理的部门月度快照");
+  if (onlyOldMonths) {
+    const months = Array.from(new Set(slots.map(([, s]) => s?.month).filter(Boolean))).sort().reverse();
+    if (months.length <= 1) return showToast("当前仅有一个月份的快照，无需清理旧月");
+    const keepMonth = months[0];
+    let del = 0;
+    for (const [k, s] of slots) {
+      if (s?.month && s.month !== keepMonth) {
+        delete deptFileSnapshots[k];
+        del++;
+      }
+    }
+    if (!del) return showToast("没有需要清理的旧月快照");
+    saveKv(STORAGE_KEYS.DEPT_SNAPSHOTS, deptFileSnapshots);
+    if (typeof window.__pushToCloudDb === "function") window.__pushToCloudDb(buildCloudPayload());
+    renderDeptSnapshotStatus();
+    return showToast(`🗓️ 已清理 ${del} 份旧月快照，保留最新月 ${keepMonth}`);
+  }
+  if (!confirm(`确认清空全部 ${slots.length} 份部门月度领料单缓存快照吗？（不影响已保存的底表总账，下次导入将重新建立各车间基准快照）`)) return;
+  deptFileSnapshots = {};
+  saveKv(STORAGE_KEYS.DEPT_SNAPSHOTS, deptFileSnapshots);
+  if (typeof window.__pushToCloudDb === "function") window.__pushToCloudDb(buildCloudPayload());
+  renderDeptSnapshotStatus();
+  showToast("🧹 已清空全部部门月度快照缓存");
+}
+window.clearDeptSnapshots = clearDeptSnapshots;
+
 let dedupEnabled = true;
 let activeGrid = "work";
 let panModeEnabled = false;
@@ -2112,7 +2366,8 @@ function buildCloudPayload() {
     customPersonMaps: Array.isArray(customPersonMaps) ? customPersonMaps : [],
     hjfStockBase: (typeof hjfStockBase !== "undefined" && Array.isArray(hjfStockBase)) ? hjfStockBase : [],
     procApprovals: (typeof procApprovals !== "undefined" && Array.isArray(procApprovals)) ? procApprovals : [],
-    hjfSteelWeights: (typeof hjfSteelWeights !== "undefined" && Array.isArray(hjfSteelWeights)) ? hjfSteelWeights : []
+    hjfSteelWeights: (typeof hjfSteelWeights !== "undefined" && Array.isArray(hjfSteelWeights)) ? hjfSteelWeights : [],
+    deptFileSnapshots: (typeof deptFileSnapshots !== "undefined" && deptFileSnapshots && typeof deptFileSnapshots === "object") ? deptFileSnapshots : {}
   };
 }
 
@@ -2832,6 +3087,8 @@ function persistAllState(pushCloud = true) {
   saveKv(STORAGE_KEYS.P3, p3Items);
   saveKv(STORAGE_KEYS.GD1, gd1Items);
   saveKv(STORAGE_KEYS.CUSTOM_MAP, customPersonMaps);
+  saveKv(STORAGE_KEYS.DEPT_SNAPSHOTS, deptFileSnapshots);
+  renderDeptSnapshotStatus();
   updateLedgerBadge();
   if (pushCloud && typeof window.__pushToCloudDb === "function") {
     window.__pushToCloudDb(buildCloudPayload());
@@ -2986,7 +3243,12 @@ window.__applyRemoteLedger = function(data) {
   saveKv(STORAGE_KEYS.OFF_STOCK, offStockItems);
   saveKv(STORAGE_KEYS.P3, p3Items);
   saveKv(STORAGE_KEYS.GD1, gd1Items);
+  if (data.deptFileSnapshots && typeof data.deptFileSnapshots === "object") {
+    mergeDeptFileSnapshots(deptFileSnapshots, data.deptFileSnapshots);
+  }
   saveKv(STORAGE_KEYS.CUSTOM_MAP, customPersonMaps);
+  saveKv(STORAGE_KEYS.DEPT_SNAPSHOTS, deptFileSnapshots);
+  renderDeptSnapshotStatus();
   refreshMasterDateOptions();
   renderWorkTable();
   renderTodayTable();
@@ -5331,7 +5593,7 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
   };
 
   // 第一阶段：按目标业务日期先行筛选所有有效行（支持同日连续块省略日期自动继承，同时严格拦截空行/合计/换部门/乱码日期等错乱行）
-  const matchedEntries = [];
+  const allSheetEntries = [];
   for (let r = det.dataStartRow; r < matrix.length; r++) {
     const row = matrix[r] || [];
     const isCompletelyBlank = row.every(cell => !kText(cell));
@@ -5416,38 +5678,33 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
     const dcKey = rowDate || "无日期";
     state.dateCounts[dcKey] = (state.dateCounts[dcKey] || 0) + 1;
     if (strictDateColActive && !rowDate) { state.noDateSkipped++; continue; }
-    if (rowDate && rowDate !== targetDate) continue;
-    if (inheritedFromBlock) state.inheritedDateCount = (state.inheritedDateCount || 0) + 1;
+    const isTargetDate = (!rowDate || rowDate === targetDate);
+    if (isTargetDate && inheritedFromBlock) state.inheritedDateCount = (state.inheritedDateCount || 0) + 1;
 
     const rowPerson = (c.person >= 0 ? kText(row[c.person]) : "") || carryPerson;
 
     const isExcludedPerson = EXCLUDED_PERSONS.some(ep => rowPerson.includes(ep));
     const isExcludedDept = EXCLUDED_DEPTS.some(ed => `${rawDeptCell} ${carryDept}`.toUpperCase().includes(ed.toUpperCase()));
     if (isExcludedPerson || isExcludedDept) {
-      state.excludedSkipped++;
+      if (isTargetDate) state.excludedSkipped++;
       continue;
     }
 
     const effectiveDeptRaw = (!isPureNumericSpecialCode(rawDeptCell) ? rawDeptCell : "") || carryDept || manualDept || meta.metaDept;
     const rowDeptCfg = resolveDeptConfig(effectiveDeptRaw, rowPerson);
 
-    if (rowPerson && !rowDeptCfg._personMatched) {
-      const pureName = rowPerson.replace(/\s*(自取|补单)\s*$/g, "").trim();
-      if (pureName && !state.unknownPersons.has(pureName)) {
-        state.unknownPersons.set(pureName, rowDeptCfg.std || "");
-      }
-    }
-
-    matchedEntries.push({ r, row, code, name, rawDeptCell, rowPerson, rowDeptCfg });
+    allSheetEntries.push({ r, row, code, name, rawDeptCell, rowPerson, rowDeptCfg, rowDate, isTargetDate });
   }
 
-  if (matchedEntries.length === 0) return { failed: false };
+  if (allSheetEntries.length === 0) return { failed: false };
+  const targetEntries = allSheetEntries.filter(e => e.isTargetDate);
+  const qtyProbeEntries = targetEntries.length > 0 ? targetEntries : allSheetEntries;
 
   // 第二阶段：基于目标日期行动态校准数量列（覆盖率 < 100% 时自动扫描所有候选数量列与单位相邻列）
   const countPosHits = (colIdx) => {
     if (colIdx < 0) return 0;
     let hits = 0;
-    for (const ent of matchedEntries) {
+    for (const ent of qtyProbeEntries) {
       const n = parseQtyValue(ent.row[colIdx]);
       if (n !== null && n > 0) hits++;
     }
@@ -5456,7 +5713,7 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
 
   let lockedQtyCol = c.qty;
   let lockedHits = countPosHits(lockedQtyCol);
-  const totalMatched = matchedEntries.length;
+  const totalMatched = qtyProbeEntries.length;
 
   if (lockedQtyCol < 0 || lockedHits < totalMatched) {
     const blockedCols = new Set(
@@ -5464,7 +5721,7 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
     );
     const maxCols = Math.max(
       (c.colHeaders || []).length,
-      ...matchedEntries.map(e => (e.row || []).length)
+      ...qtyProbeEntries.map(e => (e.row || []).length)
     );
     const candidateColSet = new Set();
     if (lockedQtyCol >= 0) candidateColSet.add(lockedQtyCol);
@@ -5511,6 +5768,74 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
     if (bestCol >= 0 && bestHits > 0) {
       lockedQtyCol = bestCol;
       lockedHits = bestHits;
+    }
+  }
+
+  // 第二阶段 B：按车间+月份建立/比对文件快照缓存，双筛检出非目标日期的额外新增物资（标红预警）
+  const resolveQuickSnapQty = (ent) => {
+    if (lockedQtyCol < 0 || lockedHits === 0) return { active: Boolean(ent.code || ent.name), qtyNorm: "" };
+    const qParsed = parseQtyValue(ent.row[lockedQtyCol]);
+    if (qParsed !== null) {
+      if (qParsed <= 0) return { active: false, qtyNorm: "" };
+      return { active: true, qtyNorm: normalizeQtyKey(formatQtyNum(qParsed)) };
+    }
+    const trailTxt = ent.row.slice(lockedQtyCol + 1).map(v => kText(v)).filter(Boolean).join(" ");
+    const m = trailTxt.match(/(\d+(?:\.\d+)?)\s*(根|支|张|块|条|卷|箱|框|包|桶|套|把|副|双|只|个|台|米|m|kg|千克|吨)/i);
+    if (m) return { active: true, qtyNorm: normalizeQtyKey(m[1]) };
+    return { active: false, qtyNorm: "" };
+  };
+
+  const deptGroups = new Map();
+  for (const ent of allSheetEntries) {
+    if (!/^20\d{2}-\d{2}-\d{2}$/.test(ent.rowDate || "")) continue;
+    const qInfo = resolveQuickSnapQty(ent);
+    if (!qInfo.active) continue;
+    const deptKey = (ent.rowDeptCfg?.std || baseDeptCfg?.std || manualDept || meta.metaDept || "").trim();
+    if (!deptKey) continue;
+    if (!deptGroups.has(deptKey)) deptGroups.set(deptKey, []);
+    deptGroups.get(deptKey).push({
+      ent,
+      rowDate: ent.rowDate,
+      code: ent.code,
+      name: ent.name,
+      spec: c.spec >= 0 ? kText(ent.row[c.spec]) : "",
+      qtyNorm: qInfo.qtyNorm
+    });
+  }
+
+  const crossDateEntries = [];
+  deptGroups.forEach((items, deptStd) => {
+    const monthKey = pickPrimaryMonthKey(items.map(x => x.rowDate), targetDate);
+    const diffRes = diffAndUpdateDeptSnapshot(deptStd, monthKey, fName, sheetName, items);
+    if (diffRes.skipped) return;
+    if (!state.snapshotNotes) state.snapshotNotes = [];
+    if (diffRes.isBaseline) {
+      state.snapshotNotes.push(`新建 ${deptStd}(${monthKey}) 基准 ${diffRes.rowCount}行`);
+    } else if (diffRes.replaced) {
+      state.snapshotNotes.push(`更新 ${deptStd}(${monthKey}) 快照 ${diffRes.rowCount}行`);
+    } else if (diffRes.mergedAdditive) {
+      state.snapshotNotes.push(`增量并入 ${deptStd}(${monthKey}) 快照`);
+    }
+    if (diffRes.newlyAddedIndices && diffRes.newlyAddedIndices.size > 0) {
+      diffRes.newlyAddedIndices.forEach(idx => {
+        const hit = items[idx];
+        if (!hit || !hit.ent || hit.ent.isTargetDate) return;
+        hit.ent._crossDateAdded = true;
+        hit.ent._actualRowDate = hit.rowDate;
+        crossDateEntries.push(hit.ent);
+      });
+    }
+  });
+
+  const matchedEntries = [...targetEntries, ...crossDateEntries];
+  if (matchedEntries.length === 0) return { failed: false };
+
+  for (const ent of matchedEntries) {
+    if (ent.rowPerson && !ent.rowDeptCfg._personMatched) {
+      const pureName = ent.rowPerson.replace(/\s*(自取|补单)\s*$/g, "").trim();
+      if (pureName && !state.unknownPersons.has(pureName)) {
+        state.unknownPersons.set(pureName, ent.rowDeptCfg.std || "");
+      }
     }
   }
 
@@ -5663,7 +5988,11 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
       project: c.project >= 0 ? kText(row[c.project]) : "",
       pickup: pickupVal,
       special: specialVal
-    }, rowDeptCfg, targetDate, origOffset + r);
+    }, rowDeptCfg, ent._crossDateAdded ? ent._actualRowDate : targetDate, origOffset + r);
+    if (ent._crossDateAdded) {
+      item._crossDateAdded = true;
+      item._actualRowDate = ent._actualRowDate;
+    }
 
     const itemCode = String(item.code || "").trim();
     const itemNq = normalizeQtyKey(item.qty);
@@ -5674,6 +6003,10 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
     if (existingKeys.has(fp) || (baseCodeKey && !itemNq && state.existingFilledCodes && state.existingFilledCodes.has(baseCodeKey))) {
       item._alreadyInMaster = true;
       state.dupSkipped++;
+    }
+    if (item._crossDateAdded && !item._alreadyInMaster) {
+      if (!state.crossDateAlerts) state.crossDateAlerts = [];
+      state.crossDateAlerts.push({ dept: item.dept, date: item._actualRowDate, code: item.code, name: item.name, qty: item.qty, unit: item.unit });
     }
     state.candidates.push(item);
   }
@@ -5702,6 +6035,34 @@ function buildDateAuditHtml(state, targetDate) {
     extra += ` <span style="color:#dc2626;font-weight:700;">⛔ 发现未识别日期格式：${escapeHtml(Array.from(state.unparsedDates).slice(0, 5).join(" / "))}（已拦截未混入）</span>`;
   }
   return `<div class="mt-1.5">📅 源单日期分布（目标 <b>${targetDate}</b>）：${chips}${extra}</div>`;
+}
+
+
+function buildCrossDateAlertHtml(state, targetDate) {
+  const alerts = state.crossDateAlerts || [];
+  if (!alerts.length) return "";
+  const grouped = new Map();
+  alerts.forEach(a => {
+    const key = `${a.dept || "未识别车间"}||${a.date || ""}`;
+    if (!grouped.has(key)) grouped.set(key, { dept: a.dept || "未识别车间", date: a.date || "", items: [] });
+    grouped.get(key).items.push(a);
+  });
+  const lines = Array.from(grouped.values())
+    .sort((a, b) => (a.date || "").localeCompare(b.date || "") || (a.dept || "").localeCompare(b.dept || "", "zh-CN"))
+    .map(g => {
+      const sample = g.items.slice(0, 3).map(x => `${escapeHtml(x.name || x.code)}${x.qty ? ` × ${escapeHtml(x.qty)}${escapeHtml(x.unit || "")}` : ""}`).join("、");
+      return `<div>• <b>${escapeHtml(g.dept)}</b> 在 <span class="px-1.5 py-0.5 rounded bg-rose-600 text-white font-bold">${escapeHtml(g.date)}</span> 额外新增 <b>${g.items.length}</b> 条（${sample}${g.items.length > 3 ? " 等" : ""}）</div>`;
+    }).join("");
+  return `<div class="mt-2 p-2.5 rounded-lg border-2 border-rose-400 bg-rose-50 text-rose-950">
+    <div class="font-bold text-rose-700">🚨 跨日新增物资预警：比对部门月度缓存，检出 ${alerts.length} 条非 ${escapeHtml(targetDate)} 的额外新增物资（已在下方工作台标红显示）：</div>
+    <div class="mt-1 space-y-1 text-[11.5px]">${lines}</div>
+  </div>`;
+}
+
+function buildSnapshotNoteHtml(state) {
+  const notes = state.snapshotNotes || [];
+  if (!notes.length) return "";
+  return `<div class="mt-1.5 text-[11.5px] text-slate-600">📸 部门月度缓存：${notes.slice(0, 6).map(escapeHtml).join(" ｜ ")}${notes.length > 6 ? ` 等 ${notes.length} 个车间` : ""}</div>`;
 }
 
 function rerunAuditWithCarryDate() {
@@ -5748,7 +6109,9 @@ const existingKeys = new Set();
     inheritedDateCount: 0,
     ambiguousDates: new Set(),
     unparsedDates: new Set(),
-    allowCarryDate: !!window._hjfAllowCarryDate
+    allowCarryDate: !!window._hjfAllowCarryDate,
+    crossDateAlerts: [],
+    snapshotNotes: []
   };
 
   const isBatchMode = wbBatchCache.length > 1 && sheetName === "__BATCH_AUTO__";
@@ -5817,13 +6180,19 @@ const existingKeys = new Set();
 
   const { candidates, foundDates, unknownPersons, dupSkipped, excludedSkipped } = state;
 
+  if (state.snapshotNotes && state.snapshotNotes.length > 0) {
+    saveKv(STORAGE_KEYS.DEPT_SNAPSHOTS, deptFileSnapshots);
+    renderDeptSnapshotStatus();
+    if (typeof window.__pushToCloudDb === "function") window.__pushToCloudDb(buildCloudPayload());
+  }
+
   if (candidates.length === 0) {
     const dateBtns = Array.from(foundDates).sort().reverse().slice(0, 6).map(d =>
       `<button onclick="quickSwitchDateAndRun('${d}')" class="ml-1.5 mt-1 px-2 py-0.5 bg-amber-600 hover:bg-amber-700 text-white rounded font-semibold">切换为 ${d}</button>`
     ).join("");
     workRows = [];
     renderWorkTable();
-    return setStatusBox("warn", `⚠️ 在 <b>${targetDate}</b> 下未筛选出有效领料行。${excludedSkipped > 0 ? `（已过滤非 OST/王雷 记录 ${excludedSkipped} 条）` : ""}${foundDates.size > 0 ? `<br/>表内检测到的日期：${dateBtns}` : ""}${buildDateAuditHtml(state, targetDate)}`);
+    return setStatusBox("warn", `⚠️ 在 <b>${targetDate}</b> 下未筛选出有效领料行。${excludedSkipped > 0 ? `（已过滤非 OST/王雷 记录 ${excludedSkipped} 条）` : ""}${foundDates.size > 0 ? `<br/>表内检测到的日期：${dateBtns}` : ""}${buildDateAuditHtml(state, targetDate)}${buildSnapshotNoteHtml(state)}`);
   }
 
   // 标记每条记录是否已在请购审批/未开单列表中（pending / unopened / approved / rejected）
@@ -5844,7 +6213,8 @@ const existingKeys = new Set();
   if (dedupEnabled && displayCandidates.length === 0) {
     workRows = [];
     renderWorkTable();
-    return setStatusBox("warn", `🛡️ 自动防重已开启：本次识别到的 <b>${candidates.length}</b> 条领料行均已开单或在请购/未开单中，无新增行。如需查看全部，可点击「🛡️ 自动防重」关闭后重试。`);
+    const viewBtnHtml = `<button type="button" onclick="viewOpenedAndRerun()" class="ml-1.5 px-2 py-0.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-semibold cursor-pointer">👁️ 显示全部(${candidates.length}条并标注已开)</button>`;
+    return setStatusBox("warn", `🛡️ 自动防重已开启：本次识别到的 <b>${candidates.length}</b> 条领料行均已开单或在请购/未开单中，无新增行。${viewBtnHtml}${buildSnapshotNoteHtml(state)}`);
   }
 
   workRows = sortAndInsertBlankRows(displayCandidates);
@@ -5853,13 +6223,15 @@ const existingKeys = new Set();
   const newRealRows = displayCandidates
     .filter(it => {
       if (typeof isBlockedByProcApproval === "function" && isBlockedByProcApproval(it)) return false;
-      if (dedupEnabled && it._alreadyInMaster) return false;
+      if (it._alreadyInMaster) return false;
       return true;
     })
     .map(it => {
       const copy = { ...it, _intakeDate: it._intakeDate || intakeDay };
       delete copy._alreadyInMaster;
       delete copy._procStatus;
+      delete copy._crossDateAdded;
+      delete copy._actualRowDate;
       return copy;
     });
   if (newRealRows.length > 0) {
@@ -5888,10 +6260,15 @@ const existingKeys = new Set();
   const hiddenParts = [];
   if (dupSkipped > 0) hiddenParts.push(`已隐藏底表已开 ${dupSkipped} 条`);
   if (procSkipped > 0) hiddenParts.push(`已隐藏请购/未开单 ${procSkipped} 条`);
+  const viewOpenedBtn = (dedupEnabled && dupSkipped > 0)
+    ? ` <button type="button" onclick="viewOpenedAndRerun()" class="ml-1 px-2 py-0.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-semibold cursor-pointer">👁️ 显示已开(${dupSkipped}条)</button>`
+    : ((!dedupEnabled && dupSkipped > 0)
+      ? ` <button type="button" onclick="restoreDedupAndRerun()" class="ml-1 px-2 py-0.5 bg-teal-600 hover:bg-teal-700 text-white rounded font-semibold cursor-pointer">🛡️ 重新隐藏已开</button>`
+      : "");
   const dedupSummary = dedupEnabled
-    ? `工作台展示 <b>${displayCandidates.length}</b> 条新增行（新入底表 ${newRealRows.length} 条${hiddenParts.length ? `，${hiddenParts.join("，")}` : ""}）`
-    : `工作台展示全部 <b>${displayCandidates.length}</b> 条（防重已关闭，已开/请购行已在左侧行号标注）`;
-  setStatusBox("ok", `✅ 核算完成${modeNote}！${dedupSummary}。${qtyLockHtml}${state.zeroQtySkipped > 0 ? ` 已过滤0数量 ${state.zeroQtySkipped} 条。` : ""}${excludedSkipped > 0 ? ` 已过滤非 OST/王雷 ${excludedSkipped} 条。` : ""}${pgHitCount > 0 ? ` 命中不在帐总现存量 ${pgHitCount} 条。` : ""}${buildDateAuditHtml(state, targetDate)}${alertHtml}`);
+    ? `工作台展示 <b>${displayCandidates.length}</b> 条新增行（新入底表 ${newRealRows.length} 条${hiddenParts.length ? `，${hiddenParts.join("，")}` : ""}）${viewOpenedBtn}`
+    : `工作台展示全部 <b>${displayCandidates.length}</b> 条（防重已关闭，已开行左侧已标「已开」且不会重复写入底表）${viewOpenedBtn}`;
+  setStatusBox("ok", `✅ 核算完成${modeNote}！${dedupSummary}。${qtyLockHtml}${state.zeroQtySkipped > 0 ? ` 已过滤0数量 ${state.zeroQtySkipped} 条。` : ""}${excludedSkipped > 0 ? ` 已过滤非 OST/王雷 ${excludedSkipped} 条。` : ""}${pgHitCount > 0 ? ` 命中不在帐总现存量 ${pgHitCount} 条。` : ""}${buildCrossDateAlertHtml(state, targetDate)}${buildDateAuditHtml(state, targetDate)}${buildSnapshotNoteHtml(state)}${alertHtml}`);
   } catch (err) {
     console.error("runAudit failed:", err);
     setStatusBox("error", `❌ 核算过程发生异常：${escapeHtml(err && err.message ? err.message : String(err))}（请核对源单异常行）`);
@@ -5997,19 +6374,41 @@ function deleteCustomPersonMapping(idx) {
 }
 window.deleteCustomPersonMapping = deleteCustomPersonMapping;
 
-function toggleDedupMode() {
-  dedupEnabled = !dedupEnabled;
+function syncDedupToggleBtnUi() {
   const btn = document.getElementById("dedupToggleBtn");
+  if (!btn) return;
   if (dedupEnabled) {
-    btn.className = "h-11 bg-teal-600 hover:bg-teal-700 active:scale-[0.99] text-white font-bold rounded-xl shadow-sm flex items-center justify-center gap-1.5 text-xs sm:text-sm";
+    btn.className = "h-8 px-4 bg-teal-600 hover:bg-teal-700 text-white font-bold rounded-lg";
     btn.innerHTML = "<span>🛡️ 自动防重：已开启</span>";
-    showToast("已开启自动防重：重复核算同日同物资将被拦截");
   } else {
-    btn.className = "h-11 bg-amber-600 hover:bg-amber-700 active:scale-[0.99] text-white font-bold rounded-xl shadow-sm flex items-center justify-center gap-1.5 text-xs sm:text-sm";
+    btn.className = "h-8 px-4 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg";
     btn.innerHTML = "<span>⚠️ 自动防重：已关闭</span>";
-    showToast("已关闭自动防重：允许重复核算覆盖/测试");
   }
 }
+
+function toggleDedupMode() {
+  dedupEnabled = !dedupEnabled;
+  syncDedupToggleBtnUi();
+  if (dedupEnabled) {
+    showToast("已开启自动防重：重复核算同日同物资将自动隐藏（可一键展开查看已开）");
+  } else {
+    showToast("已关闭自动防重：已开行将标绿「已开」显示，且不会重复写入底表");
+  }
+}
+
+function viewOpenedAndRerun() {
+  dedupEnabled = false;
+  syncDedupToggleBtnUi();
+  runAudit();
+}
+window.viewOpenedAndRerun = viewOpenedAndRerun;
+
+function restoreDedupAndRerun() {
+  dedupEnabled = true;
+  syncDedupToggleBtnUi();
+  runAudit();
+}
+window.restoreDedupAndRerun = restoreDedupAndRerun;
 
 // =========================================================================
 // 11. 双页签切换、表格渲染与类 Excel 多格框选
@@ -6085,13 +6484,21 @@ function renderWorkTable() {
     return;
   }
   const html = workRows.map((row, rIdx) => {
+    const isCrossDate = !row._isBlank && Boolean(row._crossDateAdded);
     const isOpened = !row._isBlank && (row._alreadyInMaster || row._procStatus === "approved");
     const isPending = !row._isBlank && row._procStatus === "pending";
     const isUnopened = !row._isBlank && row._procStatus === "unopened";
     const isRejected = !row._isBlank && row._procStatus === "rejected";
     const cls = row._isBlank
       ? "blank-sep-row"
-      : (isOpened ? "bg-emerald-50/70 hover:bg-emerald-100/60" : (isPending ? "bg-amber-50/60" : (isUnopened ? "bg-indigo-50/60" : "hover:bg-blue-50/40")));
+      : (isCrossDate
+        ? "bg-rose-50 hover:bg-rose-100/90 text-rose-950 font-medium"
+        : (isOpened ? "bg-emerald-50/70 hover:bg-emerald-100/60" : (isPending ? "bg-amber-50/60" : (isUnopened ? "bg-indigo-50/60" : "hover:bg-blue-50/40"))));
+    const rowStyle = isCrossDate ? ' style="box-shadow:inset 4px 0 0 #e11d48;"' : "";
+    const crossDateLabel = String(row._actualRowDate || row.date || "");
+    const crossBadge = isCrossDate
+      ? `<span class="ml-1 px-1.5 py-0.2 rounded bg-rose-600 text-white text-[10px] font-bold" title="跨日新增预警：该行日期为 ${escapeHtml(crossDateLabel)}，相对该部门月度缓存为额外新增物资">🔴 ${escapeHtml(crossDateLabel.length >= 10 ? crossDateLabel.slice(5) : crossDateLabel)}新增</span>`
+      : "";
     const statusBadge = isOpened
       ? `<span class="ml-1 px-1 py-0.2 rounded bg-emerald-600 text-white text-[10px] font-bold">已开</span>`
       : (isPending
@@ -6103,7 +6510,7 @@ function renderWorkTable() {
       const extra = (k === "code" && row._pgHit) ? " pg-hit-badge" : "";
       return `<td data-grid="work" data-r="${rIdx}" data-c="${cIdx}" class="px-2.5 py-1.5${extra}">${escapeHtml(row[k])}</td>`;
     }).join("");
-    return `<tr class="${cls}"><td data-rowidx="${rIdx}" class="row-idx-cell px-2 py-1.5 text-center text-slate-400 select-none whitespace-nowrap">${rIdx + 1}${statusBadge}</td>${tds}</tr>`;
+    return `<tr class="${cls}"${rowStyle}><td data-rowidx="${rIdx}" class="row-idx-cell px-2 py-1.5 text-center text-slate-400 select-none whitespace-nowrap">${rIdx + 1}${crossBadge}${statusBadge}</td>${tds}</tr>`;
   }).join("");
   tbody.innerHTML = html;
   applySelectionStyles("work");
@@ -7539,6 +7946,9 @@ async function bootApp() {
   p3Items = await loadKv(STORAGE_KEYS.P3, []);
   gd1Items = await loadKv(STORAGE_KEYS.GD1, []);
   customPersonMaps = await loadKv(STORAGE_KEYS.CUSTOM_MAP, []);
+  deptFileSnapshots = await loadKv(STORAGE_KEYS.DEPT_SNAPSHOTS, {});
+  if (!deptFileSnapshots || typeof deptFileSnapshots !== "object") deptFileSnapshots = {};
+  if (pruneOldMonthSnapshots() > 0) saveKv(STORAGE_KEYS.DEPT_SNAPSHOTS, deptFileSnapshots);
   if (!Array.isArray(customPersonMaps) || !customPersonMaps.length) {
     try {
       const legacyRaw = JSON.parse(localStorage.getItem("wb_ost_dept_persons_v1") || "null");
@@ -7569,6 +7979,7 @@ async function bootApp() {
   renderHjfStockBadge();
   renderProcApprovalTable();
   renderSteelDictBadge();
+  renderDeptSnapshotStatus();
 
   // 本机自然日 00:00 自动刷新「今日汇总表」（自动维护近2天记录并清除超期记录，历史记录永久保留在底表总账不清除）
   setInterval(() => checkLocalDayRollover(true), 30000);
