@@ -12,7 +12,7 @@ const DEFAULT_MODELS = [
 ];
 
 // 第二梯队：免费视觉大模型默认模型列表（第一梯队额度受限/429/异常时自动接管）
-const DEFAULT_ZHIPU_MODELS = ['glm-4.6v-flash', 'glm-4v-flash']; // 智谱 BigModel 永久免费视觉模型，中文表格/手写单极强
+const DEFAULT_ZHIPU_MODELS = ['glm-4.6v-flash', 'glm-4.1v-thinking-flash', 'glm-4v-flash']; // 智谱 BigModel 永久免费视觉模型，中文表格/手写单极强
 const DEFAULT_QWEN_MODELS = ['qwen3-vl-plus', 'qwen3.8-omni-flash', 'qwen-vl-plus']; // 阿里通义千问免费额度
 const DEFAULT_OPENROUTER_MODELS = ['openrouter/free']; // OpenRouter 免费视觉自动路由
 
@@ -554,12 +554,16 @@ async function callOpenAiVision({ endpoint, apiKey, model, mimeType, imageBase64
     throw err;
   }
   const parsed = JSON.parse(text);
-  const content = parsed?.choices?.[0]?.message?.content;
+  const msg = parsed?.choices?.[0]?.message || {};
+  const content = msg.content;
   let rawText = '';
   if (typeof content === 'string') {
     rawText = content.trim();
   } else if (Array.isArray(content)) {
     rawText = content.map(p => (typeof p === 'string' ? p : (p?.text || ''))).join('\n').trim();
+  }
+  if (!rawText && typeof msg.reasoning_content === 'string') {
+    rawText = msg.reasoning_content.trim();
   }
   if (!rawText) throw new Error('备用视觉模型返回空内容');
   return rawText;
