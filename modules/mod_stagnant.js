@@ -961,22 +961,29 @@
     const weeklyCycles = getAvailableWeeklyCycles();
     const activeCycle = weeklyCycles.find(c => c.key === state.selectedCycleKey) || weeklyCycles[0] || getCycleForDate(U.localTodayStr(), state.weekAnchor);
 
+    const isDeskB = isKpsMode || isBjlMode || isCkmMode;
     root.innerHTML = `
       <div class="panel">
         <div class="panel-title">
-          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <span>🧱 ${brand} 呆滞品出库统计</span>
-            <div style="display:inline-flex;align-items:center;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;background:#f8fafc;" title="两大开单岗位分组：A岗(HJF+OST) ｜ B岗(KPS+BJL+CKM)">
-              <button type="button" id="s-co-hjf" class="btn-sm" style="border:none;border-radius:0;padding:4px 10px;font-weight:700;${isHjfMode ? 'background:#2563eb;color:#fff;' : 'background:transparent;color:#475569;'}">HJF</button>
-              <button type="button" id="s-co-ost-vn" class="btn-sm" style="border:none;border-radius:0;padding:4px 10px;font-weight:700;${isOstVnMode ? 'background:#d97706;color:#fff;' : 'background:transparent;color:#475569;'}" title="A岗 · OST(新) 呆滞品（按 HJF 规则）">OST(新)</button>
-              <span style="width:1px;height:16px;background:#cbd5e1;display:inline-block;"></span>
-              <button type="button" id="s-co-kps" class="btn-sm" style="border:none;border-radius:0;padding:4px 10px;font-weight:700;${isKpsMode ? 'background:#0f766e;color:#fff;' : 'background:transparent;color:#475569;'}" title="B岗 · KPS 呆滞品">KPS</button>
-              <button type="button" id="s-co-bjl" class="btn-sm" style="border:none;border-radius:0;padding:4px 10px;font-weight:700;${isBjlMode ? 'background:#7c3aed;color:#fff;' : 'background:transparent;color:#475569;'}" title="B岗 · BJL 呆滞品（按 HJF 规则）">BJL</button>
-              <button type="button" id="s-co-ckm" class="btn-sm" style="border:none;border-radius:0;padding:4px 10px;font-weight:700;${isCkmMode ? 'background:#db2777;color:#fff;' : 'background:transparent;color:#475569;'}" title="B岗 · CKM 呆滞品（按 HJF 规则）">CKM</button>
+            <div style="display:inline-flex;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;background:#f1f5f9;" title="切换开单岗位：A岗(HJF+OST) ｜ B岗(KPS+BJL+CKM)">
+              <button type="button" id="s-desk-a" class="btn-sm" style="border:none;border-radius:0;padding:4px 9px;font-weight:700;${!isDeskB ? 'background:#1e293b;color:#fff;' : 'background:transparent;color:#475569;'}">A岗</button>
+              <button type="button" id="s-desk-b" class="btn-sm" style="border:none;border-radius:0;padding:4px 9px;font-weight:700;${isDeskB ? 'background:#0f766e;color:#fff;' : 'background:transparent;color:#475569;'}">B岗</button>
+            </div>
+            <div style="display:inline-flex;align-items:center;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;background:#f8fafc;">
+              ${!isDeskB ? `
+                <button type="button" id="s-co-hjf" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isHjfMode ? 'background:#2563eb;color:#fff;' : 'background:transparent;color:#475569;'}">HJF</button>
+                <button type="button" id="s-co-ost-vn" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isOstVnMode ? 'background:#d97706;color:#fff;' : 'background:transparent;color:#475569;'}" title="A岗 · OST(新) 呆滞品（按 HJF 规则）">OST(新)</button>
+              ` : `
+                <button type="button" id="s-co-kps" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isKpsMode ? 'background:#0f766e;color:#fff;' : 'background:transparent;color:#475569;'}" title="B岗 · KPS 呆滞品">KPS</button>
+                <button type="button" id="s-co-bjl" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isBjlMode ? 'background:#7c3aed;color:#fff;' : 'background:transparent;color:#475569;'}" title="B岗 · BJL 呆滞品（按 HJF 规则）">BJL</button>
+                <button type="button" id="s-co-ckm" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isCkmMode ? 'background:#db2777;color:#fff;' : 'background:transparent;color:#475569;'}" title="B岗 · CKM 呆滞品（按 HJF 规则）">CKM</button>
+              `}
             </div>
             <div style="display:inline-flex;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;background:#f8fafc;">
-              <button type="button" id="s-mode-daily" class="btn-sm" style="border:none;border-radius:0;padding:4px 12px;font-weight:700;${isDailyMode ? 'background:#2563eb;color:#fff;' : 'background:transparent;color:#475569;'}" title="按天查看呆滞品出库物资、数量与金额（不区分第几次）">📅 每日出库</button>
-              <button type="button" id="s-mode-weekly" class="btn-sm" style="border:none;border-radius:0;padding:4px 12px;font-weight:700;${!isDailyMode ? 'background:#0f766e;color:#fff;' : 'background:transparent;color:#475569;'}" title="每周顺延轮次核扣底表与原表无损导出">📦 每周核扣</button>
+              <button type="button" id="s-mode-daily" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isDailyMode ? 'background:#2563eb;color:#fff;' : 'background:transparent;color:#475569;'}" title="按天查看呆滞品出库物资、数量与金额（不区分第几次）">📅 每日</button>
+              <button type="button" id="s-mode-weekly" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${!isDailyMode ? 'background:#0f766e;color:#fff;' : 'background:transparent;color:#475569;'}" title="每周顺延轮次核扣底表与原表无损导出">📦 每周</button>
             </div>
           </div>
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
@@ -1086,6 +1093,10 @@
       renderModule(root);
       U.toast(`已切换至 ${getCompanyDisplay()} 呆滞品核扣`, 'info');
     };
+    const btnDeskA = root.querySelector('#s-desk-a');
+    const btnDeskB = root.querySelector('#s-desk-b');
+    if (btnDeskA) btnDeskA.onclick = () => switchStagnantCompany('hjf');
+    if (btnDeskB) btnDeskB.onclick = () => switchStagnantCompany('kps');
     const btnCoHjf = root.querySelector('#s-co-hjf');
     const btnCoOstVn = root.querySelector('#s-co-ost-vn');
     const btnCoKps = root.querySelector('#s-co-kps');

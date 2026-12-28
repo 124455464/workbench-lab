@@ -10,14 +10,23 @@
   const U = WB.Utils;
   const SCHEMA_VER = 3;
   const COMPANY_MODE_KEY = 'wb_photo_company_mode_v1';
+  const VALID_PHOTO_MODES = ['hjf', 'ost_vnext', 'kps', 'bjl', 'ckm'];
   const _pcSavedMode = localStorage.getItem(COMPANY_MODE_KEY);
-  let companyMode = (_pcSavedMode === 'kps' || _pcSavedMode === 'ost_vnext') ? _pcSavedMode : 'hjf';
-  const getPhotoStoreKey = () => (companyMode === 'kps' ? 'kps_photo_check_db' : (companyMode === 'ost_vnext' ? 'ost_vnext_photo_check_db' : 'mod_photo_check'));
-  const getLedgerCfg = () => (companyMode === 'kps'
-    ? { dbName: 'KPS_Ledger_DB_v1', masterKey: 'kps_master_records_v1', brand: 'KPS' }
-    : (companyMode === 'ost_vnext'
-      ? { dbName: 'OST_Ledger_DB_v1', masterKey: 'ost_vnext_master_records_v1', brand: 'OST(新)' }
-      : { dbName: 'HJF_Ledger_DB_v292', masterKey: 'hjf_master_records_v292', brand: 'HJF' }));
+  let companyMode = VALID_PHOTO_MODES.includes(_pcSavedMode) ? _pcSavedMode : 'hjf';
+  const getPhotoStoreKey = () => {
+    if (companyMode === 'kps') return 'kps_photo_check_db';
+    if (companyMode === 'bjl') return 'bjl_photo_check_db';
+    if (companyMode === 'ckm') return 'ckm_photo_check_db';
+    if (companyMode === 'ost_vnext') return 'ost_vnext_photo_check_db';
+    return 'mod_photo_check';
+  };
+  const getLedgerCfg = () => {
+    if (companyMode === 'kps') return { dbName: 'KPS_Ledger_DB_v1', masterKey: 'kps_master_records_v1', fallback16Key: 'kps_14col_dedup_v1', brand: 'KPS' };
+    if (companyMode === 'bjl') return { dbName: '', masterKey: '', fallback16Key: 'bjl_16col_dedup_v1', brand: 'BJL' };
+    if (companyMode === 'ckm') return { dbName: '', masterKey: '', fallback16Key: 'ckm_16col_dedup_v1', brand: 'CKM' };
+    if (companyMode === 'ost_vnext') return { dbName: 'OST_Ledger_DB_v1', masterKey: 'ost_vnext_master_records_v1', fallback16Key: 'ost_vnext_16col_dedup_v1', brand: 'OST(新)' };
+    return { dbName: 'HJF_Ledger_DB_v292', masterKey: 'hjf_master_records_v292', fallback16Key: 'mod_16col_yellow', brand: 'HJF' };
+  };
 
   const GAS_KEYWORDS = ['氧气', '乙炔', '二氧化碳', '氩气', '氮气', '丙烷', '液化气', '混合气', '丁烷气', '丁烷'];
   const DOC_REGEX = /(?:CCHF|CCKP|CK)\d{10,22}/gi;
@@ -383,9 +392,10 @@
     state._hydrated = true;
   }
 
-  /** 直接从同源 HJF / KPS 出库核算的 IndexedDB / localStorage 读取「历史出库底表」 */
+  /** 直接从同源 HJF / KPS / OST(新) 出库核算的 IndexedDB / localStorage 读取「历史出库底表」 */
   async function readHjfMasterRecordsFromBrowser() {
     const cfg = getLedgerCfg();
+    if (!cfg.dbName || !cfg.masterKey) return [];
     try {
       const db = await new Promise((resolve, reject) => {
         const req = indexedDB.open(cfg.dbName, 1);
@@ -412,6 +422,64 @@
       }
     } catch {}
     return [];
+  }
+
+  /** 将 16列/14列精简出库单（如 BJL/CKM 材料出库单）转为按单据号分组的核对单据（保留已核状态、剔除气体） */
+  function buildTicketsFrom16ColRows(rows, sourceLabel, isKps14 = false) {
+    const prevCheckedByKey = new Map();
+    state.tickets.forEach(t => {
+      if (t.key && t.checked) {
+        prevCheckedByKey.set(t.key, { checked: t.checked, matchType: t.matchType, matchedPage: t.matchedPage, matchedDoc: t.matchedDoc });
+      }
+    });
+    const groups = new Map();
+    const dateSet = new Set();
+    for (const r of (rows || [])) {
+      if (!Array.isArray(r) || r.length < 9) continue;
+      const doc = U.cleanStr(isKps14 ? r[0] : r[1]).toUpperCase();
+      const dateStr = U.formatDate(isKps14 ? r[1] : r[2]);
+      const wh = U.cleanStr(isKps14 ? r[2] : r[3]);
+      const dept = U.cleanStr(isKps14 ? r[4] : r[5]) || '未知部门';
+      const code = U.formatCode(isKps14 ? r[5] : r[6]);
+      const name = U.cleanStr(isKps14 ? r[6] : r[7]);
+      const unit = U.cleanStr(isKps14 ? r[7] : r[8]);
+      const qty = U.cleanStr(isKps14 ? r[8] : r[9]);
+      const rec = U.cleanStr(isKps14 ? (r[12] || r[9] || '') : (r[10] || r[11] || ''));
+      if (!doc && !name) continue;
+      if (GAS_KEYWORDS.some(g => name.includes(g))) continue;
+      if (dateStr) dateSet.add(dateStr);
+      const gKey = doc || `16col_${dateStr}_${dept}_${wh}`;
+      if (!groups.has(gKey)) {
+        const prev = prevCheckedByKey.get(gKey);
+        groups.set(gKey, {
+          id: groups.size + 1,
+          key: gKey,
+          date: dateStr,
+          dept,
+          rec,
+          wh,
+          tag: doc ? `${wh} · ${doc}` : wh,
+          items: [],
+          checked: prev ? prev.checked : false,
+          matchType: prev ? prev.matchType : '',
+          matchedPage: prev ? prev.matchedPage : 0,
+          matchedDoc: prev ? prev.matchedDoc : ''
+        });
+      }
+      groups.get(gKey).items.push({ code, name, qty, unit });
+    }
+    const tickets = Array.from(groups.values()).filter(t => t.items.length > 0);
+    const availDates = Array.from(dateSet).sort().reverse();
+    state.tickets = tickets;
+    state.availDates = availDates;
+    if (!state.startDate || !availDates.includes(state.startDate)) {
+      state.startDate = availDates[0] || '';
+      state.endDate = availDates[0] || '';
+    }
+    if (!state.endDate || !availDates.includes(state.endDate)) {
+      state.endDate = state.startDate;
+    }
+    state.sourceLabel = sourceLabel;
   }
 
   /** 将 HJF 历史底表记录数组转为按【日期+车间+领料人+仓库+自取/特殊】分组的独立单据（保留已核对状态） */
@@ -484,22 +552,36 @@
     state.sourceLabel = sourceLabel;
   }
 
-  /** 自动同步 HJF 出库核算 -> 历史出库底表（总账可编辑） */
+  /** 自动同步 HJF/KPS/OST(新) 历史底表，或 BJL/CKM 材料出库单(16列) */
   async function syncFromHjfLedger(silent = false) {
     const cfg = getLedgerCfg();
     const records = await readHjfMasterRecordsFromBrowser();
-    if (!records.length) {
-      if (!silent) U.toast(`当前浏览器【${cfg.brand} 出库核算 -> 历史出库底表】暂无记录，请先核算或手动导入出库表 (.xlsx)`, 'warn');
-      return false;
+    if (records.length) {
+      state.manualFileLoaded = false;
+      buildTicketsFromHjfRecords(records, `直连 ${cfg.brand} 历史底表总账（${records.length} 条记录）`);
+      if (state.pdfPages.length > 0) runAutoMatchScoped();
+      persistState();
+      if (!silent) {
+        U.toast(`已同步 ${cfg.brand} 历史底表：共 ${state.tickets.length} 张非气体单据（覆盖 ${state.availDates.length} 个日期）`, 'success');
+      }
+      return true;
     }
-    state.manualFileLoaded = false;
-    buildTicketsFromHjfRecords(records, `直连 ${cfg.brand} 历史底表总账（${records.length} 条记录）`);
-    if (state.pdfPages.length > 0) runAutoMatchScoped();
-    persistState();
-    if (!silent) {
-      U.toast(`已同步 ${cfg.brand} 历史底表：共 ${state.tickets.length} 张非气体单据（覆盖 ${state.availDates.length} 个日期）`, 'success');
+    if (cfg.fallback16Key) {
+      const saved16 = await WB.Store.load(cfg.fallback16Key).catch(() => null);
+      const rows16 = saved16 && Array.isArray(saved16.mainRows) ? saved16.mainRows : [];
+      if (rows16.length) {
+        state.manualFileLoaded = false;
+        buildTicketsFrom16ColRows(rows16, `直连 ${cfg.brand} 材料出库单（${rows16.length} 行）`, companyMode === 'kps');
+        if (state.pdfPages.length > 0) runAutoMatchScoped();
+        persistState();
+        if (!silent) {
+          U.toast(`已同步 ${cfg.brand} 材料出库单：共 ${state.tickets.length} 张非气体单据（覆盖 ${state.availDates.length} 个日期）`, 'success');
+        }
+        return true;
+      }
     }
-    return true;
+    if (!silent) U.toast(`当前未找到 ${cfg.brand} 出库底表或材料出库单，请先导入材料出库单或点「⚙️ 更多」手动导入 (.xlsx)`, 'warn');
+    return false;
   }
 
   /** 手动导入《HJF/KPS物资出库总账.xlsx》或 KPS 14 列材料出库精简表 */
@@ -1726,19 +1808,32 @@
       ? (state.startDate === state.endDate ? state.startDate : `${state.startDate} ~ ${state.endDate}`)
       : '全部日期';
 
-    const isKpsMode = companyMode === 'kps';
+    const isHjfMode = companyMode === 'hjf';
     const isOstVnMode = companyMode === 'ost_vnext';
-    const brand = isKpsMode ? 'KPS' : (isOstVnMode ? 'OST(新)' : 'HJF');
+    const isKpsMode = companyMode === 'kps';
+    const isBjlMode = companyMode === 'bjl';
+    const isCkmMode = companyMode === 'ckm';
+    const isDeskB = isKpsMode || isBjlMode || isCkmMode;
+    const brand = isOstVnMode ? 'OST(新)' : companyMode.toUpperCase();
 
     root.innerHTML = `
       <div class="panel">
         <div class="panel-title">
-          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <span>📑 ${brand} 出库 PDF 核对</span>
+            <div style="display:inline-flex;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;background:#f1f5f9;" title="切换开单岗位：A岗(HJF+OST) ｜ B岗(KPS+BJL+CKM)">
+              <button type="button" id="p-desk-a" class="btn-sm" style="border:none;border-radius:0;padding:4px 9px;font-weight:700;${!isDeskB ? 'background:#1e293b;color:#fff;' : 'background:transparent;color:#475569;'}">A岗</button>
+              <button type="button" id="p-desk-b" class="btn-sm" style="border:none;border-radius:0;padding:4px 9px;font-weight:700;${isDeskB ? 'background:#0f766e;color:#fff;' : 'background:transparent;color:#475569;'}">B岗</button>
+            </div>
             <div class="wb-seg-toggle" style="display:inline-flex;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;background:#f8fafc;">
-              <button type="button" id="p-mode-hjf" class="btn-sm" style="border:none;border-radius:0;padding:4px 12px;${(!isKpsMode && !isOstVnMode) ? 'background:#1d4ed8;color:#fff;' : 'background:transparent;color:#475569;'}">HJF (CCHF)</button>
-              <button type="button" id="p-mode-ost-vn" class="btn-sm" style="border:none;border-radius:0;padding:4px 12px;${isOstVnMode ? 'background:#d97706;color:#fff;' : 'background:transparent;color:#475569;'}" title="OST 新体系（直连 OST_Ledger_DB_v1 历史出库底表）">OST(新)</button>
-              <button type="button" id="p-mode-kps" class="btn-sm" style="border:none;border-radius:0;padding:4px 12px;${isKpsMode ? 'background:#0f766e;color:#fff;' : 'background:transparent;color:#475569;'}">KPS (CCKP)</button>
+              ${!isDeskB ? `
+                <button type="button" id="p-mode-hjf" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isHjfMode ? 'background:#1d4ed8;color:#fff;' : 'background:transparent;color:#475569;'}">HJF</button>
+                <button type="button" id="p-mode-ost-vn" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isOstVnMode ? 'background:#d97706;color:#fff;' : 'background:transparent;color:#475569;'}" title="A岗 · OST(新)（直连 OST_Ledger_DB_v1 / OST(新)16列）">OST(新)</button>
+              ` : `
+                <button type="button" id="p-mode-kps" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isKpsMode ? 'background:#0f766e;color:#fff;' : 'background:transparent;color:#475569;'}">KPS</button>
+                <button type="button" id="p-mode-bjl" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isBjlMode ? 'background:#0284c7;color:#fff;' : 'background:transparent;color:#475569;'}" title="B岗 · BJL（直连 BJL 材料出库单 16 列）">BJL</button>
+                <button type="button" id="p-mode-ckm" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isCkmMode ? 'background:#db2777;color:#fff;' : 'background:transparent;color:#475569;'}" title="B岗 · CKM（直连 CKM 材料出库单 16 列）">CKM</button>
+              `}
             </div>
           </div>
           <span class="pill ${missing.length ? 'pill-red' : 'pill-green'}">${U.escHtml(rangeLabel)} ｜ 待核对：${missing.length} / ${total}</span>
@@ -1751,7 +1846,7 @@
           <div class="kpi-card ${missing.length ? 'red' : 'green'}" id="p-kpi-unmatched" style="cursor:pointer;"><div class="kpi-label">🔴 待核对</div><div class="kpi-val">${missing.length}</div></div>
         </div>
         <div class="toolbar" style="margin-bottom:6px;">
-          <button class="btn btn-primary" id="p-sync-hjf" title="同步 ${brand} 历史出库底表">🔄 同步${brand}</button>
+          <button class="btn btn-primary" id="p-sync-hjf" title="同步 ${brand} 出库底表/材料出库单">🔄 同步${brand}</button>
           <button class="btn btn-warning" id="p-up-pdf" title="导入出库单扫描 PDF">📄 导入PDF</button>
           <input type="file" id="p-in-pdf" accept=".pdf" multiple class="hidden-input" />
           <select id="p-date-start" title="起始日期">
@@ -1768,7 +1863,7 @@
           <button class="btn" id="p-tools-btn" title="手动导入底表与清空数据">⚙️ 更多</button>
         </div>
         <div id="p-tools-vault" style="display:none;">
-          <button class="btn" id="p-up-csv">📂 手动导入 ${brand} 总账 / 14列表 (.xlsx)</button>
+          <button class="btn" id="p-up-csv">📂 手动导入 ${brand} 总账 / 出库单 (.xlsx)</button>
           <input type="file" id="p-in-csv" accept=".csv,.xlsx,.xls" class="hidden-input" />
           <span class="pill pill-blue">${U.escHtml(state.sourceLabel || '待同步底表')}</span>
           <button class="btn btn-danger" id="p-clear-tickets" ${!state.tickets.length ? 'disabled' : ''} title="清空当前载入的底表单据">🗑️ 清空底表</button>
@@ -1851,7 +1946,7 @@
 
         <div class="panel">
           <div class="panel-title">
-            <span>📑 HJF 单据核对 (${U.escHtml(rangeLabel)})</span>
+            <span>📑 ${brand} 单据核对 (${U.escHtml(rangeLabel)})</span>
             <div style="display:flex;gap:4px;flex-wrap:wrap;">
               <button class="btn-sm ${state.auditFilter === 'unmatched' ? 'btn-primary' : ''}" id="p-f-unmatched">🔴 未检出 (${missing.length})</button>
               <button class="btn-sm ${state.auditFilter === 'auto' ? 'btn-primary' : ''}" id="p-f-auto">🤖 自动 (${autoDone})</button>
@@ -1861,7 +1956,7 @@
             </div>
           </div>
           <div style="max-height:clamp(520px,calc(100vh - 250px),860px);overflow-y:auto;padding-right:4px;">
-            ${listToShow.length === 0 ? `<div class="empty-cell">${total === 0 ? '请点上方「🔄 同步 HJF 历史出库底表」或拖入《HJF物资出库总账.xlsx》' : (state.auditFilter === 'unmatched' ? '🎉 当前日期区间所有 HJF 单据均已核对/处理完成！' : '当前分类下暂无单据')}</div>` :
+            ${listToShow.length === 0 ? `<div class="empty-cell">${total === 0 ? `请点上方「🔄 同步${brand}」或在「⚙️ 更多」手动导入出库表 (.xlsx)` : (state.auditFilter === 'unmatched' ? `🎉 当前日期区间所有 ${brand} 单据均已核对完成！` : '当前分类下暂无单据')}</div>` :
               listToShow.map(t => {
                 const isAuto = t.checked && t.matchType === 'auto';
                 const isManual = t.checked && t.matchType === 'manual';
@@ -1906,7 +2001,9 @@
     `;
 
     if (WB.activeModId === 'mod_photo_check' && typeof WB.setFormatScope === 'function') {
-      WB.setFormatScope(companyMode === 'kps' ? 'kps' : (companyMode === 'ost_vnext' ? 'ost_vnext' : ''), companyMode === 'kps' ? 'KPS 照片核对' : (companyMode === 'ost_vnext' ? 'OST(新) 照片核对' : ''));
+      const fScope = companyMode === 'hjf' ? '' : companyMode;
+      const fLabel = companyMode === 'hjf' ? '' : `${brand} 照片核对`;
+      WB.setFormatScope(fScope, fLabel);
     }
 
     const switchPhotoCompany = async nextMode => {
@@ -1917,15 +2014,25 @@
       resetStateForCompanySwitch();
       renderModule(root);
       await hydrateState();
+      if (!state.manualFileLoaded && !state.tickets.length) await syncFromHjfLedger(true);
       renderModule(root);
-      U.toast(`已切换至 ${companyMode === 'kps' ? 'KPS (CCKP)' : (companyMode === 'ost_vnext' ? 'OST(新)' : 'HJF (CCHF)')} 出库照片核对`, 'info');
+      const nextBrand = companyMode === 'ost_vnext' ? 'OST(新)' : companyMode.toUpperCase();
+      U.toast(`已切换至 ${nextBrand} 出库照片核对`, 'info');
     };
+    const btnPDeskA = root.querySelector('#p-desk-a');
+    const btnPDeskB = root.querySelector('#p-desk-b');
+    if (btnPDeskA) btnPDeskA.onclick = () => switchPhotoCompany('hjf');
+    if (btnPDeskB) btnPDeskB.onclick = () => switchPhotoCompany('kps');
     const btnPModeHjf = root.querySelector('#p-mode-hjf');
     const btnPModeOstVn = root.querySelector('#p-mode-ost-vn');
     const btnPModeKps = root.querySelector('#p-mode-kps');
+    const btnPModeBjl = root.querySelector('#p-mode-bjl');
+    const btnPModeCkm = root.querySelector('#p-mode-ckm');
     if (btnPModeHjf) btnPModeHjf.onclick = () => switchPhotoCompany('hjf');
     if (btnPModeOstVn) btnPModeOstVn.onclick = () => switchPhotoCompany('ost_vnext');
     if (btnPModeKps) btnPModeKps.onclick = () => switchPhotoCompany('kps');
+    if (btnPModeBjl) btnPModeBjl.onclick = () => switchPhotoCompany('bjl');
+    if (btnPModeCkm) btnPModeCkm.onclick = () => switchPhotoCompany('ckm');
 
     U.wireToolsTrigger(root, '#p-tools-btn', '#p-tools-vault', '出库 PDF 核对 · 工具箱', '手动导入总账与清空底表/PDF 记录');
     root.querySelector('#p-sync-hjf').onclick = async () => {
@@ -2159,7 +2266,7 @@
     root.querySelector('#p-copy-missing').onclick = async () => {
       const lines = missing.map(t => `${t.date || ''} | ${t.dept} | ${t.tag || t.wh} | ` + t.items.map(i => `${i.name}(${i.qty}${i.unit})`).join('、'));
       const ok = await U.copyText(lines.join('\n'));
-      U.toast(ok ? `已复制 ${lines.length} 张未核对 HJF 缺单明细` : '复制失败，请检查剪贴板权限', ok ? 'success' : 'error');
+      U.toast(ok ? `已复制 ${lines.length} 张未核对 ${brand} 缺单明细` : '复制失败，请检查剪贴板权限', ok ? 'success' : 'error');
     };
   }
 

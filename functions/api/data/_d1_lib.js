@@ -53,7 +53,7 @@ export function canAccessModKey(session, modKey) {
   if (modKey === 'kps_yellow_slip_db' || modKey === 'bjl_yellow_slip_db' || modKey === 'ckm_yellow_slip_db') {
     return allowed.includes('mod_yellow_slip') || allowed.includes('mod_kps_embed');
   }
-  if (modKey === 'kps_photo_check_db') {
+  if (modKey === 'kps_photo_check_db' || modKey === 'bjl_photo_check_db' || modKey === 'ckm_photo_check_db') {
     return allowed.includes('mod_photo_check') || allowed.includes('mod_kps_embed');
   }
   if (modKey === 'kps_stagnant_db' || modKey === 'bjl_stagnant_db' || modKey === 'ckm_stagnant_db') {

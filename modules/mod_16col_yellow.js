@@ -69,9 +69,14 @@
   const KEEP_TOOL_WORDS = ['表', '管', '阀', '枪', '回火', '面罩', '灭火器', '检测仪', '报警'];
 
   const VALID_MODES = ['hjf', 'ost', 'ost_vnext', 'kps', 'bjl', 'ckm', 'offbook', 'delivery'];
+  const DESK_A_MODES = ['hjf', 'ost', 'ost_vnext'];
+  const DESK_B_MODES = ['kps', 'bjl', 'ckm'];
+  const DESK_MODE_KEY = 'wb_16col_active_desk_v1';
   const isHjf16Mode = m => (m === 'hjf' || m === 'ost_vnext' || m === 'bjl' || m === 'ckm');
   const savedMode = localStorage.getItem(MODE_KEY) || 'hjf';
   let companyMode = VALID_MODES.includes(savedMode) ? savedMode : 'hjf';
+  const _savedDesk16 = localStorage.getItem(DESK_MODE_KEY);
+  let activeDesk = DESK_B_MODES.includes(companyMode) ? 'B' : (DESK_A_MODES.includes(companyMode) ? 'A' : (_savedDesk16 === 'B' ? 'B' : 'A'));
 
   function makeEmptyBucket() {
     return {
@@ -1706,6 +1711,35 @@
   }
 
   function renderNavTabs(root) {
+    const switchDesk = async (nextDesk) => {
+      if (activeDesk === nextDesk) return;
+      activeDesk = nextDesk;
+      try { localStorage.setItem(DESK_MODE_KEY, activeDesk); } catch {}
+      const targetGroup = activeDesk === 'B' ? 'kps_bjl_ckm' : 'hjf_ost';
+      delivState.deskGroup = targetGroup;
+      delivState.activeCat = 'ALL';
+      delivState.page = 1;
+      try { localStorage.setItem(DELIV_DESK_LS_KEY, targetGroup); } catch {}
+      if (offState.activeGroup === 'hjf_ost' || offState.activeGroup === 'kps_bjl_ckm') {
+        offState.activeGroup = targetGroup;
+        offState.page = 1;
+      }
+      if (activeDesk === 'B' && DESK_A_MODES.includes(companyMode)) {
+        companyMode = 'kps';
+        try { localStorage.setItem(MODE_KEY, companyMode); } catch {}
+        if (!getState(companyMode)._loaded) await hydrateBucket(companyMode);
+      } else if (activeDesk === 'A' && DESK_B_MODES.includes(companyMode)) {
+        companyMode = 'hjf';
+        try { localStorage.setItem(MODE_KEY, companyMode); } catch {}
+        if (!getState(companyMode)._loaded) await hydrateBucket(companyMode);
+      }
+      renderModule(root);
+    };
+    const btnDeskA = root.querySelector('#m1-desk-a');
+    const btnDeskB = root.querySelector('#m1-desk-b');
+    if (btnDeskA) btnDeskA.onclick = () => switchDesk('A');
+    if (btnDeskB) btnDeskB.onclick = () => switchDesk('B');
+
     const nav = root.querySelector('#m1-mode-tabs');
     if (!nav) return;
     nav.querySelectorAll('[data-tab]').forEach(btn => {
@@ -1714,6 +1748,9 @@
         if (companyMode === next) return;
         companyMode = next;
         try { localStorage.setItem(MODE_KEY, companyMode); } catch {}
+        if (DESK_B_MODES.includes(companyMode)) activeDesk = 'B';
+        else if (DESK_A_MODES.includes(companyMode)) activeDesk = 'A';
+        try { localStorage.setItem(DESK_MODE_KEY, activeDesk); } catch {}
         if (['hjf', 'ost', 'ost_vnext', 'kps', 'bjl', 'ckm'].includes(companyMode) && !getState(companyMode)._loaded) {
           await hydrateBucket(companyMode);
         } else if (companyMode === 'offbook') {
@@ -1726,7 +1763,7 @@
     });
     if (typeof U.attachFlipTabs === 'function') {
       U.attachFlipTabs(nav, {
-        storageKey: 'wb_16col_subtab_order_v2',
+        storageKey: activeDesk === 'B' ? 'wb_16col_subtab_b_v1' : 'wb_16col_subtab_a_v1',
         activeId: companyMode,
         idAttr: 'data-tab'
       });
@@ -1742,6 +1779,9 @@
     const isCkm = companyMode === 'ckm';
     const isOff = companyMode === 'offbook';
     const isDeliv = companyMode === 'delivery';
+    if (DESK_B_MODES.includes(companyMode)) activeDesk = 'B';
+    else if (DESK_A_MODES.includes(companyMode)) activeDesk = 'A';
+    const isDeskBNav = activeDesk === 'B';
 
     if (WB.activeModId === 'mod_16col_yellow' && typeof WB.setFormatScope === 'function') {
       const scope = isKps ? 'kps' : (isBjl ? 'bjl' : (isCkm ? 'ckm' : (isOst ? 'ost' : (isOstVn ? 'ost_vnext' : (isOff ? 'off' : '')))));
@@ -1750,21 +1790,31 @@
     }
 
     const tabsHtml = `
-      <div class="wb-flip-tabs" id="m1-mode-tabs">
-        <button type="button" class="btn-sm ${isHjf ? 'active' : ''}" data-tab="hjf" title="A岗 · HJF 16列">HJF</button>
-        <button type="button" class="btn-sm ${isOst ? 'active' : ''}" data-tab="ost" title="A岗 · OST(旧) 16列">OST</button>
-        <button type="button" class="btn-sm ${isOstVn ? 'active' : ''}" data-tab="ost_vnext" title="A岗 · OST(新) 按 HJF 16列">OST(新)</button>
-        <button type="button" class="btn-sm ${isKps ? 'active' : ''}" data-tab="kps" title="B岗 · KPS 14列">KPS</button>
-        <button type="button" class="btn-sm ${isBjl ? 'active' : ''}" data-tab="bjl" title="B岗 · BJL 16列（按 HJF 模板）">BJL</button>
-        <button type="button" class="btn-sm ${isCkm ? 'active' : ''}" data-tab="ckm" title="B岗 · CKM 16列（按 HJF 模板）">CKM</button>
-        <button type="button" class="btn-sm ${isOff ? 'active' : ''}" data-tab="offbook">不在帐</button>
-        <button type="button" class="btn-sm ${isDeliv ? 'active' : ''}" data-tab="delivery">配送明细</button>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div style="display:inline-flex;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;background:#f1f5f9;" title="切换开单岗位：A岗(HJF+OST) ｜ B岗(KPS+BJL+CKM)">
+          <button type="button" id="m1-desk-a" class="btn-sm" style="border:none;border-radius:0;padding:4px 9px;font-weight:700;${!isDeskBNav ? 'background:#1e293b;color:#fff;' : 'background:transparent;color:#475569;'}">A岗</button>
+          <button type="button" id="m1-desk-b" class="btn-sm" style="border:none;border-radius:0;padding:4px 9px;font-weight:700;${isDeskBNav ? 'background:#0f766e;color:#fff;' : 'background:transparent;color:#475569;'}">B岗</button>
+        </div>
+        <div class="wb-flip-tabs" id="m1-mode-tabs">
+          ${!isDeskBNav ? `
+            <button type="button" class="btn-sm ${isHjf ? 'active' : ''}" data-tab="hjf" title="A岗 · HJF 16列">HJF</button>
+            <button type="button" class="btn-sm ${isOst ? 'active' : ''}" data-tab="ost" title="A岗 · OST(旧) 16列">OST</button>
+            <button type="button" class="btn-sm ${isOstVn ? 'active' : ''}" data-tab="ost_vnext" title="A岗 · OST(新) 按 HJF 16列">OST(新)</button>
+          ` : `
+            <button type="button" class="btn-sm ${isKps ? 'active' : ''}" data-tab="kps" title="B岗 · KPS 14列">KPS</button>
+            <button type="button" class="btn-sm ${isBjl ? 'active' : ''}" data-tab="bjl" title="B岗 · BJL 16列（按 HJF 模板）">BJL</button>
+            <button type="button" class="btn-sm ${isCkm ? 'active' : ''}" data-tab="ckm" title="B岗 · CKM 16列（按 HJF 模板）">CKM</button>
+          `}
+          <button type="button" class="btn-sm ${isOff ? 'active' : ''}" data-tab="offbook">不在帐</button>
+          <button type="button" class="btn-sm ${isDeliv ? 'active' : ''}" data-tab="delivery">配送明细</button>
+        </div>
       </div>
     `;
 
     // ==================== 视图 A：配送明细（A岗 HJF+OST ｜ B岗 KPS+BJL+CKM 双岗位同步） ====================
     if (isDeliv) {
-      const isDeskB = delivState.deskGroup === 'kps_bjl_ckm';
+      delivState.deskGroup = isDeskBNav ? 'kps_bjl_ckm' : 'hjf_ost';
+      const isDeskB = isDeskBNav;
       const sum = computeDeliverySummary(delivState.dateFilter, delivState.deskGroup);
       const docRows = (delivState.activeCat === 'ALL'
         ? sum.validDocs
@@ -1790,10 +1840,6 @@
           <div class="panel-title">
             ${tabsHtml}
             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-              <div style="display:inline-flex;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;background:#f8fafc;" title="两大开单岗位配送分开同步统计">
-                <button type="button" id="d-desk-a" class="btn-sm" style="border:none;border-radius:0;padding:4px 10px;font-weight:700;${!isDeskB ? 'background:#2563eb;color:#fff;' : 'background:transparent;color:#475569;'}">A岗 · HJF+OST</button>
-                <button type="button" id="d-desk-b" class="btn-sm" style="border:none;border-radius:0;padding:4px 10px;font-weight:700;${isDeskB ? 'background:#0f766e;color:#fff;' : 'background:transparent;color:#475569;'}">B岗 · KPS+BJL+CKM</button>
-              </div>
               <select id="d-date-sel" style="height:30px;border:1px solid #cbd5e1;border-radius:7px;padding:0 8px;font-size:12.5px;">
                 <option value="ALL" ${delivState.dateFilter === 'ALL' ? 'selected' : ''}>全部日期</option>
                 ${sum.availDates.map(dt => `<option value="${dt}" ${delivState.dateFilter === dt ? 'selected' : ''}>${dt}</option>`).join('')}

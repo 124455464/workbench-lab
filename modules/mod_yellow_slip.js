@@ -4616,20 +4616,27 @@
     const isBjlMode = companyMode === 'bjl';
     const isCkmMode = companyMode === 'ckm';
     const isOstVnMode = companyMode === 'ost_vnext';
+    const isDeskB = isKpsMode || isBjlMode || isCkmMode;
     const primaryBrand = isOstVnMode ? 'OST(新)' : companyMode.toUpperCase();
 
     root.innerHTML = `
       <div class="panel" style="margin-bottom:10px;">
         <div class="panel-title" style="margin-bottom:8px;">
-          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <span>📄 黄单回收核对</span>
-            <div class="wb-seg-toggle" style="display:inline-flex;align-items:center;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;background:#f8fafc;" title="两大开单岗位分组：A岗(HJF+OST) ｜ B岗(KPS+BJL+CKM)">
-              <button type="button" id="y-mode-hjf" class="btn-sm" style="border:none;border-radius:0;padding:4px 10px;${isHjfMode ? 'background:#1d4ed8;color:#fff;' : 'background:transparent;color:#475569;'}">HJF</button>
-              <button type="button" id="y-mode-ost-vn" class="btn-sm" style="border:none;border-radius:0;padding:4px 10px;${isOstVnMode ? 'background:#d97706;color:#fff;' : 'background:transparent;color:#475569;'}" title="A岗 · OST(新)（按 HJF 16列）">OST(新)</button>
-              <span style="width:1px;height:16px;background:#cbd5e1;display:inline-block;"></span>
-              <button type="button" id="y-mode-kps" class="btn-sm" style="border:none;border-radius:0;padding:4px 10px;${isKpsMode ? 'background:#0f766e;color:#fff;' : 'background:transparent;color:#475569;'}">KPS</button>
-              <button type="button" id="y-mode-bjl" class="btn-sm" style="border:none;border-radius:0;padding:4px 10px;${isBjlMode ? 'background:#0284c7;color:#fff;' : 'background:transparent;color:#475569;'}" title="B岗 · BJL（按 HJF 16列）">BJL</button>
-              <button type="button" id="y-mode-ckm" class="btn-sm" style="border:none;border-radius:0;padding:4px 10px;${isCkmMode ? 'background:#db2777;color:#fff;' : 'background:transparent;color:#475569;'}" title="B岗 · CKM（按 HJF 16列）">CKM</button>
+            <div style="display:inline-flex;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;background:#f1f5f9;" title="切换开单岗位：A岗(HJF+OST) ｜ B岗(KPS+BJL+CKM)">
+              <button type="button" id="y-desk-a" class="btn-sm" style="border:none;border-radius:0;padding:4px 9px;font-weight:700;${!isDeskB ? 'background:#1e293b;color:#fff;' : 'background:transparent;color:#475569;'}">A岗</button>
+              <button type="button" id="y-desk-b" class="btn-sm" style="border:none;border-radius:0;padding:4px 9px;font-weight:700;${isDeskB ? 'background:#0f766e;color:#fff;' : 'background:transparent;color:#475569;'}">B岗</button>
+            </div>
+            <div class="wb-seg-toggle" style="display:inline-flex;align-items:center;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;background:#f8fafc;">
+              ${!isDeskB ? `
+                <button type="button" id="y-mode-hjf" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isHjfMode ? 'background:#1d4ed8;color:#fff;' : 'background:transparent;color:#475569;'}">HJF</button>
+                <button type="button" id="y-mode-ost-vn" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isOstVnMode ? 'background:#d97706;color:#fff;' : 'background:transparent;color:#475569;'}" title="A岗 · OST(新)（按 HJF 16列）">OST(新)</button>
+              ` : `
+                <button type="button" id="y-mode-kps" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isKpsMode ? 'background:#0f766e;color:#fff;' : 'background:transparent;color:#475569;'}">KPS</button>
+                <button type="button" id="y-mode-bjl" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isBjlMode ? 'background:#0284c7;color:#fff;' : 'background:transparent;color:#475569;'}" title="B岗 · BJL（按 HJF 16列）">BJL</button>
+                <button type="button" id="y-mode-ckm" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isCkmMode ? 'background:#db2777;color:#fff;' : 'background:transparent;color:#475569;'}" title="B岗 · CKM（按 HJF 16列）">CKM</button>
+              `}
             </div>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
@@ -5325,6 +5332,10 @@
       const modeDesc = companyMode === 'kps' ? 'KPS (14列)' : (companyMode === 'ost_vnext' ? 'OST(新) (16列)' : `${companyMode.toUpperCase()} (16列)`);
       U.toast(`已切换至 ${modeDesc} 黄单回收台账`, 'info');
     };
+    const btnDeskA = root.querySelector('#y-desk-a');
+    const btnDeskB = root.querySelector('#y-desk-b');
+    if (btnDeskA) btnDeskA.onclick = () => switchYellowCompany('hjf');
+    if (btnDeskB) btnDeskB.onclick = () => switchYellowCompany('kps');
     const btnModeHjf = root.querySelector('#y-mode-hjf');
     const btnModeOstVn = root.querySelector('#y-mode-ost-vn');
     const btnModeKps = root.querySelector('#y-mode-kps');

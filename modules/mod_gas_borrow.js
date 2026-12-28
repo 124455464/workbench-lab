@@ -289,7 +289,7 @@
 
   function getDeptCatalog(company) {
     if (company === 'OST') return OST_DEPT_DEFAULTS;
-    if (company === 'KPS') return KPS_DEPT_DEFAULTS;
+    if (company === 'KPS' || company === 'BJL' || company === 'CKM') return KPS_DEPT_DEFAULTS;
     return HJF_DEPT_DEFAULTS;
   }
 
@@ -1825,7 +1825,7 @@
     const offComp = normCompany(state.offForm.company);
     const gasPersonOptions = resolveCachedPersons(gasComp, state.gasForm.dept);
     const offPersonOptions = resolveCachedPersons(offComp, state.offForm.dept);
-    const gasDeptListId = gasComp === 'OST' ? 'gb-dept-list-ost' : 'gb-dept-list-hjf';
+    const gasDeptListId = gasComp === 'OST' ? 'gb-dept-list-ost' : ((gasComp === 'KPS' || gasComp === 'BJL' || gasComp === 'CKM') ? 'gb-dept-list-kps' : 'gb-dept-list-hjf');
     const offDeptListId = 'gb-dept-list-off';
 
     root.innerHTML = `
@@ -1904,6 +1904,9 @@
       </datalist>
       <datalist id="gb-dept-list-ost">
         ${OST_DEPT_DEFAULTS.map(d => `<option value="${esc(d.std)}"></option>`).join('')}
+      </datalist>
+      <datalist id="gb-dept-list-kps">
+        ${KPS_DEPT_DEFAULTS.map(d => `<option value="${esc(d.std)}"></option>`).join('')}
       </datalist>
       <datalist id="gb-dept-list-off">
         ${OFFBOOK_SLIP_DEPT_LABELS.map(d => `<option value="${esc(d.std)}">${esc(d.out)}</option>`).join('')}
@@ -2390,7 +2393,7 @@
           else if (nextComp === 'HJF' && formObj.dept === '安环部') formObj.dept = '安全部';
           if (deptInp) {
             if (formObj !== state.offForm) {
-              deptInp.setAttribute('list', nextComp === 'OST' ? 'gb-dept-list-ost' : 'gb-dept-list-hjf');
+              deptInp.setAttribute('list', nextComp === 'OST' ? 'gb-dept-list-ost' : ((nextComp === 'KPS' || nextComp === 'BJL' || nextComp === 'CKM') ? 'gb-dept-list-kps' : 'gb-dept-list-hjf'));
             }
             deptInp.value = formObj.dept;
           }

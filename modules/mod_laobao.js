@@ -240,6 +240,9 @@
     cnRosterCount: 0,
     cnRosterHjfCount: 0,
     cnRosterOstCount: 0,
+    cnRosterKpsCount: 0,
+    cnRosterBjlCount: 0,
+    cnRosterCkmCount: 0,
     cnRosterOtherCount: 0,
     cnRosterFileName: '',
     cnById: {},
@@ -247,6 +250,10 @@
     idRosterCount: 0,
     idRosterHjfCount: 0,
     idRosterOstCount: 0,
+    idRosterKpsCount: 0,
+    idRosterBjlCount: 0,
+    idRosterCkmCount: 0,
+    idRosterOtherCount: 0,
     idRosterFileName: '',
     idByNik: {},
     idResignCount: 0,
@@ -1102,9 +1109,7 @@
 
   function recountCnRosters(byId, byName) {
     const seen = new Set();
-    let hjfCnt = 0;
-    let ostCnt = 0;
-    let otherCnt = 0;
+    let hjfCnt = 0, ostCnt = 0, kpsCnt = 0, bjlCnt = 0, ckmCnt = 0, otherCnt = 0;
     const countRec = (rec) => {
       if (!rec) return;
       const co = String(rec.company || '未知').toUpperCase();
@@ -1113,13 +1118,35 @@
       seen.add(pk);
       if (co === 'HJF') hjfCnt++;
       else if (co === 'OST') ostCnt++;
+      else if (co === 'KPS') kpsCnt++;
+      else if (co === 'BJL') bjlCnt++;
+      else if (co === 'CKM') ckmCnt++;
       else otherCnt++;
     };
     Object.values(byId || {}).forEach(countRec);
     Object.values(byName || {}).forEach(arr => {
       if (Array.isArray(arr)) arr.forEach(countRec);
     });
-    return { hjfCnt, ostCnt, otherCnt, total: hjfCnt + ostCnt + otherCnt };
+    return { hjfCnt, ostCnt, kpsCnt, bjlCnt, ckmCnt, otherCnt, total: hjfCnt + ostCnt + kpsCnt + bjlCnt + ckmCnt + otherCnt };
+  }
+
+  function recountIdRosters(byNik) {
+    const seen = new Set();
+    let hjfCnt = 0, ostCnt = 0, kpsCnt = 0, bjlCnt = 0, ckmCnt = 0, otherCnt = 0;
+    Object.values(byNik || {}).forEach(rec => {
+      if (!rec) return;
+      const co = String(rec.company || 'HJF').toUpperCase();
+      const pk = `${co}|${rec.nik || rec.name || ''}`;
+      if (seen.has(pk)) return;
+      seen.add(pk);
+      if (co === 'HJF') hjfCnt++;
+      else if (co === 'OST') ostCnt++;
+      else if (co === 'KPS') kpsCnt++;
+      else if (co === 'BJL') bjlCnt++;
+      else if (co === 'CKM') ckmCnt++;
+      else otherCnt++;
+    });
+    return { hjfCnt, ostCnt, kpsCnt, bjlCnt, ckmCnt, otherCnt, total: hjfCnt + ostCnt + kpsCnt + bjlCnt + ckmCnt + otherCnt };
   }
 
   async function saveLocalRosters() {
@@ -1134,11 +1161,18 @@
           cnRosterFileName: state.cnRosterFileName,
           cnRosterHjfCount: state.cnRosterHjfCount,
           cnRosterOstCount: state.cnRosterOstCount,
+          cnRosterKpsCount: state.cnRosterKpsCount,
+          cnRosterBjlCount: state.cnRosterBjlCount,
+          cnRosterCkmCount: state.cnRosterCkmCount,
           cnRosterOtherCount: state.cnRosterOtherCount,
           idByNik: state.idByNik,
           idRosterCount: state.idRosterCount,
           idRosterHjfCount: state.idRosterHjfCount,
           idRosterOstCount: state.idRosterOstCount,
+          idRosterKpsCount: state.idRosterKpsCount,
+          idRosterBjlCount: state.idRosterBjlCount,
+          idRosterCkmCount: state.idRosterCkmCount,
+          idRosterOtherCount: state.idRosterOtherCount,
           idRosterFileName: state.idRosterFileName,
           idResignByNik: state.idResignByNik,
           idResignByName: state.idResignByName,
@@ -1170,18 +1204,25 @@
       viewMode: state.viewMode,
       cnRosterHjfCount: state.cnRosterHjfCount,
       cnRosterOstCount: state.cnRosterOstCount,
+      cnRosterKpsCount: state.cnRosterKpsCount,
+      cnRosterBjlCount: state.cnRosterBjlCount,
+      cnRosterCkmCount: state.cnRosterCkmCount,
       cnRosterOtherCount: state.cnRosterOtherCount,
       cnRosterCount: state.cnRosterCount,
       cnRosterFileName: state.cnRosterFileName,
       idRosterCount: state.idRosterCount,
       idRosterHjfCount: state.idRosterHjfCount,
       idRosterOstCount: state.idRosterOstCount,
+      idRosterKpsCount: state.idRosterKpsCount,
+      idRosterBjlCount: state.idRosterBjlCount,
+      idRosterCkmCount: state.idRosterCkmCount,
+      idRosterOtherCount: state.idRosterOtherCount,
       idRosterFileName: state.idRosterFileName,
       idResignCount: state.idResignCount,
       idResignFileName: state.idResignFileName,
       workshops: state.workshops,
       workshopFilter: state.workshopFilter,
-            selectedWorkshops: state.selectedWorkshops,
+      selectedWorkshops: state.selectedWorkshops,
       deductEntries: state.deductEntries,
       deductManualKeys: state.deductManualKeys,
       deductFileName: state.deductFileName,
@@ -1193,7 +1234,7 @@
     const saved = await WB.Store.load('mod_laobao');
     // 严格校验 schemaVer，彻底清除旧版本所有错误残留缓存
     if (saved && saved.schemaVer === SCHEMA_VER) {
-            state.viewMode = saved.viewMode || 'items';
+      state.viewMode = saved.viewMode || 'items';
       state.deductEntries = Array.isArray(saved.deductEntries) ? saved.deductEntries : [];
       state.deductManualKeys = Array.isArray(saved.deductManualKeys) ? saved.deductManualKeys : [];
       state.deductFileName = saved.deductFileName || '';
@@ -1225,7 +1266,7 @@
     } else {
       state.workshops = [];
       state.selectedWorkshops = [];
-            state.workshopFilter = 'ALL';
+      state.workshopFilter = 'ALL';
       state.deductEntries = [];
       state.deductManualKeys = [];
       state.deductFileName = '';
@@ -1238,37 +1279,38 @@
       state.cnById = rosters.cnById || {};
       state.cnByName = rosters.cnByName || {};
       const hasCnData = Object.keys(state.cnById).length > 0 || Object.keys(state.cnByName).length > 0;
-      let cnHjf = hasCnData ? (rosters.cnRosterHjfCount || 0) : 0;
-      let cnOst = hasCnData ? (rosters.cnRosterOstCount || 0) : 0;
-      let cnOther = hasCnData ? (rosters.cnRosterOtherCount || 0) : 0;
-      if (hasCnData && (cnHjf + cnOst + cnOther === 0)) {
-        const cnts = recountCnRosters(state.cnById, state.cnByName);
-        cnHjf = cnts.hjfCnt;
-        cnOst = cnts.ostCnt;
-        cnOther = cnts.otherCnt;
-      }
-      state.cnRosterHjfCount = cnHjf;
-      state.cnRosterOstCount = cnOst;
-      state.cnRosterOtherCount = cnOther;
-      state.cnRosterCount = hasCnData ? (rosters.cnRosterCount || (cnHjf + cnOst + cnOther)) : 0;
-      state.cnRosterFileName = state.cnRosterCount ? (rosters.cnRosterFileName || '') : '';
+      const cnCnts = hasCnData ? recountCnRosters(state.cnById, state.cnByName) : { hjfCnt: 0, ostCnt: 0, kpsCnt: 0, bjlCnt: 0, ckmCnt: 0, otherCnt: 0, total: 0 };
+      state.cnRosterHjfCount = cnCnts.hjfCnt;
+      state.cnRosterOstCount = cnCnts.ostCnt;
+      state.cnRosterKpsCount = cnCnts.kpsCnt;
+      state.cnRosterBjlCount = cnCnts.bjlCnt;
+      state.cnRosterCkmCount = cnCnts.ckmCnt;
+      state.cnRosterOtherCount = cnCnts.otherCnt;
+      state.cnRosterCount = cnCnts.total;
+      state.cnRosterFileName = cnCnts.total ? (rosters.cnRosterFileName || '') : '';
 
       state.idByNik = rosters.idByNik || {};
-      state.idRosterCount = Object.keys(state.idByNik).length ? (rosters.idRosterCount || 0) : 0;
-      state.idRosterHjfCount = state.idRosterCount ? (rosters.idRosterHjfCount || 0) : 0;
-      state.idRosterOstCount = state.idRosterCount ? (rosters.idRosterOstCount || 0) : 0;
-      state.idRosterFileName = state.idRosterCount ? (rosters.idRosterFileName || '') : '';
+      const hasIdData = Object.keys(state.idByNik).length > 0;
+      const idCnts = hasIdData ? recountIdRosters(state.idByNik) : { hjfCnt: 0, ostCnt: 0, kpsCnt: 0, bjlCnt: 0, ckmCnt: 0, otherCnt: 0, total: 0 };
+      state.idRosterHjfCount = idCnts.hjfCnt;
+      state.idRosterOstCount = idCnts.ostCnt;
+      state.idRosterKpsCount = idCnts.kpsCnt;
+      state.idRosterBjlCount = idCnts.bjlCnt;
+      state.idRosterCkmCount = idCnts.ckmCnt;
+      state.idRosterOtherCount = idCnts.otherCnt;
+      state.idRosterCount = idCnts.total;
+      state.idRosterFileName = idCnts.total ? (rosters.idRosterFileName || '') : '';
 
       state.idResignByNik = rosters.idResignByNik || {};
       state.idResignByName = rosters.idResignByName || {};
-                  state.idResignCount = (Object.keys(state.idResignByNik).length || Object.keys(state.idResignByName).length) ? (rosters.idResignCount || 0) : 0;
+      state.idResignCount = (Object.keys(state.idResignByNik).length || Object.keys(state.idResignByName).length) ? (rosters.idResignCount || 0) : 0;
       state.idResignFileName = state.idResignCount ? (rosters.idResignFileName || '') : '';
     } else {
       const hasCnData = Object.keys(state.cnById).length > 0 || Object.keys(state.cnByName).length > 0;
       state.cnRosterCount = hasCnData ? state.cnRosterCount : 0;
-      if (!state.cnRosterCount) { state.cnRosterHjfCount = 0; state.cnRosterOstCount = 0; state.cnRosterOtherCount = 0; }
+      if (!state.cnRosterCount) { state.cnRosterHjfCount = 0; state.cnRosterOstCount = 0; state.cnRosterKpsCount = 0; state.cnRosterBjlCount = 0; state.cnRosterCkmCount = 0; state.cnRosterOtherCount = 0; }
       state.idRosterCount = Object.keys(state.idByNik).length ? state.idRosterCount : 0;
-      if (!state.idRosterCount) { state.idRosterHjfCount = 0; state.idRosterOstCount = 0; }
+      if (!state.idRosterCount) { state.idRosterHjfCount = 0; state.idRosterOstCount = 0; state.idRosterKpsCount = 0; state.idRosterBjlCount = 0; state.idRosterCkmCount = 0; state.idRosterOtherCount = 0; }
       state.idResignCount = (Object.keys(state.idResignByNik).length || Object.keys(state.idResignByName).length) ? state.idResignCount : 0;
     }
   }
@@ -1337,7 +1379,7 @@
     if (/OST|OBI\s*SINAR\s*TIMUR|电厂[（(]O/.test(s)) return 'OST';
     if (/HJF|HALMAHERA|电厂[（(]H/.test(s)) return 'HJF';
     if (/KARUNIA\s*PERMAI/.test(s)) return 'KPS';
-    const m = s.match(/\b(KPS|CKM|BJL|HJS|ONC|HPL|DPL)\b/) || s.match(/^(KPS|CKM|BJL|HJS|ONC|HPL|DPL)/);
+    const m = s.match(/(?:^|[^A-Z])(KPS|CKM|BJL|HJS|ONC|HPL|DPL)(?:[^A-Z]|$)/);
     if (m) return m[1];
     return fallback;
   }
@@ -1915,20 +1957,31 @@
       mergedByName[nameKey].push(...recs);
     });
 
-    const { hjfCnt, ostCnt, otherCnt, total } = recountCnRosters(mergedById, mergedByName);
+    const cnCnts = recountCnRosters(mergedById, mergedByName);
     state.cnById = mergedById;
     state.cnByName = mergedByName;
-    state.cnRosterHjfCount = hjfCnt;
-    state.cnRosterOstCount = ostCnt;
-    state.cnRosterOtherCount = otherCnt;
-    state.cnRosterCount = total;
+    state.cnRosterHjfCount = cnCnts.hjfCnt;
+    state.cnRosterOstCount = cnCnts.ostCnt;
+    state.cnRosterKpsCount = cnCnts.kpsCnt;
+    state.cnRosterBjlCount = cnCnts.bjlCnt;
+    state.cnRosterCkmCount = cnCnts.ckmCnt;
+    state.cnRosterOtherCount = cnCnts.otherCnt;
+    state.cnRosterCount = cnCnts.total;
     state.cnRosterFileName = file.name;
     const reCnt = state.workshops.length ? reAuditAllWorkshops() : 0;
     await saveLocalRosters();
     persistState();
     const coTag = Array.from(loadedCompanies).join('/') || forcedCompany || '中方';
     const extra = state.workshops.length ? `（已自动重核 ${state.workshops.length} 个车间，检出问题人员 ${reCnt} 人）` : '';
-    U.toast(`中方名单[${coTag}]载入成功：当前合并 HJF ${hjfCnt} / OST ${ostCnt}${otherCnt ? ` / 其他(含KPS) ${otherCnt}` : ''}（共 ${total} 人）${extra}`, 'success');
+    const cnSummary = [
+      cnCnts.hjfCnt ? `HJF ${cnCnts.hjfCnt}` : '',
+      cnCnts.ostCnt ? `OST ${cnCnts.ostCnt}` : '',
+      cnCnts.kpsCnt ? `KPS ${cnCnts.kpsCnt}` : '',
+      cnCnts.bjlCnt ? `BJL ${cnCnts.bjlCnt}` : '',
+      cnCnts.ckmCnt ? `CKM ${cnCnts.ckmCnt}` : '',
+      cnCnts.otherCnt ? `其他 ${cnCnts.otherCnt}` : ''
+    ].filter(Boolean).join(' / ');
+    U.toast(`中方名单[${coTag}]载入成功：${cnSummary || '0 人'}（共 ${cnCnts.total} 人）${extra}`, 'success');
   }
 
   async function loadIdRosterFile(file, forcedCompany = '') {
@@ -1977,7 +2030,7 @@
 
     if (newRowCnt === 0) throw new Error('未在印方名单中识别到【NIK / Nama】列');
 
-    // 按公司合并：导入 HJF 印方表时保留已有 OST 印方索引，导入 OST 印方表时保留已有 HJF 印方索引
+    // 按公司合并：导入任一公司印方表时保留其他 4 家公司已有索引
     const mergedByNik = {};
     Object.entries(state.idByNik || {}).forEach(([k, rec]) => {
       if (rec && !loadedCompanies.has(rec.company)) mergedByNik[k] = rec;
@@ -1986,31 +2039,30 @@
       mergedByNik[k] = rec;
     });
 
-    const seenPrimary = new Set();
-    let hjfCnt = 0;
-    let ostCnt = 0;
-    let otherCnt = 0;
-    Object.values(mergedByNik).forEach(rec => {
-      const pk = `${rec.company}|${rec.nik || rec.name}`;
-      if (seenPrimary.has(pk)) return;
-      seenPrimary.add(pk);
-      if (rec.company === 'OST') ostCnt++;
-      else if (rec.company === 'HJF') hjfCnt++;
-      else otherCnt++;
-    });
-
-    const total = hjfCnt + ostCnt + otherCnt;
+    const idCnts = recountIdRosters(mergedByNik);
     state.idByNik = mergedByNik;
-    state.idRosterHjfCount = hjfCnt;
-    state.idRosterOstCount = ostCnt;
-    state.idRosterCount = total;
+    state.idRosterHjfCount = idCnts.hjfCnt;
+    state.idRosterOstCount = idCnts.ostCnt;
+    state.idRosterKpsCount = idCnts.kpsCnt;
+    state.idRosterBjlCount = idCnts.bjlCnt;
+    state.idRosterCkmCount = idCnts.ckmCnt;
+    state.idRosterOtherCount = idCnts.otherCnt;
+    state.idRosterCount = idCnts.total;
     state.idRosterFileName = file.name;
     const reCnt = state.workshops.length ? reAuditAllWorkshops() : 0;
     await saveLocalRosters();
     persistState();
     const coTag = Array.from(loadedCompanies).join('/');
     const extra = state.workshops.length ? `（已自动重核 ${state.workshops.length} 个车间，检出问题人员 ${reCnt} 人）` : '';
-    U.toast(`印方名单[${coTag}]载入成功：当前合并 HJF ${hjfCnt} / OST ${ostCnt}（共 ${total} 人）${extra}`, 'success');
+    const idSummary = [
+      idCnts.hjfCnt ? `HJF ${idCnts.hjfCnt}` : '',
+      idCnts.ostCnt ? `OST ${idCnts.ostCnt}` : '',
+      idCnts.kpsCnt ? `KPS ${idCnts.kpsCnt}` : '',
+      idCnts.bjlCnt ? `BJL ${idCnts.bjlCnt}` : '',
+      idCnts.ckmCnt ? `CKM ${idCnts.ckmCnt}` : '',
+      idCnts.otherCnt ? `其他 ${idCnts.otherCnt}` : ''
+    ].filter(Boolean).join(' / ');
+    U.toast(`印方名单[${coTag}]载入成功：${idSummary || '0 人'}（共 ${idCnts.total} 人）${extra}`, 'success');
   }
 
   async function loadIdResignRosterFile(file) {
@@ -4255,44 +4307,85 @@
     const curDesk = agg.deskGroup || 'ALL';
     const showDeskATabs = curDesk !== 'B';
     const showDeskBTabs = curDesk !== 'A';
-    const selList = state.selectedWorkshops || [];
+    const deskWorkshops = state.workshops.filter(w => {
+      const co = String(w.expectedCompany || 'HJF').toUpperCase();
+      if (curDesk === 'A') return !DESK_B_COS.has(co);
+      if (curDesk === 'B') return DESK_B_COS.has(co);
+      return true;
+    });
+    const deskFileSet = new Set(deskWorkshops.map(w => w.fileName));
+    const selList = (state.selectedWorkshops || []).filter(fn => deskFileSet.has(fn));
     const selSet = new Set(selList);
     const isAllMode = selSet.size === 0;
     const activeSingleWs = selList.length === 1
-      ? state.workshops.find(w => w.fileName === selList[0])
+      ? deskWorkshops.find(w => w.fileName === selList[0])
       : null;
     const isMultiSheetWs = (w) => Boolean(w && Array.isArray(w.availableSheets) && w.availableSheets.length > 1);
     const sheetConfigWs = (state.sheetConfigFile
-      ? state.workshops.find(w => w.fileName === state.sheetConfigFile && isMultiSheetWs(w))
+      ? deskWorkshops.find(w => w.fileName === state.sheetConfigFile && isMultiSheetWs(w))
       : null) || (activeSingleWs && isMultiSheetWs(activeSingleWs) ? activeSingleWs : null);
 
-    const hjfWsCnt = state.workshops.filter(w => (w.expectedCompany || 'HJF') === 'HJF').length;
-    const ostWsCnt = state.workshops.filter(w => w.expectedCompany === 'OST').length;
-    const hasHjfWs = hjfWsCnt > 0;
-    const hasOstWs = ostWsCnt > 0;
+    const CO_META = {
+      HJF: { color: '#2563eb', bg: '#eff6ff', border: '#93c5fd', badgeBg: '#dbeafe', badgeColor: '#1d4ed8', cn: state.cnRosterHjfCount || 0, id: state.idRosterHjfCount || 0 },
+      OST: { color: '#0f766e', bg: '#f0fdfa', border: '#5eead4', badgeBg: '#ccfbf1', badgeColor: '#0f766e', cn: state.cnRosterOstCount || 0, id: state.idRosterOstCount || 0 },
+      KPS: { color: '#7c3aed', bg: '#f5f3ff', border: '#c4b5fd', badgeBg: '#ede9fe', badgeColor: '#6d28d9', cn: state.cnRosterKpsCount || 0, id: state.idRosterKpsCount || 0 },
+      BJL: { color: '#0284c7', bg: '#f0f9ff', border: '#7dd3fc', badgeBg: '#e0f2fe', badgeColor: '#0369a1', cn: state.cnRosterBjlCount || 0, id: state.idRosterBjlCount || 0 },
+      CKM: { color: '#db2777', bg: '#fdf2f8', border: '#f9a8d4', badgeBg: '#fce7f3', badgeColor: '#be185d', cn: state.cnRosterCkmCount || 0, id: state.idRosterCkmCount || 0 }
+    };
+    const deskCos = curDesk === 'A' ? ['HJF', 'OST'] : (curDesk === 'B' ? ['KPS', 'BJL', 'CKM'] : ['HJF', 'OST', 'KPS', 'BJL', 'CKM']);
+    const wsCounts = {};
+    VALID_LAOBAO_COS.forEach(co => {
+      wsCounts[co] = deskWorkshops.filter(w => String(w.expectedCompany || 'HJF').toUpperCase() === co).length;
+    });
     const missingParts = [];
-    if (!state.cnRosterCount) missingParts.push('【中方人员名单】');
-    if (hasHjfWs && !state.idRosterHjfCount) missingParts.push('【HJF 印方名单】');
-    if (hasOstWs && !state.idRosterOstCount) missingParts.push('【OST 印方名单】');
+    if (deskWorkshops.length > 0 && !state.cnRosterCount) missingParts.push('【中方人员名单】');
+    deskCos.forEach(co => {
+      if (wsCounts[co] > 0 && !CO_META[co].id) missingParts.push(`【${co} 印方名单】`);
+    });
+
+    const rosterPillParts = deskCos.map(co => `${co} ${CO_META[co].cn}/${CO_META[co].id}`);
+    const hasActiveDeskRoster = deskCos.some(co => CO_META[co].cn > 0 || CO_META[co].id > 0);
+    const activeCoMeta = CO_META[activeCo] || CO_META.HJF;
+    const renderRosterItem = (co, side) => {
+      const m = CO_META[co];
+      const cnt = side === 'cn' ? m.cn : m.id;
+      const sideTxt = side === 'cn' ? '中方' : '印方';
+      return `<div style="display:inline-flex;align-items:center;gap:5px;">
+        <button type="button" class="btn l-roster-up" data-up-${side}="${co}" style="padding:4px 9px;font-size:12px;border-color:${m.border};color:${m.badgeColor};background:#fff;" title="点击或直接拖入 ${co} ${sideTxt}花名册">${co} ${sideTxt}</button>
+        <input type="file" id="l-in-${side}-${co.toLowerCase()}" accept=".xlsx,.xls,.csv" multiple class="hidden-input" />
+        <span class="pill ${cnt ? 'pill-green' : 'pill-orange'}" style="display:inline-flex;align-items:center;gap:3px;font-size:11px;">
+          ${cnt ? `${cnt}人 <button type="button" class="l-roster-clr" data-clr-${side}="${co}" title="清空 ${co} ${sideTxt}名单" style="border:none;background:transparent;color:inherit;cursor:pointer;font-weight:700;padding:0 2px;line-height:1;">×</button>` : '未导'}
+        </span>
+      </div>`;
+    };
 
     root.innerHTML = `
       <div class="panel">
-        <div class="panel-title" style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;">
+        <div class="panel-title" style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
           <span>🦺 劳保发放统计</span>
-          <span class="pill ${isAllMode ? 'pill-blue' : 'pill-orange'}">${isAllMode ? `${agg.scopedCount}/${state.workshops.length} 份` : `已选 ${agg.scopedCount}/${state.workshops.length} 份`}</span>
           <div style="display:inline-flex;align-items:center;gap:2px;background:#f8fafc;padding:2px 3px;border-radius:8px;border:1px solid #cbd5e1;" title="按开单岗位分组同步工作：A岗(HJF+OST) ｜ B岗(KPS+BJL+CKM)">
-            <button type="button" id="l-desk-all" style="border:none;border-radius:6px;padding:3px 8px;font-size:11.5px;font-weight:700;cursor:pointer;background:${curDesk === 'ALL' ? '#334155' : 'transparent'};color:${curDesk === 'ALL' ? '#fff' : '#475569'};">全部</button>
-            <button type="button" id="l-desk-a" style="border:none;border-radius:6px;padding:3px 8px;font-size:11.5px;font-weight:700;cursor:pointer;background:${curDesk === 'A' ? '#2563eb' : 'transparent'};color:${curDesk === 'A' ? '#fff' : '#475569'};">A岗·HJF+OST</button>
-            <button type="button" id="l-desk-b" style="border:none;border-radius:6px;padding:3px 8px;font-size:11.5px;font-weight:700;cursor:pointer;background:${curDesk === 'B' ? '#0f766e' : 'transparent'};color:${curDesk === 'B' ? '#fff' : '#475569'};">B岗·KPS+BJL+CKM</button>
+            <button type="button" id="l-desk-all" style="border:none;border-radius:6px;padding:3px 9px;font-size:11.5px;font-weight:700;cursor:pointer;background:${curDesk === 'ALL' ? '#334155' : 'transparent'};color:${curDesk === 'ALL' ? '#fff' : '#475569'};">全部</button>
+            <button type="button" id="l-desk-a" style="border:none;border-radius:6px;padding:3px 9px;font-size:11.5px;font-weight:700;cursor:pointer;background:${curDesk === 'A' ? '#2563eb' : 'transparent'};color:${curDesk === 'A' ? '#fff' : '#475569'};">A岗·HJF+OST</button>
+            <button type="button" id="l-desk-b" style="border:none;border-radius:6px;padding:3px 9px;font-size:11.5px;font-weight:700;cursor:pointer;background:${curDesk === 'B' ? '#0f766e' : 'transparent'};color:${curDesk === 'B' ? '#fff' : '#475569'};">B岗·KPS+BJL+CKM</button>
           </div>
-          <div style="display:inline-flex;align-items:center;gap:3px;margin-left:auto;background:#f1f5f9;padding:3px 4px;border-radius:9px;border:1px solid #cbd5e1;" title="选择拖入或导入的车间劳保表归属公司">
-            <span style="font-size:11.5px;color:#475569;font-weight:600;padding:0 4px;">导入：</span>
-            <button type="button" id="l-co-hjf" style="border:none;border-radius:6px;padding:3px 9px;font-size:12px;font-weight:700;cursor:pointer;background:${activeCo === 'HJF' ? '#2563eb' : 'transparent'};color:${activeCo === 'HJF' ? '#fff' : '#475569'};">HJF</button>
-            <button type="button" id="l-co-ost" style="border:none;border-radius:6px;padding:3px 9px;font-size:12px;font-weight:700;cursor:pointer;background:${activeCo === 'OST' ? '#0f766e' : 'transparent'};color:${activeCo === 'OST' ? '#fff' : '#475569'};">OST</button>
-            <span style="width:1px;height:14px;background:#cbd5e1;display:inline-block;"></span>
-            <button type="button" id="l-co-kps" style="border:none;border-radius:6px;padding:3px 9px;font-size:12px;font-weight:700;cursor:pointer;background:${activeCo === 'KPS' ? '#7c3aed' : 'transparent'};color:${activeCo === 'KPS' ? '#fff' : '#475569'};">KPS</button>
-            <button type="button" id="l-co-bjl" style="border:none;border-radius:6px;padding:3px 9px;font-size:12px;font-weight:700;cursor:pointer;background:${activeCo === 'BJL' ? '#0284c7' : 'transparent'};color:${activeCo === 'BJL' ? '#fff' : '#475569'};">BJL</button>
-            <button type="button" id="l-co-ckm" style="border:none;border-radius:6px;padding:3px 9px;font-size:12px;font-weight:700;cursor:pointer;background:${activeCo === 'CKM' ? '#db2777' : 'transparent'};color:${activeCo === 'CKM' ? '#fff' : '#475569'};">CKM</button>
+          <div style="display:inline-flex;align-items:center;gap:6px;margin-left:auto;flex-wrap:wrap;">
+            ${curDesk === 'ALL' ? `
+              <select id="l-co-sel" style="height:30px;border:1px solid #cbd5e1;border-radius:7px;padding:0 8px;font-size:12px;font-weight:700;color:${activeCoMeta.badgeColor};background:#fff;" title="选择导入车间劳保表的归属公司">
+                ${VALID_LAOBAO_COS.map(co => `<option value="${co}" ${activeCo === co ? 'selected' : ''}>归属：${co}</option>`).join('')}
+              </select>
+            ` : `
+              <div style="display:inline-flex;align-items:center;gap:2px;background:#f1f5f9;padding:2px 3px;border-radius:8px;border:1px solid #cbd5e1;" title="选择拖入或导入的车间劳保表归属公司">
+                ${deskCos.map(co => {
+                  const m = CO_META[co];
+                  const on = activeCo === co;
+                  return `<button type="button" class="l-co-btn" data-co="${co}" style="border:none;border-radius:6px;padding:3px 9px;font-size:11.5px;font-weight:700;cursor:pointer;background:${on ? m.color : 'transparent'};color:${on ? '#fff' : '#475569'};">${co}</button>`;
+                }).join('')}
+              </div>
+            `}
+            <button class="btn btn-primary" id="l-up-ws" style="background:${activeCoMeta.color};border-color:${activeCoMeta.color};" title="点击选择或直接把 ${activeCo} 车间劳保表拖到此处">📂 导入${activeCo}</button>
+            <input type="file" id="l-in-ws" accept=".xlsx,.xls,.csv" multiple class="hidden-input" />
+            <button class="btn btn-success" id="l-exp" ${!deskWorkshops.length ? 'disabled' : ''} title="${isAllMode ? '导出当前岗位全部汇总 (.xlsx)' : `导出已选 ${selList.length} 份汇总 (.xlsx)`}">${isAllMode ? '💾 导出' : `💾 导出(${selList.length})`}</button>
+            <button class="btn" id="l-tools-btn" title="5家公司中/印花名册底库管理与工具箱">⚙️ 更多</button>
           </div>
         </div>
         <div class="kpi-grid">
@@ -4302,98 +4395,89 @@
           <div class="kpi-card green"><div class="kpi-label">劳保种类</div><div class="kpi-val">${agg.itemRows.length}</div></div>
         </div>
 
-        <div class="toolbar">
-          <button class="btn btn-primary" id="l-up-ws" style="${activeCo === 'OST' ? 'background:#0f766e;border-color:#0f766e;' : (activeCo === 'KPS' ? 'background:#7c3aed;border-color:#7c3aed;' : (activeCo === 'BJL' ? 'background:#0284c7;border-color:#0284c7;' : (activeCo === 'CKM' ? 'background:#db2777;border-color:#db2777;' : '')))}" title="点击选择或直接把 ${activeCo} 车间劳保表拖到此处">📂 导入${activeCo}</button>
-          <input type="file" id="l-in-ws" accept=".xlsx,.xls,.csv" multiple class="hidden-input" />
-          ${state.workshops.length > 0 ? `
-            <select id="l-ws-filter">
-              <option value="ALL" ${isAllMode ? 'selected' : ''}>全部 (${state.workshops.length} 份)</option>
-              ${selList.length > 1 ? `<option value="MULTI" selected>✅ 已选 (${selList.length}/${state.workshops.length} 份)</option>` : ''}
-              ${state.workshops.map(w => `<option value="${U.escHtml(w.fileName)}" ${selList.length === 1 && w.fileName === selList[0] ? 'selected' : ''}>[${U.escHtml(w.expectedCompany || 'HJF')}] ${U.escHtml(w.fileName)}</option>`).join('')}
-            </select>
-            ${activeSingleWs ? `<button class="btn" id="l-del-cur-ws" style="color:#dc2626;border-color:#fca5a5;background:#fef2f2;" title="移除当前选中的车间表">✕ 移除</button>` : ''}
-          ` : ''}
-          <span class="pill ${state.cnRosterCount && state.idRosterCount ? 'pill-green' : 'pill-orange'}" style="font-size:11.5px;" title="已导入中/印花名册人数">
-            名单：HJF中${state.cnRosterHjfCount || 0} / OST中${state.cnRosterOstCount || 0}${state.cnRosterOtherCount ? ` / 其他${state.cnRosterOtherCount}` : ''} / HJF印${state.idRosterHjfCount || 0} / OST印${state.idRosterOstCount || 0}${state.idResignCount ? ` / 离${state.idResignCount}` : ''}
-          </span>
-          <span style="flex:1"></span>
-          <button class="btn btn-success" id="l-exp" ${!state.workshops.length ? 'disabled' : ''} title="${isAllMode ? '导出全部汇总 (.xlsx)' : `导出已选 ${selList.length} 份汇总 (.xlsx)`}">${isAllMode ? '💾 导出' : `💾 导出(${selList.length})`}</button>
-          <button class="btn" id="l-tools-btn" title="中/印花名册底库管理与工具箱">⚙️ 更多</button>
-        </div>
-
         <div id="l-tools-vault" style="display:none;flex-direction:column;gap:10px;width:100%;">
-          <div style="width:100%;box-sizing:border-box;display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 12px;border:1px solid #bfdbfe;background:#eff6ff;border-radius:10px;">
-            <span style="font-weight:700;font-size:12.5px;color:#1e3a8a;margin-right:4px;">中方人员名单</span>
-            <button class="btn" id="l-up-cn-hjf" style="border-color:#93c5fd;color:#1d4ed8;background:#fff;" title="点击选择或直接拖入 HJF 中方人员名单（兼容含 KPS 合表）">1A. HJF 中方名单 · 点击/拖入</button>
-            <input type="file" id="l-in-cn-hjf" accept=".xlsx,.xls" multiple class="hidden-input" />
-            <span class="pill ${(state.cnRosterHjfCount || state.cnRosterOtherCount) ? 'pill-green' : 'pill-orange'}" style="display:inline-flex;align-items:center;gap:4px;">
-              ${(state.cnRosterHjfCount || state.cnRosterOtherCount) ? `HJF 中方：${state.cnRosterHjfCount || 0} 人${state.cnRosterOtherCount ? ` (+其他${state.cnRosterOtherCount})` : ''} <button type="button" id="l-clear-cn-hjf" title="清空 HJF/其他 中方名单" style="border:none;background:transparent;color:inherit;cursor:pointer;font-weight:700;padding:0 2px;line-height:1;">×</button>` : '未导入 HJF 中方'}
-            </span>
-
-            <button class="btn" id="l-up-cn-ost" style="border-color:#5eead4;color:#0f766e;background:#fff;" title="点击选择或直接拖入 OST 中方人员名单">1B. OST 中方名单 · 点击/拖入</button>
-            <input type="file" id="l-in-cn-ost" accept=".xlsx,.xls" multiple class="hidden-input" />
-            <span class="pill ${state.cnRosterOstCount ? 'pill-green' : 'pill-orange'}" style="display:inline-flex;align-items:center;gap:4px;">
-              ${state.cnRosterOstCount ? `OST 中方：${state.cnRosterOstCount} 人 <button type="button" id="l-clear-cn-ost" title="清空 OST 中方名单" style="border:none;background:transparent;color:inherit;cursor:pointer;font-weight:700;padding:0 2px;line-height:1;">×</button>` : '未导入 OST 中方'}
-            </span>
+          <div style="width:100%;box-sizing:border-box;display:flex;flex-direction:column;gap:8px;padding:10px 12px;border:1px solid #bfdbfe;background:#eff6ff;border-radius:10px;">
+            <div style="font-weight:700;font-size:12.5px;color:#1e3a8a;">A岗名单（HJF / OST）· 支持直接拖入按钮</div>
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
+              ${renderRosterItem('HJF', 'cn')}
+              ${renderRosterItem('OST', 'cn')}
+              <span style="width:1px;height:16px;background:#bfdbfe;"></span>
+              ${renderRosterItem('HJF', 'id')}
+              ${renderRosterItem('OST', 'id')}
+            </div>
           </div>
 
-          <div style="width:100%;box-sizing:border-box;display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 12px;border:1px solid #99f6e4;background:#f0fdfa;border-radius:10px;">
-            <span style="font-weight:700;font-size:12.5px;color:#115e59;margin-right:4px;">印方人员名单</span>
-            <button class="btn" id="l-up-id-hjf" style="border-color:#93c5fd;color:#1d4ed8;background:#fff;" title="点击选择或直接拖入 HJF 印方人员名单">2A. HJF 印方名单 · 点击/拖入</button>
-            <input type="file" id="l-in-id-hjf" accept=".xlsx,.xls" multiple class="hidden-input" />
-            <span class="pill ${state.idRosterHjfCount ? 'pill-green' : 'pill-orange'}" style="display:inline-flex;align-items:center;gap:4px;">
-              ${state.idRosterHjfCount ? `HJF 印方：${state.idRosterHjfCount} 人 <button type="button" id="l-clear-id-hjf" title="清空 HJF 印方名单" style="border:none;background:transparent;color:inherit;cursor:pointer;font-weight:700;padding:0 2px;line-height:1;">×</button>` : '未导入 HJF 印方'}
-            </span>
+          <div style="width:100%;box-sizing:border-box;display:flex;flex-direction:column;gap:8px;padding:10px 12px;border:1px solid #99f6e4;background:#f0fdfa;border-radius:10px;">
+            <div style="font-weight:700;font-size:12.5px;color:#115e59;">B岗名单（KPS / BJL / CKM）· 支持直接拖入按钮</div>
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
+              ${renderRosterItem('KPS', 'cn')}
+              ${renderRosterItem('BJL', 'cn')}
+              ${renderRosterItem('CKM', 'cn')}
+            </div>
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
+              ${renderRosterItem('KPS', 'id')}
+              ${renderRosterItem('BJL', 'id')}
+              ${renderRosterItem('CKM', 'id')}
+            </div>
+          </div>
 
-            <button class="btn" id="l-up-id-ost" style="border-color:#5eead4;color:#0f766e;background:#fff;" title="点击选择或直接拖入 OST 印方人员名单">2B. OST 印方名单 · 点击/拖入</button>
-            <input type="file" id="l-in-id-ost" accept=".xlsx,.xls" multiple class="hidden-input" />
-            <span class="pill ${state.idRosterOstCount ? 'pill-green' : 'pill-orange'}" style="display:inline-flex;align-items:center;gap:4px;">
-              ${state.idRosterOstCount ? `OST 印方：${state.idRosterOstCount} 人 <button type="button" id="l-clear-id-ost" title="清空 OST 印方名单" style="border:none;background:transparent;color:inherit;cursor:pointer;font-weight:700;padding:0 2px;line-height:1;">×</button>` : '未导入 OST 印方'}
-            </span>
-
-            <button class="btn" id="l-up-id-resign" style="border-color:#fca5a5;color:#b91c1c;background:#fff5f5;" title="点击选择或直接拖入印方离职名单">3. 印方离职 · 点击/拖入 (.xlsx)</button>
+          <div style="width:100%;box-sizing:border-box;display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 12px;border:1px solid #fecaca;background:#fff5f5;border-radius:10px;">
+            <button class="btn" id="l-up-id-resign" style="border-color:#fca5a5;color:#b91c1c;background:#fff;" title="点击选择或直接拖入印方离职名单">印方离职名单 · 点击/拖入</button>
             <input type="file" id="l-in-id-resign" accept=".xlsx,.xls,.csv" class="hidden-input" />
             <span class="pill ${state.idResignCount ? 'pill-red' : ''}" style="${state.idResignCount ? '' : 'background:#f1f5f9;color:#64748b;'}display:inline-flex;align-items:center;gap:4px;">
-              ${state.idResignCount ? `印方离职：${state.idResignCount} 人 <button type="button" id="l-clear-id-resign" title="清空" style="border:none;background:transparent;color:inherit;cursor:pointer;font-weight:700;padding:0 2px;line-height:1;">×</button>` : '未导入印方离职名单'}
+              ${state.idResignCount ? `印方离职：${state.idResignCount} 人 <button type="button" id="l-clear-id-resign" title="清空" style="border:none;background:transparent;color:inherit;cursor:pointer;font-weight:700;padding:0 2px;line-height:1;">×</button>` : '未导入印方离职'}
             </span>
+            <span style="flex:1;"></span>
+            ${state.workshops.length > 0 ? `<button class="btn btn-danger" id="l-clear-ws">全部清空车间表</button>` : ''}
           </div>
-
-          ${state.workshops.length > 0 ? `<div style="width:100%;display:flex;justify-content:flex-end;"><button class="btn btn-danger" id="l-clear-ws">全部清空车间表</button></div>` : ''}
         </div>
 
-        ${state.workshops.length > 0 ? (() => {
-          const showChips = Boolean(state.filesExpanded || state.sheetConfigFile);
+        ${(() => {
+          const showChips = Boolean((state.filesExpanded || state.sheetConfigFile) && deskWorkshops.length > 0);
+          const nonZeroCos = deskCos.filter(co => wsCounts[co] > 0);
           return `
           <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:${showChips && sheetConfigWs ? '6px' : '10px'};padding:6px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:12px;">
-            <button type="button" id="l-files-toggle" style="display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:999px;border:1px solid #cbd5e1;background:#fff;color:#0f172a;font-weight:700;cursor:pointer;font-size:12px;" title="点击展开或收起已载入文件列表与表内子表筛选">
-              📂 ${isAllMode ? `已载入 ${state.workshops.length} 份` : `已选 ${selList.length}/${state.workshops.length} 份`} ${showChips ? '▴' : '▾'}
-            </button>
-            <button type="button" class="l-file-chip-all" style="padding:3px 9px;border-radius:999px;border:1px solid ${isAllMode ? '#2563eb' : '#cbd5e1'};background:${isAllMode ? '#2563eb' : '#fff'};color:${isAllMode ? '#fff' : '#334155'};font-weight:${isAllMode ? '700' : '500'};cursor:pointer;font-size:11.5px;">全部</button>
-            ${hasHjfWs && hasOstWs ? `
-              <button type="button" class="l-file-chip-co" data-co="HJF" style="padding:3px 8px;border-radius:999px;border:1px solid #93c5fd;background:#eff6ff;color:#1d4ed8;font-weight:600;cursor:pointer;font-size:11.5px;">仅HJF (${hjfWsCnt})</button>
-              <button type="button" class="l-file-chip-co" data-co="OST" style="padding:3px 8px;border-radius:999px;border:1px solid #5eead4;background:#f0fdfa;color:#0f766e;font-weight:600;cursor:pointer;font-size:11.5px;">仅OST (${ostWsCnt})</button>
-            ` : ''}
-            ${showChips && !isAllMode && state.workshops.length > 1 ? `
-              <button type="button" class="l-file-chip-invert" style="padding:3px 8px;border-radius:999px;border:1px solid #cbd5e1;background:#fff;color:#475569;font-weight:600;cursor:pointer;font-size:11.5px;">反选</button>
-            ` : ''}
+            ${deskWorkshops.length > 0 ? `
+              <button type="button" id="l-files-toggle" style="display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:999px;border:1px solid #cbd5e1;background:#fff;color:#0f172a;font-weight:700;cursor:pointer;font-size:12px;" title="点击展开或收起当前岗位车间表列表与子表筛选">
+                📂 ${isAllMode ? `已载入 ${deskWorkshops.length} 份` : `已选 ${selList.length}/${deskWorkshops.length} 份`} ${showChips ? '▴' : '▾'}
+              </button>
+              <button type="button" class="l-file-chip-all" style="padding:3px 9px;border-radius:999px;border:1px solid ${isAllMode ? '#2563eb' : '#cbd5e1'};background:${isAllMode ? '#2563eb' : '#fff'};color:${isAllMode ? '#fff' : '#334155'};font-weight:${isAllMode ? '700' : '500'};cursor:pointer;font-size:11.5px;">全部</button>
+              ${nonZeroCos.length > 1 ? nonZeroCos.map(co => {
+                const m = CO_META[co];
+                const isOnlyCo = !isAllMode && selList.length === wsCounts[co] && selList.every(fn => {
+                  const w = deskWorkshops.find(x => x.fileName === fn);
+                  return w && String(w.expectedCompany || 'HJF').toUpperCase() === co;
+                });
+                return `<button type="button" class="l-file-chip-co" data-co="${co}" style="padding:3px 8px;border-radius:999px;border:1px solid ${isOnlyCo ? m.color : m.border};background:${isOnlyCo ? m.color : m.bg};color:${isOnlyCo ? '#fff' : m.badgeColor};font-weight:600;cursor:pointer;font-size:11.5px;">仅${co} (${wsCounts[co]})</button>`;
+              }).join('') : ''}
+              ${activeSingleWs ? `<button type="button" id="l-del-cur-ws" style="padding:3px 8px;border-radius:999px;border:1px solid #fca5a5;background:#fef2f2;color:#dc2626;font-weight:600;cursor:pointer;font-size:11.5px;" title="移除当前选中的车间表">✕ 移除</button>` : ''}
+              ${showChips && !isAllMode && deskWorkshops.length > 1 ? `
+                <button type="button" class="l-file-chip-invert" style="padding:3px 8px;border-radius:999px;border:1px solid #cbd5e1;background:#fff;color:#475569;font-weight:600;cursor:pointer;font-size:11.5px;">反选</button>
+              ` : ''}
+            ` : `
+              <span style="color:#64748b;font-size:12px;">当前岗位暂无车间表，点右上「📂 导入${activeCo}」导入</span>
+            `}
+            <span style="flex:1;"></span>
+            <span class="pill ${hasActiveDeskRoster ? 'pill-green' : 'pill-orange'}" style="font-size:11px;cursor:pointer;" id="l-roster-pill-trigger" title="点击打开名单底库（格式：公司 中方/印方）">
+              名单(中/印)：${rosterPillParts.join(' · ')}${state.idResignCount ? ` · 离${state.idResignCount}` : ''}
+            </span>
             ${showChips ? `<div style="width:100%;display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding-top:4px;border-top:1px dashed #e2e8f0;margin-top:2px;">
-              ${state.workshops.map((w, idx) => {
+              ${deskWorkshops.map(w => {
                 const checked = selSet.has(w.fileName);
-                const coTag = w.expectedCompany === 'OST' ? 'OST' : 'HJF';
-                const coBg = coTag === 'OST' ? '#ccfbf1' : '#dbeafe';
-                const coColor = coTag === 'OST' ? '#0f766e' : '#1d4ed8';
+                const coTag = VALID_LAOBAO_COS.includes(String(w.expectedCompany || '').toUpperCase()) ? String(w.expectedCompany).toUpperCase() : 'HJF';
+                const cm = CO_META[coTag] || CO_META.HJF;
                 const multiSheet = isMultiSheetWs(w);
                 const validSheetCnt = w.sheetsData ? Object.keys(w.sheetsData).length : (w.availableSheets || []).length;
                 const chosenSheetCnt = Array.isArray(w.selectedSheets) ? w.selectedSheets.length : 1;
                 const isSheetOpen = sheetConfigWs && sheetConfigWs.fileName === w.fileName;
                 return `<span style="display:inline-flex;align-items:center;gap:4px;padding:2px 6px 2px 7px;border-radius:999px;border:1px solid ${checked ? '#2563eb' : (isSheetOpen ? '#d97706' : '#cbd5e1')};background:${checked ? '#eff6ff' : '#fff'};color:${checked ? '#1d4ed8' : '#334155'};font-weight:${checked ? '700' : '500'};max-width:340px;">
-                  <span class="l-file-chip-sel" data-idx="${idx}" title="点击勾选/取消文件：${U.escHtml(w.fileName)}" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;overflow:hidden;min-width:0;">
+                  <span class="l-file-chip-sel" data-fn="${U.escHtml(w.fileName)}" title="点击勾选/取消文件：${U.escHtml(w.fileName)}" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;overflow:hidden;min-width:0;">
                     <span style="font-size:12px;line-height:1;color:${checked ? '#2563eb' : '#94a3b8'};flex-shrink:0;">${checked ? '☑' : '☐'}</span>
-                    <span style="font-size:10px;font-weight:700;padding:1px 5px;border-radius:999px;background:${coBg};color:${coColor};flex-shrink:0;">${coTag}</span>
+                    <span style="font-size:10px;font-weight:700;padding:1px 5px;border-radius:999px;background:${cm.badgeBg};color:${cm.badgeColor};flex-shrink:0;">${coTag}</span>
                     <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${U.escHtml(w.fileName)}</span>
                   </span>
-                  ${multiSheet ? `<button type="button" class="l-file-chip-sheets" data-idx="${idx}" title="点击选择该文件内的单个或多个子表(Sheet)" style="border:1px solid ${isSheetOpen ? '#d97706' : '#cbd5e1'};background:${isSheetOpen ? '#fef3c7' : '#f1f5f9'};color:${isSheetOpen ? '#b45309' : '#475569'};border-radius:999px;padding:0 6px;font-size:10.5px;font-weight:700;cursor:pointer;flex-shrink:0;line-height:1.5;">📑 ${chosenSheetCnt}/${validSheetCnt}</button>` : ''}
-                  <button type="button" class="l-file-chip-del" data-idx="${idx}" title="仅移除：${U.escHtml(w.fileName)}" style="border:none;background:transparent;color:#94a3b8;cursor:pointer;font-weight:700;padding:0 3px;line-height:1;font-size:13px;" onmouseover="this.style.color='#dc2626'" onmouseout="this.style.color='#94a3b8'">×</button>
+                  ${multiSheet ? `<button type="button" class="l-file-chip-sheets" data-fn="${U.escHtml(w.fileName)}" title="点击选择该文件内的单个或多个子表(Sheet)" style="border:1px solid ${isSheetOpen ? '#d97706' : '#cbd5e1'};background:${isSheetOpen ? '#fef3c7' : '#f1f5f9'};color:${isSheetOpen ? '#b45309' : '#475569'};border-radius:999px;padding:0 6px;font-size:10.5px;font-weight:700;cursor:pointer;flex-shrink:0;line-height:1.5;">📑 ${chosenSheetCnt}/${validSheetCnt}</button>` : ''}
+                  <button type="button" class="l-file-chip-del" data-fn="${U.escHtml(w.fileName)}" title="仅移除：${U.escHtml(w.fileName)}" style="border:none;background:transparent;color:#94a3b8;cursor:pointer;font-weight:700;padding:0 3px;line-height:1;font-size:13px;" onmouseover="this.style.color='#dc2626'" onmouseout="this.style.color='#94a3b8'">×</button>
                 </span>`;
               }).join('')}
             </div>` : ''}
@@ -4428,7 +4512,7 @@
               ${state.sheetConfigFile ? `<button type="button" id="l-sh-close" style="margin-left:auto;border:none;background:transparent;color:#92400e;cursor:pointer;font-weight:700;font-size:12px;">✕ 收起</button>` : ''}
             </div>`;
           })() : ''}`;
-        })() : ''}
+        })()}
 
         <div class="toolbar" style="margin-bottom:0;gap:5px;">
           <button class="btn ${state.viewMode === 'matrix' ? 'btn-primary' : ''}" id="l-v-matrix" title="原总表（未扣减）">原表 (${agg.scopedCount})</button>
@@ -4436,7 +4520,7 @@
           <button class="btn ${state.viewMode === 'deduct_detail' ? 'btn-primary' : ''}" id="l-v-deduct-detail" title="扣减人员明细">扣减 (${agg.deductTotalMatched + agg.deductTotalUnmatched})</button>
           <button class="btn ${state.viewMode === 'items' ? 'btn-primary' : ''}" id="l-v-items" title="纯劳保物资汇总">汇总</button>
           <button class="btn ${state.viewMode === 'issues' ? 'btn-primary' : ''}" id="l-v-issues" title="问题人员核对">问题 (${agg.allIssues.length})</button>
-          <button class="btn ${state.viewMode === 'workshops' ? 'btn-primary' : ''}" id="l-v-ws" title="已导入车间清单">车间 (${agg.scopedCount}${isAllMode ? '' : `/${state.workshops.length}`})</button>
+          <button class="btn ${state.viewMode === 'workshops' ? 'btn-primary' : ''}" id="l-v-ws" title="已导入车间清单">车间 (${agg.scopedCount}${isAllMode ? '' : `/${deskWorkshops.length}`})</button>
           <button class="btn ${state.viewMode === 'detail' ? 'btn-primary' : ''}" id="l-v-detail" title="未休假发放明细">明细</button>
           ${showDeskATabs ? `
             <button class="btn ${state.viewMode === 'out_hjf' ? 'btn-primary' : ''}" id="l-v-out-hjf" style="${state.viewMode === 'out_hjf' ? '' : 'border-color:#93c5fd;color:#1d4ed8;background:#eff6ff;'}" title="A岗 · HJF 劳保出库表(14列)">HJF出库 (${agg.hjfOutRows.length})</button>
@@ -4465,7 +4549,7 @@
             ℹ️ 数量口径说明：${U.escHtml(agg.qtySourceNotes.join(' ｜ '))}
           </div>
         ` : ''}
-        ${state.workshops.length > 0 && missingParts.length > 0 ? `
+        ${deskWorkshops.length > 0 && missingParts.length > 0 ? `
           <div style="background:#fffbeb;border:1px solid #f59e0b;color:#92400e;border-radius:8px;padding:9px 12px;margin-bottom:10px;font-size:12.5px;">
             ⚠️ 尚未导入${missingParts.join('、')}，对应侧的问题人员无法核对！请点右上「⚙️ 更多」导入名单。
           </div>
@@ -4508,7 +4592,7 @@
               <input type="file" id="l-in-out-edit" accept=".xlsx,.xls,.csv" class="hidden-input" />
               <button class="btn" id="l-batch-remark" title="一键统一设置当前公司全部出库行的备注">✏️ 改备注</button>
               ${isOstBar ? `<button class="btn" id="l-batch-date" title="一键统一设置当前 OST 全部出库行的日期（如 2026-12-20）">📅 填日期</button>` : ''}
-              <button class="btn" id="l-refresh-cache" title="只读刷新 HJF 领料人缓存与 HJF/OST 现存量编码/货位/库存缓存">🔄 刷新</button>
+              <button class="btn" id="l-refresh-cache" title="只读刷新 HJF/KPS/OST 领料人及现存量编码缓存">🔄 刷新</button>
               <button class="btn btn-danger" id="l-reset-out-edit" ${agg.overrideCount === 0 ? 'disabled' : ''} title="清空劳保出库表的手动与回导修改，恢复默认计算结果">↺ 重置${agg.overrideCount > 0 ? ` (${agg.overrideCount})` : ''}</button>
               <span class="pill pill-blue" style="font-size:11.5px;" title="已加载外部编码与领料人缓存">HJF编码 ${extCache.hjfCodeCount} / KPS编码 ${extCache.kpsCodeCount} / OST编码 ${extCache.ostCodeCount} / OST(新)编码 ${extCache.ostVnextCodeCount}</span>
             </div>
@@ -4525,7 +4609,14 @@
       </div>
     `;
 
-        U.wireToolsTrigger(root, '#l-tools-btn', '#l-tools-vault', '劳保发放统计 · 名单底库与工具箱', 'HJF 与 OST 的中方名单、印方名单已分开为两个独立板块，分别点击或直接拖入对应按钮（互不覆盖）');
+    U.wireToolsTrigger(root, '#l-tools-btn', '#l-tools-vault', '劳保发放统计 · 5家公司名单底库', 'A岗（HJF/OST）与 B岗（KPS/BJL/CKM）中/印花名册互不覆盖，支持点击或直接拖入按钮');
+    const rosterPillTrigger = root.querySelector('#l-roster-pill-trigger');
+    if (rosterPillTrigger) {
+      rosterPillTrigger.onclick = () => {
+        const tb = root.querySelector('#l-tools-btn');
+        if (tb) tb.click();
+      };
+    }
 
     const switchActiveCompany = (co) => {
       if (state.activeCompany === co) return;
@@ -4558,16 +4649,11 @@
     if (btnDeskA) btnDeskA.onclick = () => switchDeskGroup('A');
     if (btnDeskB) btnDeskB.onclick = () => switchDeskGroup('B');
 
-    const btnCoHjf = root.querySelector('#l-co-hjf');
-    const btnCoOst = root.querySelector('#l-co-ost');
-    const btnCoKps = root.querySelector('#l-co-kps');
-    const btnCoBjl = root.querySelector('#l-co-bjl');
-    const btnCoCkm = root.querySelector('#l-co-ckm');
-    if (btnCoHjf) btnCoHjf.onclick = () => switchActiveCompany('HJF');
-    if (btnCoOst) btnCoOst.onclick = () => switchActiveCompany('OST');
-    if (btnCoKps) btnCoKps.onclick = () => switchActiveCompany('KPS');
-    if (btnCoBjl) btnCoBjl.onclick = () => switchActiveCompany('BJL');
-    if (btnCoCkm) btnCoCkm.onclick = () => switchActiveCompany('CKM');
+    const selCo = root.querySelector('#l-co-sel');
+    if (selCo) selCo.onchange = e => switchActiveCompany(e.target.value);
+    root.querySelectorAll('.l-co-btn').forEach(btn => {
+      btn.onclick = () => switchActiveCompany(btn.dataset.co);
+    });
 
     const bindDropOnBtn = (btnEl, onFiles) => {
       if (!btnEl) return;
@@ -4588,151 +4674,133 @@
       });
     };
 
-        const syncToolsModal = (wasOpen) => {
+    const syncToolsModal = (wasOpen) => {
       if (!wasOpen) return;
       const tb = root.querySelector('#l-tools-btn');
       if (tb) tb.click();
     };
 
     const clearCnCompany = async (co) => {
+      const target = String(co || '').toUpperCase();
       const wasOpen = Boolean(document.getElementById('wb-mod-tools-modal'));
       Object.keys(state.cnById).forEach(k => {
-        const c = (state.cnById[k]?.company || '').toUpperCase();
-        if (co === 'OST' ? c === 'OST' : c !== 'OST') delete state.cnById[k];
+        const c = String(state.cnById[k]?.company || '').toUpperCase();
+        if (c === target) delete state.cnById[k];
       });
       Object.keys(state.cnByName).forEach(k => {
-        const kept = (state.cnByName[k] || []).filter(rec => {
-          const c = (rec?.company || '').toUpperCase();
-          return co === 'OST' ? c !== 'OST' : c === 'OST';
-        });
+        const kept = (state.cnByName[k] || []).filter(rec => String(rec?.company || '').toUpperCase() !== target);
         if (kept.length) state.cnByName[k] = kept;
         else delete state.cnByName[k];
       });
-      const { hjfCnt, ostCnt, otherCnt, total } = recountCnRosters(state.cnById, state.cnByName);
-      state.cnRosterHjfCount = hjfCnt;
-      state.cnRosterOstCount = ostCnt;
-      state.cnRosterOtherCount = otherCnt;
-      state.cnRosterCount = total;
-      if (!total) state.cnRosterFileName = '';
+      const cnCnts = recountCnRosters(state.cnById, state.cnByName);
+      state.cnRosterHjfCount = cnCnts.hjfCnt;
+      state.cnRosterOstCount = cnCnts.ostCnt;
+      state.cnRosterKpsCount = cnCnts.kpsCnt;
+      state.cnRosterBjlCount = cnCnts.bjlCnt;
+      state.cnRosterCkmCount = cnCnts.ckmCnt;
+      state.cnRosterOtherCount = cnCnts.otherCnt;
+      state.cnRosterCount = cnCnts.total;
+      if (!cnCnts.total) state.cnRosterFileName = '';
       if (state.workshops.length) reAuditAllWorkshops();
       await saveLocalRosters();
       persistState();
       renderModule(root);
       syncToolsModal(wasOpen);
-      U.toast(`已清空 ${co === 'OST' ? 'OST' : 'HJF/其他'} 中方人员底库`, 'info');
+      U.toast(`已清空 ${target} 中方人员底库`, 'info');
     };
-
-    const btnCnHjf = root.querySelector('#l-up-cn-hjf');
-    const inCnHjf = root.querySelector('#l-in-cn-hjf');
-    const handleCnHjfFiles = async (files) => {
-      const wasOpen = Boolean(document.getElementById('wb-mod-tools-modal'));
-      for (const f of files) {
-        try { await loadCnRosterFile(f, 'HJF'); }
-        catch (err) { U.toast('HJF 中方名单导入失败：' + err.message, 'error'); }
-      }
-      renderModule(root);
-      syncToolsModal(wasOpen);
-    };
-    btnCnHjf.onclick = () => inCnHjf.click();
-    bindDropOnBtn(btnCnHjf, handleCnHjfFiles);
-    inCnHjf.onchange = async e => {
-      if (e.target.files && e.target.files.length) await handleCnHjfFiles(Array.from(e.target.files));
-      e.target.value = '';
-    };
-    const btnClearCnHjf = root.querySelector('#l-clear-cn-hjf');
-    if (btnClearCnHjf) btnClearCnHjf.onclick = () => clearCnCompany('HJF');
-
-    const btnCnOst = root.querySelector('#l-up-cn-ost');
-    const inCnOst = root.querySelector('#l-in-cn-ost');
-    const handleCnOstFiles = async (files) => {
-      const wasOpen = Boolean(document.getElementById('wb-mod-tools-modal'));
-      for (const f of files) {
-        try { await loadCnRosterFile(f, 'OST'); }
-        catch (err) { U.toast('OST 中方名单导入失败：' + err.message, 'error'); }
-      }
-      renderModule(root);
-      syncToolsModal(wasOpen);
-    };
-    btnCnOst.onclick = () => inCnOst.click();
-    bindDropOnBtn(btnCnOst, handleCnOstFiles);
-    inCnOst.onchange = async e => {
-      if (e.target.files && e.target.files.length) await handleCnOstFiles(Array.from(e.target.files));
-      e.target.value = '';
-    };
-    const btnClearCnOst = root.querySelector('#l-clear-cn-ost');
-    if (btnClearCnOst) btnClearCnOst.onclick = () => clearCnCompany('OST');
 
     const clearIdCompany = async (co) => {
+      const target = String(co || '').toUpperCase();
+      const wasOpen = Boolean(document.getElementById('wb-mod-tools-modal'));
       Object.keys(state.idByNik).forEach(k => {
-        if ((state.idByNik[k]?.company || '').toUpperCase() === co) delete state.idByNik[k];
+        if (String(state.idByNik[k]?.company || '').toUpperCase() === target) delete state.idByNik[k];
       });
-      let hjfCnt = 0, ostCnt = 0;
-      Object.values(state.idByNik).forEach(v => {
-        if (v.company === 'OST') ostCnt++;
-        else hjfCnt++;
-      });
-      state.idRosterHjfCount = hjfCnt;
-      state.idRosterOstCount = ostCnt;
-      state.idRosterCount = Object.keys(state.idByNik).length;
-      if (!state.idRosterCount) state.idRosterFileName = '';
+      const idCnts = recountIdRosters(state.idByNik);
+      state.idRosterHjfCount = idCnts.hjfCnt;
+      state.idRosterOstCount = idCnts.ostCnt;
+      state.idRosterKpsCount = idCnts.kpsCnt;
+      state.idRosterBjlCount = idCnts.bjlCnt;
+      state.idRosterCkmCount = idCnts.ckmCnt;
+      state.idRosterOtherCount = idCnts.otherCnt;
+      state.idRosterCount = idCnts.total;
+      if (!idCnts.total) state.idRosterFileName = '';
       if (state.workshops.length) reAuditAllWorkshops();
       await saveLocalRosters();
       persistState();
       renderModule(root);
-      U.toast(`已清空 ${co} 印方人员底库`, 'info');
+      syncToolsModal(wasOpen);
+      U.toast(`已清空 ${target} 印方人员底库`, 'info');
     };
 
-    const btnIdHjf = root.querySelector('#l-up-id-hjf');
-    const inIdHjf = root.querySelector('#l-in-id-hjf');
-    const handleIdHjfFiles = async (files) => {
-      for (const f of files) {
-        try { await loadIdRosterFile(f, 'HJF'); }
-        catch (err) { U.toast('HJF 印方名单导入失败：' + err.message, 'error'); }
+    root.querySelectorAll('[data-up-cn]').forEach(btn => {
+      const co = btn.dataset.upCn;
+      const inp = root.querySelector(`#l-in-cn-${co.toLowerCase()}`);
+      const handleFiles = async (files) => {
+        const wasOpen = Boolean(document.getElementById('wb-mod-tools-modal'));
+        for (const f of files) {
+          try { await loadCnRosterFile(f, co); }
+          catch (err) { U.toast(`${co} 中方名单导入失败：` + err.message, 'error'); }
+        }
+        renderModule(root);
+        syncToolsModal(wasOpen);
+      };
+      btn.onclick = () => inp && inp.click();
+      bindDropOnBtn(btn, handleFiles);
+      if (inp) {
+        inp.onchange = async e => {
+          if (e.target.files && e.target.files.length) await handleFiles(Array.from(e.target.files));
+          e.target.value = '';
+        };
       }
-      renderModule(root);
-    };
-    btnIdHjf.onclick = () => inIdHjf.click();
-    bindDropOnBtn(btnIdHjf, handleIdHjfFiles);
-    inIdHjf.onchange = async e => {
-      if (e.target.files && e.target.files.length) await handleIdHjfFiles(Array.from(e.target.files));
-      e.target.value = '';
-    };
-    const btnClearIdHjf = root.querySelector('#l-clear-id-hjf');
-    if (btnClearIdHjf) btnClearIdHjf.onclick = () => clearIdCompany('HJF');
+    });
+    root.querySelectorAll('[data-clr-cn]').forEach(btn => {
+      btn.onclick = () => clearCnCompany(btn.dataset.clrCn);
+    });
 
-    const btnIdOst = root.querySelector('#l-up-id-ost');
-    const inIdOst = root.querySelector('#l-in-id-ost');
-    const handleIdOstFiles = async (files) => {
-      for (const f of files) {
-        try { await loadIdRosterFile(f, 'OST'); }
-        catch (err) { U.toast('OST 印方名单导入失败：' + err.message, 'error'); }
+    root.querySelectorAll('[data-up-id]').forEach(btn => {
+      const co = btn.dataset.upId;
+      const inp = root.querySelector(`#l-in-id-${co.toLowerCase()}`);
+      const handleFiles = async (files) => {
+        const wasOpen = Boolean(document.getElementById('wb-mod-tools-modal'));
+        for (const f of files) {
+          try { await loadIdRosterFile(f, co); }
+          catch (err) { U.toast(`${co} 印方名单导入失败：` + err.message, 'error'); }
+        }
+        renderModule(root);
+        syncToolsModal(wasOpen);
+      };
+      btn.onclick = () => inp && inp.click();
+      bindDropOnBtn(btn, handleFiles);
+      if (inp) {
+        inp.onchange = async e => {
+          if (e.target.files && e.target.files.length) await handleFiles(Array.from(e.target.files));
+          e.target.value = '';
+        };
       }
-      renderModule(root);
-    };
-    btnIdOst.onclick = () => inIdOst.click();
-    bindDropOnBtn(btnIdOst, handleIdOstFiles);
-    inIdOst.onchange = async e => {
-      if (e.target.files && e.target.files.length) await handleIdOstFiles(Array.from(e.target.files));
-      e.target.value = '';
-    };
-    const btnClearIdOst = root.querySelector('#l-clear-id-ost');
-    if (btnClearIdOst) btnClearIdOst.onclick = () => clearIdCompany('OST');
+    });
+    root.querySelectorAll('[data-clr-id]').forEach(btn => {
+      btn.onclick = () => clearIdCompany(btn.dataset.clrId);
+    });
 
     const btnIdResign = root.querySelector('#l-up-id-resign');
     const inIdResign = root.querySelector('#l-in-id-resign');
     const handleIdResignFiles = async (files) => {
+      const wasOpen = Boolean(document.getElementById('wb-mod-tools-modal'));
       for (const f of files) {
         try { await loadIdResignRosterFile(f); }
         catch (err) { U.toast('印方离职名单导入失败：' + err.message, 'error'); }
       }
       renderModule(root);
+      syncToolsModal(wasOpen);
     };
-    btnIdResign.onclick = () => inIdResign.click();
-    bindDropOnBtn(btnIdResign, handleIdResignFiles);
-    inIdResign.onchange = async e => {
-      if (e.target.files && e.target.files.length) await handleIdResignFiles(Array.from(e.target.files));
-      e.target.value = '';
-    };
+    if (btnIdResign && inIdResign) {
+      btnIdResign.onclick = () => inIdResign.click();
+      bindDropOnBtn(btnIdResign, handleIdResignFiles);
+      inIdResign.onchange = async e => {
+        if (e.target.files && e.target.files.length) await handleIdResignFiles(Array.from(e.target.files));
+        e.target.value = '';
+      };
+    }
     const btnClearResign = root.querySelector('#l-clear-id-resign');
     if (btnClearResign) {
       btnClearResign.onclick = () => clearIdResignRoster(root);
@@ -4750,18 +4818,6 @@
       e.target.value = '';
     };
 
-    const selWs = root.querySelector('#l-ws-filter');
-    if (selWs) {
-      selWs.onchange = e => {
-        const val = e.target.value;
-        if (val === 'ALL') state.selectedWorkshops = [];
-        else if (val !== 'MULTI') state.selectedWorkshops = [val];
-        syncWorkshopFilter();
-        state.page = 1;
-        persistState();
-        renderModule(root);
-      };
-    }
     const btnDelCur = root.querySelector('#l-del-cur-ws');
     if (btnDelCur && activeSingleWs) {
       btnDelCur.onclick = () => removeWorkshopFile(activeSingleWs.fileName, root);
@@ -4791,8 +4847,8 @@
     root.querySelectorAll('.l-file-chip-co').forEach(el => {
       el.onclick = () => {
         const co = el.dataset.co;
-        state.selectedWorkshops = state.workshops
-          .filter(w => (w.expectedCompany || 'HJF') === co)
+        state.selectedWorkshops = deskWorkshops
+          .filter(w => String(w.expectedCompany || 'HJF').toUpperCase() === co)
           .map(w => w.fileName);
         syncWorkshopFilter();
         state.page = 1;
@@ -4803,8 +4859,8 @@
     const btnChipInvert = root.querySelector('.l-file-chip-invert');
     if (btnChipInvert) {
       btnChipInvert.onclick = () => {
-        const curSet = new Set(state.selectedWorkshops || []);
-        state.selectedWorkshops = state.workshops
+        const curSet = new Set(selList);
+        state.selectedWorkshops = deskWorkshops
           .filter(w => !curSet.has(w.fileName))
           .map(w => w.fileName);
         syncWorkshopFilter();
@@ -4815,11 +4871,11 @@
     }
     root.querySelectorAll('.l-file-chip-sel').forEach(el => {
       el.onclick = () => {
-        const w = state.workshops[Number(el.dataset.idx)];
-        if (!w) return;
-        const cur = new Set(state.selectedWorkshops || []);
-        if (cur.has(w.fileName)) cur.delete(w.fileName);
-        else cur.add(w.fileName);
+        const fn = el.dataset.fn;
+        if (!fn) return;
+        const cur = new Set(selList);
+        if (cur.has(fn)) cur.delete(fn);
+        else cur.add(fn);
         state.selectedWorkshops = Array.from(cur);
         syncWorkshopFilter();
         state.page = 1;
@@ -4830,19 +4886,19 @@
     root.querySelectorAll('.l-file-chip-sheets').forEach(el => {
       el.onclick = e => {
         e.stopPropagation();
-        const w = state.workshops[Number(el.dataset.idx)];
-        if (!w) return;
-        state.sheetConfigFile = state.sheetConfigFile === w.fileName ? '' : w.fileName;
+        const fn = el.dataset.fn;
+        if (!fn) return;
+        state.sheetConfigFile = state.sheetConfigFile === fn ? '' : fn;
         renderModule(root);
       };
     });
     root.querySelectorAll('.l-file-chip-del').forEach(el => {
       el.onclick = e => {
         e.stopPropagation();
-        const w = state.workshops[Number(el.dataset.idx)];
-        if (w) {
-          if (state.sheetConfigFile === w.fileName) state.sheetConfigFile = '';
-          removeWorkshopFile(w.fileName, root);
+        const fn = el.dataset.fn;
+        if (fn) {
+          if (state.sheetConfigFile === fn) state.sheetConfigFile = '';
+          removeWorkshopFile(fn, root);
         }
       };
     });
@@ -5715,8 +5771,9 @@
         outGridState.r0 = -1; outGridState.c0 = -1; outGridState.r1 = -1; outGridState.c1 = -1;
       }
 
+      const outBrand = isOstView ? 'OST' : (isOstVnView ? 'OST(新)' : (isKpsView ? 'KPS' : (isBjlView ? 'BJL' : (isCkmView ? 'CKM' : 'HJF'))));
       const tbodyHtml = gridItems.length === 0
-        ? `<tr><td colspan="${headers.length + 1}" class="empty-cell">${flt === 'ALL' ? `暂无${isOstView ? ' OST ' : ' HJF '}劳保出库数据` : '当前筛选条件下无异常行 🎉'}</td></tr>`
+        ? `<tr><td colspan="${headers.length + 1}" class="empty-cell">${flt === 'ALL' ? `暂无 ${outBrand} 劳保出库数据` : '当前筛选条件下无异常行 🎉'}</td></tr>`
         : gridItems.map((it, rIdx) => {
             if (it.isBlank) {
               return `<tr class="blank-sep-row" data-gr="${rIdx}"><td class="row-idx-cell" data-ridx="${rIdx}"></td>${headers.map((_, cIdx) => `<td data-r="${rIdx}" data-c="${cIdx}"></td>`).join('')}</tr>`;
@@ -5772,7 +5829,7 @@
           </table>
         </div>
         <div class="pager-bar">
-          <span>共 ${indexedRows.length} 条有效出库行${flt !== 'ALL' ? `（总计 ${rows.length} 条）` : ''} ｜ <b>操作与 HJF 面板一致</b>：单击/拖框选格、点列头选整列、点行号选整行、双击/F2 编辑、右下蓝点拖拽填充、Ctrl+C 富文本保 0 复制、Ctrl+V 粘贴、Ctrl+Z 撤回</span>
+          <span>${outBrand} 劳保出库：共 ${indexedRows.length} 条${flt !== 'ALL' ? `（总计 ${rows.length} 条）` : ''}</span>
         </div>
       `;
 

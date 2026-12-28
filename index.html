@@ -1128,15 +1128,15 @@
   <script src="./modules/mod_hjf_embed.js?v=20261226d"></script>
   <script src="./modules/mod_kps_embed.js?v=20261226d"></script>
   <script src="./modules/mod_ost_embed.js?v=20261226d"></script>
-  <script src="./modules/mod_16col_yellow.js?v=20261228b"></script>
-  <script src="./modules/mod_yellow_slip.js?v=20261228b"></script>
-  <script src="./modules/mod_photo_check.js?v=20261226b"></script>
-  <script src="./modules/mod_stagnant.js?v=20261228b"></script>
+  <script src="./modules/mod_16col_yellow.js?v=20261228c"></script>
+  <script src="./modules/mod_yellow_slip.js?v=20261228c"></script>
+  <script src="./modules/mod_photo_check.js?v=20261228c"></script>
+  <script src="./modules/mod_stagnant.js?v=20261228c"></script>
   <script src="./modules/ost_ledger_v41.js?v=20261226b"></script>
   <script src="./modules/mod_ost.js?v=20261220e"></script>
-  <script src="./modules/mod_laobao.js?v=20261228b"></script>
+  <script src="./modules/mod_laobao.js?v=20261228c"></script>
   <script src="./vendor/hjf_logo_b64.js?v=20261222b"></script>
-  <script src="./modules/mod_gas_borrow.js?v=20261228b"></script>
+  <script src="./modules/mod_gas_borrow.js?v=20261228c"></script>
 
   <script>
     window.addEventListener('error', function (ev) {
@@ -1458,12 +1458,25 @@
 
         const keys = [
           { key: 'mod_16col_yellow', title: '📊 16列精简与自取 (HJF)' },
-          { key: 'kps_14col_dedup_v1', title: '📊 14列精简输出 (KPS)' },
+          { key: 'ost_vnext_16col_dedup_v1', title: '📊 16列精简 (OST新)' },
+          { key: 'kps_14col_dedup_v1', title: '📊 14列精简 (KPS)' },
+          { key: 'bjl_16col_dedup_v1', title: '📊 16列精简 (BJL)' },
+          { key: 'ckm_16col_dedup_v1', title: '📊 16列精简 (CKM)' },
           { key: 'mod_yellow_slip',  title: '📄 黄单回收核对 (HJF)' },
+          { key: 'ost_vnext_yellow_slip_db', title: '📄 黄单回收核对 (OST新)' },
           { key: 'kps_yellow_slip_db', title: '📄 黄单回收核对 (KPS)' },
+          { key: 'bjl_yellow_slip_db', title: '📄 黄单回收核对 (BJL)' },
+          { key: 'ckm_yellow_slip_db', title: '📄 黄单回收核对 (CKM)' },
           { key: 'mod_photo_check',  title: '📸 出库照片核对 (HJF)' },
+          { key: 'ost_vnext_photo_check_db', title: '📸 出库照片核对 (OST新)' },
           { key: 'kps_photo_check_db', title: '📸 出库照片核对 (KPS)' },
-          { key: 'mod_stagnant',     title: '🧱 呆滞品核扣' },
+          { key: 'bjl_photo_check_db', title: '📸 出库照片核对 (BJL)' },
+          { key: 'ckm_photo_check_db', title: '📸 出库照片核对 (CKM)' },
+          { key: 'mod_stagnant',     title: '🧱 呆滞品核扣 (HJF)' },
+          { key: 'ost_vnext_stagnant_db', title: '🧱 呆滞品核扣 (OST新)' },
+          { key: 'kps_stagnant_db',  title: '🧱 呆滞品核扣 (KPS)' },
+          { key: 'bjl_stagnant_db',  title: '🧱 呆滞品核扣 (BJL)' },
+          { key: 'ckm_stagnant_db',  title: '🧱 呆滞品核扣 (CKM)' },
           { key: 'mod_ost',          title: '📦 OST 每日筛选与P9' },
           { key: 'mod_laobao',       title: '🦺 劳保发放统计' }
         ];
@@ -2611,7 +2624,7 @@
         async function buildSearchIndex(force = false) {
           if (indexCache && !force) return indexCache;
           statusEl.textContent = '⏳ 加载中…';
-          const [hjf, kps, m16, kps14, bjl16, ckm16, ostVn16, mYel, kpsYel, bjlYel, ckmYel, ostVnYel, mPhoto, kpsPhoto, ostVnPhoto, mStag, kpsStag, bjlStag, ckmStag, ostVnStag, mOst, mOstLedger, mLao] = await Promise.all([
+          const [hjf, kps, m16, kps14, bjl16, ckm16, ostVn16, mYel, kpsYel, bjlYel, ckmYel, ostVnYel, mPhoto, kpsPhoto, bjlPhoto, ckmPhoto, ostVnPhoto, mStag, kpsStag, bjlStag, ckmStag, ostVnStag, mOst, mOstLedger, mLao] = await Promise.all([
             loadHjfDataForSearch(),
             loadKpsDataForSearch(),
             WB.Store.load('mod_16col_yellow').catch(() => null),
@@ -2626,6 +2639,8 @@
             WB.Store.load('ost_vnext_yellow_slip_db').catch(() => null),
             WB.Store.load('mod_photo_check').catch(() => null),
             WB.Store.load('kps_photo_check_db').catch(() => null),
+            WB.Store.load('bjl_photo_check_db').catch(() => null),
+            WB.Store.load('ckm_photo_check_db').catch(() => null),
             WB.Store.load('ost_vnext_photo_check_db').catch(() => null),
             WB.Store.load('mod_stagnant').catch(() => null),
             WB.Store.load('kps_stagnant_db').catch(() => null),
@@ -2740,7 +2755,7 @@
             });
           }
 
-          indexCache = { hjf, hjfUsedMap, kps, kpsUsedMap, m16, kps14, mYel, kpsYel, mPhoto, kpsPhoto, mStag, stagFlat, mOst, mOstLedger, ostStockFlat, ostDailyFlat, mLao, laoFlat };
+          indexCache = { hjf, hjfUsedMap, kps, kpsUsedMap, m16, kps14, bjl16, ckm16, ostVn16, mYel, kpsYel, bjlYel, ckmYel, ostVnYel, mPhoto, kpsPhoto, bjlPhoto, ckmPhoto, ostVnPhoto, mStag, kpsStag, bjlStag, ckmStag, ostVnStag, stagFlat, mOst, mOstLedger, ostStockFlat, ostDailyFlat, mLao, laoFlat };
 
           const stats = [];
           if (hjf) {
@@ -2922,7 +2937,7 @@
           const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
           lastTerms = terms;
           const groups = [];
-          const { hjf, hjfUsedMap, kps, kpsUsedMap, m16, kps14, mYel, kpsYel, mPhoto, kpsPhoto, mStag, mOst, mOstLedger, ostStockFlat, mLao } = indexCache;
+          const { hjf, hjfUsedMap, kps, kpsUsedMap, m16, kps14, bjl16, ckm16, ostVn16, mYel, kpsYel, bjlYel, ckmYel, ostVnYel, mPhoto, kpsPhoto, bjlPhoto, ckmPhoto, ostVnPhoto, mStag, kpsStag, bjlStag, ckmStag, ostVnStag, mOst, mOstLedger, ostStockFlat, mLao } = indexCache;
 
           // 统一收集：rows 为整行全字段（纯文本），整行任一列命中即入选；表头 cols 为该表真实列名
           const pushGroup = (mod, title, modId, scope, cols, allRows) => {
@@ -3115,16 +3130,21 @@
           if (ostVnYel && Array.isArray(ostVnYel.rows) && ostVnYel.rows.length) {
             pushGroup('OST(新)', '黄单回收台账', 'mod_yellow_slip', 'verify', H16, ostVnYel.rows.map(arr2));
           }
-          if (ostVnPhoto && Array.isArray(ostVnPhoto.tickets) && ostVnPhoto.tickets.length) {
+          [
+            ['OST(新)', ostVnPhoto, 'verify'],
+            ['BJL', bjlPhoto, 'kps_all'],
+            ['CKM', ckmPhoto, 'kps_all']
+          ].forEach(([tagName, photoObj, catKey]) => {
+            if (!photoObj || !Array.isArray(photoObj.tickets) || !photoObj.tickets.length) return;
             const ovRows = [];
-            ostVnPhoto.tickets.forEach(t => {
+            photoObj.tickets.forEach(t => {
               const st = (t.matched || t.checked) ? '已核对' : '待核对';
               const base = [st, gsT(t.date), gsT(t.dept), gsT(t.rec), gsT(t.wh), gsT(t.tag), gsT(t.matchType), gsT(t.matchedPage || '')];
               const its = (t.items && t.items.length) ? t.items : [{}];
               its.forEach(x => ovRows.push([...base, gsT(x.code), gsT(x.name), gsT(x.qty), gsT(x.unit)]));
             });
-            pushGroup('OST(新)', '出库照片核对', 'mod_photo_check', 'verify', ['核对状态', '日期', '车间/部门', '领料人', '仓库', '标签', '匹配方式', '匹配页', '物料编码', '物资名称', '数量', '单位'], ovRows);
-          }
+            pushGroup(tagName, '出库照片核对', 'mod_photo_check', catKey, ['核对状态', '日期', '车间/部门', '领料人', '仓库', '标签', '匹配方式', '匹配页', '物料编码', '物资名称', '数量', '单位'], ovRows);
+          });
 
           // 7. 劳保
           if (mLao && Array.isArray(mLao.workshops)) {
