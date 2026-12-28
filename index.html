@@ -1125,16 +1125,16 @@
   <!-- 核心公共库 -->
   <script src="./core_utils.js?v=20261226b"></script>
   <!-- 8 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
-  <script src="./modules/mod_hjf_embed.js?v=20261226d"></script>
-  <script src="./modules/mod_kps_embed.js?v=20261226d"></script>
-  <script src="./modules/mod_ost_embed.js?v=20261226d"></script>
-  <script src="./modules/mod_16col_yellow.js?v=20261228c"></script>
-  <script src="./modules/mod_yellow_slip.js?v=20261228c"></script>
-  <script src="./modules/mod_photo_check.js?v=20261228c"></script>
+  <script src="./modules/mod_hjf_embed.js?v=20261228d"></script>
+  <script src="./modules/mod_kps_embed.js?v=20261228d"></script>
+  <script src="./modules/mod_ost_embed.js?v=20261228d"></script>
+  <script src="./modules/mod_16col_yellow.js?v=20261228d"></script>
+  <script src="./modules/mod_yellow_slip.js?v=20261228d"></script>
+  <script src="./modules/mod_photo_check.js?v=20261228d"></script>
   <script src="./modules/mod_stagnant.js?v=20261228c"></script>
   <script src="./modules/ost_ledger_v41.js?v=20261226b"></script>
   <script src="./modules/mod_ost.js?v=20261220e"></script>
-  <script src="./modules/mod_laobao.js?v=20261228c"></script>
+  <script src="./modules/mod_laobao.js?v=20261228d"></script>
   <script src="./vendor/hjf_logo_b64.js?v=20261222b"></script>
   <script src="./modules/mod_gas_borrow.js?v=20261228c"></script>
 
@@ -1330,8 +1330,6 @@
             roleBar.querySelectorAll('.wb-role-tab').forEach(b => b.classList.toggle('active', b === btn));
             billingTree.style.display = isFuture ? 'none' : 'block';
             futureBox.style.display = isFuture ? 'block' : 'none';
-            const rp = document.getElementById('wb-active-role-pill');
-            if (rp) rp.textContent = isFuture ? '🧩 后续岗位（预留）' : '📋 开单岗位';
           };
         });
 
@@ -1793,9 +1791,7 @@
         });
       }
 
-      const cmdBtn = document.getElementById('wb-cmd-btn');
       const cmdFab = document.getElementById('wb-cmd-fab');
-      if (cmdBtn) cmdBtn.onclick = openQuickCommandsModal;
       if (cmdFab) cmdFab.onclick = openQuickCommandsModal;
       // 彻底取消易冲突的 Alt+Q，改用全浏览器/输入法零冲突的 F2 或 Ctrl+/，并同时接收 HJF iframe 内透传的按键
       document.addEventListener('keydown', e => {
@@ -2790,11 +2786,6 @@
 
           statusEl.textContent = `✅ 全站全量索引就绪：${stats.length ? stats.join(' · ') : '暂无数据'}`;
           return indexCache;
-        }
-
-        function matchAll(text, terms) {
-          const hay = String(text || '').toLowerCase();
-          return terms.every(t => hay.includes(t));
         }
 
         const GS_MOD_COLOR = { HJF: '#0f766e', KPS: '#0284c7', OST: '#b45309', '16列': '#7c3aed', '黄单': '#a16207', '照片': '#be185d', '呆滞品': '#475569', '劳保': '#15803d' };

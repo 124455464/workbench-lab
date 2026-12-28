@@ -4481,7 +4481,7 @@
       if (/^CK\d{10,22}$/.test(d)) return; // OST 单独归类
       const hit = hjfDocSetAll.has(d);
       const cache = getDocPreview(d, '');
-      const dt = (state.docDateMap && state.docDateMap[d]) || parseDocDateSafe(d) || '';
+      const dt = parseDocDateSafe(d) || '';
       pushPhotoItem({
         group: 'HJF',
         title: d,
@@ -4524,21 +4524,6 @@
         status: hit ? 'matched' : (state.offTableRows.length > 0 ? 'unmatched' : 'matched'),
         statusText: hit ? `✅ 已核对成功 (${o._matchedCount}行)` : (state.offTableRows.length > 0 ? '❌ 未核对成功（不在当前不在帐表）' : '📷 已扫出不在帐'),
         reason: o.note || ''
-      });
-    });
-
-    (state.ambiguousPages || []).forEach(a => {
-      const cache = getDocPreview(a.pageLabel, '');
-      pushPhotoItem({
-        group: '待确认',
-        title: a.pageLabel || '疑似多单匹配',
-        date: '',
-        pageLabel: a.pageLabel || '',
-        thumbUrl: cache?.thumbUrl || '',
-        fullUrl: cache?.fullUrl || cache?.thumbUrl || '',
-        status: 'problem',
-        statusText: '⚠️ 有问题：多单候选需人工确认',
-        reason: a.tail5 ? `尾号 …${a.tail5} 匹配到 ${(a.candidates || []).length} 个候选单` : '存在多个候选单号'
       });
     });
 

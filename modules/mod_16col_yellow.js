@@ -856,10 +856,6 @@
     return { catId: 'off_other', source: '', matchedLoc: '' };
   }
 
-  function classifyOffbookCategory(item) {
-    return resolveOffbookCategory(item).catId;
-  }
-
   /** 在账 HJF / OST 分类（直接货位 + 自动反查 HJF 现存量 6104CD/6105） */
   function resolveInbookCategory(source, row) {
     if (source === 'ost') {
@@ -887,10 +883,6 @@
       return { catId: 'gen_3', source: '', matchedLoc: loc };
     }
     return resolveOffbookCategory({ loc, code, name, model: '', remark: rem });
-  }
-
-  function classifyInbookCategory(source, row) {
-    return resolveInbookCategory(source, row).catId;
   }
 
   function findCol(headers, candidates) {
@@ -1927,18 +1919,6 @@
       `;
 
       renderNavTabs(root);
-      const switchDelivDesk = (nextDesk) => {
-        if (delivState.deskGroup === nextDesk) return;
-        delivState.deskGroup = nextDesk;
-        delivState.activeCat = 'ALL';
-        delivState.page = 1;
-        try { localStorage.setItem(DELIV_DESK_LS_KEY, nextDesk); } catch (_) {}
-        renderModule(root);
-      };
-      const btnDeskA = root.querySelector('#d-desk-a');
-      const btnDeskB = root.querySelector('#d-desk-b');
-      if (btnDeskA) btnDeskA.onclick = () => switchDelivDesk('hjf_ost');
-      if (btnDeskB) btnDeskB.onclick = () => switchDelivDesk('kps_bjl_ckm');
       root.querySelector('#d-date-sel').onchange = e => { delivState.dateFilter = e.target.value; delivState.page = 1; renderModule(root); };
       root.querySelector('#d-sync-stock').onclick = async () => { await syncHjfStockLocIndex(false); renderModule(root); };
       const dStockIn = root.querySelector('#d-stock-in');

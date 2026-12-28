@@ -31,7 +31,6 @@
   const GAS_KEYWORDS = ['氧气', '乙炔', '二氧化碳', '氩气', '氮气', '丙烷', '液化气', '混合气', '丁烷气', '丁烷'];
   const DOC_REGEX = /(?:CCHF|CCKP|CK)\d{10,22}/gi;
   const FUZZY_DOC_REGEX = /(?:[CGOQ0]{2}(?:[HN][FEP]|[KX][PF])|C[KH])\s*[0-9OIL]{10,22}/gi;
-  const CODE_REGEX = /\b0[1-9]\d{8,10}\b/g;
 
   /** 合法物料编码判定：支持 10~11 位 ERP 编码（05000.../1001P...）与不在帐 3~7 位短编码（0415/E010203/P224/0B21） */
   function isValidMaterialCode(code) {
@@ -251,6 +250,7 @@
     startDate: '',        // 核对起始日期（YYYY-MM-DD）
     endDate: '',          // 核对结束日期（YYYY-MM-DD）
     sourceLabel: '',      // 数据来源（直连 HJF 历史底表总账 / 手动导入总账文件）
+    pdfNames: [],         // 已载入/同步的 PDF 文件名列表
     pdfPages: [],         // [{ pageNum, fileName, url, docs: [], codes: [], dates: [], matchedTicketIds: [] }]
     activePageIdx: 0,
     onlyUnmatchedPages: false,
@@ -284,6 +284,7 @@
     state.startDate = '';
     state.endDate = '';
     state.sourceLabel = '';
+    state.pdfNames = [];
     state.pdfPages = [];
     state.activePageIdx = 0;
     state.auditFilter = 'unmatched';
@@ -2280,6 +2281,7 @@
     if (!state.manualFileLoaded) await syncFromHjfLedger(true);
 
     // 同步文件记录与页面索引（按 pageLabel 去重）
+    if (!Array.isArray(state.pdfNames)) state.pdfNames = [];
     (payload.fileNames || []).forEach(fn => {
       if (fn && !state.pdfNames.includes(fn)) state.pdfNames.push(fn);
     });

@@ -2368,14 +2368,6 @@ function copyTextToClipboard(text) {
 // =========================================================================
 // 2. GitHub Gist 私有云库配置与双保险同步
 // =========================================================================
-function toggleGistConfig() {
-  showToast("请点右上角「☁️ 实时运输已就绪」配置云端同步");
-}
-
-async function saveAndConnectGist() {}
-
-function disconnectGist() {}
-
 function getEffectiveGistConfig() {
   const DEFAULT_GIST = "6b517cffc6cf16186e8f244a081a2298";
   let token = (localStorage.getItem(STORAGE_KEYS.GIST_TOKEN) || "").trim();
@@ -2511,8 +2503,6 @@ async function syncGistNow(manual = false) {
       const created = await res.json();
       gistId = created.id;
       localStorage.setItem(STORAGE_KEYS.GIST_ID, gistId);
-      const iEl = document.getElementById("gistIdInput");
-      if (iEl) iEl.value = gistId;
     } else {
       const res = await fetch(`https://api.github.com/gists/${gistId}`, { headers });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -4038,107 +4028,6 @@ function rebuildPgMap() {
 
 function normMatchText(s) {
   return kText(s).toLowerCase().replace(/[\s\-_\/\\()（）【】\[\],，.。]+/g, "");
-}
-
-function findPgMatch(code, fullName, rawName, rawSpec) {
-  if (code && pgMap.has(code)) {
-    return pgMap.get(code);
-  }
-  if (!pgList.length || !fullName) return null;
-
-  const isStrict = STRICT_SPEC_KW.some(k => fullName.includes(k));
-  const isFuzzyAllowed = !isStrict && FUZZY_GENERAL_KW.some(k => fullName.includes(k));
-  const targetNameNorm = normMatchText(rawName || fullName);
-  const targetSpecNorm = normMatchText(rawSpec || "");
-  const targetFullNorm = normMatchText(fullName);
-
-  if (isStrict) {
-    for (const it of pgList) {
-      if (!it.name) continue;
-      const itFullNorm = normMatchText(`${it.name}${it.spec}`);
-      if (itFullNorm && itFullNorm === targetFullNorm) return it;
-      if (targetSpecNorm && normMatchText(it.name) === targetNameNorm && normMatchText(it.spec) === targetSpecNorm) {
-        return it;
-      }
-    }
-    return null;
-  }
-
-  if (isFuzzyAllowed && targetNameNorm.length >= 2) {
-    for (const it of pgList) {
-      if (!it.name) continue;
-      const itNameNorm = normMatchText(it.name);
-      if (itNameNorm && (itNameNorm.includes(targetNameNorm) || targetNameNorm.includes(itNameNorm))) {
-        return it;
-      }
-    }
-  }
-  return null;
-}
-
-async function handlePgFileUpload(file, tag) {
-  if (!file) return;
-  try {
-    const wb = await readWorkbookSafe(file);
-    const ws = wb.Sheets[wb.SheetNames[0]];
-    const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "" });
-    let codeCol = -1, nameCol = -1, specCol = -1, whCol = -1, qtyCol = -1, startRow = 0;
-
-    for (let r = 0; r < Math.min(rows.length, 25); r++) {
-      const row = rows[r] || [];
-      for (let c = 0; c < row.length; c++) {
-        const h = cleanHeaderKey(row[c]);
-        if (codeCol < 0 && (h.includes("物料编码") || h.includes("存货编码") || h === "编码")) codeCol = c;
-        if (nameCol < 0 && (h.includes("物料名称") || h.includes("存货名称") || h.includes("物资名称") || h === "品名" || h === "名称")) nameCol = c;
-        if (specCol < 0 && (h.includes("规格") || h.includes("型号"))) specCol = c;
-        if (whCol < 0 && (h.includes("仓库") || h.includes("库位") || h.includes("货位"))) whCol = c;
-        if (qtyCol < 0 && (h.includes("现存量") || h.includes("结存") || h.includes("库存数量") || h === "数量")) qtyCol = c;
-      }
-      if (codeCol >= 0) {
-        startRow = r + 1;
-        break;
-      }
-    }
-    if (codeCol < 0) {
-      for (let r = 0; r < Math.min(rows.length, 30); r++) {
-        for (let c = 0; c < (rows[r] || []).length; c++) {
-          if (/^0[1-9]\d{7,12}$/.test(kText(rows[r][c]))) {
-            codeCol = c;
-            startRow = r;
-            break;
-          }
-        }
-        if (codeCol >= 0) break;
-      }
-    }
-
-    const parsed = [];
-    const seen = new Set();
-    if (codeCol >= 0) {
-      for (let r = startRow; r < rows.length; r++) {
-        const row = rows[r] || [];
-        const code = kText(row[codeCol]);
-        if (!code || seen.has(code)) continue;
-        const qtyRaw = qtyCol >= 0 ? kText(row[qtyCol]) : "";
-        if (qtyRaw !== "" && !isNaN(Number(qtyRaw)) && Number(qtyRaw) <= 0) continue;
-        seen.add(code);
-        const name = nameCol >= 0 ? kText(row[nameCol]) : "";
-        const spec = specCol >= 0 ? kText(row[specCol]) : "";
-        const wh = whCol >= 0 ? kText(row[whCol]) : tag;
-        parsed.push({ code, name, spec, wh: wh || tag, qty: qtyRaw, tag });
-      }
-    }
-
-    if (tag === "P3") p3Items = parsed;
-    else gd1Items = parsed;
-
-    rebuildPgMap();
-    persistAllState(true);
-    showToast(`${tag} 现存量已导入 ${parsed.length} 条有效库存，当前共合并 ${pgMap.size} 条`);
-  } catch (err) {
-    console.error(err);
-    showToast(`解析 ${tag} 现存量表失败`);
-  }
 }
 
 // =========================================================================
@@ -7385,14 +7274,6 @@ async function writeStyledHjfWorkbook(sheetSpecs, fileName) {
   setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 1500);
 }
 
-async function exportWorkXlsx() {
-  if (!workRows.length) return showToast("当前工作台暂无数据可导出");
-  const aoa = [HEADERS_14, ...workRows.map(r => COLS_14.map(k => r[k] ?? ""))];
-  const dateTag = document.getElementById("dateInput").value || "export";
-  await writeStyledHjfWorkbook([{ name: "KPS标准14列", aoa, textCols: [3] }], `KPS物资出库核算_${dateTag}.xlsx`);
-  showToast("✅ 已导出带完整田字格与固定行高的 14 列核算结果 .xlsx");
-}
-
 async function exportTodayWorkbook() {
   const { minKeepDate, todayStr } = getTodaySummaryWindowBounds();
   const todayRows = sortAndInsertBlankRows(getTodaySummaryRecords());
@@ -7487,8 +7368,6 @@ async function bootApp() {
 
   document.getElementById("fileInput")?.addEventListener("change", handleMainFileChange);
   document.getElementById("sheetSelect")?.addEventListener("change", e => autoInspectSheet(e.target.value));
-  document.getElementById("p3FileInput")?.addEventListener("change", e => handlePgFileUpload(e.target.files?.[0], "P3"));
-  document.getElementById("gd1FileInput")?.addEventListener("change", e => handlePgFileUpload(e.target.files?.[0], "GD1"));
   document.getElementById("hjfStockFileInput")?.addEventListener("change", e => handleHjfStockUpload(e.target.files?.[0]));
 
   setupGridInteractions("work");

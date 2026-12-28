@@ -1320,14 +1320,6 @@
     return U.cleanStr(val).replace(/[\s\r\n]+/g, '').toUpperCase();
   }
 
-  function isChineseName(name) {
-    const s = String(name || '').trim();
-    if (!/[\u4e00-\u9fa5]/.test(s)) return false;
-    // 若以拉丁字母开头且含完整英文单词（如 "EDIKA WAMI艾迪" / "Carina马福佳"），判定为印方带中文绰号
-    if (/^[A-Za-z]{2,}/.test(s)) return false;
-    return true;
-  }
-
   /** 4 级中/印身份判定：花名册真值 → 无歧义工号前缀 → 智能混写姓名（兼容印方中文绰号前置/无空格/单字母开头）→ 默认中方 */
   function detectIsChinese(name, idRaw) {
     const id = normId(idRaw);

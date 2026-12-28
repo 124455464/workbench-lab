@@ -889,7 +889,6 @@ function lookupExactMaterialByCode(code) {
 }
 
 function parseProcurementOcrText(headerLeftText, headerRightText, tableText) {
-  const cleanSpace = s => String(s || "").replace(/\s+/g, " ").trim();
   const leftLines = String(headerLeftText || "").split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   const rightLines = String(headerRightText || "").split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   const tblLines = String(tableText || "").split(/\r?\n/).map(l => l.trim()).filter(Boolean);

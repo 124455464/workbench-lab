@@ -2434,14 +2434,6 @@ function copyTextToClipboard(text) {
 // =========================================================================
 // 2. GitHub Gist 私有云库配置与双保险同步
 // =========================================================================
-function toggleGistConfig() {
-  showToast("请点右上角「☁️ 实时运输已就绪」配置云端同步");
-}
-
-async function saveAndConnectGist() {}
-
-function disconnectGist() {}
-
 function getEffectiveGistConfig() {
   const DEFAULT_GIST = "6b517cffc6cf16186e8f244a081a2298";
   let token = (localStorage.getItem(STORAGE_KEYS.GIST_TOKEN) || "").trim();
@@ -2578,8 +2570,6 @@ async function syncGistNow(manual = false) {
       const created = await res.json();
       gistId = created.id;
       localStorage.setItem(STORAGE_KEYS.GIST_ID, gistId);
-      const iEl = document.getElementById("gistIdInput");
-      if (iEl) iEl.value = gistId;
     } else {
       const res = await fetch(`https://api.github.com/gists/${gistId}`, { headers });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -4363,9 +4353,6 @@ function clearOffStockItems() {
 }
 window.clearOffStockItems = clearOffStockItems;
 
-// 兼容旧函数名
-async function handlePgFileUpload(file) { return handleOffStockUpload(file); }
-
 // =========================================================================
 // 7. 独立安全数量解析 + 两级表头检测（支持双行合并表头、无表头反推、动态数量列校准）
 // =========================================================================
@@ -6130,11 +6117,6 @@ function buildSnapshotNoteHtml(state) {
   return `<div class="mt-1.5 text-[11.5px] text-slate-600">📸 部门月度缓存：${notes.slice(0, 6).map(escapeHtml).join(" ｜ ")}${notes.length > 6 ? ` 等 ${notes.length} 个车间` : ""}</div>`;
 }
 
-function rerunAuditWithCarryDate() {
-  window._hjfAllowCarryDate = true;
-  try { runAudit(); } finally { window._hjfAllowCarryDate = false; }
-}
-
 function runAudit() {
   if (!wbCache && (!wbBatchCache || !wbBatchCache.length)) {
     return setStatusBox("error", "❌ 请先选择一个或多个车间领料申报单 (.xlsx / .xls) 文件。");
@@ -6737,20 +6719,6 @@ function syncMasterHeaderUi() {
       ctl.title = hasFilter ? "已筛选（点击修改）" : (isSort ? `已排序：${masterTableUi.sortDir === "asc" ? "升序" : "降序"}` : "筛选 / 排序");
     }
   });
-  const bBtn = document.getElementById("masterToggleBlankBtn");
-  if (bBtn) {
-    bBtn.textContent = masterTableUi.hideBlank ? "▤ 显空行" : "▤ 去空行";
-    bBtn.className = masterTableUi.hideBlank
-      ? "h-7 px-2.5 bg-blue-600 hover:bg-blue-700 text-white border border-blue-600 font-semibold rounded-lg"
-      : "h-7 px-2.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-semibold rounded-lg";
-  }
-  const fBtn = document.getElementById("masterClearFilterBtn");
-  const hasAny = Object.keys(masterTableUi.colFilters).length > 0 || (masterTableUi.sortCol >= 0 && masterTableUi.sortDir);
-  if (fBtn) {
-    fBtn.className = hasAny
-      ? "h-7 px-2.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-300 font-semibold rounded-lg"
-      : "h-7 px-2.5 bg-white hover:bg-blue-50 text-slate-700 border border-slate-300 font-semibold rounded-lg";
-  }
 }
 
 function initMasterHeaderControls() {
@@ -6814,8 +6782,12 @@ function initMasterHeaderControls() {
 }
 
 function openMasterColFilter(colIdx, anchorEl) {
-  const pop = document.getElementById("masterColFilterPop");
-  if (!pop) return;
+  let pop = document.getElementById("masterColFilterPop");
+  if (!pop) {
+    pop = document.createElement("div");
+    pop.id = "masterColFilterPop";
+    document.body.appendChild(pop);
+  }
   const keys = getGridKeys("master");
   const key = keys[colIdx];
   if (!key) return;
@@ -7877,14 +7849,6 @@ async function writeStyledHjfWorkbook(sheetSpecs, fileName) {
   document.body.appendChild(a);
   a.click();
   setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 1500);
-}
-
-async function exportWorkXlsx() {
-  if (!workRows.length) return showToast("当前工作台暂无数据可导出");
-  const aoa = [HEADERS_14, ...workRows.map(r => COLS_14.map(k => r[k] ?? ""))];
-  const dateTag = document.getElementById("dateInput").value || "export";
-  await writeStyledHjfWorkbook([{ name: "HJF标准14列", aoa, textCols: [3] }], `HJF物资出库核算_${dateTag}.xlsx`);
-  showToast("✅ 已导出带完整田字格与固定行高的 14 列核算结果 .xlsx");
 }
 
 async function exportTodayWorkbook() {
