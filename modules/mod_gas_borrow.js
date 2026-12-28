@@ -6,6 +6,10 @@
   const U = WB.Utils;
   const MOD_ID = 'mod_gas_borrow';
   const INBOX_KEY = 'wb_gas_borrow_inbox_v1';
+  const EXTRA_INBOX_KEYS = [
+    { key: 'wb_ost_gas_borrow_inbox_v1', defaultSource: 'ost', defaultCompany: 'OST' },
+    { key: 'wb_kps_gas_borrow_inbox_v1', defaultSource: 'kps', defaultCompany: 'KPS' }
+  ];
 
   const GAS_DEFAULTS = {
     '氧气': { name: '氧气', loc: 'kps氧气站', unit: '瓶', litersPerBottle: 40 },
@@ -119,7 +123,24 @@
   const OST_PERSON_LS_KEY = 'wb_ost_dept_persons_v1';
   const OST_PERSON_D1_KEY = 'ost_dept_persons_v1';
 
+  const KPS_DEPT_DEFAULTS = [
+    { std: '电炉三车间', prefix: 'FURNACE 3', persons: ['徐开通'], keys: ['电炉3', 'FURNACE 3'] },
+    { std: '电炉四车间', prefix: 'FURNACE 4', persons: ['王文杰'], keys: ['电炉4', 'FURNACE 4'] },
+    { std: '电炉五车间', prefix: 'FURNACE 5', persons: ['孙元涛'], keys: ['电炉5', 'FURNACE 5'] },
+    { std: '回转窑三车间', prefix: 'ROTARY KILN 3', persons: ['王健'], keys: ['回转窑3', 'ROTARY KILN 3'] },
+    { std: '回转窑四车间', prefix: 'ROTARY KILN 4', persons: ['聂燚'], keys: ['回转窑4', 'ROTARY KILN 4'] },
+    { std: '回转窑五车间', prefix: 'ROTARY KILN 5', persons: ['肖浩然'], keys: ['回转窑5', 'ROTARY KILN 5'] },
+    { std: '煤气站三车间', prefix: 'GAS STATION 3', persons: ['李娟'], keys: ['煤气站3', 'GAS STATION 3'] },
+    { std: '煤气站四车间', prefix: 'GAS STATION 4', persons: ['王昊杰'], keys: ['煤气站4', 'GAS STATION 4'] },
+    { std: '煤气站五车间', prefix: 'GAS STATION 5', persons: ['张昊'], keys: ['煤气站5', 'GAS STATION 5'] },
+    { std: '原料三车间', prefix: 'RAW MATERIAL 3', persons: ['刘峰'], keys: ['原料3', 'RAW MATERIAL 3'] },
+    { std: '原料四车间', prefix: 'RAW MATERIAL 4', persons: ['陈磊'], keys: ['原料4', 'RAW MATERIAL 4'] },
+    { std: '原料五车间', prefix: 'RAW MATERIAL 5', persons: ['李强'], keys: ['原料5', 'RAW MATERIAL 5'] },
+    ...HJF_DEPT_DEFAULTS.map(d => ({ std: d.std, prefix: d.prefix, persons: [], keys: d.keys.slice() }))
+  ];
+
   let hjfCustomPersonMaps = [];
+  let kpsCustomPersonMaps = [];
   let ostDynamicPersons = [];
   let historyModalOpen = false;
   let historyQuery = '';
@@ -151,6 +172,7 @@
     selectedRecordId: '',
     checkedIds: [],
     filterKind: 'all', // 'all' | 'gas' | 'offbook'
+    filterCompany: 'ALL', // 'ALL' | 'HJF' | 'OST' | 'KPS'
     filterDateStart: '',
     filterDateEnd: '',
     filterQuery: '',
@@ -266,7 +288,9 @@
   }
 
   function getDeptCatalog(company) {
-    return company === 'OST' ? OST_DEPT_DEFAULTS : HJF_DEPT_DEFAULTS;
+    if (company === 'OST') return OST_DEPT_DEFAULTS;
+    if (company === 'KPS') return KPS_DEPT_DEFAULTS;
+    return HJF_DEPT_DEFAULTS;
   }
 
   function matchDeptEntry(company, rawDept) {
@@ -323,7 +347,7 @@
   }
 
   function resolveCachedPersons(company, rawDept) {
-    const comp = company === 'OST' ? 'OST' : 'HJF';
+    const comp = normCompany(company);
     const dStr = String(rawDept || '').trim();
     const entry = matchDeptEntry(comp, dStr);
     const std = entry ? entry.std : dStr;
@@ -346,27 +370,33 @@
       push(state.deptPersonOverrides[`${comp}::${dStr}`]);
     }
 
-    // 2. 跨模块动态缓存（HJF customPersonMaps / OST ost_dept_persons_v1）
+    // 2. 跨模块动态缓存（HJF / KPS / OST 严格分司独立）
     if (comp === 'OST') {
       ostDynamicPersons.forEach(m => {
         if (!m || !m.person) return;
         const mEntry = matchDeptEntry('OST', m.std || m.prefix || '');
         if ((mEntry ? mEntry.std : m.std) === std) push(m.person);
       });
+    } else if (comp === 'KPS') {
+      kpsCustomPersonMaps.forEach(m => {
+        if (!m || !m.person) return;
+        const mEntry = matchDeptEntry('KPS', m.std || m.prefix || '');
+        if ((mEntry ? mEntry.std : m.std) === std) push(m.person);
+      });
+      if (entry && Array.isArray(entry.persons)) entry.persons.forEach(push);
     } else {
       hjfCustomPersonMaps.forEach(m => {
         if (!m || !m.person) return;
         const mEntry = matchDeptEntry('HJF', m.std || m.prefix || '');
         if ((mEntry ? mEntry.std : m.std) === std) push(m.person);
       });
-      // 3. HJF 内置 32 车间默认领料人（OST 不混用 HJF 默认人名）
       if (entry && Array.isArray(entry.persons)) entry.persons.forEach(push);
     }
     return out;
   }
 
   function learnDeptPersonOverride(company, rawDept, rawPerson) {
-    const comp = company === 'OST' ? 'OST' : 'HJF';
+    const comp = normCompany(company);
     const dStr = String(rawDept || '').trim();
     const pStr = stripDeptPrefix(rawPerson, comp);
     if (!dStr || !pStr) return;
@@ -577,6 +607,7 @@
       records: state.records.slice(0, 1500),
       selectedRecordId: state.selectedRecordId,
       filterKind: state.filterKind,
+      filterCompany: state.filterCompany || 'ALL',
       filterDateStart: state.filterDateStart,
       filterDateEnd: state.filterDateEnd,
       deptPersonOverrides: state.deptPersonOverrides || {},
@@ -609,12 +640,27 @@
       }
     } catch (_) {}
 
-    // 2. HJF 自定义领料人映射（从 hjf_ledger_db 读取 customPersonMaps）
+    // 2. HJF / KPS / OST(新) 自定义领料人映射
     try {
       if (WB.Store && typeof WB.Store.load === 'function') {
-        const hjfSaved = await WB.Store.load('hjf_ledger_db');
+        const [hjfSaved, kpsSaved, ostVnSaved] = await Promise.all([
+          WB.Store.load('hjf_ledger_db').catch(() => null),
+          WB.Store.load('kps_ledger_db').catch(() => null),
+          WB.Store.load('ost_vnext_ledger_db').catch(() => null)
+        ]);
         if (hjfSaved && Array.isArray(hjfSaved.customPersonMaps)) {
           hjfCustomPersonMaps = hjfSaved.customPersonMaps.slice();
+        }
+        if (kpsSaved && Array.isArray(kpsSaved.customPersonMaps)) {
+          kpsCustomPersonMaps = kpsSaved.customPersonMaps.slice();
+        }
+        if (ostVnSaved && Array.isArray(ostVnSaved.customPersonMaps) && ostVnSaved.customPersonMaps.length) {
+          const seenP = new Set(ostDynamicPersons.map(x => `${x?.std || ''}|${x?.person || ''}`));
+          ostVnSaved.customPersonMaps.forEach(m => {
+            if (!m || !m.person) return;
+            const k = `${m.std || ''}|${m.person}`;
+            if (!seenP.has(k)) { seenP.add(k); ostDynamicPersons.push(m); }
+          });
         }
       }
     } catch (_) {}
@@ -637,6 +683,7 @@
       if (['gas', 'offbook', 'auto', 'ledger', 'queue'].includes(saved.activeTab)) state.activeTab = saved.activeTab;
       if (saved.selectedRecordId) state.selectedRecordId = saved.selectedRecordId;
       if (saved.filterKind) state.filterKind = saved.filterKind;
+      if (saved.filterCompany) state.filterCompany = saved.filterCompany;
       if (typeof saved.filterDateStart === 'string') state.filterDateStart = saved.filterDateStart;
       if (typeof saved.filterDateEnd === 'string') state.filterDateEnd = saved.filterDateEnd;
       if (saved.deptPersonOverrides && typeof saved.deptPersonOverrides === 'object') {
@@ -696,14 +743,28 @@
   }
 
   function consumeInboxIfAny(silent = false) {
-    try {
-      const raw = localStorage.getItem(INBOX_KEY);
-      if (!raw) return 0;
-      localStorage.removeItem(INBOX_KEY);
-      const arr = JSON.parse(raw);
-      if (Array.isArray(arr) && arr.length) return ingestIncomingItems(arr, silent);
-    } catch (_) {}
-    return 0;
+    let total = 0;
+    const allSources = [
+      { key: INBOX_KEY, defaultSource: 'hjf', defaultCompany: 'HJF' },
+      ...EXTRA_INBOX_KEYS
+    ];
+    for (const src of allSources) {
+      try {
+        const raw = localStorage.getItem(src.key);
+        if (!raw) continue;
+        localStorage.removeItem(src.key);
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr) && arr.length) {
+          const tagged = arr.map(it => it ? ({
+            ...it,
+            source: it.source || src.defaultSource,
+            company: it.company || src.defaultCompany
+          }) : it);
+          total += ingestIncomingItems(tagged, silent);
+        }
+      } catch (_) {}
+    }
+    return total;
   }
 
   function ingestIncomingItems(items, silent = false) {
@@ -719,7 +780,7 @@
     const newRecs = [];
     const nowBase = Date.now();
     gasItems.forEach((g, idx) => {
-      const comp = g.source === 'ost' ? 'OST' : normCompany(g.company || 'HJF');
+      const comp = (g.source === 'ost' || g.source === 'ost_vnext') ? 'OST' : (g.source === 'kps' ? 'KPS' : normCompany(g.company || 'HJF'));
       const purePerson = stripDeptPrefix(g.person, comp, g.dept);
       newRecs.push(buildGasRecord({
         company: comp,
@@ -743,7 +804,7 @@
     if (offItems.length) {
       const groups = new Map();
       for (const o of offItems) {
-        const comp = o.source === 'ost' ? 'OST' : normCompany(o.company || 'HJF');
+        const comp = (o.source === 'ost' || o.source === 'ost_vnext') ? 'OST' : (o.source === 'kps' ? 'KPS' : normCompany(o.company || 'HJF'));
         const purePerson = stripDeptPrefix(o.person, comp, o.dept);
         const key = `${comp}||${String(o.dept || '').trim()}||${purePerson}||${normIsoDate(o.date)}`;
         if (!groups.has(key)) {
@@ -814,6 +875,7 @@
     const ds = applyFilters ? (state.filterDateStart || '').trim() : '';
     const de = applyFilters ? (state.filterDateEnd || '').trim() : '';
     const fk = applyFilters ? state.filterKind : 'all';
+    const fc = applyFilters ? (state.filterCompany || 'ALL') : 'ALL';
 
     const ledgerRecs = state.records
       .filter(r => r && r.inLedger)
@@ -829,6 +891,7 @@
     const rows = [];
     for (const r of ledgerRecs) {
       if (fk !== 'all' && r.kind !== fk) continue;
+      if (fc !== 'ALL' && inferRecordCompany(r) !== fc) continue;
       const isoDate = normIsoDate(r.date);
       if (ds && isoDate < ds) continue;
       if (de && isoDate > de) continue;
@@ -1343,7 +1406,8 @@
   function inferRecordCompany(rec) {
     if (!rec) return 'HJF';
     if (COMPANY_OPTIONS.includes(String(rec.company || '').toUpperCase())) return String(rec.company).toUpperCase();
-    if (rec.source === 'ost') return 'OST';
+    if (rec.source === 'ost' || rec.source === 'ost_vnext') return 'OST';
+    if (rec.source === 'kps') return 'KPS';
     const items = Array.isArray(rec.items) ? rec.items : [];
     if (items.some(it => it && /^OST-/i.test(String(it.code || '').trim()))) return 'OST';
     if (/HSE\s*\(?\s*SAFETY\s*\)?|4\*380/i.test(String(rec.deptPersonOverride || rec.dept || rec.person || ''))) return 'OST';
@@ -2074,6 +2138,12 @@
           </style>
           <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
             <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+              <select id="gb-filter-company" style="height:28px;border:1px solid #cbd5e1;border-radius:6px;padding:0 8px;font-size:12px;font-weight:700;">
+                <option value="ALL" ${(state.filterCompany || 'ALL') === 'ALL' ? 'selected' : ''}>全部公司</option>
+                <option value="HJF" ${state.filterCompany === 'HJF' ? 'selected' : ''}>HJF</option>
+                <option value="OST" ${state.filterCompany === 'OST' ? 'selected' : ''}>OST</option>
+                <option value="KPS" ${state.filterCompany === 'KPS' ? 'selected' : ''}>KPS</option>
+              </select>
               <select id="gb-filter-kind" style="height:28px;border:1px solid #cbd5e1;border-radius:6px;padding:0 8px;font-size:12px;">
                 <option value="all" ${state.filterKind === 'all' ? 'selected' : ''}>全部</option>
                 <option value="gas" ${state.filterKind === 'gas' ? 'selected' : ''}>气体</option>
@@ -2513,6 +2583,8 @@
         };
       });
     } else if (state.activeTab === 'ledger') {
+      const fcSel = root.querySelector('#gb-filter-company');
+      if (fcSel) fcSel.onchange = e => { state.filterCompany = e.target.value; persistState(); renderModule(root); };
       root.querySelector('#gb-filter-kind').onchange = e => { state.filterKind = e.target.value; renderModule(root); };
       root.querySelector('#gb-date-start').onchange = e => { state.filterDateStart = e.target.value; renderModule(root); };
       root.querySelector('#gb-date-end').onchange = e => { state.filterDateEnd = e.target.value; renderModule(root); };

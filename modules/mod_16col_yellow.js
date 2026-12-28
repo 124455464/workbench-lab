@@ -1078,36 +1078,43 @@
     return { added, total: prevRows.length };
   }
 
-  /** 将当日材料出库单流水推送至呆滞品每日流水池（支持 HJF / OST(新)） */
+  /** 将当日材料出库单流水推送至呆滞品每日流水池（支持 HJF / KPS / OST(新) 各自独立隔离） */
   async function push16ColToStagnant(mode, rawRows, sourceName) {
-    if (mode !== 'hjf' && mode !== 'ost_vnext') return { count: 0 };
+    if (mode !== 'hjf' && mode !== 'ost_vnext' && mode !== 'kps') return { count: 0 };
+    const isKps = mode === 'kps';
     const entries = [];
     (rawRows || []).forEach((r, idx) => {
-      const code = U.formatCode ? U.formatCode(r[6], true) : U.cleanStr(r[6]);
-      const qty = parseQty(r[9]);
+      const codeRaw = isKps ? r[5] : r[6];
+      const qtyRaw = isKps ? r[8] : r[9];
+      const code = U.formatCode ? U.formatCode(codeRaw, true) : U.cleanStr(codeRaw);
+      const qty = parseQty(qtyRaw);
       if (!code || Math.abs(qty) < 1e-9) return;
       entries.push({
-        docNo: U.cleanStr(r[1]),
-        date: normIsoDateAny(r[2]) || U.cleanStr(r[2]),
-        wh: U.cleanStr(r[3]),
+        docNo: U.cleanStr(isKps ? r[0] : r[1]),
+        date: normIsoDateAny(isKps ? r[1] : r[2]) || U.cleanStr(isKps ? r[1] : r[2]),
+        wh: U.cleanStr(isKps ? r[2] : r[3]),
         code,
-        name: U.cleanStr(r[7]),
-        unit: U.cleanStr(r[8]),
+        name: U.cleanStr(isKps ? r[6] : r[7]),
+        unit: U.cleanStr(isKps ? r[7] : r[8]),
         qty,
         seq: idx
       });
     });
     if (!entries.length) return { count: 0 };
-    // 先写入本地 inbox 兜底（防止呆滞品模块尚未打开时丢消息），若已注册总线则即时消费
+    const inboxKey = mode === 'kps'
+      ? 'wb_stagnant_daily_inbox_kps_v1'
+      : (mode === 'ost_vnext' ? 'wb_stagnant_daily_inbox_ost_vnext_v1' : STAGNANT_INBOX_LS_KEY);
+    // 先写入对应公司本地 inbox 兜底（防止呆滞品模块未打开或停在其他公司时丢消息）
     try {
-      const prev = JSON.parse(localStorage.getItem(STAGNANT_INBOX_LS_KEY) || '[]');
+      const prev = JSON.parse(localStorage.getItem(inboxKey) || '[]');
       const merged = (Array.isArray(prev) ? prev : []).concat(entries).slice(-10000);
-      localStorage.setItem(STAGNANT_INBOX_LS_KEY, JSON.stringify(merged));
+      localStorage.setItem(inboxKey, JSON.stringify(merged));
     } catch (_) {}
     if (WB.Bus && typeof WB.Bus.emit === 'function') {
-      const res = await WB.Bus.emit('16col:daily-flows', { entries, sourceLabel: sourceName || `${mode.toUpperCase()} 16列` });
-      if (res && res.length > 0) {
-        try { localStorage.removeItem(STAGNANT_INBOX_LS_KEY); } catch (_) {}
+      const label = mode === 'ost_vnext' ? 'OST(新) 16列' : (mode === 'kps' ? 'KPS 14列' : 'HJF 16列');
+      const res = await WB.Bus.emit('16col:daily-flows', { companyMode: mode, entries, sourceLabel: sourceName || label });
+      if (Array.isArray(res) && res.some(v => v === true)) {
+        try { localStorage.removeItem(inboxKey); } catch (_) {}
       }
     }
     return { count: entries.length };
@@ -1121,7 +1128,7 @@
         if (yRes.added > 0) notes.push(`黄单底表 +${yRes.added} 行`);
       } catch (e) { console.warn('[16col->yellow]', e); }
     }
-    if ((force || isAutoStagnantOn()) && (mode === 'hjf' || mode === 'ost_vnext')) {
+    if ((force || isAutoStagnantOn()) && (mode === 'hjf' || mode === 'ost_vnext' || mode === 'kps')) {
       try {
         const sRes = await push16ColToStagnant(mode, rowsToSync, sourceName);
         if (sRes.count > 0) notes.push(`呆滞品每日流水 +${sRes.count} 笔`);

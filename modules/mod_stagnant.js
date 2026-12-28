@@ -62,7 +62,13 @@
   }
 
   const AMOUNT_FACTOR = 1; // 直接显示原金额（数量 × 单价）
-  const STAGNANT_INBOX_LS_KEY = 'wb_stagnant_daily_inbox_v1';
+  const COMPANY_MODE_KEY = 'wb_stagnant_company_mode_v1';
+  const _savedStagCo = (() => { try { return localStorage.getItem(COMPANY_MODE_KEY) || ''; } catch { return ''; } })();
+  let companyMode = (_savedStagCo === 'kps' || _savedStagCo === 'ost_vnext') ? _savedStagCo : 'hjf';
+  const getStagnantStoreKey = (mode = companyMode) => (mode === 'kps' ? 'kps_stagnant_db' : (mode === 'ost_vnext' ? 'ost_vnext_stagnant_db' : 'mod_stagnant'));
+  const getStagnantInboxKey = (mode = companyMode) => (mode === 'kps' ? 'wb_stagnant_daily_inbox_kps_v1' : (mode === 'ost_vnext' ? 'wb_stagnant_daily_inbox_ost_vnext_v1' : 'wb_stagnant_daily_inbox_v1'));
+  const getCompanyTag = (mode = companyMode) => (mode === 'kps' ? 'KPS' : (mode === 'ost_vnext' ? 'OST' : 'HJF'));
+  const getCompanyDisplay = (mode = companyMode) => (mode === 'kps' ? 'KPS' : (mode === 'ost_vnext' ? 'OST(新)' : 'HJF'));
   // 固定每周循环锚点：周五 -> 下周四（2026-12-25 周五 ~ 2026-12-31 周四 = 第十六次）
   const DEFAULT_WEEK_ANCHOR = { roundNo: 16, startDate: '2026-12-25' };
 
@@ -114,36 +120,37 @@
     return Array.from(map.values()).sort((a, b) => b.roundNo - a.roundNo);
   }
 
-  let state = {
-    viewMode: 'daily',       // 'daily'（每日出库+金额对比） | 'weekly'（每周核扣顺延）
-    dailyDate: '',           // '' = 全部日期，否则 YYYY-MM-DD
-    dailyQuery: '',
-    // 单价表留存缓存（按编码 + 按清洗名称双索引）
-    priceByCode: {},         // code -> { code, name, unit, price }
-    priceByName: {},         // normName -> { code, name, unit, price }
-    priceFileName: '',
-    priceCount: 0,
-    // 留存基线层（默认保留上次导入或上次导出定稿后的底表，下次只拖出库单即可直接算下一轮）
-    savedBaseSheets: {},
-    savedSheetNames: [],
-    savedBaseLabel: '',
-    autoSaveOnExport: true,
-    // 当前工作层（每次导入材料出库单都从留存基线层干净克隆计算，支持反复多次筛选不扣重）
-    baseSheets: {},      // { sheetName: { headers, rows } }
-    sheetNames: [],
-    activeSheet: '',
-    hasPendingRun: false,
-    flowFileName: '',
-    flowCount: 0,
-    matchedCount: 0,
-    periodLabel: '',
-    page: 1,
-    consumeLog: [],
-    matchedFlows: [],    // [{ date, wh, code, name, unit, qty, baseUnit }] 供每日筛选与导入单价表后即时重算金额
-    dailyFlowPool: [],   // 每日从 16 列或手动导入累计的出库流水池（按单号+日期+仓+编码+数量防重）
-    weekAnchor: { ...DEFAULT_WEEK_ANCHOR },
-    selectedCycleKey: ''
-  };
+  function makeFreshState() {
+    return {
+      viewMode: 'daily',       // 'daily'（每日出库+金额对比） | 'weekly'（每周核扣顺延）
+      dailyDate: '',           // '' = 全部日期，否则 YYYY-MM-DD
+      dailyQuery: '',
+      priceByCode: {},         // code -> { code, name, unit, price }
+      priceByName: {},         // normName -> { code, name, unit, price }
+      priceFileName: '',
+      priceCount: 0,
+      savedBaseSheets: {},
+      savedSheetNames: [],
+      savedBaseLabel: '',
+      autoSaveOnExport: true,
+      baseSheets: {},          // { sheetName: { headers, rows } }
+      sheetNames: [],
+      activeSheet: '',
+      hasPendingRun: false,
+      flowFileName: '',
+      flowCount: 0,
+      matchedCount: 0,
+      periodLabel: '',
+      page: 1,
+      consumeLog: [],
+      matchedFlows: [],        // [{ date, wh, code, name, unit, qty, baseUnit }]
+      dailyFlowPool: [],       // 每日从 16 列或手动导入累计的出库流水池
+      weekAnchor: { ...DEFAULT_WEEK_ANCHOR },
+      selectedCycleKey: ''
+    };
+  }
+
+  let state = makeFreshState();
 
   // 原表无损回填导出所需的原 .xlsx 二进制及各 Sheet 原始行列基线
   let rawBaseXlsxBuf = null;
@@ -151,7 +158,7 @@
   let rawBaseRowCounts = {};
 
   function persistState() {
-    WB.Store.save('mod_stagnant', {
+    WB.Store.save(getStagnantStoreKey(), {
       schemaVer: SCHEMA_VER,
       viewMode: state.viewMode,
       dailyDate: state.dailyDate,
@@ -180,7 +187,11 @@
   }
 
   async function hydrateState() {
-    const saved = await WB.Store.load('mod_stagnant');
+    state = makeFreshState();
+    rawBaseXlsxBuf = null;
+    rawBaseColCounts = {};
+    rawBaseRowCounts = {};
+    const saved = await WB.Store.load(getStagnantStoreKey());
     // 严格校验 schemaVer=2，自动丢弃旧版未分层的脏缓存（防止旧版重复的“本期出库数量”污染留存底表）
     if (saved && saved.schemaVer === SCHEMA_VER) {
       state.viewMode = saved.viewMode === 'weekly' ? 'weekly' : 'daily';
@@ -664,12 +675,13 @@
 
   function drainStagnantDailyInbox(silent = true) {
     try {
-      const raw = localStorage.getItem(STAGNANT_INBOX_LS_KEY);
+      const inboxKey = getStagnantInboxKey();
+      const raw = localStorage.getItem(inboxKey);
       if (!raw) return 0;
       const list = JSON.parse(raw);
-      localStorage.removeItem(STAGNANT_INBOX_LS_KEY);
+      localStorage.removeItem(inboxKey);
       if (Array.isArray(list) && list.length) {
-        return ingestDailyFlowsFromExternal(list, '16列出库单', silent);
+        return ingestDailyFlowsFromExternal(list, `${getCompanyDisplay()} 16列出库单`, silent);
       }
     } catch (_) {}
     return 0;
@@ -876,7 +888,7 @@
         nextSeq++,
         e.date,
         defaultPerson,
-        'HJF',
+        getCompanyTag(),
         e.code,
         e.name,
         e.unit,
@@ -921,6 +933,15 @@
   function renderModule(root) {
     const isDailyMode = state.viewMode === 'daily';
     const isConsumeView = state.activeSheet === '__CONSUME__';
+    const isKpsMode = companyMode === 'kps';
+    const isOstVnMode = companyMode === 'ost_vnext';
+    const brand = getCompanyDisplay();
+    if (typeof WB.setFormatScope === 'function') {
+      WB.setFormatScope(
+        isKpsMode ? 'kps' : (isOstVnMode ? 'ost_vnext' : ''),
+        isKpsMode ? 'KPS 呆滞品' : (isOstVnMode ? 'OST(新) 呆滞品' : 'HJF 呆滞品')
+      );
+    }
     const cur = isConsumeView
       ? { headers: CONSUME_HEADERS_10, rows: state.consumeLog }
       : state.baseSheets[state.activeSheet];
@@ -934,7 +955,12 @@
       <div class="panel">
         <div class="panel-title">
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-            <span>🧱 呆滞品出库统计</span>
+            <span>🧱 ${brand} 呆滞品出库统计</span>
+            <div style="display:inline-flex;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;background:#f8fafc;">
+              <button type="button" id="s-co-hjf" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${!isKpsMode && !isOstVnMode ? 'background:#2563eb;color:#fff;' : 'background:transparent;color:#475569;'}">HJF</button>
+              <button type="button" id="s-co-ost-vn" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isOstVnMode ? 'background:#d97706;color:#fff;' : 'background:transparent;color:#475569;'}" title="OST(新) 呆滞品独立底表与核扣（按 HJF 规则）">OST(新)</button>
+              <button type="button" id="s-co-kps" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isKpsMode ? 'background:#0f766e;color:#fff;' : 'background:transparent;color:#475569;'}" title="KPS 呆滞品独立底表与核扣">KPS</button>
+            </div>
             <div style="display:inline-flex;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;background:#f8fafc;">
               <button type="button" id="s-mode-daily" class="btn-sm" style="border:none;border-radius:0;padding:4px 12px;font-weight:700;${isDailyMode ? 'background:#2563eb;color:#fff;' : 'background:transparent;color:#475569;'}" title="按天查看呆滞品出库物资、数量与金额（不区分第几次）">📅 每日出库</button>
               <button type="button" id="s-mode-weekly" class="btn-sm" style="border:none;border-radius:0;padding:4px 12px;font-weight:700;${!isDailyMode ? 'background:#0f766e;color:#fff;' : 'background:transparent;color:#475569;'}" title="每周顺延轮次核扣底表与原表无损导出">📦 每周核扣</button>
@@ -1020,7 +1046,7 @@
       ${isDailyMode ? `
         <div class="panel">
           <div class="panel-title">
-            <span>📅 每日呆滞品出库与金额对比${dailyRpt.targetDate ? ` · ${dailyRpt.targetDate}` : ' · 全部日期'}</span>
+            <span>📅 ${brand} 每日呆滞品出库与金额对比${dailyRpt.targetDate ? ` · ${dailyRpt.targetDate}` : ' · 全部日期'}</span>
             <span style="font-size:12px;color:#475569;">
               金额合计：<b style="color:#b45309;">${dailyRpt.totalRawAmt.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b>
             </span>
@@ -1038,7 +1064,22 @@
       `}
     `;
 
-    U.wireToolsTrigger(root, '#s-tools-btn', '#s-tools-vault', '呆滞品统计 · 底表与单价工具箱', '更换呆滞品底表、还原底表、清空单价表与自动留存开关');
+    U.wireToolsTrigger(root, '#s-tools-btn', '#s-tools-vault', `${brand} 呆滞品统计 · 底表与单价工具箱`, '更换呆滞品底表、还原底表、清空单价表与自动留存开关');
+    const switchStagnantCompany = async (nextMode) => {
+      if (companyMode === nextMode) return;
+      companyMode = nextMode;
+      try { localStorage.setItem(COMPANY_MODE_KEY, companyMode); } catch (_) {}
+      await hydrateState();
+      renderModule(root);
+      U.toast(`已切换至 ${getCompanyDisplay()} 呆滞品核扣`, 'info');
+    };
+    const btnCoHjf = root.querySelector('#s-co-hjf');
+    const btnCoOstVn = root.querySelector('#s-co-ost-vn');
+    const btnCoKps = root.querySelector('#s-co-kps');
+    if (btnCoHjf) btnCoHjf.onclick = () => switchStagnantCompany('hjf');
+    if (btnCoOstVn) btnCoOstVn.onclick = () => switchStagnantCompany('ost_vnext');
+    if (btnCoKps) btnCoKps.onclick = () => switchStagnantCompany('kps');
+
     root.querySelector('#s-mode-daily').onclick = () => { state.viewMode = 'daily'; state.page = 1; persistState(); renderModule(root); };
     root.querySelector('#s-mode-weekly').onclick = () => { state.viewMode = 'weekly'; state.page = 1; persistState(); renderModule(root); };
 
@@ -1442,14 +1483,20 @@
 
   if (WB.Bus && typeof WB.Bus.on === 'function') {
     WB.Bus.on('16col:daily-flows', async payload => {
-      if (!payload || !Array.isArray(payload.entries) || !payload.entries.length) return;
+      if (!payload || !Array.isArray(payload.entries) || !payload.entries.length) return false;
+      const targetMode = (payload.companyMode === 'kps' || payload.companyMode === 'ost_vnext') ? payload.companyMode : 'hjf';
+      if (targetMode !== companyMode) {
+        // 非当前打开的公司：留在对应公司的 localStorage inbox，切换公司时自动消费，绝不串库
+        return false;
+      }
       if (!state.savedSheetNames.length && !state.sheetNames.length) {
         await hydrateState();
       }
-      ingestDailyFlowsFromExternal(payload.entries, payload.sourceLabel || '16列出库单', true);
+      ingestDailyFlowsFromExternal(payload.entries, payload.sourceLabel || `${getCompanyDisplay()} 16列出库单`, true);
       if (WB.activeModId === 'mod_stagnant' && WB.modules.mod_stagnant && WB.modules.mod_stagnant._root) {
         renderModule(WB.modules.mod_stagnant._root);
       }
+      return true;
     });
   }
 

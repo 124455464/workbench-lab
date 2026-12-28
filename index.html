@@ -1128,15 +1128,15 @@
   <script src="./modules/mod_hjf_embed.js?v=20261226d"></script>
   <script src="./modules/mod_kps_embed.js?v=20261226d"></script>
   <script src="./modules/mod_ost_embed.js?v=20261226d"></script>
-  <script src="./modules/mod_16col_yellow.js?v=20261226b"></script>
+  <script src="./modules/mod_16col_yellow.js?v=20261228a"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261226b"></script>
   <script src="./modules/mod_photo_check.js?v=20261226b"></script>
-  <script src="./modules/mod_stagnant.js?v=20261226b"></script>
+  <script src="./modules/mod_stagnant.js?v=20261228a"></script>
   <script src="./modules/ost_ledger_v41.js?v=20261226b"></script>
   <script src="./modules/mod_ost.js?v=20261220e"></script>
-  <script src="./modules/mod_laobao.js?v=20261225c"></script>
+  <script src="./modules/mod_laobao.js?v=20261228a"></script>
   <script src="./vendor/hjf_logo_b64.js?v=20261222b"></script>
-  <script src="./modules/mod_gas_borrow.js?v=20261226b"></script>
+  <script src="./modules/mod_gas_borrow.js?v=20261228a"></script>
 
   <script>
     window.addEventListener('error', function (ev) {
@@ -2465,7 +2465,7 @@
             });
             syncModal.style.display = 'none';
             WB.Utils.toast(`✅ 已将 ${migrated.length} 项旧 Gist 数据迁移至 Cloudflare D1 后端！以后无需再填 Token`, 'success');
-            if (activeId !== 'mod_hjf_embed' && activeId !== 'mod_kps_embed') switchTab(activeId);
+            if (activeId !== 'mod_hjf_embed' && activeId !== 'mod_kps_embed' && activeId !== 'mod_ost_embed') switchTab(activeId);
           } catch (err) {
             WB.Utils.toast('迁移失败：' + err.message, 'error');
           } finally {
@@ -2500,7 +2500,7 @@
           });
           syncModal.style.display = 'none';
           WB.Utils.toast(`云端同步完成（更新 ${updated.length} 个模块 + HJF/KPS 已同步）`, 'success');
-          if (activeId !== 'mod_hjf_embed' && activeId !== 'mod_kps_embed') switchTab(activeId);
+          if (activeId !== 'mod_hjf_embed' && activeId !== 'mod_kps_embed' && activeId !== 'mod_ost_embed') switchTab(activeId);
         } catch (err) {
           WB.Utils.toast('拉取失败：' + err.message, 'error');
         } finally {
@@ -2611,16 +2611,21 @@
         async function buildSearchIndex(force = false) {
           if (indexCache && !force) return indexCache;
           statusEl.textContent = '⏳ 加载中…';
-          const [hjf, kps, m16, kps14, mYel, kpsYel, mPhoto, kpsPhoto, mStag, mOst, mOstLedger, mLao] = await Promise.all([
+          const [hjf, kps, m16, kps14, ostVn16, mYel, kpsYel, ostVnYel, mPhoto, kpsPhoto, ostVnPhoto, mStag, kpsStag, ostVnStag, mOst, mOstLedger, mLao] = await Promise.all([
             loadHjfDataForSearch(),
             loadKpsDataForSearch(),
             WB.Store.load('mod_16col_yellow').catch(() => null),
             WB.Store.load('kps_14col_dedup_v1').catch(() => null),
+            WB.Store.load('ost_vnext_16col_dedup_v1').catch(() => null),
             WB.Store.load('mod_yellow_slip').catch(() => null),
             WB.Store.load('kps_yellow_slip_db').catch(() => null),
+            WB.Store.load('ost_vnext_yellow_slip_db').catch(() => null),
             WB.Store.load('mod_photo_check').catch(() => null),
             WB.Store.load('kps_photo_check_db').catch(() => null),
+            WB.Store.load('ost_vnext_photo_check_db').catch(() => null),
             WB.Store.load('mod_stagnant').catch(() => null),
+            WB.Store.load('kps_stagnant_db').catch(() => null),
+            WB.Store.load('ost_vnext_stagnant_db').catch(() => null),
             WB.Store.load('mod_ost').catch(() => null),
             WB.Store.load('mod_ost_ledger').then(d => d || WB.Store.load('ost_ledger_v41')).catch(() => null),
             WB.Store.load('mod_laobao').catch(() => null)
@@ -3070,14 +3075,35 @@
             pushGroup('照片', '出库照片核对单据', 'mod_photo_check', 'verify', ['核对状态', '日期', '车间/部门', '领料人', '仓库', '标签', '匹配方式', '匹配页', '物料编码', '物资名称', '数量', '单位'], rows);
           }
 
-          // 6. 呆滞品
-          if (mStag) {
-            const sheetsObj = (mStag.baseSheets && Object.keys(mStag.baseSheets).length) ? mStag.baseSheets : (mStag.savedBaseSheets || {});
+          // 6. 呆滞品（HJF / KPS / OST(新)）
+          [
+            ['呆滞品', mStag, 'special'],
+            ['KPS呆滞品', kpsStag, 'kps_all'],
+            ['OST(新)呆滞品', ostVnStag, 'special']
+          ].forEach(([tagLabel, stagObj, catKey]) => {
+            if (!stagObj) return;
+            const sheetsObj = (stagObj.baseSheets && Object.keys(stagObj.baseSheets).length) ? stagObj.baseSheets : (stagObj.savedBaseSheets || {});
             Object.keys(sheetsObj).forEach(sn => {
               const sh = sheetsObj[sn] || {};
-              pushGroup('呆滞品', `留存底表 · ${sn}`, 'mod_stagnant', 'special', (sh.headers || []).map(gsT), (sh.rows || []).map(arr2));
+              pushGroup(tagLabel, `留存底表 · ${sn}`, 'mod_stagnant', catKey, (sh.headers || []).map(gsT), (sh.rows || []).map(arr2));
             });
-            pushGroup('呆滞品', '消耗记录', 'mod_stagnant', 'special', ['序号', '日期', '姓名', '公司', '物资编码', '物资名称', '单位', '消耗数量', '备注'], (mStag.consumeLog || []).map(arr2));
+            pushGroup(tagLabel, '消耗记录', 'mod_stagnant', catKey, ['序号', '日期', '姓名', '公司', '物资编码', '物资名称', '单位', '消耗数量', '备注', '金额'], (stagObj.consumeLog || []).map(arr2));
+          });
+          if (ostVn16 && Array.isArray(ostVn16.mainRows) && ostVn16.mainRows.length) {
+            pushGroup('OST(新)', '材料出库单 (16列)', 'mod_16col_yellow', 'outbound', H16, ostVn16.mainRows.map(arr2));
+          }
+          if (ostVnYel && Array.isArray(ostVnYel.rows) && ostVnYel.rows.length) {
+            pushGroup('OST(新)', '黄单回收台账', 'mod_yellow_slip', 'verify', H16, ostVnYel.rows.map(arr2));
+          }
+          if (ostVnPhoto && Array.isArray(ostVnPhoto.tickets) && ostVnPhoto.tickets.length) {
+            const ovRows = [];
+            ostVnPhoto.tickets.forEach(t => {
+              const st = (t.matched || t.checked) ? '已核对' : '待核对';
+              const base = [st, gsT(t.date), gsT(t.dept), gsT(t.rec), gsT(t.wh), gsT(t.tag), gsT(t.matchType), gsT(t.matchedPage || '')];
+              const its = (t.items && t.items.length) ? t.items : [{}];
+              its.forEach(x => ovRows.push([...base, gsT(x.code), gsT(x.name), gsT(x.qty), gsT(x.unit)]));
+            });
+            pushGroup('OST(新)', '出库照片核对', 'mod_photo_check', 'verify', ['核对状态', '日期', '车间/部门', '领料人', '仓库', '标签', '匹配方式', '匹配页', '物料编码', '物资名称', '数量', '单位'], ovRows);
           }
 
           // 7. 劳保
