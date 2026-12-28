@@ -63,12 +63,19 @@
 
   const AMOUNT_FACTOR = 1; // 直接显示原金额（数量 × 单价）
   const COMPANY_MODE_KEY = 'wb_stagnant_company_mode_v1';
+  const VALID_STAG_MODES = ['hjf', 'ost_vnext', 'kps', 'bjl', 'ckm'];
   const _savedStagCo = (() => { try { return localStorage.getItem(COMPANY_MODE_KEY) || ''; } catch { return ''; } })();
-  let companyMode = (_savedStagCo === 'kps' || _savedStagCo === 'ost_vnext') ? _savedStagCo : 'hjf';
-  const getStagnantStoreKey = (mode = companyMode) => (mode === 'kps' ? 'kps_stagnant_db' : (mode === 'ost_vnext' ? 'ost_vnext_stagnant_db' : 'mod_stagnant'));
-  const getStagnantInboxKey = (mode = companyMode) => (mode === 'kps' ? 'wb_stagnant_daily_inbox_kps_v1' : (mode === 'ost_vnext' ? 'wb_stagnant_daily_inbox_ost_vnext_v1' : 'wb_stagnant_daily_inbox_v1'));
-  const getCompanyTag = (mode = companyMode) => (mode === 'kps' ? 'KPS' : (mode === 'ost_vnext' ? 'OST' : 'HJF'));
-  const getCompanyDisplay = (mode = companyMode) => (mode === 'kps' ? 'KPS' : (mode === 'ost_vnext' ? 'OST(新)' : 'HJF'));
+  let companyMode = VALID_STAG_MODES.includes(_savedStagCo) ? _savedStagCo : 'hjf';
+  const getStagnantStoreKey = (mode = companyMode) => {
+    if (mode === 'kps') return 'kps_stagnant_db';
+    if (mode === 'bjl') return 'bjl_stagnant_db';
+    if (mode === 'ckm') return 'ckm_stagnant_db';
+    if (mode === 'ost_vnext') return 'ost_vnext_stagnant_db';
+    return 'mod_stagnant';
+  };
+  const getStagnantInboxKey = (mode = companyMode) => (mode === 'hjf' ? 'wb_stagnant_daily_inbox_v1' : `wb_stagnant_daily_inbox_${mode}_v1`);
+  const getCompanyTag = (mode = companyMode) => (mode === 'ost_vnext' ? 'OST' : String(mode || 'hjf').toUpperCase());
+  const getCompanyDisplay = (mode = companyMode) => (mode === 'ost_vnext' ? 'OST(新)' : String(mode || 'hjf').toUpperCase());
   // 固定每周循环锚点：周五 -> 下周四（2026-12-25 周五 ~ 2026-12-31 周四 = 第十六次）
   const DEFAULT_WEEK_ANCHOR = { roundNo: 16, startDate: '2026-12-25' };
 
@@ -934,12 +941,15 @@
     const isDailyMode = state.viewMode === 'daily';
     const isConsumeView = state.activeSheet === '__CONSUME__';
     const isKpsMode = companyMode === 'kps';
+    const isBjlMode = companyMode === 'bjl';
+    const isCkmMode = companyMode === 'ckm';
     const isOstVnMode = companyMode === 'ost_vnext';
+    const isHjfMode = companyMode === 'hjf';
     const brand = getCompanyDisplay();
     if (typeof WB.setFormatScope === 'function') {
       WB.setFormatScope(
-        isKpsMode ? 'kps' : (isOstVnMode ? 'ost_vnext' : ''),
-        isKpsMode ? 'KPS 呆滞品' : (isOstVnMode ? 'OST(新) 呆滞品' : 'HJF 呆滞品')
+        isHjfMode ? '' : companyMode,
+        `${brand} 呆滞品`
       );
     }
     const cur = isConsumeView
@@ -956,10 +966,13 @@
         <div class="panel-title">
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
             <span>🧱 ${brand} 呆滞品出库统计</span>
-            <div style="display:inline-flex;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;background:#f8fafc;">
-              <button type="button" id="s-co-hjf" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${!isKpsMode && !isOstVnMode ? 'background:#2563eb;color:#fff;' : 'background:transparent;color:#475569;'}">HJF</button>
-              <button type="button" id="s-co-ost-vn" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isOstVnMode ? 'background:#d97706;color:#fff;' : 'background:transparent;color:#475569;'}" title="OST(新) 呆滞品独立底表与核扣（按 HJF 规则）">OST(新)</button>
-              <button type="button" id="s-co-kps" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isKpsMode ? 'background:#0f766e;color:#fff;' : 'background:transparent;color:#475569;'}" title="KPS 呆滞品独立底表与核扣">KPS</button>
+            <div style="display:inline-flex;align-items:center;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;background:#f8fafc;" title="两大开单岗位分组：A岗(HJF+OST) ｜ B岗(KPS+BJL+CKM)">
+              <button type="button" id="s-co-hjf" class="btn-sm" style="border:none;border-radius:0;padding:4px 10px;font-weight:700;${isHjfMode ? 'background:#2563eb;color:#fff;' : 'background:transparent;color:#475569;'}">HJF</button>
+              <button type="button" id="s-co-ost-vn" class="btn-sm" style="border:none;border-radius:0;padding:4px 10px;font-weight:700;${isOstVnMode ? 'background:#d97706;color:#fff;' : 'background:transparent;color:#475569;'}" title="A岗 · OST(新) 呆滞品（按 HJF 规则）">OST(新)</button>
+              <span style="width:1px;height:16px;background:#cbd5e1;display:inline-block;"></span>
+              <button type="button" id="s-co-kps" class="btn-sm" style="border:none;border-radius:0;padding:4px 10px;font-weight:700;${isKpsMode ? 'background:#0f766e;color:#fff;' : 'background:transparent;color:#475569;'}" title="B岗 · KPS 呆滞品">KPS</button>
+              <button type="button" id="s-co-bjl" class="btn-sm" style="border:none;border-radius:0;padding:4px 10px;font-weight:700;${isBjlMode ? 'background:#7c3aed;color:#fff;' : 'background:transparent;color:#475569;'}" title="B岗 · BJL 呆滞品（按 HJF 规则）">BJL</button>
+              <button type="button" id="s-co-ckm" class="btn-sm" style="border:none;border-radius:0;padding:4px 10px;font-weight:700;${isCkmMode ? 'background:#db2777;color:#fff;' : 'background:transparent;color:#475569;'}" title="B岗 · CKM 呆滞品（按 HJF 规则）">CKM</button>
             </div>
             <div style="display:inline-flex;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;background:#f8fafc;">
               <button type="button" id="s-mode-daily" class="btn-sm" style="border:none;border-radius:0;padding:4px 12px;font-weight:700;${isDailyMode ? 'background:#2563eb;color:#fff;' : 'background:transparent;color:#475569;'}" title="按天查看呆滞品出库物资、数量与金额（不区分第几次）">📅 每日出库</button>
@@ -1076,9 +1089,13 @@
     const btnCoHjf = root.querySelector('#s-co-hjf');
     const btnCoOstVn = root.querySelector('#s-co-ost-vn');
     const btnCoKps = root.querySelector('#s-co-kps');
+    const btnCoBjl = root.querySelector('#s-co-bjl');
+    const btnCoCkm = root.querySelector('#s-co-ckm');
     if (btnCoHjf) btnCoHjf.onclick = () => switchStagnantCompany('hjf');
     if (btnCoOstVn) btnCoOstVn.onclick = () => switchStagnantCompany('ost_vnext');
     if (btnCoKps) btnCoKps.onclick = () => switchStagnantCompany('kps');
+    if (btnCoBjl) btnCoBjl.onclick = () => switchStagnantCompany('bjl');
+    if (btnCoCkm) btnCoCkm.onclick = () => switchStagnantCompany('ckm');
 
     root.querySelector('#s-mode-daily').onclick = () => { state.viewMode = 'daily'; state.page = 1; persistState(); renderModule(root); };
     root.querySelector('#s-mode-weekly').onclick = () => { state.viewMode = 'weekly'; state.page = 1; persistState(); renderModule(root); };
@@ -1484,7 +1501,7 @@
   if (WB.Bus && typeof WB.Bus.on === 'function') {
     WB.Bus.on('16col:daily-flows', async payload => {
       if (!payload || !Array.isArray(payload.entries) || !payload.entries.length) return false;
-      const targetMode = (payload.companyMode === 'kps' || payload.companyMode === 'ost_vnext') ? payload.companyMode : 'hjf';
+      const targetMode = VALID_STAG_MODES.includes(payload.companyMode) ? payload.companyMode : 'hjf';
       if (targetMode !== companyMode) {
         // 非当前打开的公司：留在对应公司的 localStorage inbox，切换公司时自动消费，绝不串库
         return false;

@@ -204,9 +204,9 @@
       .replace(/\(\d+\)|（\d+）/g, '')
       .replace(/领?劳保(?:用品|人员|领用|发放|物资)?(?:名单|申报单|申请单|领用单|统计表|领用表|清单)?/g, '')
       .replace(/物资申报单|领用名单|人员名单|申报单|申请单|领用单|名单|APD/gi, '')
-      .replace(/^(?:HJF|OST|KPS)[\s\-_]+/i, '')
-      .replace(/[\s\-_]+(?:HJF|OST|KPS)$/i, '')
-      .replace(/^\s*(?:HJF|OST|KPS)(?=[\u4e00-\u9fa5])/i, '')
+      .replace(/^(?:HJF|OST|KPS|BJL|CKM)[\s\-_]+/i, '')
+      .replace(/[\s\-_]+(?:HJF|OST|KPS|BJL|CKM)$/i, '')
+      .replace(/^\s*(?:HJF|OST|KPS|BJL|CKM)(?=[\u4e00-\u9fa5])/i, '')
       .replace(/^[\s\-_.—–]+|[\s\-_.—–]+$/g, '')
       .replace(/的+$/g, '')
       .replace(/\s+/g, '');
@@ -217,15 +217,25 @@
   const sessionWorkbooks = new Map(); // fileName -> parsed
 
   const COMPANY_MODE_KEY = 'wb_laobao_company_v1';
+  const DESK_GROUP_KEY = 'wb_laobao_desk_group_v1';
+  const VALID_LAOBAO_COS = ['HJF', 'OST', 'KPS', 'BJL', 'CKM'];
+  const DESK_B_COS = new Set(['KPS', 'BJL', 'CKM']);
   const loadSavedCompany = () => {
     try {
       const v = localStorage.getItem(COMPANY_MODE_KEY);
-      return (v === 'OST' || v === 'KPS') ? v : 'HJF';
+      return VALID_LAOBAO_COS.includes(v) ? v : 'HJF';
     } catch { return 'HJF'; }
+  };
+  const loadSavedDeskGroup = () => {
+    try {
+      const v = localStorage.getItem(DESK_GROUP_KEY);
+      return (v === 'A' || v === 'B') ? v : 'ALL';
+    } catch { return 'ALL'; }
   };
 
   let state = {
-    activeCompany: loadSavedCompany(), // 'HJF' | 'OST' | 'KPS'（顶端拖入/导入归属公司选择）
+    activeCompany: loadSavedCompany(), // 'HJF' | 'OST' | 'KPS' | 'BJL' | 'CKM'
+    deskGroup: loadSavedDeskGroup(),   // 'ALL' | 'A'(HJF+OST) | 'B'(KPS+BJL+CKM)
     viewMode: 'items',       // 'items' | 'issues' | 'workshops' | 'detail'
     cnRosterCount: 0,
     cnRosterHjfCount: 0,
@@ -977,7 +987,7 @@
       }
       return '';
     }
-    if (co === 'KPS') {
+    if (co === 'KPS' || co === 'BJL' || co === 'CKM') {
       if (extCache.kpsPersonMap[clean]) return extCache.kpsPersonMap[clean];
       const nk = normDeptKey(clean);
       if (nk && extCache.kpsPersonMap[nk]) return extCache.kpsPersonMap[nk];
@@ -1007,8 +1017,8 @@
     if (co === 'OST_VN') {
       return extCache.ostVnextCodeByCat[cat] || '';
     }
-    if (co === 'KPS') {
-      return extCache.kpsCodeByCat[cat] || '';
+    if (co === 'KPS' || co === 'BJL' || co === 'CKM') {
+      return extCache.kpsCodeByCat[cat] || extCache.hjfCodeByCat[cat] || '';
     }
     return extCache.hjfCodeByCat[cat] || '';
   }
@@ -1028,9 +1038,9 @@
       };
     }
     const isOstVn = co === 'OST_VN';
-    const isKps = co === 'KPS';
-    const stockByCode = isKps ? extCache.kpsStockByCode : (isOstVn ? extCache.ostVnextStockByCode : extCache.hjfStockByCode);
-    const stockByCat = isKps ? extCache.kpsStockByCat : (isOstVn ? extCache.ostVnextStockByCat : extCache.hjfStockByCat);
+    const isDeskB = (co === 'KPS' || co === 'BJL' || co === 'CKM');
+    const stockByCode = isDeskB ? extCache.kpsStockByCode : (isOstVn ? extCache.ostVnextStockByCode : extCache.hjfStockByCode);
+    const stockByCat = isDeskB ? extCache.kpsStockByCat : (isOstVn ? extCache.ostVnextStockByCat : extCache.hjfStockByCat);
     const catRec = stockByCat[cat] || null;
     const hasCodeStock = Boolean(code && Object.prototype.hasOwnProperty.call(stockByCode, code));
     return {
@@ -3464,10 +3474,17 @@
 
   function getAggregatedView() {
     syncWorkshopFilter();
+    const deskGroup = (state.deskGroup === 'A' || state.deskGroup === 'B') ? state.deskGroup : 'ALL';
+    const deskWorkshops = state.workshops.filter(w => {
+      const c = w.expectedCompany || 'HJF';
+      if (deskGroup === 'A') return !DESK_B_COS.has(c);
+      if (deskGroup === 'B') return DESK_B_COS.has(c);
+      return true;
+    });
     const selSet = new Set(state.selectedWorkshops || []);
     const scoped = selSet.size === 0
-      ? state.workshops
-      : state.workshops.filter(w => selSet.has(w.fileName));
+      ? deskWorkshops
+      : deskWorkshops.filter(w => selSet.has(w.fileName));
 
     let activePeople = 0, cnActive = 0, idActive = 0, leaveSkipped = 0;
     const itemTotals = new Map();
@@ -3538,8 +3555,8 @@
       .filter(cat => itemTotals.has(cat) && (itemTotals.get(cat).qty || 0) > 0)
       .map(cat => [cat, U.fmtNum(itemTotals.get(cat).qty), itemTotals.get(cat).people]);
 
-    // 确定矩阵首列表头（全部是 HJF 显示 HJF，全部是 OST 显示 OST，混合显示 车间/部门）
-    const coSet = new Set(scoped.map(w => (w.expectedCompany || 'HJF') === 'OST' ? 'OST' : 'HJF'));
+    // 确定矩阵首列表头（单一公司显示该公司名，混合显示 公司 / 车间）
+    const coSet = new Set(scoped.map(w => w.expectedCompany || 'HJF'));
     const isMixedCo = coSet.size > 1;
     const firstColTitle = !isMixedCo ? Array.from(coSet)[0] : '公司 / 车间';
     const matrixHeaders = [
@@ -3553,7 +3570,7 @@
 
     const buildMatrixRowFromRec = (rec, vecAcc) => {
       const { w, label, cnLeaveVal, idLeaveVal, cnResign, idResign, cnIssues, idIssues, wsCatQty } = rec;
-      const co = (w.expectedCompany || 'HJF') === 'OST' ? 'OST' : 'HJF';
+      const co = w.expectedCompany || 'HJF';
       const dispLabel = isMixedCo ? `[${co}] ${label}` : label;
       const baseNums = [
         w.activePeople || 0,
@@ -3828,7 +3845,7 @@
 
     const buildDedRowFromWs = (wsObj, vecAcc) => {
       const { w, label, dedWsCatQty, deductCnt, actualPeople, actualCn, actualId } = wsObj;
-      const co = (w.expectedCompany || 'HJF') === 'OST' ? 'OST' : 'HJF';
+      const co = w.expectedCompany || 'HJF';
       const dispLabel = isMixedCo ? `[${co}] ${label}` : label;
       const baseNums = [w.activePeople || 0, deductCnt, actualPeople, w.cnActive || 0, w.idActive || 0, actualCn, actualId];
       const row = [dispLabel, ...baseNums];
@@ -3911,6 +3928,10 @@
       const ostVnextOutMeta = [];
       const kpsOutRows = [];
       const kpsOutMeta = [];
+      const bjlOutRows = [];
+      const bjlOutMeta = [];
+      const ckmOutRows = [];
+      const ckmOutMeta = [];
       const defaultNextMonthRemark = getNextMonthLaobaoRemark();
 
       // 按 HJF 标准车间顺序排序（未命中的排在末尾），保证出库表顺序与 HJF 核算面板一致
@@ -3925,10 +3946,14 @@
       orderedList.forEach(wsObj => {
         const w = wsObj.w;
         const label = wsObj.label;
-        const isOst = (w.expectedCompany || 'HJF') === 'OST';
-        const isKps = (w.expectedCompany || 'HJF') === 'KPS';
-        const co = isOst ? 'OST' : (isKps ? 'KPS' : 'HJF');
-        const preset = isKps ? (matchKpsDeptPreset(label) || matchHjfDeptPreset(label)) : matchHjfDeptPreset(label);
+        const rawCo = w.expectedCompany || 'HJF';
+        const isOst = rawCo === 'OST';
+        const isKps = rawCo === 'KPS';
+        const isBjl = rawCo === 'BJL';
+        const isCkm = rawCo === 'CKM';
+        const isDeskBCo = isKps || isBjl || isCkm;
+        const co = isOst ? 'OST' : (isKps ? 'KPS' : (isBjl ? 'BJL' : (isCkm ? 'CKM' : 'HJF')));
+        const preset = isDeskBCo ? (matchKpsDeptPreset(label) || matchHjfDeptPreset(label)) : matchHjfDeptPreset(label);
         const isLogistics = /行政|人事|财务|后勤|食堂|宿舍|IT|信息|总经办|翻译|接待|综合部|法务|审计/i.test(label);
         const isPower = /电厂|动力/i.test(label);
         const isOxygen = /氧气站|空压站/i.test(label);
@@ -3966,8 +3991,8 @@
             const fmtReqCode = reqMeta.code ? (U.formatCode ? U.formatCode(reqMeta.code) : U.cleanStr(reqMeta.code)) : '';
             const reqInOst = fmtReqCode && ((liveOstMap && liveOstMap.has(fmtReqCode)) || !!extCache.ostHitsByCode[fmtReqCode]);
             code = reqInOst ? fmtReqCode : (resolveCachedCode('OST', cat) || fmtReqCode || '');
-          } else if (isKps) {
-            code = reqMeta.code || resolveCachedCode('KPS', cat) || '';
+          } else if (isDeskBCo) {
+            code = reqMeta.code || resolveCachedCode(co, cat) || '';
           } else {
             code = reqMeta.code || resolveCachedCode('HJF', cat) || '';
           }
@@ -4069,7 +4094,7 @@
               missingPerson: !U.cleanStr(vnPerson) || (/^[A-Za-z0-9\s()]+$/.test(U.cleanStr(vnPerson)) && !vnRawPerson && !Object.prototype.hasOwnProperty.call(ov.personByWs, vnPersonKey)),
               totalDemand: 0, lowStock: false
             });
-          } else if (isKps) {
+          } else if (isDeskBCo) {
             const kpsDefaultProj = (preset && preset.project && String(preset.project).startsWith('KP'))
               ? preset.project
               : (isOxygen ? 'KP999999999YQ9999' : (isLogistics ? 'KP99220059' : 'KP999999999NT9999'));
@@ -4079,7 +4104,7 @@
             const kpsDefaultSubject = (preset && preset.subject)
               ? preset.subject
               : (isLogistics ? '660224' : '510129');
-            kpsOutRows.push([
+            const deskBRow = [
               label,
               person,
               wh,
@@ -4087,15 +4112,17 @@
               cat,
               U.fmtNum(dedQty),
               unit,
-              rf.proj !== undefined ? rf.proj : kpsDefaultProj,
-              rf.line !== undefined ? rf.line : kpsDefaultLine,
+              rf.proj !== undefined ? rf.proj : (isKps ? kpsDefaultProj : ''),
+              rf.line !== undefined ? rf.line : (isKps ? kpsDefaultLine : ''),
               rf.usage !== undefined ? rf.usage : '劳保用品',
               rf.subject !== undefined ? rf.subject : kpsDefaultSubject,
               remark,
               rf.delivery !== undefined ? rf.delivery : '',
               rf.yellowSlip !== undefined ? rf.yellowSlip : ''
-            ]);
-            kpsOutMeta.push(meta);
+            ];
+            if (isBjl) { bjlOutRows.push(deskBRow); bjlOutMeta.push(meta); }
+            else if (isCkm) { ckmOutRows.push(deskBRow); ckmOutMeta.push(meta); }
+            else { kpsOutRows.push(deskBRow); kpsOutMeta.push(meta); }
           } else {
             const defaultProj = preset
               ? preset.project
@@ -4174,11 +4201,13 @@
       const ostOutStats = finalizeStats(ostOutMeta);
       const ostVnextOutStats = finalizeStats(ostVnextOutMeta);
       const kpsOutStats = finalizeStats(kpsOutMeta);
+      const bjlOutStats = finalizeStats(bjlOutMeta);
+      const ckmOutStats = finalizeStats(ckmOutMeta);
 
-      return { hjfOutHeaders, hjfOutRows, hjfOutMeta, hjfOutStats, ostOutHeaders, ostOutRows, ostOutMeta, ostOutStats, ostVnextOutRows, ostVnextOutMeta, ostVnextOutStats, kpsOutRows, kpsOutMeta, kpsOutStats };
+      return { hjfOutHeaders, hjfOutRows, hjfOutMeta, hjfOutStats, ostOutHeaders, ostOutRows, ostOutMeta, ostOutStats, ostVnextOutRows, ostVnextOutMeta, ostVnextOutStats, kpsOutRows, kpsOutMeta, kpsOutStats, bjlOutRows, bjlOutMeta, bjlOutStats, ckmOutRows, ckmOutMeta, ckmOutStats };
     }
 
-    const { hjfOutHeaders, hjfOutRows, hjfOutMeta, hjfOutStats, ostOutHeaders, ostOutRows, ostOutMeta, ostOutStats, ostVnextOutRows, ostVnextOutMeta, ostVnextOutStats, kpsOutRows, kpsOutMeta, kpsOutStats } = buildOutboundTables(perWsDed, allCats);
+    const { hjfOutHeaders, hjfOutRows, hjfOutMeta, hjfOutStats, ostOutHeaders, ostOutRows, ostOutMeta, ostOutStats, ostVnextOutRows, ostVnextOutMeta, ostVnextOutStats, kpsOutRows, kpsOutMeta, kpsOutStats, bjlOutRows, bjlOutMeta, bjlOutStats, ckmOutRows, ckmOutMeta, ckmOutStats } = buildOutboundTables(perWsDed, allCats);
     const overrideCount = Object.keys(ov.codeByCat).length + Object.keys(ov.personByWs).length + Object.keys(ov.qtyByKey).length + Object.keys(ov.rowFields).length;
     const qtySourceNotes = scoped
       .filter(w => w.qtyDiffNote || (w.qtySource && w.qtySource !== '人员表累加'))
@@ -4212,6 +4241,9 @@
       ostOutHeaders, ostOutRows, ostOutMeta, ostOutStats,
       ostVnextOutRows, ostVnextOutMeta, ostVnextOutStats,
       kpsOutRows, kpsOutMeta, kpsOutStats,
+      bjlOutRows, bjlOutMeta, bjlOutStats,
+      ckmOutRows, ckmOutMeta, ckmOutStats,
+      deskGroup,
       qtySourceNotes,
       scopedCount: scoped.length
     };
@@ -4219,7 +4251,10 @@
 
   function renderModule(root) {
     const agg = getAggregatedView();
-    const activeCo = (state.activeCompany === 'OST' || state.activeCompany === 'KPS') ? state.activeCompany : 'HJF';
+    const activeCo = VALID_LAOBAO_COS.includes(state.activeCompany) ? state.activeCompany : 'HJF';
+    const curDesk = agg.deskGroup || 'ALL';
+    const showDeskATabs = curDesk !== 'B';
+    const showDeskBTabs = curDesk !== 'A';
     const selList = state.selectedWorkshops || [];
     const selSet = new Set(selList);
     const isAllMode = selSet.size === 0;
@@ -4244,12 +4279,20 @@
       <div class="panel">
         <div class="panel-title" style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;">
           <span>🦺 劳保发放统计</span>
-          <span class="pill ${isAllMode ? 'pill-blue' : 'pill-orange'}">${isAllMode ? `${state.workshops.length} 份` : `已选 ${selList.length}/${state.workshops.length} 份`}</span>
-          <div style="display:inline-flex;align-items:center;gap:4px;margin-left:auto;background:#f1f5f9;padding:3px 4px;border-radius:9px;border:1px solid #cbd5e1;" title="选择拖入或导入的车间劳保表归属公司（用于核对对应公司花名册）">
-            <span style="font-size:11.5px;color:#475569;font-weight:600;padding:0 5px;">归属：</span>
-            <button type="button" id="l-co-hjf" style="border:none;border-radius:6px;padding:3px 11px;font-size:12px;font-weight:700;cursor:pointer;background:${activeCo === 'HJF' ? '#2563eb' : 'transparent'};color:${activeCo === 'HJF' ? '#fff' : '#475569'};">HJF</button>
-            <button type="button" id="l-co-ost" style="border:none;border-radius:6px;padding:3px 11px;font-size:12px;font-weight:700;cursor:pointer;background:${activeCo === 'OST' ? '#0f766e' : 'transparent'};color:${activeCo === 'OST' ? '#fff' : '#475569'};">OST</button>
-            <button type="button" id="l-co-kps" style="border:none;border-radius:6px;padding:3px 11px;font-size:12px;font-weight:700;cursor:pointer;background:${activeCo === 'KPS' ? '#7c3aed' : 'transparent'};color:${activeCo === 'KPS' ? '#fff' : '#475569'};">KPS</button>
+          <span class="pill ${isAllMode ? 'pill-blue' : 'pill-orange'}">${isAllMode ? `${agg.scopedCount}/${state.workshops.length} 份` : `已选 ${agg.scopedCount}/${state.workshops.length} 份`}</span>
+          <div style="display:inline-flex;align-items:center;gap:2px;background:#f8fafc;padding:2px 3px;border-radius:8px;border:1px solid #cbd5e1;" title="按开单岗位分组同步工作：A岗(HJF+OST) ｜ B岗(KPS+BJL+CKM)">
+            <button type="button" id="l-desk-all" style="border:none;border-radius:6px;padding:3px 8px;font-size:11.5px;font-weight:700;cursor:pointer;background:${curDesk === 'ALL' ? '#334155' : 'transparent'};color:${curDesk === 'ALL' ? '#fff' : '#475569'};">全部</button>
+            <button type="button" id="l-desk-a" style="border:none;border-radius:6px;padding:3px 8px;font-size:11.5px;font-weight:700;cursor:pointer;background:${curDesk === 'A' ? '#2563eb' : 'transparent'};color:${curDesk === 'A' ? '#fff' : '#475569'};">A岗·HJF+OST</button>
+            <button type="button" id="l-desk-b" style="border:none;border-radius:6px;padding:3px 8px;font-size:11.5px;font-weight:700;cursor:pointer;background:${curDesk === 'B' ? '#0f766e' : 'transparent'};color:${curDesk === 'B' ? '#fff' : '#475569'};">B岗·KPS+BJL+CKM</button>
+          </div>
+          <div style="display:inline-flex;align-items:center;gap:3px;margin-left:auto;background:#f1f5f9;padding:3px 4px;border-radius:9px;border:1px solid #cbd5e1;" title="选择拖入或导入的车间劳保表归属公司">
+            <span style="font-size:11.5px;color:#475569;font-weight:600;padding:0 4px;">导入：</span>
+            <button type="button" id="l-co-hjf" style="border:none;border-radius:6px;padding:3px 9px;font-size:12px;font-weight:700;cursor:pointer;background:${activeCo === 'HJF' ? '#2563eb' : 'transparent'};color:${activeCo === 'HJF' ? '#fff' : '#475569'};">HJF</button>
+            <button type="button" id="l-co-ost" style="border:none;border-radius:6px;padding:3px 9px;font-size:12px;font-weight:700;cursor:pointer;background:${activeCo === 'OST' ? '#0f766e' : 'transparent'};color:${activeCo === 'OST' ? '#fff' : '#475569'};">OST</button>
+            <span style="width:1px;height:14px;background:#cbd5e1;display:inline-block;"></span>
+            <button type="button" id="l-co-kps" style="border:none;border-radius:6px;padding:3px 9px;font-size:12px;font-weight:700;cursor:pointer;background:${activeCo === 'KPS' ? '#7c3aed' : 'transparent'};color:${activeCo === 'KPS' ? '#fff' : '#475569'};">KPS</button>
+            <button type="button" id="l-co-bjl" style="border:none;border-radius:6px;padding:3px 9px;font-size:12px;font-weight:700;cursor:pointer;background:${activeCo === 'BJL' ? '#0284c7' : 'transparent'};color:${activeCo === 'BJL' ? '#fff' : '#475569'};">BJL</button>
+            <button type="button" id="l-co-ckm" style="border:none;border-radius:6px;padding:3px 9px;font-size:12px;font-weight:700;cursor:pointer;background:${activeCo === 'CKM' ? '#db2777' : 'transparent'};color:${activeCo === 'CKM' ? '#fff' : '#475569'};">CKM</button>
           </div>
         </div>
         <div class="kpi-grid">
@@ -4260,7 +4303,7 @@
         </div>
 
         <div class="toolbar">
-          <button class="btn btn-primary" id="l-up-ws" style="${activeCo === 'OST' ? 'background:#0f766e;border-color:#0f766e;' : (activeCo === 'KPS' ? 'background:#7c3aed;border-color:#7c3aed;' : '')}" title="点击选择或直接把 ${activeCo} 车间劳保表拖到此处">📂 导入${activeCo}</button>
+          <button class="btn btn-primary" id="l-up-ws" style="${activeCo === 'OST' ? 'background:#0f766e;border-color:#0f766e;' : (activeCo === 'KPS' ? 'background:#7c3aed;border-color:#7c3aed;' : (activeCo === 'BJL' ? 'background:#0284c7;border-color:#0284c7;' : (activeCo === 'CKM' ? 'background:#db2777;border-color:#db2777;' : '')))}" title="点击选择或直接把 ${activeCo} 车间劳保表拖到此处">📂 导入${activeCo}</button>
           <input type="file" id="l-in-ws" accept=".xlsx,.xls,.csv" multiple class="hidden-input" />
           ${state.workshops.length > 0 ? `
             <select id="l-ws-filter">
@@ -4395,16 +4438,24 @@
           <button class="btn ${state.viewMode === 'issues' ? 'btn-primary' : ''}" id="l-v-issues" title="问题人员核对">问题 (${agg.allIssues.length})</button>
           <button class="btn ${state.viewMode === 'workshops' ? 'btn-primary' : ''}" id="l-v-ws" title="已导入车间清单">车间 (${agg.scopedCount}${isAllMode ? '' : `/${state.workshops.length}`})</button>
           <button class="btn ${state.viewMode === 'detail' ? 'btn-primary' : ''}" id="l-v-detail" title="未休假发放明细">明细</button>
-          <button class="btn ${state.viewMode === 'out_hjf' ? 'btn-primary' : ''}" id="l-v-out-hjf" style="${state.viewMode === 'out_hjf' ? '' : 'border-color:#93c5fd;color:#1d4ed8;background:#eff6ff;'}" title="HJF 劳保出库表">HJF出库 (${agg.hjfOutRows.length})</button>
-          <button class="btn ${state.viewMode === 'out_ost' ? 'btn-primary' : ''}" id="l-v-out-ost" style="${state.viewMode === 'out_ost' ? '' : 'border-color:#5eead4;color:#0f766e;background:#f0fdfa;'}" title="OST 劳保出库表（旧版）">OST出库 (${agg.ostOutRows.length})</button>
-          <button class="btn ${state.viewMode === 'out_ost_vnext' ? 'btn-primary' : ''}" id="l-v-out-ost-vn" style="${state.viewMode === 'out_ost_vnext' ? '' : 'border-color:#fcd34d;color:#92400e;background:#fffbeb;'}" title="OST(新) 劳保出库表（按 HJF 14 列模板）">OST(新)出库 (${agg.ostVnextOutRows.length})</button>
-          <button class="btn ${state.viewMode === 'out_kps' ? 'btn-primary' : ''}" id="l-v-out-kps" style="${state.viewMode === 'out_kps' ? '' : 'border-color:#c4b5fd;color:#6d28d9;background:#f5f3ff;'}" title="KPS 劳保出库表（按 HJF 14 列模板）">KPS出库 (${agg.kpsOutRows.length})</button>
+          ${showDeskATabs ? `
+            <button class="btn ${state.viewMode === 'out_hjf' ? 'btn-primary' : ''}" id="l-v-out-hjf" style="${state.viewMode === 'out_hjf' ? '' : 'border-color:#93c5fd;color:#1d4ed8;background:#eff6ff;'}" title="A岗 · HJF 劳保出库表(14列)">HJF出库 (${agg.hjfOutRows.length})</button>
+            <button class="btn ${state.viewMode === 'out_ost' ? 'btn-primary' : ''}" id="l-v-out-ost" style="${state.viewMode === 'out_ost' ? '' : 'border-color:#5eead4;color:#0f766e;background:#f0fdfa;'}" title="A岗 · OST 劳保出库表（旧版）">OST出库 (${agg.ostOutRows.length})</button>
+            <button class="btn ${state.viewMode === 'out_ost_vnext' ? 'btn-primary' : ''}" id="l-v-out-ost-vn" style="${state.viewMode === 'out_ost_vnext' ? '' : 'border-color:#fcd34d;color:#92400e;background:#fffbeb;'}" title="A岗 · OST(新) 劳保出库表（按 HJF 14 列模板）">OST(新)出库 (${agg.ostVnextOutRows.length})</button>
+          ` : ''}
+          ${showDeskBTabs ? `
+            <button class="btn ${state.viewMode === 'out_kps' ? 'btn-primary' : ''}" id="l-v-out-kps" style="${state.viewMode === 'out_kps' ? '' : 'border-color:#c4b5fd;color:#6d28d9;background:#f5f3ff;'}" title="B岗 · KPS 劳保出库表（按 HJF 14 列模板）">KPS出库 (${agg.kpsOutRows.length})</button>
+            <button class="btn ${state.viewMode === 'out_bjl' ? 'btn-primary' : ''}" id="l-v-out-bjl" style="${state.viewMode === 'out_bjl' ? '' : 'border-color:#7dd3fc;color:#0369a1;background:#f0f9ff;'}" title="B岗 · BJL 劳保出库表（按 HJF 14 列模板）">BJL出库 (${agg.bjlOutRows.length})</button>
+            <button class="btn ${state.viewMode === 'out_ckm' ? 'btn-primary' : ''}" id="l-v-out-ckm" style="${state.viewMode === 'out_ckm' ? '' : 'border-color:#f9a8d4;color:#be185d;background:#fdf2f8;'}" title="B岗 · CKM 劳保出库表（按 HJF 14 列模板）">CKM出库 (${agg.ckmOutRows.length})</button>
+          ` : ''}
           ${state.viewMode === 'matrix' && agg.matrixRows.length > 0 ? `<span style="flex:1"></span><button class="btn" id="l-copy-matrix" style="border-color:#93c5fd;color:#1d4ed8;background:#eff6ff;" title="复制原总表到剪贴板">📋 复制</button>` : ''}
           ${state.viewMode === 'deducted' && agg.dedMatrixRows.length > 0 ? `<span style="flex:1"></span><button class="btn" id="l-copy-deducted" style="border-color:#5eead4;color:#0f766e;background:#f0fdfa;" title="复制扣减后总表到剪贴板">📋 复制</button>` : ''}
           ${state.viewMode === 'out_hjf' && agg.hjfOutRows.length > 0 ? `<span style="flex:1"></span><button class="btn" id="l-copy-out-hjf" style="border-color:#93c5fd;color:#1d4ed8;background:#eff6ff;" title="复制 HJF 出库表到剪贴板">📋 复制</button>` : ''}
           ${state.viewMode === 'out_ost' && agg.ostOutRows.length > 0 ? `<span style="flex:1"></span><button class="btn" id="l-copy-out-ost" style="border-color:#5eead4;color:#0f766e;background:#f0fdfa;" title="复制 OST 出库表到剪贴板">📋 复制</button>` : ''}
           ${state.viewMode === 'out_ost_vnext' && agg.ostVnextOutRows.length > 0 ? `<span style="flex:1"></span><button class="btn" id="l-copy-out-ost-vn" style="border-color:#fcd34d;color:#92400e;background:#fffbeb;" title="复制 OST(新) 14 列劳保出库表到剪贴板">📋 复制</button>` : ''}
           ${state.viewMode === 'out_kps' && agg.kpsOutRows.length > 0 ? `<span style="flex:1"></span><button class="btn" id="l-copy-out-kps" style="border-color:#c4b5fd;color:#6d28d9;background:#f5f3ff;" title="复制 KPS 14 列劳保出库表到剪贴板">📋 复制</button>` : ''}
+          ${state.viewMode === 'out_bjl' && agg.bjlOutRows.length > 0 ? `<span style="flex:1"></span><button class="btn" id="l-copy-out-bjl" style="border-color:#7dd3fc;color:#0369a1;background:#f0f9ff;" title="复制 BJL 14 列劳保出库表到剪贴板">📋 复制</button>` : ''}
+          ${state.viewMode === 'out_ckm' && agg.ckmOutRows.length > 0 ? `<span style="flex:1"></span><button class="btn" id="l-copy-out-ckm" style="border-color:#f9a8d4;color:#be185d;background:#fdf2f8;" title="复制 CKM 14 列劳保出库表到剪贴板">📋 复制</button>` : ''}
         </div>
       </div>
 
@@ -4438,11 +4489,13 @@
             ${state.deductFileName ? `<span class="pill pill-blue">${U.escHtml(state.deductFileName)}</span>` : ''}
           </div>
         ` : ''}
-        ${(state.viewMode === 'out_hjf' || state.viewMode === 'out_ost' || state.viewMode === 'out_ost_vnext' || state.viewMode === 'out_kps') ? (() => {
+        ${(state.viewMode === 'out_hjf' || state.viewMode === 'out_ost' || state.viewMode === 'out_ost_vnext' || state.viewMode === 'out_kps' || state.viewMode === 'out_bjl' || state.viewMode === 'out_ckm') ? (() => {
           const isOstBar = state.viewMode === 'out_ost';
           const isOstVnBar = state.viewMode === 'out_ost_vnext';
           const isKpsBar = state.viewMode === 'out_kps';
-          const st = isOstBar ? agg.ostOutStats : (isOstVnBar ? agg.ostVnextOutStats : (isKpsBar ? agg.kpsOutStats : agg.hjfOutStats));
+          const isBjlBar = state.viewMode === 'out_bjl';
+          const isCkmBar = state.viewMode === 'out_ckm';
+          const st = isOstBar ? agg.ostOutStats : (isOstVnBar ? agg.ostVnextOutStats : (isKpsBar ? agg.kpsOutStats : (isBjlBar ? agg.bjlOutStats : (isCkmBar ? agg.ckmOutStats : agg.hjfOutStats))));
           const curF = state.outFilter || 'ALL';
           const mkBtn = (key, text, warnStyle) => {
             const on = curF === key;
@@ -4481,12 +4534,40 @@
       renderModule(root);
       U.toast(`已切换车间表拖入/导入归属：${co}`, 'info');
     };
+    const switchDeskGroup = (nextDesk) => {
+      if (state.deskGroup === nextDesk) return;
+      state.deskGroup = nextDesk;
+      state.page = 1;
+      try { localStorage.setItem(DESK_GROUP_KEY, nextDesk); } catch (_) {}
+      if (nextDesk === 'A' && DESK_B_COS.has(state.activeCompany)) {
+        state.activeCompany = 'HJF';
+        try { localStorage.setItem(COMPANY_MODE_KEY, 'HJF'); } catch (_) {}
+        if (['out_kps', 'out_bjl', 'out_ckm'].includes(state.viewMode)) state.viewMode = 'out_hjf';
+      } else if (nextDesk === 'B' && !DESK_B_COS.has(state.activeCompany)) {
+        state.activeCompany = 'KPS';
+        try { localStorage.setItem(COMPANY_MODE_KEY, 'KPS'); } catch (_) {}
+        if (['out_hjf', 'out_ost', 'out_ost_vnext'].includes(state.viewMode)) state.viewMode = 'out_kps';
+      }
+      renderModule(root);
+      U.toast(`已切换岗位视图：${nextDesk === 'A' ? 'A岗 · HJF+OST' : (nextDesk === 'B' ? 'B岗 · KPS+BJL+CKM' : '全部公司')}`, 'info');
+    };
+    const btnDeskAll = root.querySelector('#l-desk-all');
+    const btnDeskA = root.querySelector('#l-desk-a');
+    const btnDeskB = root.querySelector('#l-desk-b');
+    if (btnDeskAll) btnDeskAll.onclick = () => switchDeskGroup('ALL');
+    if (btnDeskA) btnDeskA.onclick = () => switchDeskGroup('A');
+    if (btnDeskB) btnDeskB.onclick = () => switchDeskGroup('B');
+
     const btnCoHjf = root.querySelector('#l-co-hjf');
     const btnCoOst = root.querySelector('#l-co-ost');
     const btnCoKps = root.querySelector('#l-co-kps');
+    const btnCoBjl = root.querySelector('#l-co-bjl');
+    const btnCoCkm = root.querySelector('#l-co-ckm');
     if (btnCoHjf) btnCoHjf.onclick = () => switchActiveCompany('HJF');
     if (btnCoOst) btnCoOst.onclick = () => switchActiveCompany('OST');
     if (btnCoKps) btnCoKps.onclick = () => switchActiveCompany('KPS');
+    if (btnCoBjl) btnCoBjl.onclick = () => switchActiveCompany('BJL');
+    if (btnCoCkm) btnCoCkm.onclick = () => switchActiveCompany('CKM');
 
     const bindDropOnBtn = (btnEl, onFiles) => {
       if (!btnEl) return;
@@ -4823,12 +4904,18 @@
     root.querySelector('#l-v-issues').onclick = () => { state.viewMode = 'issues'; state.page = 1; persistState(); renderModule(root); };
     root.querySelector('#l-v-ws').onclick = () => { state.viewMode = 'workshops'; state.page = 1; persistState(); renderModule(root); };
     root.querySelector('#l-v-detail').onclick = () => { state.viewMode = 'detail'; state.page = 1; persistState(); renderModule(root); };
-    root.querySelector('#l-v-out-hjf').onclick = () => { state.viewMode = 'out_hjf'; state.page = 1; persistState(); renderModule(root); };
-    root.querySelector('#l-v-out-ost').onclick = () => { state.viewMode = 'out_ost'; state.page = 1; persistState(); renderModule(root); };
+    const btnOutHjf = root.querySelector('#l-v-out-hjf');
+    if (btnOutHjf) btnOutHjf.onclick = () => { state.viewMode = 'out_hjf'; state.page = 1; persistState(); renderModule(root); };
+    const btnOutOst = root.querySelector('#l-v-out-ost');
+    if (btnOutOst) btnOutOst.onclick = () => { state.viewMode = 'out_ost'; state.page = 1; persistState(); renderModule(root); };
     const btnOutOstVn = root.querySelector('#l-v-out-ost-vn');
     if (btnOutOstVn) btnOutOstVn.onclick = () => { state.viewMode = 'out_ost_vnext'; state.page = 1; persistState(); renderModule(root); };
     const btnOutKps = root.querySelector('#l-v-out-kps');
     if (btnOutKps) btnOutKps.onclick = () => { state.viewMode = 'out_kps'; state.page = 1; persistState(); renderModule(root); };
+    const btnOutBjl = root.querySelector('#l-v-out-bjl');
+    if (btnOutBjl) btnOutBjl.onclick = () => { state.viewMode = 'out_bjl'; state.page = 1; persistState(); renderModule(root); };
+    const btnOutCkm = root.querySelector('#l-v-out-ckm');
+    if (btnOutCkm) btnOutCkm.onclick = () => { state.viewMode = 'out_ckm'; state.page = 1; persistState(); renderModule(root); };
 
     const copyMatrixRows = async (headers, rows, toastMsg) => {
       const lines = [
@@ -4890,6 +4977,22 @@
         agg.hjfOutHeaders,
         agg.kpsOutRows,
         `已复制 KPS 14 列劳保出库表（${agg.kpsOutRows.length} 行），可直接粘贴至 Excel`
+      );
+    }
+    const btnCopyOutBjl = root.querySelector('#l-copy-out-bjl');
+    if (btnCopyOutBjl) {
+      btnCopyOutBjl.onclick = () => copyMatrixRows(
+        agg.hjfOutHeaders,
+        agg.bjlOutRows,
+        `已复制 BJL 14 列劳保出库表（${agg.bjlOutRows.length} 行），可直接粘贴至 Excel`
+      );
+    }
+    const btnCopyOutCkm = root.querySelector('#l-copy-out-ckm');
+    if (btnCopyOutCkm) {
+      btnCopyOutCkm.onclick = () => copyMatrixRows(
+        agg.hjfOutHeaders,
+        agg.ckmOutRows,
+        `已复制 CKM 14 列劳保出库表（${agg.ckmOutRows.length} 行），可直接粘贴至 Excel`
       );
     }
 
@@ -4968,6 +5071,8 @@
           if (targetCo === 'OST_VN') return /OST\(新\).*出库|OST新.*出库/i.test(nm) ? 12 : (/OST.*出库/i.test(nm) ? 8 : 0);
           if (targetCo === 'OST') return (!/OST\(新\)/i.test(nm) && /OST.*出库/i.test(nm)) ? 10 : 0;
           if (targetCo === 'KPS') return /KPS.*出库/i.test(nm) ? 12 : 0;
+          if (targetCo === 'BJL') return /BJL.*出库/i.test(nm) ? 12 : 0;
+          if (targetCo === 'CKM') return /CKM.*出库/i.test(nm) ? 12 : 0;
           return /HJF.*出库/i.test(nm) ? 10 : 0;
         };
         const sa = scoreOf(a) + (/出库/i.test(a) ? 5 : 0);
@@ -5099,7 +5204,7 @@
     const btnUpOutEdit = root.querySelector('#l-up-out-edit');
     const inOutEdit = root.querySelector('#l-in-out-edit');
     const handleOutEditFiles = async (files) => {
-      const targetCo = state.viewMode === 'out_ost' ? 'OST' : (state.viewMode === 'out_ost_vnext' ? 'OST_VN' : (state.viewMode === 'out_kps' ? 'KPS' : 'HJF'));
+      const targetCo = state.viewMode === 'out_ost' ? 'OST' : (state.viewMode === 'out_ost_vnext' ? 'OST_VN' : (state.viewMode === 'out_kps' ? 'KPS' : (state.viewMode === 'out_bjl' ? 'BJL' : (state.viewMode === 'out_ckm' ? 'CKM' : 'HJF'))));
       for (const f of files) {
         try { await importEditedOutboundFile(f, targetCo); }
         catch (err) { U.toast('回导已修改出库表失败：' + err.message, 'error'); }
@@ -5355,13 +5460,20 @@
       if (agg.kpsOutRows.length) {
         sheets.push({ name: 'KPS劳保出库表(14列)', headers: agg.hjfOutHeaders, rows: agg.kpsOutRows, textCols: [3], numCols: [5] });
       }
+      if (agg.bjlOutRows.length) {
+        sheets.push({ name: 'BJL劳保出库表(14列)', headers: agg.hjfOutHeaders, rows: agg.bjlOutRows, textCols: [3], numCols: [5] });
+      }
+      if (agg.ckmOutRows.length) {
+        sheets.push({ name: 'CKM劳保出库表(14列)', headers: agg.hjfOutHeaders, rows: agg.ckmOutRows, textCols: [3], numCols: [5] });
+      }
       sheets.push({ name: '各车间汇总对比', headers: ['来源文件', '工作表', '识别公司', '未休假人数', '中方/印方', '跳过休假人数', '问题人数', '数量来源与差额说明'], rows: agg.wsRows, numCols: [3, 5, 6] });
       if (agg.allIssues.length) {
         sheets.push({ name: '问题人员核对清单', headers: ['来源车间表', '序号', '岗位/部门', '姓名', 'ID卡号', '中/印方', '问题类型', '核对说明'], rows: agg.allIssues, textCols: [4] });
       }
+      const deskPrefix = curDesk === 'A' ? 'HJF+OST_' : (curDesk === 'B' ? 'KPS+BJL+CKM_' : '');
       const expName = isAllMode
-        ? '纯劳保批量核对与汇总.xlsx'
-        : `纯劳保筛选汇总(已选${selList.length}份).xlsx`;
+        ? `${deskPrefix}纯劳保批量核对与汇总.xlsx`
+        : `${deskPrefix}纯劳保筛选汇总(已选${selList.length}份).xlsx`;
       exportLaobaoStyledWorkbook(sheets, expName);
       U.toast(`已导出：${expName}`, 'success');
     };
@@ -5480,20 +5592,22 @@
       const btnNext = box.querySelector('#l-iss-next');
       if (btnPrev) btnPrev.onclick = () => { state.page = Math.max(1, curPage - 1); renderModule(root); };
       if (btnNext) btnNext.onclick = () => { state.page = Math.min(totalPages, curPage + 1); renderModule(root); };
-    } else if (state.viewMode === 'out_hjf' || state.viewMode === 'out_ost' || state.viewMode === 'out_ost_vnext' || state.viewMode === 'out_kps') {
+    } else if (state.viewMode === 'out_hjf' || state.viewMode === 'out_ost' || state.viewMode === 'out_ost_vnext' || state.viewMode === 'out_kps' || state.viewMode === 'out_bjl' || state.viewMode === 'out_ckm') {
       ensureOutGridStyles();
       const isOstView = state.viewMode === 'out_ost';
       const isOstVnView = state.viewMode === 'out_ost_vnext';
       const isKpsView = state.viewMode === 'out_kps';
+      const isBjlView = state.viewMode === 'out_bjl';
+      const isCkmView = state.viewMode === 'out_ckm';
       if (typeof WB.setActiveFmtSub === 'function') {
         WB.setActiveFmtSub(
-          isOstView ? 'out_ost' : (isOstVnView ? 'out_ost_vnext' : (isKpsView ? 'out_kps' : 'out_hjf')),
-          isOstView ? 'OST劳保出库' : (isOstVnView ? 'OST(新)劳保出库' : (isKpsView ? 'KPS劳保出库' : 'HJF劳保出库'))
+          state.viewMode,
+          isOstView ? 'OST劳保出库' : (isOstVnView ? 'OST(新)劳保出库' : (isKpsView ? 'KPS劳保出库' : (isBjlView ? 'BJL劳保出库' : (isCkmView ? 'CKM劳保出库' : 'HJF劳保出库'))))
         );
       }
       const headers = isOstView ? agg.ostOutHeaders : agg.hjfOutHeaders;
-      const rows = isOstView ? agg.ostOutRows : (isOstVnView ? agg.ostVnextOutRows : (isKpsView ? agg.kpsOutRows : agg.hjfOutRows));
-      const metas = isOstView ? agg.ostOutMeta : (isOstVnView ? agg.ostVnextOutMeta : (isKpsView ? agg.kpsOutMeta : agg.hjfOutMeta));
+      const rows = isOstView ? agg.ostOutRows : (isOstVnView ? agg.ostVnextOutRows : (isKpsView ? agg.kpsOutRows : (isBjlView ? agg.bjlOutRows : (isCkmView ? agg.ckmOutRows : agg.hjfOutRows))));
+      const metas = isOstView ? agg.ostOutMeta : (isOstVnView ? agg.ostVnextOutMeta : (isKpsView ? agg.kpsOutMeta : (isBjlView ? agg.bjlOutMeta : (isCkmView ? agg.ckmOutMeta : agg.hjfOutMeta))));
 
       root.querySelectorAll('.l-out-flt').forEach(btn => {
         btn.onclick = () => {
@@ -5507,7 +5621,7 @@
       if (btnBatchRemark) {
         btnBatchRemark.onclick = () => {
           const curDefault = getNextMonthLaobaoRemark();
-          const val = window.prompt(`批量修改当前 ${isOstView ? 'OST' : (isOstVnView ? 'OST(新)' : (isKpsView ? 'KPS' : 'HJF'))} 全部 ${metas.length} 行备注为：`, curDefault);
+          const val = window.prompt(`批量修改当前 ${isOstView ? 'OST' : (isOstVnView ? 'OST(新)' : (isKpsView ? 'KPS' : (isBjlView ? 'BJL' : (isCkmView ? 'CKM' : 'HJF'))))} 全部 ${metas.length} 行备注为：`, curDefault);
           if (val === null) return;
           pushOutUndo();
           const cleanVal = U.cleanStr(val);
@@ -6079,7 +6193,7 @@
 
         document.addEventListener('keydown', e => {
           if (WB.activeModId !== 'mod_laobao') return;
-          if (state.viewMode !== 'out_hjf' && state.viewMode !== 'out_ost' && state.viewMode !== 'out_ost_vnext' && state.viewMode !== 'out_kps') return;
+          if (!['out_hjf', 'out_ost', 'out_ost_vnext', 'out_kps', 'out_bjl', 'out_ckm'].includes(state.viewMode)) return;
           const ctx = outGridState.ctx;
           if (!ctx || outGridState.editing) return;
           const ae = document.activeElement;
@@ -6143,7 +6257,7 @@
 
         document.addEventListener('paste', e => {
           if (WB.activeModId !== 'mod_laobao') return;
-          if (state.viewMode !== 'out_hjf' && state.viewMode !== 'out_ost' && state.viewMode !== 'out_ost_vnext' && state.viewMode !== 'out_kps') return;
+          if (!['out_hjf', 'out_ost', 'out_ost_vnext', 'out_kps', 'out_bjl', 'out_ckm'].includes(state.viewMode)) return;
           const ctx = outGridState.ctx;
           if (!ctx || outGridState.editing || !outGridState.active) return;
           const ae = document.activeElement;

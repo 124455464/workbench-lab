@@ -41,25 +41,33 @@ export function canAccessModKey(session, modKey) {
   if (modKey === 'hjf_ledger_db' || modKey.startsWith('hjf_')) {
     return allowed.includes('mod_hjf_embed') || allowed.includes('mod_laobao') || allowed.includes('mod_gas_borrow') || allowed.includes('mod_16col_yellow') || allowed.includes('mod_photo_check');
   }
-  if (modKey === 'kps_14col_dedup_v1' || modKey === 'ost_17col_dedup_v1' || modKey === 'offbook_12col_v1') {
+  if (
+    modKey === 'kps_14col_dedup_v1' ||
+    modKey === 'bjl_16col_dedup_v1' ||
+    modKey === 'ckm_16col_dedup_v1' ||
+    modKey === 'ost_17col_dedup_v1' ||
+    modKey === 'offbook_12col_v1'
+  ) {
     return allowed.includes('mod_16col_yellow') || allowed.includes('mod_kps_embed');
   }
-  if (modKey === 'kps_yellow_slip_db') {
+  if (modKey === 'kps_yellow_slip_db' || modKey === 'bjl_yellow_slip_db' || modKey === 'ckm_yellow_slip_db') {
     return allowed.includes('mod_yellow_slip') || allowed.includes('mod_kps_embed');
   }
   if (modKey === 'kps_photo_check_db') {
     return allowed.includes('mod_photo_check') || allowed.includes('mod_kps_embed');
   }
-  if (modKey === 'kps_stagnant_db') {
+  if (modKey === 'kps_stagnant_db' || modKey === 'bjl_stagnant_db' || modKey === 'ckm_stagnant_db') {
     return allowed.includes('mod_stagnant') || allowed.includes('mod_kps_embed');
   }
   if (
     modKey === 'kps_ledger_db' ||
     modKey === 'kps_today_summary' ||
     modKey === 'kps_pr_pending' ||
-    modKey.startsWith('kps_')
+    modKey.startsWith('kps_') ||
+    modKey.startsWith('bjl_') ||
+    modKey.startsWith('ckm_')
   ) {
-    return allowed.includes('mod_kps_embed') || allowed.includes('mod_laobao') || allowed.includes('mod_gas_borrow') || allowed.includes('mod_16col_yellow') || allowed.includes('mod_photo_check');
+    return allowed.includes('mod_kps_embed') || allowed.includes('mod_laobao') || allowed.includes('mod_gas_borrow') || allowed.includes('mod_16col_yellow') || allowed.includes('mod_photo_check') || allowed.includes('mod_stagnant');
   }
   if (modKey === 'ost_vnext_16col_dedup_v1') {
     return allowed.includes('mod_16col_yellow') || allowed.includes('mod_ost_embed') || allowed.includes('mod_ost');

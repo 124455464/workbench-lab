@@ -891,7 +891,9 @@
     const rows = [];
     for (const r of ledgerRecs) {
       if (fk !== 'all' && r.kind !== fk) continue;
-      if (fc !== 'ALL' && inferRecordCompany(r) !== fc) continue;
+      if (fc === 'DESK_A') { const rc = inferRecordCompany(r); if (rc !== 'HJF' && rc !== 'OST') continue; }
+      else if (fc === 'DESK_B') { const rc = inferRecordCompany(r); if (rc !== 'KPS' && rc !== 'BJL' && rc !== 'CKM') continue; }
+      else if (fc !== 'ALL' && inferRecordCompany(r) !== fc) continue;
       const isoDate = normIsoDate(r.date);
       if (ds && isoDate < ds) continue;
       if (de && isoDate > de) continue;
@@ -2140,9 +2142,13 @@
             <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
               <select id="gb-filter-company" style="height:28px;border:1px solid #cbd5e1;border-radius:6px;padding:0 8px;font-size:12px;font-weight:700;">
                 <option value="ALL" ${(state.filterCompany || 'ALL') === 'ALL' ? 'selected' : ''}>全部公司</option>
+                <option value="DESK_A" ${state.filterCompany === 'DESK_A' ? 'selected' : ''}>A岗 · HJF+OST</option>
+                <option value="DESK_B" ${state.filterCompany === 'DESK_B' ? 'selected' : ''}>B岗 · KPS+BJL+CKM</option>
                 <option value="HJF" ${state.filterCompany === 'HJF' ? 'selected' : ''}>HJF</option>
                 <option value="OST" ${state.filterCompany === 'OST' ? 'selected' : ''}>OST</option>
                 <option value="KPS" ${state.filterCompany === 'KPS' ? 'selected' : ''}>KPS</option>
+                <option value="BJL" ${state.filterCompany === 'BJL' ? 'selected' : ''}>BJL</option>
+                <option value="CKM" ${state.filterCompany === 'CKM' ? 'selected' : ''}>CKM</option>
               </select>
               <select id="gb-filter-kind" style="height:28px;border:1px solid #cbd5e1;border-radius:6px;padding:0 8px;font-size:12px;">
                 <option value="all" ${state.filterKind === 'all' ? 'selected' : ''}>全部</option>

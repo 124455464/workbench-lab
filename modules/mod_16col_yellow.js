@@ -68,7 +68,8 @@
   const FIVE_GAS_WORDS = ['氧气', '乙炔', '氮气', '氩气', '二氧化碳', 'OKSIGEN', 'ASETILEN', 'OXYGEN', 'ACETYLENE', 'NITROGEN', 'ARGON', 'KARBONDIOKSIDA'];
   const KEEP_TOOL_WORDS = ['表', '管', '阀', '枪', '回火', '面罩', '灭火器', '检测仪', '报警'];
 
-  const VALID_MODES = ['hjf', 'ost', 'ost_vnext', 'kps', 'offbook', 'delivery'];
+  const VALID_MODES = ['hjf', 'ost', 'ost_vnext', 'kps', 'bjl', 'ckm', 'offbook', 'delivery'];
+  const isHjf16Mode = m => (m === 'hjf' || m === 'ost_vnext' || m === 'bjl' || m === 'ckm');
   const savedMode = localStorage.getItem(MODE_KEY) || 'hjf';
   let companyMode = VALID_MODES.includes(savedMode) ? savedMode : 'hjf';
 
@@ -92,7 +93,9 @@
     hjf: makeEmptyBucket(),
     ost: makeEmptyBucket(),
     ost_vnext: makeEmptyBucket(),
-    kps: makeEmptyBucket()
+    kps: makeEmptyBucket(),
+    bjl: makeEmptyBucket(),
+    ckm: makeEmptyBucket()
   };
 
   const offState = {
@@ -125,7 +128,10 @@
     lastSyncedAt: ''
   };
 
+  const DELIV_DESK_LS_KEY = 'wb_deliv_desk_group_v1';
+  const _savedDelivDesk = (() => { try { return localStorage.getItem(DELIV_DESK_LS_KEY) === 'kps_bjl_ckm' ? 'kps_bjl_ckm' : 'hjf_ost'; } catch { return 'hjf_ost'; } })();
   const delivState = {
+    deskGroup: _savedDelivDesk, // 'hjf_ost' (A岗) | 'kps_bjl_ckm' (B岗)
     dateFilter: 'ALL',
     activeCat: 'ALL',
     searchQ: '',
@@ -138,6 +144,8 @@
 
   function getStoreKey(mode) {
     if (mode === 'kps') return KPS_14COL_CONFIG.dedupStorageKey;
+    if (mode === 'bjl') return 'bjl_16col_dedup_v1';
+    if (mode === 'ckm') return 'ckm_16col_dedup_v1';
     if (mode === 'ost') return 'ost_17col_dedup_v1';
     if (mode === 'ost_vnext') return 'ost_vnext_16col_dedup_v1';
     return 'mod_16col_yellow';
@@ -252,7 +260,7 @@
       // 负数数量（回冲/退库）自动清空「是否配送」并标「回冲」；施工管理部全部为自取（不计配送）
       loadedMain.forEach(r => {
         if (!Array.isArray(r)) return;
-        const qIdx = (mode === 'hjf' || mode === 'ost_vnext') ? 9 : 8;
+        const qIdx = isHjf16Mode(mode) ? 9 : 8;
         const deptIdx = (mode === 'kps' || mode === 'ost') ? 4 : 5;
         const dIdx = mode === 'kps' ? 10 : (mode === 'ost' ? 11 : 12);
         const yIdx = dIdx + 1;
@@ -275,7 +283,7 @@
         if (isCivilEngDept(r[deptIdx])) r[dIdx] = '';
       });
       // 旧版 OST/KPS 缓存无 selfRows 时自动派生；已有缓存也补齐所有未收录的「施工管理部」自取行
-      if (!loadedSelf.length && loadedMain.length && mode !== 'hjf' && mode !== 'ost_vnext') {
+      if (!loadedSelf.length && loadedMain.length && !isHjf16Mode(mode)) {
         loadedSelf = loadedMain.filter(r => isSelfPickupRowByMode(r, mode)).map(r => [...r]);
       } else if (loadedMain.length) {
         const selfKey = r => JSON.stringify(r);
@@ -855,12 +863,14 @@
       const loc = String(r[15] || '').toUpperCase().trim();
       return { catId: loc.includes('110105') ? 'gen_1' : 'gen_3', source: '', matchedLoc: loc };
     }
-    // HJF: [组织, 单号, 日期, 仓库, 出入库类型, 领料部门, 物料编码, 物料名称, 单位, 实发数量, 备注, 行备注, 是否配送, 黄单, 欠请购, 货位]
-    const wh = String(row[3] || '').trim();
-    const loc = String(row[15] || '').toUpperCase().trim();
-    const code = String(row[6] || '').trim();
-    const name = String(row[7] || '').trim();
-    const rem = `${row[10] || ''} ${row[11] || ''}`;
+    // KPS 14列: [单号, 日期, 仓库, 出入库类型, 领料部门, 物料编码, 物料名称, 单位, 实发数量, 行备注, 是否配送, 黄单, 备注, 货位]
+    // HJF / OST(新) / BJL / CKM 16列: [组织, 单号, 日期, 仓库, 出入库类型, 领料部门, 物料编码, 物料名称, 单位, 实发数量, 备注, 行备注, 是否配送, 黄单, 欠请购, 货位]
+    const isKps14 = source === 'kps';
+    const wh = String(row[isKps14 ? 2 : 3] || '').trim();
+    const loc = String(row[isKps14 ? 13 : 15] || '').toUpperCase().trim();
+    const code = String(row[isKps14 ? 5 : 6] || '').trim();
+    const name = String(row[isKps14 ? 6 : 7] || '').trim();
+    const rem = isKps14 ? `${row[9] || ''} ${row[12] || ''}` : `${row[10] || ''} ${row[11] || ''}`;
 
     if (wh.includes('配件仓')) return { catId: 'parts', source: '', matchedLoc: loc };
     if (wh.includes('辅料仓')) return { catId: 'aux', source: '', matchedLoc: loc };
@@ -1033,7 +1043,7 @@
   /** 将每天导入的 16 列增量累计到黄单回收底表（防重、永不覆盖已核销的「是」/「回冲」） */
   async function push16ColToYellowLedger(mode, rawRows, sourceName) {
     if (!Array.isArray(rawRows) || !rawRows.length) return { added: 0 };
-    const storeKey = mode === 'kps' ? 'kps_yellow_slip_db' : (mode === 'ost_vnext' ? 'ost_vnext_yellow_slip_db' : 'mod_yellow_slip');
+    const storeKey = mode === 'kps' ? 'kps_yellow_slip_db' : (mode === 'bjl' ? 'bjl_yellow_slip_db' : (mode === 'ckm' ? 'ckm_yellow_slip_db' : (mode === 'ost_vnext' ? 'ost_vnext_yellow_slip_db' : 'mod_yellow_slip')));
     const isOstField = mode === 'ost';
     const fieldName = isOstField ? 'ostRows' : 'rows';
     const origField = isOstField ? 'origRecOst' : 'origRecHjf';
@@ -1078,9 +1088,9 @@
     return { added, total: prevRows.length };
   }
 
-  /** 将当日材料出库单流水推送至呆滞品每日流水池（支持 HJF / KPS / OST(新) 各自独立隔离） */
+  /** 将当日材料出库单流水推送至呆滞品每日流水池（支持 HJF / OST(新) / KPS / BJL / CKM 各自独立隔离） */
   async function push16ColToStagnant(mode, rawRows, sourceName) {
-    if (mode !== 'hjf' && mode !== 'ost_vnext' && mode !== 'kps') return { count: 0 };
+    if (!['hjf', 'ost_vnext', 'kps', 'bjl', 'ckm'].includes(mode)) return { count: 0 };
     const isKps = mode === 'kps';
     const entries = [];
     (rawRows || []).forEach((r, idx) => {
@@ -1101,9 +1111,7 @@
       });
     });
     if (!entries.length) return { count: 0 };
-    const inboxKey = mode === 'kps'
-      ? 'wb_stagnant_daily_inbox_kps_v1'
-      : (mode === 'ost_vnext' ? 'wb_stagnant_daily_inbox_ost_vnext_v1' : STAGNANT_INBOX_LS_KEY);
+    const inboxKey = mode === 'hjf' ? STAGNANT_INBOX_LS_KEY : `wb_stagnant_daily_inbox_${mode}_v1`;
     // 先写入对应公司本地 inbox 兜底（防止呆滞品模块未打开或停在其他公司时丢消息）
     try {
       const prev = JSON.parse(localStorage.getItem(inboxKey) || '[]');
@@ -1111,7 +1119,7 @@
       localStorage.setItem(inboxKey, JSON.stringify(merged));
     } catch (_) {}
     if (WB.Bus && typeof WB.Bus.emit === 'function') {
-      const label = mode === 'ost_vnext' ? 'OST(新) 16列' : (mode === 'kps' ? 'KPS 14列' : 'HJF 16列');
+      const label = mode === 'ost_vnext' ? 'OST(新) 16列' : (mode === 'kps' ? 'KPS 14列' : `${mode.toUpperCase()} 16列`);
       const res = await WB.Bus.emit('16col:daily-flows', { companyMode: mode, entries, sourceLabel: sourceName || label });
       if (Array.isArray(res) && res.some(v => v === true)) {
         try { localStorage.removeItem(inboxKey); } catch (_) {}
@@ -1128,7 +1136,7 @@
         if (yRes.added > 0) notes.push(`黄单底表 +${yRes.added} 行`);
       } catch (e) { console.warn('[16col->yellow]', e); }
     }
-    if ((force || isAutoStagnantOn()) && (mode === 'hjf' || mode === 'ost_vnext' || mode === 'kps')) {
+    if ((force || isAutoStagnantOn()) && ['hjf', 'ost_vnext', 'kps', 'bjl', 'ckm'].includes(mode)) {
       try {
         const sRes = await push16ColToStagnant(mode, rowsToSync, sourceName);
         if (sRes.count > 0) notes.push(`呆滞品每日流水 +${sRes.count} 笔`);
@@ -1288,7 +1296,7 @@
 
     st.mainRows = mainRows;
     st.selfRows = selfRows;
-    if (mode === 'hjf' || mode === 'ost_vnext') rebuildStockLocIndex();
+    if (isHjf16Mode(mode)) rebuildStockLocIndex();
     st.activeView = 'main';
     st.sourceName = file.name;
     st.lastTotalCount = allParsedMain.length;
@@ -1436,8 +1444,9 @@
    * - 严格按出库单号去重（同一单号只计 1 单）
    * - 若同一单号出现 >=2 种分类，直接报错进入 conflicts，且不计入任何正常分类
    */
-  function computeDeliverySummary(dateFilter = 'ALL') {
+  function computeDeliverySummary(dateFilter = 'ALL', deskGroup = 'hjf_ost') {
     rebuildStockLocIndex();
+    const isDeskB = deskGroup === 'kps_bjl_ckm';
     const availDatesSet = new Set();
     const docMap = new Map(); // key = `${src}|${docNo}` -> { src, docNo, date, dept, cats: Set, items: [] }
     let stockHitCount = 0;
@@ -1458,74 +1467,83 @@
       d.items.push({ catId, catLabel: CAT_LABEL_MAP[catId] || catId, catSource, matchedLoc, wh, code, name, qty, unit, loc, rem });
     };
 
-    // 1) HJF 需配送
-    (buckets.hjf.mainRows || []).forEach(r => {
-      const docNo = String(r[1] || '').trim();
-      const dt = normIsoDateAny(r[2]);
-      const wh = String(r[3] || '').trim();
-      const dept = String(r[5] || '').trim();
-      const code = String(r[6] || '').trim();
-      const name = String(r[7] || '').trim();
-      const unit = String(r[8] || '').trim();
-      const qty = r[9];
-      const rem = `${r[10] || ''} ${r[11] || ''}`.trim();
-      const deliv = String(r[12] || '').trim();
-      const loc = String(r[15] || '').trim();
-      if (!docNo || deliv !== '是' || parseQty(qty) < 0) return;
-      if (wh === '自制材料仓' || isCivilEngDept(dept) || r[11] === 'KP-J' || r[11] === 'BJ-J') return;
-      if (/自取|补单/.test(rem)) return;
-      if (isFiveGasItem(name, code)) return;
-      const res = resolveInbookCategory('hjf', r);
-      pushItem('hjf', docNo, dt, dept, wh, code, name, qty, unit, loc, rem, res);
-    });
+    const feedHjf16Bucket = (srcKey) => {
+      (buckets[srcKey]?.mainRows || []).forEach(r => {
+        const docNo = String(r[1] || '').trim();
+        const dt = normIsoDateAny(r[2]);
+        const wh = String(r[3] || '').trim();
+        const dept = String(r[5] || '').trim();
+        const code = String(r[6] || '').trim();
+        const name = String(r[7] || '').trim();
+        const unit = String(r[8] || '').trim();
+        const qty = r[9];
+        const rem = `${r[10] || ''} ${r[11] || ''}`.trim();
+        const deliv = String(r[12] || '').trim();
+        const loc = String(r[15] || '').trim();
+        if (!docNo || deliv !== '是' || parseQty(qty) < 0) return;
+        if (wh === '自制材料仓' || isCivilEngDept(dept) || r[11] === 'KP-J' || r[11] === 'BJ-J') return;
+        if (/自取|补单/.test(rem)) return;
+        if (isFiveGasItem(name, code)) return;
+        const res = resolveInbookCategory(srcKey, r);
+        pushItem(srcKey, docNo, dt, dept, wh, code, name, qty, unit, loc, rem, res);
+      });
+    };
 
-    // 1b) OST(新) 16列需配送（按 HJF 格式）
-    (buckets.ost_vnext.mainRows || []).forEach(r => {
-      const docNo = String(r[1] || '').trim();
-      const dt = normIsoDateAny(r[2]);
-      const wh = String(r[3] || '').trim();
-      const dept = String(r[5] || '').trim();
-      const code = String(r[6] || '').trim();
-      const name = String(r[7] || '').trim();
-      const unit = String(r[8] || '').trim();
-      const qty = r[9];
-      const rem = `${r[10] || ''} ${r[11] || ''}`.trim();
-      const deliv = String(r[12] || '').trim();
-      const loc = String(r[15] || '').trim();
-      if (!docNo || deliv !== '是' || parseQty(qty) < 0) return;
-      if (wh === '自制材料仓' || isCivilEngDept(dept) || r[11] === 'KP-J' || r[11] === 'BJ-J') return;
-      if (/自取|补单/.test(rem)) return;
-      if (isFiveGasItem(name, code)) return;
-      const res = resolveInbookCategory('ost_vnext', r);
-      pushItem('ost_vnext', docNo, dt, dept, wh, code, name, qty, unit, loc, rem, res);
-    });
+    if (!isDeskB) {
+      // A 岗：HJF + OST(旧) + OST(新) + 不在帐(HJF+OST)
+      feedHjf16Bucket('hjf');
+      feedHjf16Bucket('ost_vnext');
 
-    // 2) OST 16列需配送（仅综合仓）
-    (buckets.ost.mainRows || []).forEach(rawRow => {
-      const r = (Array.isArray(rawRow) && rawRow.length === 17) ? rawRow.slice(1) : rawRow;
-      const docNo = String(r[0] || '').trim();
-      const dt = normIsoDateAny(r[1]);
-      const wh = String(r[2] || '').trim();
-      const dept = String(r[4] || '').trim();
-      const code = String(r[5] || '').trim();
-      const name = String(r[6] || '').trim();
-      const unit = String(r[7] || '').trim();
-      const qty = r[8];
-      const rem = `${r[9] || ''} ${r[10] || ''}`.trim();
-      const deliv = String(r[11] || '').trim();
-      const loc = String(r[15] || '').trim();
-      if (!docNo || wh !== '综合仓' || deliv !== '是' || parseQty(qty) < 0) return;
-      if (isCivilEngDept(dept) || r[10] === 'KP-J' || r[10] === 'BJ-J') return;
-      if (/自取|补单/.test(rem)) return;
-      if (isFiveGasItem(name, code)) return;
-      const res = resolveInbookCategory('ost', r);
-      pushItem('ost', docNo, dt, dept, wh, code, name, qty, unit, loc, rem, res);
-    });
+      (buckets.ost.mainRows || []).forEach(rawRow => {
+        const r = (Array.isArray(rawRow) && rawRow.length === 17) ? rawRow.slice(1) : rawRow;
+        const docNo = String(r[0] || '').trim();
+        const dt = normIsoDateAny(r[1]);
+        const wh = String(r[2] || '').trim();
+        const dept = String(r[4] || '').trim();
+        const code = String(r[5] || '').trim();
+        const name = String(r[6] || '').trim();
+        const unit = String(r[7] || '').trim();
+        const qty = r[8];
+        const rem = `${r[9] || ''} ${r[10] || ''}`.trim();
+        const deliv = String(r[11] || '').trim();
+        const loc = String(r[15] || '').trim();
+        if (!docNo || wh !== '综合仓' || deliv !== '是' || parseQty(qty) < 0) return;
+        if (isCivilEngDept(dept) || r[10] === 'KP-J' || r[10] === 'BJ-J') return;
+        if (/自取|补单/.test(rem)) return;
+        if (isFiveGasItem(name, code)) return;
+        const res = resolveInbookCategory('ost', r);
+        pushItem('ost', docNo, dt, dept, wh, code, name, qty, unit, loc, rem, res);
+      });
+    } else {
+      // B 岗：KPS(14列) + BJL(16列) + CKM(16列) + 不在帐(KPS+BJL+CKM)
+      (buckets.kps.mainRows || []).forEach(r => {
+        const docNo = String(r[0] || '').trim();
+        const dt = normIsoDateAny(r[1]);
+        const wh = String(r[2] || '').trim();
+        const dept = String(r[4] || '').trim();
+        const code = String(r[5] || '').trim();
+        const name = String(r[6] || '').trim();
+        const unit = String(r[7] || '').trim();
+        const qty = r[8];
+        const rem = `${r[9] || ''} ${r[12] || ''}`.trim();
+        const deliv = String(r[10] || '').trim();
+        const loc = String(r[13] || '').trim();
+        if (!docNo || deliv !== '是' || parseQty(qty) < 0) return;
+        if (wh === '自制材料仓' || isCivilEngDept(dept) || r[9] === 'KP-J' || r[9] === 'BJ-J') return;
+        if (/自取|补单/.test(rem)) return;
+        if (isFiveGasItem(name, code)) return;
+        const res = resolveInbookCategory('kps', r);
+        pushItem('kps', docNo, dt, dept, wh, code, name, qty, unit, loc, rem, res);
+      });
+      feedHjf16Bucket('bjl');
+      feedHjf16Bucket('ckm');
+    }
 
-    // 3) 不在帐（仅 HJF + OST，排除气体/自取/补单/负数回冲；按 日期+部门+类别 计数：同部门同类别算1单）
+    // 不在帐按对应岗位分组（hjf_ost 或 kps_bjl_ckm）同步汇总
     let offSelfCount = 0;
+    const targetOffGroup = isDeskB ? 'kps_bjl_ckm' : 'hjf_ost';
     getMergedOffbookRows().forEach(it => {
-      if (it.group !== 'hjf_ost' || it.isGas) return;
+      if (it.group !== targetOffGroup || it.isGas) return;
       if (it.isoDate) availDatesSet.add(it.isoDate);
       if (it.qty !== '' && it.qty != null && parseQty(it.qty) < 0) return;
       if (isFiveGasItem(it.name, it.code)) return;
@@ -1541,7 +1559,9 @@
     });
 
     const stats = {};
-    DELIV_CATS.forEach(c => { stats[c.id] = { hjf: 0, ost: 0, ost_vnext: 0, offbook: 0, total: 0, docs: [] }; });
+    DELIV_CATS.forEach(c => {
+      stats[c.id] = { hjf: 0, ost: 0, ost_vnext: 0, kps: 0, bjl: 0, ckm: 0, offbook: 0, total: 0, docs: [] };
+    });
     const conflicts = [];
     const validDocs = [];
 
@@ -1559,7 +1579,7 @@
         const catId = Array.from(doc.cats)[0];
         const bucket = stats[catId];
         if (!bucket) return;
-        bucket[doc.src]++;
+        bucket[doc.src] = (bucket[doc.src] || 0) + 1;
         bucket.total++;
         const record = { ...doc, catId, catLabel: CAT_LABEL_MAP[catId] || catId };
         bucket.docs.push(record);
@@ -1571,12 +1591,16 @@
       acc.hjf += stats[c.id].hjf;
       acc.ost += stats[c.id].ost;
       acc.ost_vnext += stats[c.id].ost_vnext;
+      acc.kps += stats[c.id].kps;
+      acc.bjl += stats[c.id].bjl;
+      acc.ckm += stats[c.id].ckm;
       acc.offbook += stats[c.id].offbook;
       acc.total += stats[c.id].total;
       return acc;
-    }, { hjf: 0, ost: 0, ost_vnext: 0, offbook: 0, total: 0 });
+    }, { hjf: 0, ost: 0, ost_vnext: 0, kps: 0, bjl: 0, ckm: 0, offbook: 0, total: 0 });
 
     return {
+      deskGroup,
       stats,
       totals,
       conflicts,
@@ -1589,12 +1613,22 @@
 
   function buildDeliveryReportText(sum, dateFilter) {
     const dtLabel = dateFilter === 'ALL' ? '全部日期' : dateFilter;
-    const lines = [`【配送单据汇总 · ${dtLabel}】`];
+    const isDeskB = sum.deskGroup === 'kps_bjl_ckm';
+    const deskLabel = isDeskB ? 'B岗·KPS+BJL+CKM' : 'A岗·HJF+OST';
+    const lines = [`【配送单据汇总（${deskLabel}）· ${dtLabel}】`];
     DELIV_CATS.forEach(c => {
       const s = sum.stats[c.id];
-      lines.push(`${c.label}：${s.total} 单（HJF ${s.hjf} / OST ${s.ost}${s.ost_vnext ? ` / OST(新) ${s.ost_vnext}` : ''} / 不在帐 ${s.offbook}）`);
+      if (isDeskB) {
+        lines.push(`${c.label}：${s.total} 单（KPS ${s.kps} / BJL ${s.bjl} / CKM ${s.ckm} / 不在帐 ${s.offbook}）`);
+      } else {
+        lines.push(`${c.label}：${s.total} 单（HJF ${s.hjf} / OST ${s.ost}${s.ost_vnext ? ` / OST(新) ${s.ost_vnext}` : ''} / 不在帐 ${s.offbook}）`);
+      }
     });
-    lines.push(`合计：${sum.totals.total} 单（HJF ${sum.totals.hjf} / OST ${sum.totals.ost}${sum.totals.ost_vnext ? ` / OST(新) ${sum.totals.ost_vnext}` : ''} / 不在帐 ${sum.totals.offbook}）`);
+    if (isDeskB) {
+      lines.push(`合计：${sum.totals.total} 单（KPS ${sum.totals.kps} / BJL ${sum.totals.bjl} / CKM ${sum.totals.ckm} / 不在帐 ${sum.totals.offbook}）`);
+    } else {
+      lines.push(`合计：${sum.totals.total} 单（HJF ${sum.totals.hjf} / OST ${sum.totals.ost}${sum.totals.ost_vnext ? ` / OST(新) ${sum.totals.ost_vnext}` : ''} / 不在帐 ${sum.totals.offbook}）`);
+    }
     if (sum.offSelfCount > 0) {
       lines.push(`不在帐自取：${sum.offSelfCount} 行（已排除）`);
     }
@@ -1624,11 +1658,16 @@
   }
 
   function exportDeliveryWorkbook(sum, dateFilter) {
+    const isDeskB = sum.deskGroup === 'kps_bjl_ckm';
     const sumRows = DELIV_CATS.map(c => {
       const s = sum.stats[c.id];
-      return [c.label, s.hjf, s.ost, s.ost_vnext || 0, s.offbook, s.total];
+      return isDeskB
+        ? [c.label, s.kps || 0, s.bjl || 0, s.ckm || 0, s.offbook, s.total]
+        : [c.label, s.hjf, s.ost, s.ost_vnext || 0, s.offbook, s.total];
     });
-    sumRows.push(['合计', sum.totals.hjf, sum.totals.ost, sum.totals.ost_vnext || 0, sum.totals.offbook, sum.totals.total]);
+    sumRows.push(isDeskB
+      ? ['合计', sum.totals.kps || 0, sum.totals.bjl || 0, sum.totals.ckm || 0, sum.totals.offbook, sum.totals.total]
+      : ['合计', sum.totals.hjf, sum.totals.ost, sum.totals.ost_vnext || 0, sum.totals.offbook, sum.totals.total]);
 
     const detailRows = [];
     sum.validDocs.forEach(d => {
@@ -1645,9 +1684,14 @@
     });
 
     const tag = dateFilter === 'ALL' ? '全部' : dateFilter;
-    const outName = `配送单据统计（HJF+OST+不在帐）_${tag}.xlsx`;
+    const outName = isDeskB
+      ? `配送单据统计（KPS+BJL+CKM+不在帐）_${tag}.xlsx`
+      : `配送单据统计（HJF+OST+不在帐）_${tag}.xlsx`;
+    const sumHeaders = isDeskB
+      ? ['分类', 'KPS单数', 'BJL单数', 'CKM单数', '不在帐单数', '合计单数']
+      : ['分类', 'HJF单数', 'OST单数', 'OST(新)单数', '不在帐单数', '合计单数'];
     const sheets = [
-      { name: '配送汇总', headers: ['分类', 'HJF单数', 'OST单数', 'OST(新)单数', '不在帐单数', '合计单数'], rows: sumRows, numCols: [1, 2, 3, 4, 5], colWidths: [28, 12, 12, 14, 14, 12] },
+      { name: '配送汇总', headers: sumHeaders, rows: sumRows, numCols: [1, 2, 3, 4, 5], colWidths: [28, 12, 12, 14, 14, 12] },
       { name: '配送明细', headers: ['日期', '来源', '分类', '单据号', '部门/领料人', '货位', '行数', '物资摘要'], rows: detailRows, textCols: [0, 3], numCols: [6], colWidths: [12, 10, 24, 22, 22, 18, 8, 42] }
     ];
     if (conflictRows.length) {
@@ -1670,12 +1714,12 @@
         if (companyMode === next) return;
         companyMode = next;
         try { localStorage.setItem(MODE_KEY, companyMode); } catch {}
-        if (['hjf', 'ost', 'ost_vnext', 'kps'].includes(companyMode) && !getState(companyMode)._loaded) {
+        if (['hjf', 'ost', 'ost_vnext', 'kps', 'bjl', 'ckm'].includes(companyMode) && !getState(companyMode)._loaded) {
           await hydrateBucket(companyMode);
         } else if (companyMode === 'offbook') {
           await hydrateOffbook(false);
         } else if (companyMode === 'delivery') {
-          await Promise.all([hydrateBucket('hjf'), hydrateBucket('ost'), hydrateBucket('ost_vnext'), hydrateOffbook(false)]);
+          await Promise.all([hydrateBucket('hjf'), hydrateBucket('ost'), hydrateBucket('ost_vnext'), hydrateBucket('kps'), hydrateBucket('bjl'), hydrateBucket('ckm'), hydrateOffbook(false)]);
         }
         renderModule(root);
       };
@@ -1694,28 +1738,34 @@
     const isOst = companyMode === 'ost';
     const isOstVn = companyMode === 'ost_vnext';
     const isKps = companyMode === 'kps';
+    const isBjl = companyMode === 'bjl';
+    const isCkm = companyMode === 'ckm';
     const isOff = companyMode === 'offbook';
     const isDeliv = companyMode === 'delivery';
 
     if (WB.activeModId === 'mod_16col_yellow' && typeof WB.setFormatScope === 'function') {
-      const scope = isKps ? 'kps' : (isOst ? 'ost' : (isOstVn ? 'ost_vnext' : (isOff ? 'off' : '')));
-      WB.setFormatScope(scope, isKps ? 'KPS 14列' : (isOst ? 'OST 16列' : (isOstVn ? 'OST(新) 16列' : (isOff ? '不在帐12列' : ''))));
+      const scope = isKps ? 'kps' : (isBjl ? 'bjl' : (isCkm ? 'ckm' : (isOst ? 'ost' : (isOstVn ? 'ost_vnext' : (isOff ? 'off' : '')))));
+      const label = isKps ? 'KPS 14列' : (isBjl ? 'BJL 16列' : (isCkm ? 'CKM 16列' : (isOst ? 'OST 16列' : (isOstVn ? 'OST(新) 16列' : (isOff ? '不在帐12列' : '')))));
+      WB.setFormatScope(scope, label);
     }
 
     const tabsHtml = `
       <div class="wb-flip-tabs" id="m1-mode-tabs">
-        <button type="button" class="btn-sm ${isHjf ? 'active' : ''}" data-tab="hjf">HJF</button>
-        <button type="button" class="btn-sm ${isOst ? 'active' : ''}" data-tab="ost">OST</button>
-        <button type="button" class="btn-sm ${isOstVn ? 'active' : ''}" data-tab="ost_vnext" title="OST 新体系（按 HJF 16 列格式，旧 OST 保留不动）">OST(新)</button>
-        <button type="button" class="btn-sm ${isKps ? 'active' : ''}" data-tab="kps">KPS</button>
+        <button type="button" class="btn-sm ${isHjf ? 'active' : ''}" data-tab="hjf" title="A岗 · HJF 16列">HJF</button>
+        <button type="button" class="btn-sm ${isOst ? 'active' : ''}" data-tab="ost" title="A岗 · OST(旧) 16列">OST</button>
+        <button type="button" class="btn-sm ${isOstVn ? 'active' : ''}" data-tab="ost_vnext" title="A岗 · OST(新) 按 HJF 16列">OST(新)</button>
+        <button type="button" class="btn-sm ${isKps ? 'active' : ''}" data-tab="kps" title="B岗 · KPS 14列">KPS</button>
+        <button type="button" class="btn-sm ${isBjl ? 'active' : ''}" data-tab="bjl" title="B岗 · BJL 16列（按 HJF 模板）">BJL</button>
+        <button type="button" class="btn-sm ${isCkm ? 'active' : ''}" data-tab="ckm" title="B岗 · CKM 16列（按 HJF 模板）">CKM</button>
         <button type="button" class="btn-sm ${isOff ? 'active' : ''}" data-tab="offbook">不在帐</button>
         <button type="button" class="btn-sm ${isDeliv ? 'active' : ''}" data-tab="delivery">配送明细</button>
       </div>
     `;
 
-    // ==================== 视图 A：配送明细（HJF + OST + 不在帐） ====================
+    // ==================== 视图 A：配送明细（A岗 HJF+OST ｜ B岗 KPS+BJL+CKM 双岗位同步） ====================
     if (isDeliv) {
-      const sum = computeDeliverySummary(delivState.dateFilter);
+      const isDeskB = delivState.deskGroup === 'kps_bjl_ckm';
+      const sum = computeDeliverySummary(delivState.dateFilter, delivState.deskGroup);
       const docRows = (delivState.activeCat === 'ALL'
         ? sum.validDocs
         : (sum.stats[delivState.activeCat] ? sum.stats[delivState.activeCat].docs : []))
@@ -1740,6 +1790,10 @@
           <div class="panel-title">
             ${tabsHtml}
             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <div style="display:inline-flex;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;background:#f8fafc;" title="两大开单岗位配送分开同步统计">
+                <button type="button" id="d-desk-a" class="btn-sm" style="border:none;border-radius:0;padding:4px 10px;font-weight:700;${!isDeskB ? 'background:#2563eb;color:#fff;' : 'background:transparent;color:#475569;'}">A岗 · HJF+OST</button>
+                <button type="button" id="d-desk-b" class="btn-sm" style="border:none;border-radius:0;padding:4px 10px;font-weight:700;${isDeskB ? 'background:#0f766e;color:#fff;' : 'background:transparent;color:#475569;'}">B岗 · KPS+BJL+CKM</button>
+              </div>
               <select id="d-date-sel" style="height:30px;border:1px solid #cbd5e1;border-radius:7px;padding:0 8px;font-size:12.5px;">
                 <option value="ALL" ${delivState.dateFilter === 'ALL' ? 'selected' : ''}>全部日期</option>
                 ${sum.availDates.map(dt => `<option value="${dt}" ${delivState.dateFilter === dt ? 'selected' : ''}>${dt}</option>`).join('')}
@@ -1766,9 +1820,9 @@
           ` : ''}
 
           <div class="kpi-grid">
-            <div class="kpi-card blue"><div class="kpi-label">总配送单数</div><div class="kpi-val">${sum.totals.total}</div></div>
-            <div class="kpi-card"><div class="kpi-label">HJF 单数</div><div class="kpi-val">${sum.totals.hjf}</div></div>
-            <div class="kpi-card green"><div class="kpi-label">OST / 新单数</div><div class="kpi-val">${sum.totals.ost} / ${sum.totals.ost_vnext || 0}</div></div>
+            <div class="kpi-card blue"><div class="kpi-label">${isDeskB ? 'B岗总配送单数' : 'A岗总配送单数'}</div><div class="kpi-val">${sum.totals.total}</div></div>
+            <div class="kpi-card"><div class="kpi-label">${isDeskB ? 'KPS 单数' : 'HJF 单数'}</div><div class="kpi-val">${isDeskB ? (sum.totals.kps || 0) : sum.totals.hjf}</div></div>
+            <div class="kpi-card green"><div class="kpi-label">${isDeskB ? 'BJL / CKM 单数' : 'OST / 新单数'}</div><div class="kpi-val">${isDeskB ? `${sum.totals.bjl || 0} / ${sum.totals.ckm || 0}` : `${sum.totals.ost} / ${sum.totals.ost_vnext || 0}`}</div></div>
             <div class="kpi-card ${sum.conflicts.length ? 'red' : ''}"><div class="kpi-label">不在帐单 / 自取</div><div class="kpi-val">${sum.totals.offbook} / ${sum.offSelfCount || 0}${sum.conflicts.length ? ` ⚠️${sum.conflicts.length}` : ''}</div></div>
           </div>
 
@@ -1777,9 +1831,9 @@
               <thead>
                 <tr>
                   <th style="text-align:left;">分类</th>
-                  <th style="width:90px;text-align:center;">HJF</th>
-                  <th style="width:90px;text-align:center;">OST</th>
-                  <th style="width:90px;text-align:center;">OST(新)</th>
+                  <th style="width:90px;text-align:center;">${isDeskB ? 'KPS' : 'HJF'}</th>
+                  <th style="width:90px;text-align:center;">${isDeskB ? 'BJL' : 'OST'}</th>
+                  <th style="width:90px;text-align:center;">${isDeskB ? 'CKM' : 'OST(新)'}</th>
                   <th style="width:90px;text-align:center;">不在帐</th>
                   <th style="width:90px;text-align:center;">合计</th>
                 </tr>
@@ -1790,18 +1844,18 @@
                   const active = delivState.activeCat === c.id;
                   return `<tr data-dcat="${c.id}" style="cursor:pointer;${active ? 'background:#eff6ff;font-weight:700;' : ''}">
                     <td>${U.escHtml(c.label)}</td>
-                    <td style="text-align:center;">${s.hjf}</td>
-                    <td style="text-align:center;">${s.ost}</td>
-                    <td style="text-align:center;">${s.ost_vnext || 0}</td>
+                    <td style="text-align:center;">${isDeskB ? (s.kps || 0) : s.hjf}</td>
+                    <td style="text-align:center;">${isDeskB ? (s.bjl || 0) : s.ost}</td>
+                    <td style="text-align:center;">${isDeskB ? (s.ckm || 0) : (s.ost_vnext || 0)}</td>
                     <td style="text-align:center;">${s.offbook}</td>
                     <td style="text-align:center;font-weight:700;color:#1d4ed8;">${s.total}</td>
                   </tr>`;
                 }).join('')}
                 <tr data-dcat="ALL" style="cursor:pointer;background:#f8fafc;font-weight:800;">
                   <td>合计（去重单据号）</td>
-                  <td style="text-align:center;">${sum.totals.hjf}</td>
-                  <td style="text-align:center;">${sum.totals.ost}</td>
-                  <td style="text-align:center;">${sum.totals.ost_vnext || 0}</td>
+                  <td style="text-align:center;">${isDeskB ? (sum.totals.kps || 0) : sum.totals.hjf}</td>
+                  <td style="text-align:center;">${isDeskB ? (sum.totals.bjl || 0) : sum.totals.ost}</td>
+                  <td style="text-align:center;">${isDeskB ? (sum.totals.ckm || 0) : (sum.totals.ost_vnext || 0)}</td>
                   <td style="text-align:center;">${sum.totals.offbook}</td>
                   <td style="text-align:center;color:#0f766e;">${sum.totals.total}</td>
                 </tr>
@@ -1827,6 +1881,18 @@
       `;
 
       renderNavTabs(root);
+      const switchDelivDesk = (nextDesk) => {
+        if (delivState.deskGroup === nextDesk) return;
+        delivState.deskGroup = nextDesk;
+        delivState.activeCat = 'ALL';
+        delivState.page = 1;
+        try { localStorage.setItem(DELIV_DESK_LS_KEY, nextDesk); } catch (_) {}
+        renderModule(root);
+      };
+      const btnDeskA = root.querySelector('#d-desk-a');
+      const btnDeskB = root.querySelector('#d-desk-b');
+      if (btnDeskA) btnDeskA.onclick = () => switchDelivDesk('hjf_ost');
+      if (btnDeskB) btnDeskB.onclick = () => switchDelivDesk('kps_bjl_ckm');
       root.querySelector('#d-date-sel').onchange = e => { delivState.dateFilter = e.target.value; delivState.page = 1; renderModule(root); };
       root.querySelector('#d-sync-stock').onclick = async () => { await syncHjfStockLocIndex(false); renderModule(root); };
       const dStockIn = root.querySelector('#d-stock-in');
@@ -2145,7 +2211,7 @@
     const delivDocsCount = new Set(mainRows.filter(r => r[delivColIdx] === '是' && parseQty(r[qtyColIdx]) >= 0).map(r => r[docNoColIdx]).filter(Boolean)).size;
     const displayRows = st.activeView === 'self' ? selfRows : mainRows;
     const seenTotal = getSeenTotalCount(st);
-    const modeTitle = isKps ? 'KPS' : (isOst ? 'OST' : (isOstVn ? 'OST(新)' : 'HJF'));
+    const modeTitle = isKps ? 'KPS' : (isBjl ? 'BJL' : (isCkm ? 'CKM' : (isOst ? 'OST' : (isOstVn ? 'OST(新)' : 'HJF'))));
 
     root.innerHTML = `
       ${isOst ? `
@@ -2318,10 +2384,11 @@
           { name: '自取物资', headers: OST_HEADERS_16, rows: selfRows, ...ostStyle }
         ], 'OST材料出库单列表（16列与自取）.xlsx');
       } else {
+        const expPrefix = isHjf ? '' : `${modeTitle}`;
         U.exportWorkbook([
           { name: '材料出库单列表', headers: HEADERS_16, rows: mainRows, textCols: [1, 2, 6, 15], numCols: [9], colWidths: COL_WIDTHS_16 },
           { name: '自取物资', headers: HEADERS_16, rows: selfRows, textCols: [1, 2, 6, 15], numCols: [9], colWidths: COL_WIDTHS_16 }
-        ], '材料出库单列表（16列精简与自取）.xlsx');
+        ], `${expPrefix}材料出库单列表（16列精简与自取）.xlsx`);
       }
       U.toast('已导出 Excel', 'success');
     };
@@ -2345,7 +2412,7 @@
     async mount(container) {
       this._root = container;
       renderModule(container);
-      await Promise.all([hydrateBucket('hjf'), hydrateBucket('ost'), hydrateBucket('ost_vnext'), hydrateBucket('kps'), hydrateOffbook(true)]);
+      await Promise.all([hydrateBucket('hjf'), hydrateBucket('ost'), hydrateBucket('ost_vnext'), hydrateBucket('kps'), hydrateBucket('bjl'), hydrateBucket('ckm'), hydrateOffbook(true)]);
       await syncHjfStockLocIndex(true);
       renderModule(container);
     },

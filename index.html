@@ -1128,15 +1128,15 @@
   <script src="./modules/mod_hjf_embed.js?v=20261226d"></script>
   <script src="./modules/mod_kps_embed.js?v=20261226d"></script>
   <script src="./modules/mod_ost_embed.js?v=20261226d"></script>
-  <script src="./modules/mod_16col_yellow.js?v=20261228a"></script>
-  <script src="./modules/mod_yellow_slip.js?v=20261226b"></script>
+  <script src="./modules/mod_16col_yellow.js?v=20261228b"></script>
+  <script src="./modules/mod_yellow_slip.js?v=20261228b"></script>
   <script src="./modules/mod_photo_check.js?v=20261226b"></script>
-  <script src="./modules/mod_stagnant.js?v=20261228a"></script>
+  <script src="./modules/mod_stagnant.js?v=20261228b"></script>
   <script src="./modules/ost_ledger_v41.js?v=20261226b"></script>
   <script src="./modules/mod_ost.js?v=20261220e"></script>
-  <script src="./modules/mod_laobao.js?v=20261228a"></script>
+  <script src="./modules/mod_laobao.js?v=20261228b"></script>
   <script src="./vendor/hjf_logo_b64.js?v=20261222b"></script>
-  <script src="./modules/mod_gas_borrow.js?v=20261228a"></script>
+  <script src="./modules/mod_gas_borrow.js?v=20261228b"></script>
 
   <script>
     window.addEventListener('error', function (ev) {
@@ -2611,20 +2611,26 @@
         async function buildSearchIndex(force = false) {
           if (indexCache && !force) return indexCache;
           statusEl.textContent = '⏳ 加载中…';
-          const [hjf, kps, m16, kps14, ostVn16, mYel, kpsYel, ostVnYel, mPhoto, kpsPhoto, ostVnPhoto, mStag, kpsStag, ostVnStag, mOst, mOstLedger, mLao] = await Promise.all([
+          const [hjf, kps, m16, kps14, bjl16, ckm16, ostVn16, mYel, kpsYel, bjlYel, ckmYel, ostVnYel, mPhoto, kpsPhoto, ostVnPhoto, mStag, kpsStag, bjlStag, ckmStag, ostVnStag, mOst, mOstLedger, mLao] = await Promise.all([
             loadHjfDataForSearch(),
             loadKpsDataForSearch(),
             WB.Store.load('mod_16col_yellow').catch(() => null),
             WB.Store.load('kps_14col_dedup_v1').catch(() => null),
+            WB.Store.load('bjl_16col_dedup_v1').catch(() => null),
+            WB.Store.load('ckm_16col_dedup_v1').catch(() => null),
             WB.Store.load('ost_vnext_16col_dedup_v1').catch(() => null),
             WB.Store.load('mod_yellow_slip').catch(() => null),
             WB.Store.load('kps_yellow_slip_db').catch(() => null),
+            WB.Store.load('bjl_yellow_slip_db').catch(() => null),
+            WB.Store.load('ckm_yellow_slip_db').catch(() => null),
             WB.Store.load('ost_vnext_yellow_slip_db').catch(() => null),
             WB.Store.load('mod_photo_check').catch(() => null),
             WB.Store.load('kps_photo_check_db').catch(() => null),
             WB.Store.load('ost_vnext_photo_check_db').catch(() => null),
             WB.Store.load('mod_stagnant').catch(() => null),
             WB.Store.load('kps_stagnant_db').catch(() => null),
+            WB.Store.load('bjl_stagnant_db').catch(() => null),
+            WB.Store.load('ckm_stagnant_db').catch(() => null),
             WB.Store.load('ost_vnext_stagnant_db').catch(() => null),
             WB.Store.load('mod_ost').catch(() => null),
             WB.Store.load('mod_ost_ledger').then(d => d || WB.Store.load('ost_ledger_v41')).catch(() => null),
@@ -3075,10 +3081,12 @@
             pushGroup('照片', '出库照片核对单据', 'mod_photo_check', 'verify', ['核对状态', '日期', '车间/部门', '领料人', '仓库', '标签', '匹配方式', '匹配页', '物料编码', '物资名称', '数量', '单位'], rows);
           }
 
-          // 6. 呆滞品（HJF / KPS / OST(新)）
+          // 6. 呆滞品（A岗 HJF/OST(新) ｜ B岗 KPS/BJL/CKM）
           [
             ['呆滞品', mStag, 'special'],
             ['KPS呆滞品', kpsStag, 'kps_all'],
+            ['BJL呆滞品', bjlStag, 'kps_all'],
+            ['CKM呆滞品', ckmStag, 'kps_all'],
             ['OST(新)呆滞品', ostVnStag, 'special']
           ].forEach(([tagLabel, stagObj, catKey]) => {
             if (!stagObj) return;
@@ -3089,6 +3097,18 @@
             });
             pushGroup(tagLabel, '消耗记录', 'mod_stagnant', catKey, ['序号', '日期', '姓名', '公司', '物资编码', '物资名称', '单位', '消耗数量', '备注', '金额'], (stagObj.consumeLog || []).map(arr2));
           });
+          if (bjl16 && Array.isArray(bjl16.mainRows) && bjl16.mainRows.length) {
+            pushGroup('BJL', '材料出库单 (16列)', 'mod_16col_yellow', 'kps_all', H16, bjl16.mainRows.map(arr2));
+          }
+          if (ckm16 && Array.isArray(ckm16.mainRows) && ckm16.mainRows.length) {
+            pushGroup('CKM', '材料出库单 (16列)', 'mod_16col_yellow', 'kps_all', H16, ckm16.mainRows.map(arr2));
+          }
+          if (bjlYel && Array.isArray(bjlYel.rows) && bjlYel.rows.length) {
+            pushGroup('BJL', '黄单回收台账', 'mod_yellow_slip', 'kps_all', H16, bjlYel.rows.map(arr2));
+          }
+          if (ckmYel && Array.isArray(ckmYel.rows) && ckmYel.rows.length) {
+            pushGroup('CKM', '黄单回收台账', 'mod_yellow_slip', 'kps_all', H16, ckmYel.rows.map(arr2));
+          }
           if (ostVn16 && Array.isArray(ostVn16.mainRows) && ostVn16.mainRows.length) {
             pushGroup('OST(新)', '材料出库单 (16列)', 'mod_16col_yellow', 'outbound', H16, ostVn16.mainRows.map(arr2));
           }
