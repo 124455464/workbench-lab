@@ -1809,7 +1809,7 @@ async function fileToHjfVisionPayload(file) {
 
 async function tryHjfCloudVisionOcr(file, mode, onStatus) {
   try {
-    if (typeof onStatus === "function") onStatus("☁️ 正在调用 AI 视觉引擎精准提取编码/名称/数量/备注...");
+    if (typeof onStatus === "function") onStatus("☁️ 正在调用高阶 AI 视觉引擎精准提取编码/名称/数量/备注...");
     const { imageBase64, mimeType } = await fileToHjfVisionPayload(file);
     let lastFallback = "";
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -1817,7 +1817,7 @@ async function tryHjfCloudVisionOcr(file, mode, onStatus) {
         onStatus("☁️ 云端视觉波动，正在重试 (2/2)...");
       }
       const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-      const timer = ctrl ? setTimeout(() => ctrl.abort(), 24000) : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 38000) : null;
       let resp;
       try {
         resp = await fetch("/api/ocr-shot", {
@@ -1827,7 +1827,7 @@ async function tryHjfCloudVisionOcr(file, mode, onStatus) {
           signal: ctrl ? ctrl.signal : undefined
         });
       } catch (err) {
-        lastFallback = err?.name === "AbortError" ? "AI 视觉超时(24s)" : `网络异常(${err?.message || "offline"})`;
+        lastFallback = err?.name === "AbortError" ? "AI 视觉超时(38s)" : `网络异常(${err?.message || "offline"})`;
         if (attempt === 0) continue;
         return { ok: false, fallbackNote: lastFallback };
       } finally {
@@ -1840,26 +1840,30 @@ async function tryHjfCloudVisionOcr(file, mode, onStatus) {
       }
       const json = await resp.json();
       if (json && json.ok && json.data) {
-        const rawPreview = `[☁️ AI 视觉识别 · ${json.model || json.engine || "vision"}]\n` + JSON.stringify(json.data, null, 2);
+        const tierTag = json.tier === "backup-free" ? (json.fallbackUsed ? " · 额度满自动切免费备用" : " · 免费视觉") : "";
+        const rawPreview = `[☁️ AI 视觉识别 · ${json.model || json.engine || "vision"}${tierTag}]\n` + JSON.stringify(json.data, null, 2);
         return {
           ok: true,
           parsed: calibrateHjfShotParsed({
             ...json.data,
             engine: json.engine || "gemini-vision",
             model: json.model || "",
+            tier: json.tier || "primary",
+            fallbackUsed: !!json.fallbackUsed,
+            providerLabel: json.providerLabel || "",
             rawText: rawPreview
           })
         };
       }
       lastFallback = (json && json.configured === false)
-        ? "未配置 GEMINI_API_KEY"
+        ? "未配置 GEMINI_API_KEY / ZHIPU_API_KEY"
         : (json && json.error ? json.error : "AI 视觉暂不可用");
       if (attempt === 0 && json && json.retryable) continue;
       return { ok: false, fallbackNote: lastFallback };
     }
     return { ok: false, fallbackNote: lastFallback || "AI 视觉暂不可用" };
   } catch (err) {
-    return { ok: false, fallbackNote: err?.name === "AbortError" ? "AI 视觉超时(24s)" : `网络不可用(${err?.message || "err"})` };
+    return { ok: false, fallbackNote: err?.name === "AbortError" ? "AI 视觉超时(38s)" : `网络不可用(${err?.message || "err"})` };
   }
 }
 
@@ -2536,54 +2540,70 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
         let parsed = null;
         let fallbackNote = "";
 
-        // 优先走云端 AI 视觉结构化识别（/api/ocr-shot），离线或未配 Key 自动回退本地增强解析
-        const cloudRes = await tryHjfCloudVisionOcr(f, ocrMode, msg => {
-          statusEl.textContent = `[${k + 1}/${imgs.length}] ${msg}`;
-        });
-        if (cloudRes && cloudRes.ok && cloudRes.parsed) {
-          parsed = cloudRes.parsed;
+        // 优先复用顶部 AI 智能分流框已识别的结果（0ms 秒载入，绝不重复消耗 AI 额度）
+        const preAi = f && f.__wbAiResult && f.__wbAiResult.ok && f.__wbAiResult.data ? f.__wbAiResult : null;
+        if (preAi) {
+          const tierTag = preAi.tier === "backup-free" ? (preAi.fallbackUsed ? " · 额度满自动切免费备用" : " · 免费视觉") : "";
+          const rawPreview = `[🤖 顶部 AI 分流复用 · ${preAi.model || preAi.engine || "vision"}${tierTag}]\n` + JSON.stringify(preAi.data, null, 2);
+          parsed = calibrateHjfShotParsed({
+            ...preAi.data,
+            engine: preAi.engine || "gemini-vision",
+            model: preAi.model || "",
+            tier: preAi.tier || "primary",
+            fallbackUsed: !!preAi.fallbackUsed,
+            providerLabel: preAi.providerLabel || "",
+            rawText: rawPreview
+          });
         } else {
-          fallbackNote = cloudRes?.fallbackNote || "";
-          const noteTag = fallbackNote ? `（云端跳过：${fallbackNote}）` : "";
-          statusEl.textContent = `[${k + 1}/${imgs.length}] 💻 正在启动本地 OCR 引擎${noteTag}...`;
-          const [Tesseract, img] = await Promise.all([ensureTesseractLoaded(), loadImageFromFile(f)]);
-          const isPortraitPhoto = (img.height >= img.width * 0.92 && img.width >= 360);
-          const showLocalProg = p => { statusEl.textContent = `[${k + 1}/${imgs.length}] ⏳ ${p}${noteTag}`; };
+          // 优先走云端 AI 视觉结构化识别（/api/ocr-shot），离线或未配 Key 自动回退本地增强解析
+          const cloudRes = await tryHjfCloudVisionOcr(f, ocrMode, msg => {
+            statusEl.textContent = `[${k + 1}/${imgs.length}] ${msg}`;
+          });
+          if (cloudRes && cloudRes.ok && cloudRes.parsed) {
+            parsed = cloudRes.parsed;
+          } else {
+            fallbackNote = cloudRes?.fallbackNote || "";
+            const noteTag = fallbackNote ? `（云端跳过：${fallbackNote}）` : "";
+            statusEl.textContent = `[${k + 1}/${imgs.length}] 💻 正在启动本地 OCR 引擎${noteTag}...`;
+            const [Tesseract, img] = await Promise.all([ensureTesseractLoaded(), loadImageFromFile(f)]);
+            const isPortraitPhoto = (img.height >= img.width * 0.92 && img.width >= 360);
+            const showLocalProg = p => { statusEl.textContent = `[${k + 1}/${imgs.length}] ⏳ ${p}${noteTag}`; };
 
-          if (ocrMode === "card" || (ocrMode === "auto" && isPortraitPhoto)) {
-            statusEl.textContent = `[${k + 1}/${imgs.length}] ⏳ 正在检测是否为物料管制卡（1/2）${noteTag}...`;
-            const topCanvas = bradleyPreprocessHjfCanvas(img, { x: 0, y: 0, w: 1, h: 0.52 }, 1500);
-            const topRes = await recognizeHjfWithTimeout(Tesseract, topCanvas, "chi_sim+eng", { onProgress: showLocalProg });
-            const topText = topRes?.data?.text || "";
-            if (ocrMode === "card" || isHjfControlCardText(topText)) {
-              statusEl.textContent = `[${k + 1}/${imgs.length}] 📇 识别为【物料管制卡】→ 正在精扫手写物料编码区（2/2）...`;
-              let codeCrop = { x: 0.14, y: 0.24, w: 0.62, h: 0.20 };
-              const ocrLines = Array.isArray(topRes?.data?.lines) ? topRes.data.lines : [];
-              const hitLine = ocrLines.find(ln => /(?:Kode\s*Bahan|物资编码|物料编码)/i.test(ln.text || ""));
-              if (hitLine && hitLine.bbox && topCanvas.height > 0) {
-                const padPx = 24;
-                const y0Norm = Math.max(0, ((hitLine.bbox.y0 - padPx) / (topCanvas.height - padPx * 2)) * 0.52 - 0.03);
-                const y1Norm = Math.min(0.55, ((hitLine.bbox.y1 - padPx) / (topCanvas.height - padPx * 2)) * 0.52 + 0.05);
-                if (y1Norm > y0Norm + 0.03) {
-                  codeCrop = { x: 0.12, y: y0Norm, w: 0.70, h: Math.min(0.22, y1Norm - y0Norm) };
+            if (ocrMode === "card" || (ocrMode === "auto" && isPortraitPhoto)) {
+              statusEl.textContent = `[${k + 1}/${imgs.length}] ⏳ 正在检测是否为物料管制卡（1/2）${noteTag}...`;
+              const topCanvas = bradleyPreprocessHjfCanvas(img, { x: 0, y: 0, w: 1, h: 0.52 }, 1500);
+              const topRes = await recognizeHjfWithTimeout(Tesseract, topCanvas, "chi_sim+eng", { onProgress: showLocalProg });
+              const topText = topRes?.data?.text || "";
+              if (ocrMode === "card" || isHjfControlCardText(topText)) {
+                statusEl.textContent = `[${k + 1}/${imgs.length}] 📇 识别为【物料管制卡】→ 正在精扫手写物料编码区（2/2）...`;
+                let codeCrop = { x: 0.14, y: 0.24, w: 0.62, h: 0.20 };
+                const ocrLines = Array.isArray(topRes?.data?.lines) ? topRes.data.lines : [];
+                const hitLine = ocrLines.find(ln => /(?:Kode\s*Bahan|物资编码|物料编码)/i.test(ln.text || ""));
+                if (hitLine && hitLine.bbox && topCanvas.height > 0) {
+                  const padPx = 24;
+                  const y0Norm = Math.max(0, ((hitLine.bbox.y0 - padPx) / (topCanvas.height - padPx * 2)) * 0.52 - 0.03);
+                  const y1Norm = Math.min(0.55, ((hitLine.bbox.y1 - padPx) / (topCanvas.height - padPx * 2)) * 0.52 + 0.05);
+                  if (y1Norm > y0Norm + 0.03) {
+                    codeCrop = { x: 0.12, y: y0Norm, w: 0.70, h: Math.min(0.22, y1Norm - y0Norm) };
+                  }
                 }
+                const codeCanvas = bradleyPreprocessHjfCanvas(img, codeCrop, 1500);
+                const codeRes = await recognizeHjfWithTimeout(Tesseract, codeCanvas, "eng", { onProgress: showLocalProg });
+                parsed = parseHjfControlCardFields(topText, codeRes?.data?.text || "");
+                parsed.engine = "local-ocr";
+                parsed.fallbackNote = fallbackNote;
               }
-              const codeCanvas = bradleyPreprocessHjfCanvas(img, codeCrop, 1500);
-              const codeRes = await recognizeHjfWithTimeout(Tesseract, codeCanvas, "eng", { onProgress: showLocalProg });
-              parsed = parseHjfControlCardFields(topText, codeRes?.data?.text || "");
-              parsed.engine = "local-ocr";
+            }
+            if (!parsed) {
+              const canvas = preprocessHjfMaterialShotCanvas(img);
+              statusEl.textContent = `[${k + 1}/${imgs.length}] ⏳ 正在本地识别表格${noteTag}...`;
+              const res = await recognizeHjfWithTimeout(Tesseract, canvas, "chi_sim+eng", { onProgress: showLocalProg });
+              const txt = res?.data?.text || "";
+              parsed = (ocrMode === "auto" && isHjfControlCardText(txt))
+                ? Object.assign(parseHjfControlCardFields(txt, txt), { engine: "local-ocr" })
+                : parseHjfMaterialShotText(txt);
               parsed.fallbackNote = fallbackNote;
             }
-          }
-          if (!parsed) {
-            const canvas = preprocessHjfMaterialShotCanvas(img);
-            statusEl.textContent = `[${k + 1}/${imgs.length}] ⏳ 正在本地识别表格${noteTag}...`;
-            const res = await recognizeHjfWithTimeout(Tesseract, canvas, "chi_sim+eng", { onProgress: showLocalProg });
-            const txt = res?.data?.text || "";
-            parsed = (ocrMode === "auto" && isHjfControlCardText(txt))
-              ? Object.assign(parseHjfControlCardFields(txt, txt), { engine: "local-ocr" })
-              : parseHjfMaterialShotText(txt);
-            parsed.fallbackNote = fallbackNote;
           }
         }
 
@@ -2611,8 +2631,13 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
 
         parsed.rows.forEach(r => taskRows.push(r));
         renderRows();
-        const engBadge = parsed.engine && parsed.engine !== "local-ocr"
-          ? `<span class="inline-block px-1.5 py-0.5 rounded-full bg-blue-100 text-blue-700 text-[11px] font-bold mr-1.5">☁️ AI 视觉</span>`
+        const isCloud = parsed.engine && parsed.engine !== "local-ocr";
+        const isFreeBackup = parsed.tier === "backup-free";
+        const modelLabel = parsed.model || parsed.engine || "AI 视觉";
+        const engBadge = isCloud
+          ? (isFreeBackup
+            ? `<span class="inline-block px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-bold mr-1.5" title="${escapeHtml(parsed.fallbackUsed ? "主模型额度受限，已自动切免费备用" : "免费视觉引擎")}">🆓 ${escapeHtml(modelLabel)}${parsed.fallbackUsed ? "（自动备援）" : ""}</span>`
+            : `<span class="inline-block px-1.5 py-0.5 rounded-full bg-blue-100 text-blue-700 text-[11px] font-bold mr-1.5">🤖 ${escapeHtml(modelLabel)}</span>`)
           : `<span class="inline-block px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-bold mr-1.5" title="${escapeHtml(parsed.fallbackNote || "本地引擎")}">💻 本地引擎</span>`;
         statusEl.innerHTML = parsed.isControlCard
           ? `${engBadge}<span class="text-emerald-700">📇 已按【物料管制卡】提取编码与物资（共 ${taskRows.length} 条）— 请自行补填橙框中的「数量」与「部门」后生成</span>`

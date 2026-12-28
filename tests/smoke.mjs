@@ -80,17 +80,24 @@ const jsFiles = [
 for (const f of jsFiles) {
   new vm.Script(fs.readFileSync(f, 'utf8'), { filename: f });
 }
-for (const htmlFile of ['index.html', 'hjf_lab_embed.html', 'kps_lab_embed.html']) {
+for (const htmlFile of ['index.html', 'hjf_lab_embed.html', 'kps_lab_embed.html', 'ost_lab_embed.html']) {
   const scripts = extractInlineScripts(htmlFile);
   scripts.forEach((s, i) => new vm.Script(s, { filename: `${htmlFile}#script${i}` }));
 }
 console.log('[1/5] Syntax check PASSED (all JS + HTML inline scripts + ESM ocr-shot.js)');
 
-// 2. /api/ocr-shot Pages Function (unconfigured + Gemini direct + AQ. Vertex fallback)
+// 2. /api/ocr-shot Pages Function (unconfigured + Gemini flagship cascade + AQ. Vertex fallback + 429->Zhipu Free failover + smart_route)
 {
   const gJson = await (await onRequestGet({ env: {} })).json();
   assert.strictEqual(gJson.ok, true);
   assert.strictEqual(gJson.configured, false);
+  assert.strictEqual(gJson.models[0], 'gemini-4-carbon', 'Primary flagship model must lead cascade');
+
+  const gFreeOnly = await (await onRequestGet({ env: { ZHIPU_API_KEY: 'zp-free-test', QWEN_API_KEY: 'qw-free-test' } })).json();
+  assert.strictEqual(gFreeOnly.configured, true);
+  assert.strictEqual(gFreeOnly.backupProviders.length, 2);
+  assert.strictEqual(gFreeOnly.backupProviders[0].id, 'zhipu-free');
+  assert.strictEqual(gFreeOnly.backupProviders[0].models[0], 'glm-4.6v-flash');
 
   const pUnconf = await (await onRequestPost({
     request: new Request('https://x/api/ocr-shot', {
@@ -136,10 +143,108 @@ console.log('[1/5] Syntax check PASSED (all JS + HTML inline scripts + ESM ocr-s
       env: { GEMINI_API_KEY: 'AQ.Ab8SmokeTestKey' }
     })).json();
     assert.strictEqual(jOk.ok, true);
+    assert.strictEqual(jOk.tier, 'primary');
+    assert.strictEqual(jOk.fallbackUsed, false);
     assert.strictEqual(calls.length, 2);
     assert.strictEqual(jOk.data.meta.date, '2026-12-14');
     assert.strictEqual(jOk.data.rows[0].name, '非氧化性杀菌剂');
     assert.strictEqual(jOk.data.rows[1].qty, '20');
+
+    // Verify Gemini 429 quota exhaustion automatically fails over to Tier 2 Free Backup AI (Zhipu GLM-4.6V-Flash)
+    const failoverLog = [];
+    globalThis.fetch = async (url, init) => {
+      failoverLog.push(url);
+      if (url.includes('generativelanguage.googleapis.com')) {
+        return new Response('RESOURCE_EXHAUSTED: quota exceeded', { status: 429 });
+      }
+      if (url.includes('open.bigmodel.cn')) {
+        const reqBody = JSON.parse(init.body);
+        assert.strictEqual(reqBody.model, 'glm-4.6v-flash');
+        assert.strictEqual(init.headers.Authorization, 'Bearer zhipu-free-key');
+        return new Response(JSON.stringify({
+          choices: [{
+            message: {
+              content: '```json\n' + JSON.stringify({
+                isControlCard: false,
+                routing: { docType: 'gas_borrow', company: 'HJF', targetMod: 'mod_gas_borrow', confidence: 'high', summary: 'HJF 电炉一车间 氧气领用单' },
+                meta: { date: '2026-12-28', dept: '电炉一车间', person: '李广' },
+                rows: [{ code: '', name: '氧气', spec: '', unit: '瓶', qty: '10', remark: '生产切割用' }]
+              }) + '\n```'
+            }
+          }]
+        }), { status: 200 });
+      }
+      return new Response('Unexpected URL', { status: 500 });
+    };
+    const jFailover = await (await onRequestPost({
+      request: new Request('https://x/api/ocr-shot', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageBase64: 'AAAA', mimeType: 'image/png', module: 'global', mode: 'smart_route' })
+      }),
+      env: { GEMINI_API_KEY: 'gm-exhausted', ZHIPU_API_KEY: 'zhipu-free-key' }
+    })).json();
+    assert.strictEqual(jFailover.ok, true, '429 on Gemini must fail over to Zhipu free backup');
+    assert.strictEqual(jFailover.engine, 'zhipu-free');
+    assert.strictEqual(jFailover.model, 'glm-4.6v-flash');
+    assert.strictEqual(jFailover.tier, 'backup-free');
+    assert.strictEqual(jFailover.fallbackUsed, true);
+    assert.strictEqual(jFailover.data.routing.targetMod, 'mod_gas_borrow');
+    assert.strictEqual(jFailover.data.routing.docType, 'gas_borrow');
+    assert.ok(failoverLog.some(u => u.includes('gemini-4-carbon')), 'Should try flagship gemini-4-carbon first');
+    assert.ok(failoverLog.some(u => u.includes('open.bigmodel.cn')), 'Should fail over to Zhipu BigModel');
+
+    // Verify smart_route deterministic guardrails (Yellow Slip CCHF -> mod_yellow_slip; KPS dept -> mod_kps_embed)
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      candidates: [{
+        content: {
+          parts: [{
+            text: JSON.stringify({
+              isControlCard: false,
+              routing: { docType: 'unknown', company: '', targetMod: 'mod_hjf_embed', confidence: 'low', summary: '' },
+              meta: { docNo: 'CCHF202612280001', date: '2026-12-28', dept: '电炉一车间' },
+              rows: [{ code: '03000003121', name: '脱模剂', unit: '吨', qty: '5' }]
+            })
+          }]
+        }
+      }]
+    }), { status: 200 });
+    const jRouteYellow = await (await onRequestPost({
+      request: new Request('https://x/api/ocr-shot', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageBase64: 'AAAA', mimeType: 'image/jpeg', module: 'global', mode: 'smart_route' })
+      }),
+      env: { GEMINI_API_KEY: 'test-key' }
+    })).json();
+    assert.strictEqual(jRouteYellow.data.routing.targetMod, 'mod_yellow_slip', 'CCHF docNo guardrail must route to mod_yellow_slip');
+    assert.strictEqual(jRouteYellow.data.routing.company, 'HJF');
+    assert.strictEqual(jRouteYellow.data.routing.confidence, 'high');
+
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      candidates: [{
+        content: {
+          parts: [{
+            text: JSON.stringify({
+              isControlCard: false,
+              routing: { docType: 'requisition', company: '', targetMod: 'mod_hjf_embed', confidence: 'high', summary: '' },
+              meta: { date: '2026-12-28', dept: '电炉三车间', person: '张三' },
+              rows: [{ code: '05000112233', name: '耐火砖', unit: '块', qty: '100' }]
+            })
+          }]
+        }
+      }]
+    }), { status: 200 });
+    const jRouteKps = await (await onRequestPost({
+      request: new Request('https://x/api/ocr-shot', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageBase64: 'AAAA', mimeType: 'image/jpeg', module: 'global', mode: 'smart_route' })
+      }),
+      env: { GEMINI_API_KEY: 'test-key' }
+    })).json();
+    assert.strictEqual(jRouteKps.data.routing.company, 'KPS');
+    assert.strictEqual(jRouteKps.data.routing.targetMod, 'mod_kps_embed', 'KPS dept guardrail must route to mod_kps_embed');
 
     // Verify mode:'slip' is honored (never downgraded to auto/controlCard) and preserves meta.remark + multi-row
     globalThis.fetch = async () => ({
@@ -179,7 +284,7 @@ console.log('[1/5] Syntax check PASSED (all JS + HTML inline scripts + ESM ocr-s
   } finally {
     globalThis.fetch = origFetch;
   }
-  console.log('[2/5] /api/ocr-shot (AI Studio + AQ. Vertex fallback + mode=slip + normalization) PASSED');
+  console.log('[2/5] /api/ocr-shot (Gemini flagship + 429->Zhipu Free failover + smart_route + mode=slip) PASSED');
 }
 
 // 3. core_utils.js pure-clipboard image guard + local OCR anti-pollution + stock calibration

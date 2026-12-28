@@ -16,25 +16,30 @@
             <b style="font-size:13px;">🏭 HJF 物资出库 14 列核算</b>
           </div>
           <div style="display:flex;gap:8px;">
-            <a href="./hjf_lab_embed.html?v=20261228d" target="_blank" class="btn-sm" style="text-decoration:none;" title="在新标签页全屏打开 HJF 出库核算">↗ 全屏</a>
+            <a href="./hjf_lab_embed.html?v=20261228e" target="_blank" class="btn-sm" style="text-decoration:none;" title="在新标签页全屏打开 HJF 出库核算">↗ 全屏</a>
           </div>
         </div>
         <div class="hjf-iframe-shell" style="background:transparent;border:1px solid rgba(203,213,225,0.55);border-radius:10px;overflow:hidden;height:calc(100vh - 175px);min-height:680px;">
-          <iframe id="wb-hjf-iframe" src="./hjf_lab_embed.html?v=20261228d" allow="clipboard-write; clipboard-read" allowtransparency="true" style="width:100%;height:100%;border:none;display:block;background:transparent;" title="HJF 物资出库 14 列核算"></iframe>
+          <iframe id="wb-hjf-iframe" src="./hjf_lab_embed.html?v=20261228e" allow="clipboard-write; clipboard-read" allowtransparency="true" style="width:100%;height:100%;border:none;display:block;background:transparent;" title="HJF 物资出库 14 列核算"></iframe>
         </div>
       `;
     },
     async handleIncomingFiles(files) {
       const imgs = Array.from(files || []).filter(f => (f.type && f.type.startsWith('image/')) || /\.(png|jpe?g|webp|bmp)$/i.test(f.name || ''));
       const excels = Array.from(files || []).filter(f => /\.(xlsx|xls|xlsm|csv)$/i.test(f.name || ''));
-      const ifr = document.getElementById('wb-hjf-iframe');
-      const cw = ifr && ifr.contentWindow;
-      if (!cw) return;
-      if (imgs.length && typeof cw.openHjfScreenshotTaskModal === 'function') {
-        cw.openHjfScreenshotTaskModal(imgs);
-      } else if (excels.length && typeof cw.handlePageDroppedExcelFiles === 'function') {
-        await cw.handlePageDroppedExcelFiles(excels);
+      const fnName = imgs.length ? 'openHjfScreenshotTaskModal' : (excels.length ? 'handlePageDroppedExcelFiles' : '');
+      if (!fnName) return;
+      const deadline = Date.now() + 4500;
+      let cw = null;
+      while (Date.now() < deadline) {
+        const ifr = document.getElementById('wb-hjf-iframe');
+        cw = ifr && ifr.contentWindow;
+        if (cw && typeof cw[fnName] === 'function') break;
+        await new Promise(r => setTimeout(r, 120));
       }
+      if (!cw || typeof cw[fnName] !== 'function') return;
+      if (imgs.length) cw.openHjfScreenshotTaskModal(imgs);
+      else if (excels.length) await cw.handlePageDroppedExcelFiles(excels);
     }
   });
 })();

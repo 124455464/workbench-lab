@@ -2722,6 +2722,68 @@
     async receiveGasItems(items) {
       await hydrateState();
       ingestIncomingItems(items, false);
+    },
+    async handleIncomingFiles(files) {
+      await hydrateState();
+      const imgs = Array.from(files || []).filter(f => f && ((f.type && f.type.startsWith('image/')) || /\.(png|jpe?g|webp|bmp)$/i.test(f.name || '')));
+      if (!imgs.length) return;
+      const incoming = [];
+      for (const f of imgs) {
+        let aiData = f.__wbAiResult && f.__wbAiResult.ok && f.__wbAiResult.data ? f.__wbAiResult.data : null;
+        if (!aiData && typeof window.wbAnalyzeImageWithAI === 'function') {
+          const res = await window.wbAnalyzeImageWithAI(f, 'smart_route');
+          if (res && res.ok && res.data) aiData = res.data;
+        }
+        if (!aiData || !Array.isArray(aiData.rows) || !aiData.rows.length) continue;
+        const meta = aiData.meta || {};
+        const routing = aiData.routing || {};
+        const comp = normCompany(routing.company || 'HJF');
+        for (const r of aiData.rows) {
+          const name = String(r.name || '').trim();
+          if (!name && !r.code) continue;
+          const gasType = detectGasType(`${name} ${r.spec || ''}`);
+          const qtyNum = Number(String(r.qty || '').replace(/[^\d.]/g, '')) || 0;
+          if (gasType) {
+            incoming.push({
+              kind: 'gas',
+              company: comp,
+              gasType,
+              name: name || gasType,
+              dept: r.dept || meta.dept || '',
+              date: meta.date || '',
+              person: r.person || meta.person || '',
+              bottles: /瓶|罐|缸/i.test(r.unit || '') ? (qtyNum || 1) : undefined,
+              qty: qtyNum || r.qty || '',
+              unit: r.unit || '',
+              loc: r.warehouse || meta.warehouse || '',
+              remark: r.remark || meta.remark || '',
+              code: r.code || '',
+              source: comp.toLowerCase()
+            });
+          } else {
+            incoming.push({
+              kind: 'offbook',
+              company: comp,
+              dept: r.dept || meta.dept || '',
+              person: r.person || meta.person || '',
+              date: meta.date || '',
+              code: r.code || '',
+              name,
+              model: r.spec || '',
+              unit: r.unit || '',
+              qty: qtyNum || r.qty || '',
+              loc: r.warehouse || meta.warehouse || '',
+              remark: r.remark || meta.remark || '',
+              source: comp.toLowerCase()
+            });
+          }
+        }
+      }
+      if (incoming.length) {
+        ingestIncomingItems(incoming, false);
+      } else {
+        U.toast('⚠️ 未从照片中识别出气体或不在帐物资行，请切到「新增/粘贴」手动补录', 'warn');
+      }
     }
   });
 })();

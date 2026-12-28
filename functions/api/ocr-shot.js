@@ -1,17 +1,45 @@
 import { jsonResp } from '../_auth_lib.js';
 
-const DEFAULT_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
+// 第一梯队：Google Gemini 高能力视觉模型级联（由强到快自动回退，已淘汰旧版 2.5-flash）
+const DEFAULT_MODELS = [
+  'gemini-4-carbon',
+  'gemini-4-neon',
+  'gemini-4-hydrogen',
+  'gemini-3.1-pro-preview',
+  'gemini-3.8-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash-lite'
+];
+
+// 第二梯队：免费视觉大模型默认模型列表（第一梯队额度受限/429/异常时自动接管）
+const DEFAULT_ZHIPU_MODELS = ['glm-4.6v-flash', 'glm-4v-flash']; // 智谱 BigModel 永久免费视觉模型，中文表格/手写单极强
+const DEFAULT_QWEN_MODELS = ['qwen3-vl-plus', 'qwen3.8-omni-flash', 'qwen-vl-plus']; // 阿里通义千问免费额度
+const DEFAULT_OPENROUTER_MODELS = ['openrouter/free']; // OpenRouter 免费视觉自动路由
+
 const MAX_BASE64_LEN = 8 * 1024 * 1024; // ~6MB image
+const ALLOWED_ROUTE_MODS = new Set([
+  'mod_hjf_embed',
+  'mod_kps_embed',
+  'mod_ost_embed',
+  'mod_gas_borrow',
+  'mod_yellow_slip',
+  'mod_photo_check',
+  'mod_ost'
+]);
+
+function splitList(v) {
+  const out = [];
+  String(v || '')
+    .split(/[\s,;]+/)
+    .map(s => s.trim())
+    .filter(Boolean)
+    .forEach(item => { if (!out.includes(item)) out.push(item); });
+  return out;
+}
 
 function collectApiKeys(env) {
   const out = [];
-  const push = v => {
-    String(v || '')
-      .split(/[\s,;]+/)
-      .map(s => s.trim())
-      .filter(Boolean)
-      .forEach(k => { if (!out.includes(k)) out.push(k); });
-  };
+  const push = v => splitList(v).forEach(k => { if (!out.includes(k)) out.push(k); });
   push(env?.GEMINI_API_KEYS);
   push(env?.GEMINI_API_KEY);
   push(env?.GEMINI_API_KEY_BACKUP);
@@ -25,9 +53,75 @@ function collectModels(env) {
     const s = String(m || '').trim();
     if (s && !list.includes(s)) list.push(s);
   };
-  String(env?.GEMINI_MODEL || '').split(/[\s,;]+/).forEach(add);
+  splitList(env?.GEMINI_MODEL).forEach(add);
   DEFAULT_MODELS.forEach(add);
   return list;
+}
+
+function collectBackupProviders(env) {
+  const providers = [];
+
+  // 1. 智谱 BigModel（首选永久免费视觉备份：glm-4.6v-flash / glm-4v-flash）
+  const zhipuKeys = [...splitList(env?.ZHIPU_API_KEY), ...splitList(env?.BIGMODEL_API_KEY)];
+  if (zhipuKeys.length) {
+    const models = [...splitList(env?.ZHIPU_MODEL), ...DEFAULT_ZHIPU_MODELS].filter((m, i, a) => a.indexOf(m) === i);
+    providers.push({
+      id: 'zhipu-free',
+      label: '智谱 GLM 视觉(永久免费)',
+      endpoint: String(env?.ZHIPU_API_BASE || 'https://open.bigmodel.cn/api/paas/v4/chat/completions').trim(),
+      keys: [...new Set(zhipuKeys)],
+      models,
+      extraHeaders: {}
+    });
+  }
+
+  // 2. 阿里百炼 / 通义千问 Qwen-VL（免费额度备份）
+  const qwenKeys = [...splitList(env?.QWEN_API_KEY), ...splitList(env?.DASHSCOPE_API_KEY)];
+  if (qwenKeys.length) {
+    const models = [...splitList(env?.QWEN_MODEL), ...DEFAULT_QWEN_MODELS].filter((m, i, a) => a.indexOf(m) === i);
+    providers.push({
+      id: 'qwen-free',
+      label: '通义千问 Qwen-VL',
+      endpoint: String(env?.QWEN_API_BASE || 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions').trim(),
+      keys: [...new Set(qwenKeys)],
+      models,
+      extraHeaders: {}
+    });
+  }
+
+  // 3. OpenRouter 免费视觉路由（50次/天 0元）
+  const orKeys = splitList(env?.OPENROUTER_API_KEY);
+  if (orKeys.length) {
+    const models = [...splitList(env?.OPENROUTER_MODEL), ...DEFAULT_OPENROUTER_MODELS].filter((m, i, a) => a.indexOf(m) === i);
+    providers.push({
+      id: 'openrouter-free',
+      label: 'OpenRouter 免费视觉',
+      endpoint: String(env?.OPENROUTER_API_BASE || 'https://openrouter.ai/api/v1/chat/completions').trim(),
+      keys: [...new Set(orKeys)],
+      models,
+      extraHeaders: {
+        'HTTP-Referer': 'https://workbench-lab.pages.dev',
+        'X-Title': 'HJF Workbench Lab'
+      }
+    });
+  }
+
+  // 4. 通用自定义 OpenAI 兼容视觉接口
+  const customKeys = splitList(env?.BACKUP_AI_KEY);
+  const customBase = String(env?.BACKUP_AI_BASE_URL || '').trim();
+  const customModels = splitList(env?.BACKUP_AI_MODEL);
+  if (customKeys.length && customBase && customModels.length) {
+    providers.push({
+      id: 'custom-backup',
+      label: '自定义备用视觉',
+      endpoint: customBase,
+      keys: [...new Set(customKeys)],
+      models: customModels,
+      extraHeaders: {}
+    });
+  }
+
+  return providers;
 }
 
 function cleanStr(v) {
@@ -87,7 +181,30 @@ function buildVisionPrompt(moduleName, modeHint) {
       ? '用户已指定本图为【仓库出库单/物资领用单扫描件】（包含两类：① ERP 打印/针式复写《材料出库单》；② 不在帐《物资领用单 / Equipment (Materials) Borrow List》），请将 isControlCard 设为 false。即使针式打印字迹偏淡、左侧有走纸孔、手写批注或略微倾斜，也必须精准识别：表头单据号（CCHF/CCKP/CK 或 CK2026xxxx-xxxx 放入 meta.docNo）、出库/领用日期（meta.date）、领料部门/车间（meta.dept，如 后勤维修 / 电炉一车间）、领料人/经办人（meta.person）、仓库（meta.warehouse），以及明细表每一行的物料编码（code：既支持 10~11 位 ERP 编码如 05000120340，也必须完整提取不在帐领用单里的 3~7 位短编码如 0415、0343、0021、E010203、P224、0B21，严格保留全部前导 0）、物资名称（name）、规格型号（spec）、单位（unit）、实发数量（qty）和行备注/存货位置（remark）。若整图严重模糊、纯噪点或不是领料/出库单，rows 返回空数组。'
       : modeHint === 'table'
         ? '用户已指定本图为【领料表格/单据截图】，请将 isControlCard 设为 false，完整逐行提取所有物资记录。'
-        : '请先判断图像类型：若是纸质/拍照的【物料管制卡 / Material Control Card】，设 isControlCard=true 且仅返回 1 行（只填 code/name/spec，qty/dept/person/date/remark 全留空）；否则（Excel表格截图、WPS截图、微信聊天表格、ERP列表截图）设 isControlCard=false，完整逐行提取全部物资行。';
+        : modeHint === 'smart_route'
+          ? [
+              '用户将任意仓库业务图片/截图直接拖入了顶部【AI 全局智能分流框】，请你一次看图完成两件事：',
+              '【任务一】按下方结构化规则完整提取全部 meta 与 rows（绝不遗漏编码/品名/规格/单位/数量/部门/领料人/日期/单号/备注）。',
+              '【任务二】智能判断这张图片的业务类型、归属公司与最应该送入的工作台目标模块，填写到 routing 对象中：',
+              '- yellow_slip（→ mod_yellow_slip）：ERP 打印/针式复写《材料出库单》黄单/纸质出库单照片，带 CCHF/CCKP/CCOS/CK 单据号、签字栏、走纸孔等。',
+              '- gas_borrow（→ mod_gas_borrow）：气体领用单（氧气/二氧化碳/乙炔/氩气/氮气/液氧等瓶装气）或《物资领用单 / Equipment (Materials) Borrow List》不在帐联单。',
+              '- control_card（→ mod_hjf_embed / mod_kps_embed / mod_ost_embed）：纸质/拍照的《物料管制卡 / Material Control Card》（同时将 isControlCard 设为 true，仅返回 1 行 code/name/spec）。',
+              '- requisition（→ mod_hjf_embed / mod_kps_embed / mod_ost_embed / mod_ost）：Excel/WPS/微信聊天领料表格截图、车间申领截图。归属判断：含 KPS / KARUNIA PERMAI / CCKP / P10钢材 / 电炉3-5车间 / 回转窑3-5车间 / 煤气站3-5车间 / 原料3-5车间 → company="KPS", targetMod="mod_kps_embed"；含 OST / OST380 / 4*380电厂 → company="OST", targetMod="mod_ost_embed"（若是 OST P9/横版表则 targetMod="mod_ost"）；其余默认 HJF → company="HJF", targetMod="mod_hjf_embed"。',
+              '- photo_proof（→ mod_photo_check）：纯实物堆放/发料现场/货架/送货装车实拍照片（非表格也非单据，rows 可留空）。'
+            ].join('\n')
+          : '请先判断图像类型：若是纸质/拍照的【物料管制卡 / Material Control Card】，设 isControlCard=true 且仅返回 1 行（只填 code/name/spec，qty/dept/person/date/remark 全留空）；否则（Excel表格截图、WPS截图、微信聊天表格、ERP列表截图）设 isControlCard=false，完整逐行提取全部物资行。';
+
+  const routingSchema = modeHint === 'smart_route'
+    ? [
+        '  "routing": {',
+        '    "docType": "requisition | control_card | yellow_slip | gas_borrow | photo_proof | unknown",',
+        '    "company": "HJF | KPS | OST | BJL | CKM | 空串",',
+        '    "targetMod": "mod_hjf_embed | mod_kps_embed | mod_ost_embed | mod_gas_borrow | mod_yellow_slip | mod_photo_check | mod_ost",',
+        '    "confidence": "high | medium | low",',
+        '    "summary": "用15~35字中文概括图片是什么、关键单号/部门/物资数及去向"',
+        '  },'
+      ]
+    : [];
 
   return [
     `你是印尼工业园区仓库（${modLabel}）领料单视觉结构化提取引擎。请严格看图识别并只输出合法 JSON，不要输出任何解释或 Markdown。`,
@@ -106,6 +223,7 @@ function buildVisionPrompt(moduleName, modeHint) {
     '请严格按以下 JSON 结构返回：',
     '{',
     '  "isControlCard": false,',
+    ...routingSchema,
     '  "meta": {',
     '    "docNo": "出库单号（如 CCHF.../CCKP.../CK...，无则空串）",',
     '    "date": "YYYY-MM-DD 或空串",',
@@ -131,6 +249,99 @@ function buildVisionPrompt(moduleName, modeHint) {
     '  ]',
     '}'
   ].join('\n');
+}
+
+const KPS_SIGNAL_RE = /KPS|KARUNIA PERMAI|CCKP|P10钢材|电炉[三四五345]车间|回转窑[三四五345]车间|煤气站[三四五345]车间|原料[三四五345]车间|运输部KPS|汽车机械维修科|施工管理部公共|公辅车间|FURNACE\s*[345]|ROTARY\s*KILN\s*[345]|GAS\s*STATION\s*[345]|RAW\s*MATERIAL\s*[345]/i;
+const OST_SIGNAL_RE = /\bOST\b|OST380|4\*380|CCOS|P9领料|安环部\s*OST/i;
+const GAS_NAME_RE = /(?:氧气|二氧化碳|乙炔|氩气|氮气|液氧|液氮|液氩|二氧化碳气|丙烷|氦气|混合气|\bO2\b|\bCO2\b|\bC2H2\b|\bN2\b|\bAr\b)/i;
+
+function normalizeRouting(rawRouting, meta, rows, isControlCard) {
+  const rIn = (rawRouting && typeof rawRouting === 'object') ? rawRouting : {};
+  const allText = [
+    meta.docNo, meta.dept, meta.person, meta.warehouse, meta.remark,
+    ...rows.map(r => `${r.code} ${r.name} ${r.spec} ${r.dept} ${r.warehouse} ${r.remark}`),
+    cleanStr(rIn.summary)
+  ].join(' ');
+
+  let docType = cleanStr(rIn.docType).toLowerCase();
+  if (!['requisition', 'control_card', 'yellow_slip', 'gas_borrow', 'photo_proof', 'unknown'].includes(docType)) {
+    docType = 'unknown';
+  }
+  let company = cleanStr(rIn.company).toUpperCase();
+  if (!['HJF', 'KPS', 'OST', 'BJL', 'CKM'].includes(company)) company = '';
+
+  let targetMod = cleanStr(rIn.targetMod);
+  if (!ALLOWED_ROUTE_MODS.has(targetMod)) targetMod = '';
+
+  let confidence = cleanStr(rIn.confidence).toLowerCase();
+  if (!['high', 'medium', 'low'].includes(confidence)) confidence = 'medium';
+
+  // 公司信号纠偏（优先单号前缀 -> 文本特征 -> 模型输出）
+  if (/^CCHF/i.test(meta.docNo)) company = 'HJF';
+  else if (/^CCKP/i.test(meta.docNo)) company = 'KPS';
+  else if (/^CCOS/i.test(meta.docNo)) company = 'OST';
+  else if (!company) {
+    if (KPS_SIGNAL_RE.test(allText)) company = 'KPS';
+    else if (OST_SIGNAL_RE.test(allText)) company = 'OST';
+    else if (/\bBJL\b/i.test(allText)) company = 'BJL';
+    else if (/\bCKM\b/i.test(allText)) company = 'CKM';
+    else if (/\bHJF\b|火法|电炉[一二12]|回转窑[一二12]|煤气站[一二12]|原料[一二12]|FURNACE\s*[12]/i.test(allText)) company = 'HJF';
+  }
+
+  // 单据类型与目标模块确定性防错护栏
+  const hasErpYellowSlipNo = /^(?:CCHF|CCKP|CCOS|CCBJ|CCCK)\d{6,}/i.test(meta.docNo);
+  const allRowsAreGas = rows.length > 0 && rows.every(r => GAS_NAME_RE.test(`${r.name} ${r.spec}`));
+  const looksBorrowList = /Borrow\s*List|不在[账帐]|物资领用单/i.test(allText);
+
+  if (hasErpYellowSlipNo) {
+    docType = 'yellow_slip';
+    targetMod = 'mod_yellow_slip';
+    confidence = 'high';
+  } else if (isControlCard || docType === 'control_card') {
+    docType = 'control_card';
+    targetMod = company === 'KPS' ? 'mod_kps_embed' : (company === 'OST' ? 'mod_ost_embed' : 'mod_hjf_embed');
+    confidence = 'high';
+  } else if (docType === 'gas_borrow' || (allRowsAreGas && rows.length <= 6) || (looksBorrowList && !hasErpYellowSlipNo)) {
+    docType = 'gas_borrow';
+    targetMod = 'mod_gas_borrow';
+    if (allRowsAreGas || looksBorrowList) confidence = 'high';
+  } else if (docType === 'yellow_slip') {
+    targetMod = 'mod_yellow_slip';
+  } else if (docType === 'photo_proof' || (!rows.length && !meta.docNo && !meta.dept)) {
+    docType = 'photo_proof';
+    targetMod = 'mod_photo_check';
+    if (!rows.length && confidence === 'high') confidence = 'medium';
+  } else {
+    if (docType === 'unknown' && rows.length > 0) docType = 'requisition';
+    if (!targetMod || targetMod === 'mod_hjf_embed' || targetMod === 'mod_kps_embed' || targetMod === 'mod_ost_embed') {
+      if (company === 'KPS') targetMod = 'mod_kps_embed';
+      else if (company === 'OST') targetMod = /P9|横版/i.test(allText) ? 'mod_ost' : 'mod_ost_embed';
+      else targetMod = targetMod || 'mod_hjf_embed';
+    }
+    if (rows.length > 0 && confidence === 'low') confidence = 'medium';
+  }
+
+  let summary = cleanStr(rIn.summary);
+  if (!summary) {
+    const typeMap = {
+      requisition: '领料表格截图',
+      control_card: '物料管制卡',
+      yellow_slip: 'ERP 黄单/出库单',
+      gas_borrow: '气体/不在帐领用单',
+      photo_proof: '发料/实物现场照片',
+      unknown: '仓库图片'
+    };
+    const parts = [
+      company ? `${company} ` : '',
+      typeMap[docType] || '仓库图片',
+      meta.docNo ? `(${meta.docNo})` : '',
+      meta.dept ? `· ${meta.dept}` : '',
+      rows.length ? `· ${rows.length}条物资` : ''
+    ];
+    summary = parts.filter(Boolean).join('');
+  }
+
+  return { docType, company, targetMod, confidence, summary };
 }
 
 function normalizeVisionPayload(rawObj, modeHint) {
@@ -223,12 +434,16 @@ function normalizeVisionPayload(rawObj, modeHint) {
     }
   }
 
-  return { isControlCard, meta, rows };
+  const result = { isControlCard, meta, rows };
+  if (modeHint === 'smart_route' || (obj.routing && typeof obj.routing === 'object')) {
+    result.routing = normalizeRouting(obj.routing, meta, rows, isControlCard);
+  }
+  return result;
 }
 
-async function callGeminiEndpoint({ endpoint, apiKey, body }) {
+async function callGeminiEndpoint({ endpoint, apiKey, body, timeoutMs = 24000 }) {
   const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = ctrl ? setTimeout(() => ctrl.abort(), 20000) : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
   let resp, text;
   try {
     resp = await fetch(endpoint, {
@@ -242,7 +457,7 @@ async function callGeminiEndpoint({ endpoint, apiKey, body }) {
     });
     text = await resp.text();
   } catch (err) {
-    if (err?.name === 'AbortError') throw new Error('upstream timeout (20s)');
+    if (err?.name === 'AbortError') throw new Error(`upstream timeout (${Math.round(timeoutMs / 1000)}s)`);
     throw err;
   } finally {
     if (timer) clearTimeout(timer);
@@ -262,6 +477,7 @@ async function callGeminiEndpoint({ endpoint, apiKey, body }) {
 async function callGeminiDirect({ apiBase, apiKey, model, mimeType, imageBase64, prompt }) {
   const base = String(apiBase || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/+$/, '');
   const endpoint = `${base}/models/${encodeURIComponent(model)}:generateContent`;
+  const timeoutMs = /carbon|neon|\bpro\b/i.test(model) ? 35000 : 22000;
   const body = {
     contents: [
       {
@@ -284,15 +500,69 @@ async function callGeminiDirect({ apiBase, apiKey, model, mimeType, imageBase64,
   };
 
   try {
-    return await callGeminiEndpoint({ endpoint, apiKey, body });
+    return await callGeminiEndpoint({ endpoint, apiKey, body, timeoutMs });
   } catch (err) {
     // 兼容 Google 新版 AQ. 前缀密钥（部分属于 AI Studio，部分属于 Vertex AI Express Mode）
     if (!apiBase && String(apiKey || '').startsWith('AQ.') && (err.status === 401 || err.status === 403)) {
       const vertexEndpoint = `https://aiplatform.googleapis.com/v1beta1/publishers/google/models/${encodeURIComponent(model)}:generateContent`;
-      return await callGeminiEndpoint({ endpoint: vertexEndpoint, apiKey, body });
+      return await callGeminiEndpoint({ endpoint: vertexEndpoint, apiKey, body, timeoutMs });
     }
     throw err;
   }
+}
+
+async function callOpenAiVision({ endpoint, apiKey, model, mimeType, imageBase64, prompt, extraHeaders = {} }) {
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 28000) : null;
+  const dataUrl = `data:${mimeType};base64,${imageBase64}`;
+  const body = {
+    model,
+    temperature: 0.1,
+    max_tokens: 4096,
+    messages: [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: prompt },
+          { type: 'image_url', image_url: { url: dataUrl } }
+        ]
+      }
+    ]
+  };
+  let resp, text;
+  try {
+    resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+        ...extraHeaders
+      },
+      body: JSON.stringify(body),
+      signal: ctrl ? ctrl.signal : undefined
+    });
+    text = await resp.text();
+  } catch (err) {
+    if (err?.name === 'AbortError') throw new Error('backup vision timeout (28s)');
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  if (!resp.ok) {
+    const err = new Error(`HTTP ${resp.status}: ${text.slice(0, 240)}`);
+    err.status = resp.status;
+    throw err;
+  }
+  const parsed = JSON.parse(text);
+  const content = parsed?.choices?.[0]?.message?.content;
+  let rawText = '';
+  if (typeof content === 'string') {
+    rawText = content.trim();
+  } else if (Array.isArray(content)) {
+    rawText = content.map(p => (typeof p === 'string' ? p : (p?.text || ''))).join('\n').trim();
+  }
+  if (!rawText) throw new Error('备用视觉模型返回空内容');
+  return rawText;
 }
 
 async function callVisionProxy({ proxyUrl, proxyToken, moduleName, modeHint, mimeType, imageBase64, prompt }) {
@@ -329,12 +599,14 @@ export async function onRequestGet(context) {
   const { env } = context;
   const keys = collectApiKeys(env);
   const proxyUrl = String(env?.GEMINI_VISION_PROXY_URL || '').trim();
+  const backupProviders = collectBackupProviders(env);
   return jsonResp({
     ok: true,
-    configured: keys.length > 0 || !!proxyUrl,
+    configured: keys.length > 0 || !!proxyUrl || backupProviders.length > 0,
     keyCount: keys.length,
     hasProxy: !!proxyUrl,
-    models: collectModels(env)
+    models: collectModels(env),
+    backupProviders: backupProviders.map(p => ({ id: p.id, label: p.label, models: p.models, keyCount: p.keys.length }))
   });
 }
 
@@ -350,12 +622,14 @@ export async function onRequestPost(context) {
   const keys = collectApiKeys(env);
   const proxyUrl = String(env?.GEMINI_VISION_PROXY_URL || '').trim();
   const proxyToken = String(env?.GEMINI_VISION_PROXY_TOKEN || '').trim();
-  if (!keys.length && !proxyUrl) {
+  const backupProviders = collectBackupProviders(env);
+
+  if (!keys.length && !proxyUrl && !backupProviders.length) {
     return jsonResp({
       ok: false,
       configured: false,
       reason: 'NO_API_KEY',
-      error: '尚未在 Cloudflare Pages 环境变量配置 GEMINI_API_KEY，已回退本地识别引擎'
+      error: '尚未在 Cloudflare Pages 环境变量配置 GEMINI_API_KEY 或 ZHIPU_API_KEY，已回退本地识别引擎'
     }, 200);
   }
 
@@ -378,11 +652,13 @@ export async function onRequestPost(context) {
   if (mimeType === 'image/jpg') mimeType = 'image/jpeg';
 
   const moduleName = String(body?.module || 'hjf').toLowerCase();
-  const modeHint = ['auto', 'card', 'table', 'slip'].includes(body?.mode) ? body.mode : 'auto';
+  const modeHint = ['auto', 'card', 'table', 'slip', 'smart_route'].includes(body?.mode) ? body.mode : 'auto';
   const prompt = buildVisionPrompt(moduleName, modeHint);
 
   const errors = [];
+  const hadPrimary = keys.length > 0 || !!proxyUrl;
 
+  // 第一梯队 A：自定义代理（如配置）
   if (proxyUrl) {
     try {
       const rawText = await callVisionProxy({
@@ -396,44 +672,94 @@ export async function onRequestPost(context) {
       });
       const jsonObj = JSON.parse(stripJsonFences(rawText));
       const data = normalizeVisionPayload(jsonObj, modeHint);
-      return jsonResp({ ok: true, configured: true, engine: 'vision-proxy', model: 'proxy', data, rawText });
+      return jsonResp({
+        ok: true,
+        configured: true,
+        engine: 'vision-proxy',
+        model: 'proxy',
+        tier: 'primary',
+        fallbackUsed: false,
+        data,
+        rawText
+      });
     } catch (err) {
       errors.push(`proxy: ${err.message}`);
     }
   }
 
-  const models = collectModels(env);
-  const apiBase = String(env?.GEMINI_API_BASE || '').trim();
-  for (const model of models) {
-    for (let ki = 0; ki < keys.length; ki++) {
-      try {
-        const rawText = await callGeminiDirect({
-          apiBase,
-          apiKey: keys[ki],
-          model,
-          mimeType,
-          imageBase64,
-          prompt
-        });
-        const jsonObj = JSON.parse(stripJsonFences(rawText));
-        const data = normalizeVisionPayload(jsonObj, modeHint);
-        return jsonResp({
-          ok: true,
-          configured: true,
-          engine: 'gemini-vision',
-          model,
-          data,
-          rawText
-        });
-      } catch (err) {
-        errors.push(`${model}[k${ki + 1}]: ${err.message}`);
-        // If 400 Bad Request (invalid image/prompt), retrying other keys won't help
-        if (err.status === 400) break;
+  // 第一梯队 B：Google Gemini 高能力旗舰级联（4-carbon -> 4-neon -> 4-hydrogen -> 3.1-pro -> 3.8-flash -> ...）
+  if (keys.length) {
+    const models = collectModels(env);
+    const apiBase = String(env?.GEMINI_API_BASE || '').trim();
+    for (const model of models) {
+      for (let ki = 0; ki < keys.length; ki++) {
+        try {
+          const rawText = await callGeminiDirect({
+            apiBase,
+            apiKey: keys[ki],
+            model,
+            mimeType,
+            imageBase64,
+            prompt
+          });
+          const jsonObj = JSON.parse(stripJsonFences(rawText));
+          const data = normalizeVisionPayload(jsonObj, modeHint);
+          return jsonResp({
+            ok: true,
+            configured: true,
+            engine: 'gemini-vision',
+            model,
+            tier: 'primary',
+            fallbackUsed: false,
+            data,
+            rawText
+          });
+        } catch (err) {
+          errors.push(`${model}[k${ki + 1}]: ${err.message}`);
+          // 400(请求无效) 或 404(当前账号/节点无此模型) 直接切换下一模型，无需浪费同模型其他 Key
+          if (err.status === 400 || err.status === 404) break;
+        }
       }
     }
   }
 
-  const errText = errors.slice(0, 2).join(' | ');
+  // 第二梯队：Gemini 额度耗尽 / 429 / 全线受限时，自动无缝切换免费视觉大模型（智谱 GLM-4.6V-Flash -> 通义千问 -> OpenRouter Free -> 自定义）
+  for (const provider of backupProviders) {
+    for (const model of provider.models) {
+      for (let ki = 0; ki < provider.keys.length; ki++) {
+        try {
+          const rawText = await callOpenAiVision({
+            endpoint: provider.endpoint,
+            apiKey: provider.keys[ki],
+            model,
+            mimeType,
+            imageBase64,
+            prompt,
+            extraHeaders: provider.extraHeaders
+          });
+          const jsonObj = JSON.parse(stripJsonFences(rawText));
+          const data = normalizeVisionPayload(jsonObj, modeHint);
+          return jsonResp({
+            ok: true,
+            configured: true,
+            engine: provider.id,
+            providerLabel: provider.label,
+            model,
+            tier: 'backup-free',
+            fallbackUsed: hadPrimary,
+            primaryErrors: hadPrimary ? errors.slice(0, 2) : [],
+            data,
+            rawText
+          });
+        } catch (err) {
+          errors.push(`${provider.id}/${model}[k${ki + 1}]: ${err.message}`);
+          if (err.status === 400 || err.status === 404) break;
+        }
+      }
+    }
+  }
+
+  const errText = errors.slice(0, 3).join(' | ');
   const retryable = /429|500|502|503|504|408|timeout|RESOURCE_EXHAUSTED|overloaded/i.test(errText);
   return jsonResp({
     ok: false,

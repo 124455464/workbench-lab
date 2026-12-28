@@ -844,8 +844,8 @@
       <span>🏭 HJF / OST</span>
     </div>
     <div style="display:flex;align-items:center;gap:8px;flex:1;max-width:740px;min-width:220px;">
-      <div id="global-drop" class="global-drop">
-        ⚡ 拖入 Excel / PDF / 照片
+      <div id="global-drop" class="global-drop" title="任意拖入照片/截图/Excel/PDF（或在空白处 Ctrl+V 粘贴截图），图片默认交由 AI 自动识别内容并送入对应模块">
+        <span id="global-drop-label">🤖 AI 拖入/粘贴：照片 · Excel · PDF</span>
         <input id="global-file-input" type="file" multiple class="hidden-input" />
       </div>
       <span id="wb-search-pill" class="global-search-btn" title="全站全局搜索 (Ctrl+K)：搜编码/名称/领料人/单号查遍所有板块">
@@ -1125,9 +1125,9 @@
   <!-- 核心公共库 -->
   <script src="./core_utils.js?v=20261226b"></script>
   <!-- 8 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
-  <script src="./modules/mod_hjf_embed.js?v=20261228d"></script>
-  <script src="./modules/mod_kps_embed.js?v=20261228d"></script>
-  <script src="./modules/mod_ost_embed.js?v=20261228d"></script>
+  <script src="./modules/mod_hjf_embed.js?v=20261228e"></script>
+  <script src="./modules/mod_kps_embed.js?v=20261228e"></script>
+  <script src="./modules/mod_ost_embed.js?v=20261228e"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261228d"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261228d"></script>
   <script src="./modules/mod_photo_check.js?v=20261228d"></script>
@@ -1136,7 +1136,7 @@
   <script src="./modules/mod_ost.js?v=20261220e"></script>
   <script src="./modules/mod_laobao.js?v=20261228d"></script>
   <script src="./vendor/hjf_logo_b64.js?v=20261222b"></script>
-  <script src="./modules/mod_gas_borrow.js?v=20261228c"></script>
+  <script src="./modules/mod_gas_borrow.js?v=20261228e"></script>
 
   <script>
     window.addEventListener('error', function (ev) {
@@ -1927,37 +1927,165 @@
         requestAnimationFrame(() => window.scrollTo({ top: targetY, behavior: 'instant' }));
       }
 
-      /** 全局智能文件路由器：先读表头/Sheet内容特征精准分流，高置信直达，多用途或模糊文件弹窗 1 键确认 */
+      /** 全局智能文件路由器：图片默认走高阶 AI 视觉识别内容并精准决定位置，Excel 读表头/Sheet 特征分流 */
       const ROUTABLE_MODS = [
-        { id: 'mod_16col_yellow', label: '📊 16列精简与自取' },
+        { id: 'mod_hjf_embed',    label: '🏭 HJF 出库核算' },
+        { id: 'mod_kps_embed',    label: '🏗️ KPS 领料核算' },
+        { id: 'mod_ost_embed',    label: '⚡ OST 核算(新)' },
+        { id: 'mod_gas_borrow',   label: '⛽ 气体/不在帐' },
         { id: 'mod_yellow_slip',  label: '📄 黄单回收核对' },
         { id: 'mod_photo_check',  label: '📸 出库照片核对' },
+        { id: 'mod_16col_yellow', label: '📊 16列精简与自取' },
         { id: 'mod_stagnant',     label: '🧱 呆滞品核扣' },
         { id: 'mod_ost',          label: '📦 OST 每日筛选与P9' },
-        { id: 'mod_laobao',       label: '🦺 劳保发放统计' },
-        { id: 'mod_hjf_embed',    label: '🏭 HJF 出库核算（切页手动上传）' },
-        { id: 'mod_kps_embed',    label: '🏗️ KPS 领料核算（自动导入核算）' }
+        { id: 'mod_laobao',       label: '🦺 劳保发放统计' }
       ];
 
       const KPS_ROUTE_DEPT_RE = /KPS|KARUNIA PERMAI|CCKP|P10钢材|电炉[三四五345]车间|回转窑[三四五345]车间|煤气站[三四五345]车间|原料[三四五345]车间|运输部KPS|汽车机械维修科|施工管理部公共|公辅车间|FURNACE\s*[345]|ROTARY\s*KILN\s*[345]|GAS\s*STATION\s*[345]|RAW\s*MATERIAL\s*[345]/i;
+      const TOP_DROP_DEFAULT_TEXT = '🤖 AI 拖入/粘贴：照片 · Excel · PDF';
 
-      async function classifySingleFile(file) {
+      function setTopDropBusyText(text) {
+        const lbl = document.getElementById('global-drop-label');
+        if (lbl) lbl.textContent = text || TOP_DROP_DEFAULT_TEXT;
+      }
+
+      async function compressImageForTopAI(file, maxSide = 1600) {
+        const dataUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('读取图片失败'));
+          reader.readAsDataURL(file);
+        });
+        const img = await new Promise((resolve, reject) => {
+          const im = new Image();
+          im.onload = () => resolve(im);
+          im.onerror = () => reject(new Error('图片解码失败'));
+          im.src = dataUrl;
+        });
+        const w = img.naturalWidth || img.width || 1;
+        const h = img.naturalHeight || img.height || 1;
+        const isSmallPng = /^image\/png$/i.test(file.type || '') && file.size <= 450 * 1024 && Math.max(w, h) <= maxSide;
+        let outUrl = dataUrl;
+        let mimeType = file.type || 'image/jpeg';
+        if (!isSmallPng) {
+          const scale = Math.min(1, maxSide / Math.max(w, h));
+          const cw = Math.max(1, Math.round(w * scale));
+          const ch = Math.max(1, Math.round(h * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = cw;
+          canvas.height = ch;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, cw, ch);
+          ctx.drawImage(img, 0, 0, cw, ch);
+          outUrl = canvas.toDataURL('image/jpeg', 0.88);
+          mimeType = 'image/jpeg';
+        }
+        const imageBase64 = outUrl.includes(',') ? outUrl.split(',')[1] : outUrl;
+        return { imageBase64, mimeType };
+      }
+
+      window.wbAnalyzeImageWithAI = async function wbAnalyzeImageWithAI(file, mode = 'smart_route') {
+        try {
+          const { imageBase64, mimeType } = await compressImageForTopAI(file, 1600);
+          const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const timer = ctrl ? setTimeout(() => ctrl.abort(), 38000) : null;
+          let resp;
+          try {
+            resp = await fetch('/api/ocr-shot', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ imageBase64, mimeType, module: 'global', mode }),
+              signal: ctrl ? ctrl.signal : undefined
+            });
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+          if (!resp || !resp.ok) {
+            return { ok: false, error: `HTTP ${resp ? resp.status : 'ERR'}` };
+          }
+          return await resp.json();
+        } catch (err) {
+          return { ok: false, error: err && err.name === 'AbortError' ? 'AI 响应超时(38s)' : String(err && err.message || err || '网络异常') };
+        }
+      };
+
+      async function classifySingleFile(file, idx, total) {
         const name = file.name || '';
         const isPdf = /\.pdf$/i.test(name);
-        const isImg = /\.(png|jpe?g|webp|bmp)$/i.test(name);
+        const isImg = (file.type && file.type.startsWith('image/')) || /\.(png|jpe?g|webp|bmp)$/i.test(name);
         const isExcel = /\.(xlsx?|csv)$/i.test(name);
 
         if (isImg) {
-          if (/黄单/i.test(name)) {
-            return { file, target: 'mod_yellow_slip', confidence: 'high', reason: '文件名含「黄单」图片', preview: '图片文件', candidates: ['mod_yellow_slip', 'mod_photo_check', 'mod_hjf_embed', 'mod_kps_embed', 'mod_ost'] };
+          const prog = total > 1 ? ` (${idx + 1}/${total})` : '';
+          setTopDropBusyText(`🤖 AI 正在看图识别信息与位置${prog}...`);
+          const aiRes = await window.wbAnalyzeImageWithAI(file, 'smart_route');
+          if (aiRes && aiRes.ok && aiRes.data) {
+            // 挂载 AI 识别结果到 File 对象，目标模块直接 0ms 复用，绝不重复消耗 AI 额度
+            file.__wbAiResult = aiRes;
+            const d = aiRes.data;
+            const routing = d.routing || {};
+            const meta = d.meta || {};
+            const rows = Array.isArray(d.rows) ? d.rows : [];
+            const target = (routing.targetMod && WB.modules[routing.targetMod]) ? routing.targetMod : 'mod_hjf_embed';
+            const docLabelMap = {
+              requisition: '领料/申领表',
+              control_card: '物料管制卡',
+              yellow_slip: 'ERP 黄单/出库单',
+              gas_borrow: '气体/不在帐领用单',
+              photo_proof: '发料/现场实拍',
+              unknown: '仓库图片'
+            };
+            const docLabel = docLabelMap[routing.docType] || '仓库图片';
+            const metaBits = [
+              routing.company ? `【${routing.company}】` : '',
+              docLabel,
+              meta.docNo ? `单号:${meta.docNo}` : '',
+              meta.date ? `日期:${meta.date}` : '',
+              meta.dept ? `部门:${meta.dept}` : '',
+              meta.person ? `领料人:${meta.person}` : ''
+            ].filter(Boolean);
+            const rowSnips = rows.slice(0, 3).map(r => `${r.name || r.code || '物资'}${r.qty ? '×' + r.qty + (r.unit || '') : ''}`);
+            const preview = metaBits.join(' · ') + (rowSnips.length ? ` ｜ ${rowSnips.join('、')}${rows.length > 3 ? ` 等共${rows.length}条` : ''}` : '');
+            const tierLabel = aiRes.tier === 'backup-free'
+              ? `🆓 ${aiRes.model || aiRes.engine}${aiRes.fallbackUsed ? '（主额满自动备援）' : ''}`
+              : `🤖 ${aiRes.model || aiRes.engine || 'Gemini'}`;
+            const reason = `[${tierLabel}] ${routing.summary || `AI 判定为${docLabel}`}`;
+            const baseCands = [target, 'mod_hjf_embed', 'mod_kps_embed', 'mod_ost_embed', 'mod_gas_borrow', 'mod_yellow_slip', 'mod_photo_check', 'mod_ost'];
+            const candidates = [...new Set(baseCands)].filter(cid => WB.modules[cid]);
+            return {
+              file,
+              target,
+              confidence: routing.confidence || 'medium',
+              reason,
+              preview,
+              candidates,
+              isImg: true,
+              aiMeta: {
+                model: aiRes.model || aiRes.engine || '',
+                tier: aiRes.tier || 'primary',
+                fallbackUsed: !!aiRes.fallbackUsed,
+                docType: routing.docType || 'unknown',
+                company: routing.company || '',
+                rowCount: rows.length
+              }
+            };
           }
-          if (activeId === 'mod_hjf_embed' || activeId === 'mod_kps_embed' || activeId === 'mod_ost') {
-            return { file, target: activeId, confidence: 'high', reason: `当前位于【${WB.modules[activeId].title}】→ 直接打开物资截图识单任务窗`, preview: '物资截图', candidates: [activeId, 'mod_hjf_embed', 'mod_kps_embed', 'mod_ost', 'mod_photo_check', 'mod_yellow_slip'] };
+
+          // AI 未配置或网络离线时，平滑回退原文件名/当前板块规则（绝不卡死）
+          const fbNote = aiRes && aiRes.configured === false
+            ? '未配置 AI Key，已切规则分流'
+            : `AI 暂不可用(${(aiRes && aiRes.error) || '离线'})，已切规则分流`;
+          if (/黄单/i.test(name)) {
+            return { file, target: 'mod_yellow_slip', confidence: 'high', reason: `文件名含「黄单」图片（${fbNote}）`, preview: '图片文件', isImg: true, candidates: ['mod_yellow_slip', 'mod_photo_check', 'mod_hjf_embed', 'mod_kps_embed', 'mod_ost_embed', 'mod_gas_borrow'] };
+          }
+          if (activeId === 'mod_hjf_embed' || activeId === 'mod_kps_embed' || activeId === 'mod_ost_embed' || activeId === 'mod_ost' || activeId === 'mod_gas_borrow') {
+            return { file, target: activeId, confidence: 'high', reason: `当前位于【${WB.modules[activeId].title}】（${fbNote}）`, preview: '物资截图', isImg: true, candidates: [activeId, 'mod_hjf_embed', 'mod_kps_embed', 'mod_ost_embed', 'mod_gas_borrow', 'mod_photo_check', 'mod_yellow_slip'] };
           }
           if (activeId === 'mod_photo_check' || activeId === 'mod_yellow_slip') {
-            return { file, target: activeId, confidence: 'high', reason: `当前位于【${WB.modules[activeId].title}】直接接收图片`, preview: '图片文件', candidates: ['mod_photo_check', 'mod_yellow_slip', 'mod_hjf_embed', 'mod_ost'] };
+            return { file, target: activeId, confidence: 'high', reason: `当前位于【${WB.modules[activeId].title}】（${fbNote}）`, preview: '图片文件', isImg: true, candidates: ['mod_photo_check', 'mod_yellow_slip', 'mod_hjf_embed', 'mod_gas_borrow'] };
           }
-          return { file, target: 'mod_photo_check', confidence: 'medium', reason: '图片可投入「HJF 截图识单」「OST 截图识单」「照片核对」或「黄单回收」，请确认', preview: '图片文件', candidates: ['mod_hjf_embed', 'mod_ost', 'mod_photo_check', 'mod_yellow_slip'] };
+          return { file, target: 'mod_hjf_embed', confidence: 'medium', reason: `${fbNote} — 请确认图片目标板块`, preview: '图片文件', isImg: true, candidates: ['mod_hjf_embed', 'mod_kps_embed', 'mod_ost_embed', 'mod_gas_borrow', 'mod_yellow_slip', 'mod_photo_check'] };
         }
 
         if (isPdf) {
@@ -2015,7 +2143,7 @@
           return { file, target: 'mod_kps_embed', confidence: 'high', reason: '文件名或部门命中 KPS 特征 → 自动路由至 KPS 领料核算', preview, candidates: ['mod_kps_embed', 'mod_hjf_embed', 'mod_16col_yellow', 'mod_ost'] };
         }
         const earlyLaobaoHit = /劳保|纸巾|安全帽|劳保鞋|工作服|手套|口罩|面罩|过滤棉|护目镜|耳塞|雨衣|ID卡/.test(headStr + ' ' + allSheetsStr + ' ' + name) && /领用人|领料人|姓名|工号|部门|车间|班组|岗位|ID卡/.test(headStr + ' ' + allSheetsStr); if (earlyLaobaoHit || /人员名单|空白表格|ID卡信息|劳保/.test(allSheetsStr + ' ' + name)) { return { file, target: 'mod_laobao', confidence: 'high', reason: '内容命中「劳保物资 / 口罩 / 手套 / 人员名单」特征', preview, candidates: ['mod_laobao'] }; } if (isExplicitHjf && looksLikeReqSheet) {
-          return { file, target: 'mod_hjf_embed', confidence: 'medium', reason: '文件名含 HJF 且为物资申报/领料单（请在 HJF 出库核算页内上传）', preview, candidates: ['mod_hjf_embed', 'mod_kps_embed', 'mod_16col_yellow', 'mod_ost'] };
+          return { file, target: 'mod_hjf_embed', confidence: 'medium', reason: '文件名含 HJF 且为物资申报/领料单（自动送入 HJF 出库核算）', preview, candidates: ['mod_hjf_embed', 'mod_kps_embed', 'mod_ost_embed', 'mod_16col_yellow'] };
         }
 
         // 1. 呆滞品底表（极高区分度：结存主数量 / 呆滞消耗量统计）
@@ -2037,7 +2165,7 @@
 
         // 4. OST P9 领料单 / OST 现存量 / OST 每日筛选（仅查文件名、Sheet名及前3行表头，绝不误扫数据行里的字符；且排除明确带 HJF 的文件）
         if (!isExplicitHjf && (sheetNames.some(s => /横版|P9/i.test(s)) || titleAndHdrStr.includes('是否在账') || titleAndHdrStr.includes('子项号') || isExplicitOst || /\bOST\b|OST380|P9领料/i.test(titleAndHdrStr))) {
-          return { file, target: 'mod_ost', confidence: 'high', reason: '内容命中「OST / P9 / 横版 / 子项号」特征', preview, candidates: ['mod_ost', 'mod_hjf_embed'] };
+          return { file, target: 'mod_ost', confidence: 'high', reason: '内容命中「OST / P9 / 横版 / 子项号」特征', preview, candidates: ['mod_ost', 'mod_ost_embed', 'mod_hjf_embed'] };
         }
         if ((titleAndHdrStr.includes('现存量') || titleAndHdrStr.includes('可用量')) && (titleAndHdrStr.includes('物料编码') || titleAndHdrStr.includes('存货编码') || titleAndHdrStr.includes('材料编码'))) {
           if (titleAndHdrStr.includes('照片数') || /不在[帐账]/.test(name)) {
@@ -2059,7 +2187,7 @@
 
         // 6. HJF 领料申报单特征
         if (looksLikeReqSheet) {
-          return { file, target: 'mod_hjf_embed', confidence: 'medium', reason: '内容疑似「物资领料申报单」，请确认投入 HJF 出库核算 或 OST', preview, candidates: ['mod_hjf_embed', 'mod_ost', 'mod_16col_yellow'] };
+          return { file, target: 'mod_hjf_embed', confidence: 'medium', reason: '内容疑似「物资领料申报单」，请确认投入 HJF 出库核算 或 OST', preview, candidates: ['mod_hjf_embed', 'mod_ost_embed', 'mod_ost', 'mod_16col_yellow'] };
         }
 
         // 7. 其余未明确命中 -> 弹出人工确认框
@@ -2068,10 +2196,14 @@
 
       async function dispatchRouteItems(items) {
         const groups = new Map();
+        const aiModels = new Set();
         for (const it of items) {
           if (!it.target || it.target === '__skip__') continue;
           if (!groups.has(it.target)) groups.set(it.target, []);
           groups.get(it.target).push(it.file);
+          if (it.aiMeta && it.aiMeta.model) {
+            aiModels.add(it.aiMeta.tier === 'backup-free' ? `${it.aiMeta.model}(免费备援)` : it.aiMeta.model);
+          }
         }
         if (groups.size === 0) return;
 
@@ -2082,7 +2214,8 @@
           await switchTab(modId, modFiles);
         }
         if (summary.length) {
-          WB.Utils.toast(`✅ 智能分流完成：${summary.join('，')}`, 'success');
+          const aiTag = aiModels.size ? `🤖 AI(${[...aiModels].join('/')}) ` : '✅ ';
+          WB.Utils.toast(`${aiTag}智能分流完成：${summary.join('，')}`, 'success');
         }
       }
 
@@ -2094,47 +2227,62 @@
         overlay.id = 'wb-route-modal';
         overlay.className = 'modal-overlay';
         overlay.style.zIndex = '10020';
+        const thumbUrls = [];
 
         const rowsHtml = classified.map((it, idx) => {
           const badge = it.confidence === 'high'
             ? `<span class="pill pill-green" style="font-size:11px;">✅ 精准识别</span>`
             : `<span class="pill pill-orange" style="font-size:11px;">🤔 请确认板块</span>`;
+          const aiPill = it.aiMeta && it.aiMeta.model
+            ? (it.aiMeta.tier === 'backup-free'
+              ? `<span class="pill" style="font-size:10.5px;background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;">🆓 ${WB.Utils.escHtml(it.aiMeta.model)}</span>`
+              : `<span class="pill" style="font-size:10.5px;background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;">🤖 ${WB.Utils.escHtml(it.aiMeta.model)}</span>`)
+            : '';
+          let thumbHtml = '';
+          if (it.isImg && it.file) {
+            const u = URL.createObjectURL(it.file);
+            thumbUrls.push(u);
+            thumbHtml = `<img src="${u}" alt="" style="width:54px;height:54px;object-fit:cover;border-radius:6px;border:1px solid #cbd5e1;flex:0 0 auto;" />`;
+          }
           const opts = [
             ...ROUTABLE_MODS.map(m => `<option value="${m.id}" ${it.target === m.id ? 'selected' : ''}>${m.label}</option>`),
             `<option value="__skip__" ${it.target === '__skip__' ? 'selected' : ''}>⏭️ 跳过此文件</option>`
           ].join('');
-          const quickChips = (it.candidates || []).map(cid => {
+          const quickChips = (it.candidates || []).slice(0, 6).map(cid => {
             const m = ROUTABLE_MODS.find(x => x.id === cid);
             if (!m) return '';
             const activeStyle = it.target === cid ? 'background:#2563eb;color:#fff;border-color:#2563eb;' : 'background:#f8fafc;color:#334155;border-color:#cbd5e1;';
             return `<button type="button" class="btn-sm route-chip" data-idx="${idx}" data-target="${cid}" style="padding:2px 8px;font-size:11px;${activeStyle}">${m.label}</button>`;
           }).join('');
           return `
-            <div style="border:1px solid ${it.confidence === 'high' ? '#cbd5e1' : '#f59e0b'};background:${it.confidence === 'high' ? '#fff' : '#fffbeb'};border-radius:8px;padding:10px 12px;margin-bottom:8px;">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
-                <div style="font-weight:700;font-size:13px;color:#0f172a;word-break:break-all;">📎 ${WB.Utils.escHtml(it.file.name)}</div>
-                <div>${badge}</div>
-              </div>
-              <div style="font-size:11px;color:#475569;margin-bottom:6px;line-height:1.45;">
-                <div><b>内容预览：</b>${WB.Utils.escHtml(it.preview)}</div>
-                <div style="color:#64748b;"><b>判断依据：</b>${WB.Utils.escHtml(it.reason)}</div>
-              </div>
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <select class="route-sel" data-idx="${idx}" style="font-size:12px;padding:4px 8px;border:1px solid #94a3b8;border-radius:6px;font-weight:600;background:#fff;">${opts}</select>
-                <div style="display:flex;gap:4px;flex-wrap:wrap;">${quickChips}</div>
+            <div style="border:1px solid ${it.confidence === 'high' ? '#cbd5e1' : '#f59e0b'};background:${it.confidence === 'high' ? '#fff' : '#fffbeb'};border-radius:8px;padding:10px 12px;margin-bottom:8px;display:flex;gap:10px;align-items:flex-start;">
+              ${thumbHtml}
+              <div style="flex:1;min-width:0;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
+                  <div style="font-weight:700;font-size:13px;color:#0f172a;word-break:break-all;">📎 ${WB.Utils.escHtml(it.file.name || '剪贴板截图')}</div>
+                  <div style="display:flex;gap:4px;align-items:center;">${aiPill}${badge}</div>
+                </div>
+                <div style="font-size:11px;color:#475569;margin-bottom:6px;line-height:1.45;">
+                  <div><b>提取信息：</b>${WB.Utils.escHtml(it.preview)}</div>
+                  <div style="color:#64748b;"><b>AI/分流依据：</b>${WB.Utils.escHtml(it.reason)}</div>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <select class="route-sel" data-idx="${idx}" style="font-size:12px;padding:4px 8px;border:1px solid #94a3b8;border-radius:6px;font-weight:600;background:#fff;">${opts}</select>
+                  <div style="display:flex;gap:4px;flex-wrap:wrap;">${quickChips}</div>
+                </div>
               </div>
             </div>
           `;
         }).join('');
 
         overlay.innerHTML = `
-          <div class="modal-box" style="max-width:720px;width:94vw;max-height:85vh;display:flex;flex-direction:column;">
+          <div class="modal-box" style="max-width:760px;width:94vw;max-height:85vh;display:flex;flex-direction:column;">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-              <h3 style="margin:0;font-size:16px;">🎯 文件内容识别与板块投递确认（共 ${classified.length} 个文件）</h3>
+              <h3 style="margin:0;font-size:16px;">🤖 AI 内容识别与板块投递确认（共 ${classified.length} 个文件）</h3>
               <button type="button" id="wb-route-close" class="btn-sm">✕</button>
             </div>
             <div style="font-size:12px;color:#64748b;margin-bottom:10px;">
-              已读取每个文件的实际 Sheet 与表头内容；橙色项为多用途或通用表格，可 1 键点选目标板块后统一投递：
+              AI 已读图提取核心信息并推荐去向（投递后目标板块直接复用本次识别结果，不重复调用 AI）：
             </div>
             <div style="overflow:auto;flex:1;padding-right:2px;">${rowsHtml}</div>
             <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;padding-top:10px;border-top:1px solid #e2e8f0;">
@@ -2173,7 +2321,10 @@
           };
         });
 
-        const close = () => overlay.remove();
+        const close = () => {
+          thumbUrls.forEach(u => { try { URL.revokeObjectURL(u); } catch {} });
+          overlay.remove();
+        };
         overlay.querySelector('#wb-route-close').onclick = close;
         overlay.querySelector('#wb-route-cancel').onclick = close;
         overlay.onclick = e => { if (e.target === overlay) close(); };
@@ -2188,8 +2339,8 @@
         if (!files.length) return;
         try {
           const classified = [];
-          for (const f of files) {
-            classified.push(await classifySingleFile(f));
+          for (let i = 0; i < files.length; i++) {
+            classified.push(await classifySingleFile(files[i], i, files.length));
           }
           const allHigh = classified.every(it => it.confidence === 'high');
           if (allHigh) {
@@ -2199,6 +2350,8 @@
           }
         } catch (err) {
           if (WB.Utils && WB.Utils.toast) WB.Utils.toast('文件识别或投递失败：' + (err && err.message || err), 'error');
+        } finally {
+          setTopDropBusyText(TOP_DROP_DEFAULT_TEXT);
         }
       }
 
@@ -2214,6 +2367,16 @@
         dropEl.classList.remove('dragover');
         routeFiles(e.dataTransfer.files);
       };
+
+      // 全局 Ctrl+V 粘贴纯截图 → 默认走顶部 AI 智能识别并自动分流（输入框/弹窗打开时自动避让绝不误触）
+      document.addEventListener('paste', e => {
+        if (!WB.ScreenshotOcr || typeof WB.ScreenshotOcr.extractPureClipboardImages !== 'function') return;
+        if (document.querySelector('.modal-overlay[style*="flex"], #wb-route-modal')) return;
+        const imgs = WB.ScreenshotOcr.extractPureClipboardImages(e);
+        if (!imgs.length) return;
+        e.preventDefault();
+        routeFiles(imgs);
+      });
 
       // 全局防误打开：拦截拖到空白处导致浏览器直接下载/打开文件
       window.addEventListener('dragover', e => e.preventDefault());
