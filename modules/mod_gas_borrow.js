@@ -408,6 +408,9 @@
     const key = `${comp}::${std}`;
     const changed = state.deptPersonOverrides[key] !== pStr;
     state.deptPersonOverrides[key] = pStr;
+    if (changed && typeof window !== 'undefined' && window.WB && window.WB.Memory && typeof window.WB.Memory.observeEdit === 'function') {
+      try { window.WB.Memory.observeEdit({ field: 'dept_person', fromVal: `${comp}:${std}`, toVal: pStr, modId: MOD_ID }); } catch (_) {}
+    }
     if (comp === 'OST' && typeof window !== 'undefined' && window.WB && window.WB.OstDeptPersons && typeof window.WB.OstDeptPersons.upsert === 'function') {
       try { window.WB.OstDeptPersons.upsert(pStr, std, entry ? entry.prefix : '', 'manual'); } catch (_) {}
     } else if (comp === 'OST' && changed) {

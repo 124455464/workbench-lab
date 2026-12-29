@@ -4619,4 +4619,297 @@
       } catch (_) {}
     });
   }
+
+  /**
+   * 🧠 工作台记忆大脑 & 高频使用/改格热区追踪引擎（严格 5 次重复铁律）
+   * 铁律：单次/偶发手改绝不自动生效；只有同一「字段 + 原值」被手动重复改成「同一个固定目标值」达到 >= 5 次，才自动升级为生效记忆规则。
+   */
+  const MEMORY_D1_KEY = 'wb_memory_brain_v1';
+  const MEMORY_LS_KEY = 'wb_memory_brain_v1_ls';
+  const MEMORY_GRADUATION_THRESHOLD = 5;
+
+  function makeEmptyMemoryState() {
+    return {
+      version: 1,
+      updatedAt: 0,
+      usageStats: {
+        tabs: {},       // modId -> { count, lastAt }
+        actions: {},    // label -> { count, modId, lastAt }
+        fieldEdits: {}  // `${modId}::${field}` -> { count, modId, field, lastAt }
+      },
+      candidates: {},   // `${field}::${normFrom}` -> { field, fromRaw, normFrom, variants: { [toVal]: { count, lastAt, modId } }, ignored }
+      rules: {}         // `${field}::${normFrom}` -> { field, fromRaw, normFrom, toVal, count, enabled, source: 'auto_5x'|'manual', createdAt, lastHitAt, hitCount }
+    };
+  }
+
+  function normMemKey(val) {
+    return String(val == null ? '' : val).replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase();
+  }
+
+  function cleanMemVal(val) {
+    return String(val == null ? '' : val).replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  let _memState = makeEmptyMemoryState();
+  let _memHydrated = false;
+  let _memSaveTimer = null;
+
+  function loadMemFromLs() {
+    try {
+      const raw = global.localStorage && global.localStorage.getItem(MEMORY_LS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          _memState = {
+            ...makeEmptyMemoryState(),
+            ...parsed,
+            usageStats: { ...makeEmptyMemoryState().usageStats, ...(parsed.usageStats || {}) },
+            candidates: (parsed.candidates && typeof parsed.candidates === 'object') ? parsed.candidates : {},
+            rules: (parsed.rules && typeof parsed.rules === 'object') ? parsed.rules : {}
+          };
+        }
+      }
+    } catch (_) {}
+  }
+  loadMemFromLs();
+
+  function scheduleMemPersist() {
+    _memState.updatedAt = Date.now();
+    try {
+      if (global.localStorage) global.localStorage.setItem(MEMORY_LS_KEY, JSON.stringify(_memState));
+    } catch (_) {}
+    if (_memSaveTimer) clearTimeout(_memSaveTimer);
+    _memSaveTimer = setTimeout(() => {
+      _memSaveTimer = null;
+      try {
+        if (global.WB && global.WB.Store && typeof global.WB.Store.save === 'function') {
+          global.WB.Store.save(MEMORY_D1_KEY, _memState);
+        }
+      } catch (_) {}
+    }, 2200);
+  }
+
+  function mergeMemState(remote) {
+    if (!remote || typeof remote !== 'object') return;
+    if ((Number(remote.updatedAt) || 0) >= (Number(_memState.updatedAt) || 0)) {
+      _memState = {
+        ...makeEmptyMemoryState(),
+        ...remote,
+        usageStats: { ...makeEmptyMemoryState().usageStats, ...(remote.usageStats || {}) },
+        candidates: (remote.candidates && typeof remote.candidates === 'object') ? remote.candidates : {},
+        rules: (remote.rules && typeof remote.rules === 'object') ? remote.rules : {}
+      };
+      try {
+        if (global.localStorage) global.localStorage.setItem(MEMORY_LS_KEY, JSON.stringify(_memState));
+      } catch (_) {}
+    }
+  }
+
+  global.WB.Memory = {
+    GRADUATION_THRESHOLD: MEMORY_GRADUATION_THRESHOLD,
+    D1_KEY: MEMORY_D1_KEY,
+
+    async hydrate(force = false) {
+      if (_memHydrated && !force) return _memState;
+      _memHydrated = true;
+      try {
+        if (global.WB && global.WB.Store && typeof global.WB.Store.load === 'function') {
+          const remote = await global.WB.Store.load(MEMORY_D1_KEY);
+          if (remote) mergeMemState(remote);
+        }
+      } catch (_) {}
+      return _memState;
+    },
+
+    getState() {
+      return _memState;
+    },
+
+    recordTabOpen(modId) {
+      const id = cleanMemVal(modId);
+      if (!id) return;
+      const t = _memState.usageStats.tabs;
+      if (!t[id]) t[id] = { count: 0, lastAt: 0 };
+      t[id].count += 1;
+      t[id].lastAt = Date.now();
+      scheduleMemPersist();
+    },
+
+    recordAction(modId, label) {
+      const m = cleanMemVal(modId || 'global');
+      const l = cleanMemVal(label).slice(0, 32);
+      if (!l || l.length < 2) return;
+      const key = `${m}::${l}`;
+      const a = _memState.usageStats.actions;
+      if (!a[key]) a[key] = { modId: m, label: l, count: 0, lastAt: 0 };
+      a[key].count += 1;
+      a[key].lastAt = Date.now();
+      // 限制最多保留 200 条高频动作，防止膨胀
+      const keys = Object.keys(a);
+      if (keys.length > 220) {
+        keys.sort((x, y) => (a[x].count - a[y].count) || (a[x].lastAt - a[y].lastAt))
+          .slice(0, keys.length - 200)
+          .forEach(k => delete a[k]);
+      }
+      scheduleMemPersist();
+    },
+
+    /**
+     * 记录一次人工修改（严格遵守 5 次重复才自动生效铁律）
+     * @returns {{ count: number, promoted: boolean, threshold: number }}
+     */
+    observeEdit({ field, fromVal, toVal, modId = 'global' }) {
+      const f = cleanMemVal(field);
+      const fromRaw = cleanMemVal(fromVal);
+      const toRaw = cleanMemVal(toVal);
+      if (!f || !fromRaw || !toRaw) return { count: 0, promoted: false, threshold: MEMORY_GRADUATION_THRESHOLD };
+      const normFrom = normMemKey(fromRaw);
+      const normTo = normMemKey(toRaw);
+      if (!normFrom || !normTo || normFrom === normTo) {
+        return { count: 0, promoted: false, threshold: MEMORY_GRADUATION_THRESHOLD };
+      }
+
+      // 1. 记录高频改格热区
+      const feKey = `${cleanMemVal(modId)}::${f}`;
+      const fe = _memState.usageStats.fieldEdits;
+      if (!fe[feKey]) fe[feKey] = { modId: cleanMemVal(modId), field: f, count: 0, lastAt: 0 };
+      fe[feKey].count += 1;
+      fe[feKey].lastAt = Date.now();
+
+      // 2. 更新候选观察计数（按固定目标值独立计数，防止 A 改 B 又改 C 误触发）
+      const candKey = `${f}::${normFrom}`;
+      const cands = _memState.candidates;
+      if (!cands[candKey]) {
+        cands[candKey] = { field: f, fromRaw, normFrom, variants: {}, ignored: false };
+      }
+      const c = cands[candKey];
+      c.fromRaw = fromRaw;
+      if (!c.variants || typeof c.variants !== 'object') c.variants = {};
+      if (!c.variants[toRaw]) c.variants[toRaw] = { count: 0, lastAt: 0, modId: cleanMemVal(modId) };
+      c.variants[toRaw].count += 1;
+      c.variants[toRaw].lastAt = Date.now();
+      c.variants[toRaw].modId = cleanMemVal(modId);
+
+      const newCount = c.variants[toRaw].count;
+      let promoted = false;
+
+      // 3. 严格 5 次铁律：只有同一原值 -> 同一个固定新值重复 >= 5 次且未被手动忽略，才自动升级生效！
+      if (!c.ignored && newCount >= MEMORY_GRADUATION_THRESHOLD) {
+        const prev = _memState.rules[candKey];
+        if (!prev || prev.toVal !== toRaw) {
+          promoted = true;
+          _memState.rules[candKey] = {
+            field: f,
+            fromRaw,
+            normFrom,
+            toVal: toRaw,
+            count: newCount,
+            enabled: true,
+            source: 'auto_5x',
+            createdAt: Date.now(),
+            lastHitAt: 0,
+            hitCount: 0
+          };
+        } else {
+          prev.count = Math.max(Number(prev.count) || 0, newCount);
+        }
+      }
+
+      // 候选池上限 400 条，淘汰最冷门 1 次旧条目
+      const cKeys = Object.keys(cands);
+      if (cKeys.length > 420) {
+        const score = k => {
+          const vs = Object.values(cands[k].variants || {});
+          const maxC = vs.reduce((m, v) => Math.max(m, Number(v.count) || 0), 0);
+          const maxT = vs.reduce((m, v) => Math.max(m, Number(v.lastAt) || 0), 0);
+          return maxC * 1e12 + maxT;
+        };
+        cKeys.sort((a, b) => score(a) - score(b)).slice(0, cKeys.length - 400).forEach(k => delete cands[k]);
+      }
+
+      scheduleMemPersist();
+      return { count: newCount, promoted, threshold: MEMORY_GRADUATION_THRESHOLD };
+    },
+
+    /** 仅查询已激活且满足 >= 5 次（或用户手动确认启用）的记忆规则；1~4 次候选绝不命中！ */
+    lookup(field, fromVal) {
+      const f = cleanMemVal(field);
+      const normFrom = normMemKey(fromVal);
+      if (!f || !normFrom) return null;
+      const key = `${f}::${normFrom}`;
+      const rule = _memState.rules && _memState.rules[key];
+      if (!rule || rule.enabled === false) return null;
+      if (rule.source !== 'manual' && (Number(rule.count) || 0) < MEMORY_GRADUATION_THRESHOLD) return null;
+      rule.hitCount = (Number(rule.hitCount) || 0) + 1;
+      rule.lastHitAt = Date.now();
+      scheduleMemPersist();
+      return { toVal: rule.toVal, count: rule.count, source: rule.source, key };
+    },
+
+    toggleRule(ruleKey, enabled) {
+      const r = _memState.rules && _memState.rules[ruleKey];
+      if (!r) return false;
+      r.enabled = !!enabled;
+      scheduleMemPersist();
+      return true;
+    },
+
+    deleteRule(ruleKey) {
+      if (_memState.rules && _memState.rules[ruleKey]) {
+        delete _memState.rules[ruleKey];
+        if (_memState.candidates && _memState.candidates[ruleKey]) {
+          _memState.candidates[ruleKey].ignored = true;
+        }
+        scheduleMemPersist();
+        return true;
+      }
+      return false;
+    },
+
+    promoteCandidate(candKey, toVal) {
+      const c = _memState.candidates && _memState.candidates[candKey];
+      if (!c) return false;
+      const target = cleanMemVal(toVal);
+      if (!target) return false;
+      const v = (c.variants && c.variants[target]) || { count: 1 };
+      c.ignored = false;
+      _memState.rules[candKey] = {
+        field: c.field,
+        fromRaw: c.fromRaw,
+        normFrom: c.normFrom,
+        toVal: target,
+        count: Number(v.count) || 1,
+        enabled: true,
+        source: 'manual',
+        createdAt: Date.now(),
+        lastHitAt: 0,
+        hitCount: 0
+      };
+      scheduleMemPersist();
+      return true;
+    },
+
+    ignoreCandidate(candKey) {
+      const c = _memState.candidates && _memState.candidates[candKey];
+      if (!c) return false;
+      c.ignored = true;
+      if (_memState.rules && _memState.rules[candKey]) delete _memState.rules[candKey];
+      scheduleMemPersist();
+      return true;
+    },
+
+    deleteCandidate(candKey) {
+      if (_memState.candidates && _memState.candidates[candKey]) {
+        delete _memState.candidates[candKey];
+        scheduleMemPersist();
+        return true;
+      }
+      return false;
+    },
+
+    clearUsageStats() {
+      _memState.usageStats = makeEmptyMemoryState().usageStats;
+      scheduleMemPersist();
+    }
+  };
 })(window);

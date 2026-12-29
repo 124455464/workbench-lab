@@ -1729,6 +1729,10 @@ function calibrateHjfShotParsed(parsed) {
     if (md) res.meta.dept = md;
   }
 
+  const wbMem = (() => {
+    try { return (typeof window !== "undefined" && (window.WB?.Memory || window.parent?.WB?.Memory)) || null; } catch { return null; }
+  })();
+
   const rawRows = Array.isArray(parsed?.rows) ? parsed.rows : [];
   res.rows = rawRows.map(r => {
     let code = String(r.code || "").trim().toUpperCase();
@@ -1743,6 +1747,30 @@ function calibrateHjfShotParsed(parsed) {
     let pickupFlag = res.isControlCard ? "" : String(r.pickupFlag || "").trim();
     let stockHint = String(r.stockHint || "").trim();
     let candidates = Array.isArray(r.candidates) ? r.candidates : [];
+
+    const _origCode = code;
+    const _origName = name;
+    const _origSpec = spec;
+    const _origWh = warehouse;
+
+    // 仅应用已满足 >=5 次重复（或手动启用）的生效记忆规则；1~4次观察项绝不自动改动
+    let memAppliedTag = "";
+    if (wbMem && typeof wbMem.lookup === "function") {
+      if (name) {
+        const fixName = wbMem.lookup("ocr_fix", name);
+        if (fixName && fixName.toVal) {
+          name = fixName.toVal;
+          memAppliedTag = "🧠 记忆纠偏";
+        }
+      }
+      if (!code && name) {
+        const memCode = wbMem.lookup("name_to_code", name);
+        if (memCode && memCode.toVal) {
+          code = String(memCode.toVal).trim().toUpperCase();
+          memAppliedTag = "🧠 俗称记忆命中";
+        }
+      }
+    }
 
     if (dept) {
       const md = matchHjfDeptFromText(dept);
@@ -1759,7 +1787,7 @@ function calibrateHjfShotParsed(parsed) {
       if (hit.spec) spec = hit.spec;
       if (hit.unit) unit = hit.unit;
       if (hit.warehouse && !warehouse) warehouse = hit.warehouse;
-      stockHint = hit.hint || "✅ 现存量已校准";
+      stockHint = memAppliedTag ? `${memAppliedTag} · ${hit.hint || "现存量已校准"}` : (hit.hint || "✅ 现存量已校准");
       candidates = [];
     } else if (!code && name) {
       const cands = searchHjfStockByName(name);
@@ -1775,7 +1803,17 @@ function calibrateHjfShotParsed(parsed) {
         candidates = cands;
       }
     }
-    return { code, name, spec, unit, qty, remark, dept, person, warehouse, pickupFlag, stockHint, candidates };
+    if (wbMem && typeof wbMem.lookup === "function" && (code || name)) {
+      const memWh = wbMem.lookup("mat_to_wh", code || name);
+      if (memWh && memWh.toVal) {
+        warehouse = memWh.toVal;
+        stockHint = stockHint ? `${stockHint} · 🧠 记忆仓库:${warehouse}` : `🧠 记忆仓库:${warehouse}`;
+      }
+    }
+    return {
+      code, name, spec, unit, qty, remark, dept, person, warehouse, pickupFlag, stockHint, candidates,
+      _origCode, _origName, _origSpec, _origWh
+    };
   });
   return res;
 }
@@ -2467,6 +2505,7 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
         const ri = Number(btn.dataset.ridx), ci = Number(btn.dataset.cidx);
         const pick = taskRows[ri]?.candidates?.[ci];
         if (!pick) return;
+        const prevName = taskRows[ri]._origName || taskRows[ri].name;
         taskRows[ri].code = pick.code || taskRows[ri].code;
         taskRows[ri].name = pick.name || taskRows[ri].name;
         taskRows[ri].spec = pick.spec || taskRows[ri].spec;
@@ -2474,6 +2513,13 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
         taskRows[ri].warehouse = pick.warehouse || taskRows[ri].warehouse;
         taskRows[ri].stockHint = pick.hint || "✅ 已选现存量";
         taskRows[ri].candidates = [];
+        try {
+          const mem = window.WB?.Memory || window.parent?.WB?.Memory;
+          if (mem && prevName && pick.code) {
+            const obs = mem.observeEdit({ field: "name_to_code", fromVal: prevName, toVal: pick.code, modId: `mod_${__LEDGER_CFG__.module}_embed` });
+            if (obs && obs.promoted) showToast(`🧠 已自动记忆（重复5次）：「${prevName}」→「${pick.code}」`);
+          }
+        } catch {}
         renderRows();
       };
     });
@@ -2486,11 +2532,31 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
           taskRows[idx][f] = inp.value;
           if (f === "name" || f === "qty") markReq(inp, true);
         });
+        if (f === "name" || f === "warehouse") {
+          inp.addEventListener("change", () => {
+            try {
+              const mem = window.WB?.Memory || window.parent?.WB?.Memory;
+              if (!mem) return;
+              const row = taskRows[idx];
+              const newVal = String(inp.value || "").trim();
+              if (!newVal) return;
+              if (f === "name" && row._origName && row._origName !== newVal) {
+                const obs = mem.observeEdit({ field: "ocr_fix", fromVal: row._origName, toVal: newVal, modId: `mod_${__LEDGER_CFG__.module}_embed` });
+                if (obs && obs.promoted) showToast(`🧠 已自动记忆（重复5次）：「${row._origName}」→「${newVal}」`);
+              } else if (f === "warehouse" && (row.code || row.name)) {
+                const obs = mem.observeEdit({ field: "mat_to_wh", fromVal: row.code || row.name, toVal: newVal, modId: `mod_${__LEDGER_CFG__.module}_embed` });
+                if (obs && obs.promoted) showToast(`🧠 已自动记忆常用仓（重复5次）：「${row.code || row.name}」→「${newVal}」`);
+              }
+            } catch {}
+          });
+        }
         if (f === "code") {
           inp.addEventListener("change", () => {
-            const hit = lookupHjfStockRichByCode(inp.value.trim());
+            const newCode = inp.value.trim();
+            const hit = lookupHjfStockRichByCode(newCode);
             const hintEl = tr.querySelector(".hs-hint");
             if (hit) {
+              const origName = taskRows[idx]._origName || taskRows[idx].name;
               if (hit.code) { taskRows[idx].code = hit.code; inp.value = hit.code; }
               if (hit.name) {
                 taskRows[idx].name = hit.name;
@@ -2514,9 +2580,16 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
               }
               taskRows[idx].stockHint = hit.hint;
               if (hintEl) { hintEl.textContent = hit.hint; hintEl.className = "hs-hint text-[10px] mt-0.5 leading-tight text-emerald-700"; }
+              try {
+                const mem = window.WB?.Memory || window.parent?.WB?.Memory;
+                if (mem && origName && (hit.code || newCode)) {
+                  const obs = mem.observeEdit({ field: "name_to_code", fromVal: origName, toVal: hit.code || newCode, modId: `mod_${__LEDGER_CFG__.module}_embed` });
+                  if (obs && obs.promoted) showToast(`🧠 已自动记忆（重复5次）：「${origName}」→「${hit.code || newCode}」`);
+                }
+              } catch {}
             } else if (hintEl) {
               taskRows[idx].stockHint = "";
-              hintEl.textContent = inp.value.trim() ? `未在 ${__LEDGER_CFG__.label} 现存量中查到` : "";
+              hintEl.textContent = newCode ? `未在 ${__LEDGER_CFG__.label} 现存量中查到` : "";
               hintEl.className = "hs-hint text-[10px] mt-0.5 leading-tight text-amber-600";
             }
           });
@@ -2845,4 +2918,47 @@ window.addEventListener("DOMContentLoaded", bootApp);
   }
 
   window.WBFuzzyIndex = { tokenize, createIndex };
+
+  // 被动观察 HJF/KPS/OST 14 列工作台手动改格热区（严格遵守 5 次重复铁律，单次纠错绝不自动激活）
+  if (typeof document !== "undefined" && !window.__wbWorkGridMemBound) {
+    window.__wbWorkGridMemBound = true;
+    document.addEventListener("focusin", e => {
+      const inp = e.target;
+      if (!inp || inp.tagName !== "INPUT") return;
+      const td = inp.closest && inp.closest('td[data-grid="work"][data-r][data-c]');
+      if (!td) return;
+      inp.dataset.wbMemOld = String(inp.value || "").trim();
+      inp.dataset.wbMemR = td.dataset.r;
+      inp.dataset.wbMemC = td.dataset.c;
+    });
+    document.addEventListener("focusout", e => {
+      const inp = e.target;
+      if (!inp || inp.tagName !== "INPUT" || inp.dataset.wbMemR == null) return;
+      try {
+        const mem = window.WB?.Memory || window.parent?.WB?.Memory;
+        if (!mem || typeof mem.observeEdit !== "function") return;
+        const oldVal = String(inp.dataset.wbMemOld || "").trim();
+        const newVal = String(inp.value || "").trim();
+        if (!newVal || newVal === oldVal) return;
+        const rIdx = Number(inp.dataset.wbMemR);
+        const cIdx = Number(inp.dataset.wbMemC);
+        const key = (typeof COLS_14 !== "undefined" && COLS_14[cIdx]) ? COLS_14[cIdx] : `col_${cIdx}`;
+        const row = (typeof workRows !== "undefined" && Array.isArray(workRows)) ? workRows[rIdx] : null;
+        const modId = `mod_${(__LEDGER_CFG__ && __LEDGER_CFG__.module) || "hjf"}_embed`;
+        if (key === "warehouse" && row && (row.code || row.name)) {
+          const obs = mem.observeEdit({ field: "mat_to_wh", fromVal: row.code || row.name, toVal: newVal, modId });
+          if (obs && obs.promoted && typeof showToast === "function") showToast(`🧠 已自动记忆常用仓（重复5次）：「${row.code || row.name}」→「${newVal}」`);
+        } else if (key === "code" && row && row.name) {
+          const obs = mem.observeEdit({ field: "name_to_code", fromVal: row.name, toVal: newVal, modId });
+          if (obs && obs.promoted && typeof showToast === "function") showToast(`🧠 已自动记忆编码（重复5次）：「${row.name}」→「${newVal}」`);
+        } else if (key === "person" && row && row.dept) {
+          mem.observeEdit({ field: "dept_person", fromVal: `${(__LEDGER_CFG__?.label || "HJF")}:${row.dept}`, toVal: newVal, modId });
+        } else if (key === "remark" && row && row.dept && (row.code || row.name)) {
+          mem.observeEdit({ field: "mat_remark", fromVal: `${row.dept}::${row.code || row.name}`, toVal: newVal, modId });
+        } else {
+          mem.observeEdit({ field: `cell_${key}`, fromVal: oldVal || `${row?.name || key}`, toVal: newVal, modId });
+        }
+      } catch {}
+    });
+  }
 })();

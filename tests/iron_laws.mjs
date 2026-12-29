@@ -28,7 +28,7 @@ function walkJs(dir) {
     const src = fs.readFileSync(f, 'utf8');
     assert.ok(!secretRe.test(src), `SECURITY FAIL: potential hardcoded API key detected in ${f}`);
   }
-  console.log(`[Iron 1/6] All ${fnFiles.length} Cloudflare Pages Functions syntax + zero-secret check PASSED`);
+  console.log(`[Iron 1/7] All ${fnFiles.length} Cloudflare Pages Functions syntax + zero-secret check PASSED`);
 }
 
 // 2. HTML 外链脚本完整性 & 3 大出库嵌套页（HJF / KPS / OST）关键 DOM 一致性
@@ -61,7 +61,7 @@ function walkJs(dir) {
     assert.ok(src.includes('openHjfScreenshotTaskModal'), `${modF} must forward dropped/AI-routed images to screenshot modal`);
     assert.ok(src.includes('Date.now() + 4500') || src.includes('deadline'), `${modF} must wait for iframe readiness on cold tab switch`);
   }
-  console.log(`[Iron 2/6] HTML script/asset integrity (${checkedRefs} refs) + HJF/KPS/OST embed parity PASSED`);
+  console.log(`[Iron 2/7] HTML script/asset integrity (${checkedRefs} refs) + HJF/KPS/OST embed parity PASSED`);
 }
 
 // 3. 5 家公司覆盖 & A/B 岗核心业务铁律（呆滞品原金额、负数回冲、施工管理部全自取）
@@ -98,7 +98,7 @@ function walkJs(dir) {
   assert.ok(pcSrc.includes('丁烷') || pcSrc.includes('氧气'), 'mod_photo_check must retain gas exclusion filter');
   assert.ok(pcSrc.includes('pdfNames'), 'mod_photo_check must initialize pdfNames cleanly');
 
-  console.log('[Iron 3/6] 5-Company coverage + Stagnant raw amount + Negative 回冲 + 施工管理部自取 PASSED');
+  console.log('[Iron 3/7] 5-Company coverage + Stagnant raw amount + Negative 回冲 + 施工管理部自取 PASSED');
 }
 
 // 4. 气体/不在帐打印布局运行时实测（手写部门不吞字 + 存货位置→领料人→CC/在账 紧凑顺排）
@@ -193,7 +193,7 @@ function walkJs(dir) {
   assert.strictEqual(rOffAcct[1].loc, '沙海红');
   assert.strictEqual(rOffAcct[2].loc, 'CC', 'Row 3 must place CC directly below 领料人 when addCC=true');
 
-  console.log('[Iron 4/6] Gas/Offbook runtime checks (custom dept + 存货位置->领料人->CC/在账) PASSED');
+  console.log('[Iron 4/7] Gas/Offbook runtime checks (custom dept + 存货位置->领料人->CC/在账) PASSED');
 }
 
 // 5. AI 视觉双引擎与顶部路由 + 额度历史闭环守卫
@@ -213,7 +213,7 @@ function walkJs(dir) {
   assert.ok(engSrc.includes('f.__wbAiResult'), 'shared_ledger_engine.js must reuse pre-extracted AI result');
   assert.ok(engSrc.includes('elapsedMs'), 'shared_ledger_engine.js must preserve elapsedMs telemetry');
 
-  console.log('[Iron 5/6] AI two-tier failover + top smart router + D1 history/quota hooks PASSED');
+  console.log('[Iron 5/7] AI two-tier failover + top smart router + D1 history/quota hooks PASSED');
 }
 
 // 6. 删除线文本保留（不吞字）守卫
@@ -222,7 +222,69 @@ function walkJs(dir) {
   const engSrc = fs.readFileSync('shared_ledger_engine.js', 'utf8');
   const combined = coreSrc + '\n' + engSrc + '\n' + fs.readFileSync('hjf_lab_embed.html', 'utf8');
   assert.ok(/line-through|<del|<s\b/i.test(combined), 'Paste sanitizer must strip strikethrough formatting while preserving text');
-  console.log('[Iron 6/6] Strikethrough text-preservation guard PASSED');
+  console.log('[Iron 6/7] Strikethrough text-preservation guard PASSED');
 }
 
-console.log('ALL 6 IRON-LAW REGRESSION SUITES PASSED!');
+// 7. 严格 5 次重复记忆铁律 + 热区追踪 + 四大中枢（wb_power_suite / m.html / snapshots / mobile-inbox）校验
+{
+  new vm.Script(fs.readFileSync('wb_power_suite.js', 'utf8'), { filename: 'wb_power_suite.js' });
+  const mHtml = fs.readFileSync('m.html', 'utf8');
+  const mScripts = [...mHtml.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)].map(x => x[1]);
+  assert.ok(mScripts.length >= 1, 'm.html must contain mobile capture script');
+  mScripts.forEach((s, i) => new vm.Script(s, { filename: `m.html#script${i}` }));
+  assert.ok(fs.existsSync('functions/api/snapshots.js'), 'functions/api/snapshots.js must exist');
+  assert.ok(fs.existsSync('functions/api/mobile-inbox.js'), 'functions/api/mobile-inbox.js must exist');
+
+  // 白盒实测 WB.Memory：严格校验 1~4 次绝不生效、目标不固定绝不生效、满 5 次固定目标才生效
+  const memCtx = {
+    console, Math, Date, Set, Map, Array, Object, String, Number, Boolean, RegExp, JSON,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    location: { hostname: 'workbench-lab.pages.dev', protocol: 'https:', search: '', href: 'https://workbench-lab.pages.dev/' },
+    navigator: { userAgent: 'node-test' },
+    fetch: async () => ({ ok: false, json: async () => ({}) }),
+    localStorage: { _m: {}, getItem(k) { return this._m[k] || null; }, setItem(k, v) { this._m[k] = v; }, removeItem(k) { delete this._m[k]; } },
+    addEventListener() {},
+    removeEventListener() {},
+    window: {},
+    document: { readyState: 'loading', addEventListener() {}, querySelector: () => null, getElementById: () => null, createElement: () => ({ style: {}, classList: { add() {}, remove() {} } }) }
+  };
+  memCtx.window = memCtx;
+  vm.createContext(memCtx);
+  vm.runInContext(fs.readFileSync('core_utils.js', 'utf8'), memCtx, { filename: 'core_utils.js' });
+  const M = memCtx.WB.Memory;
+  assert.strictEqual(M.GRADUATION_THRESHOLD, 5, 'Memory graduation threshold must be strictly 5');
+
+  // 1~4 次相同修改：绝不自动生效
+  for (let i = 1; i <= 4; i++) {
+    const r = M.observeEdit({ field: 'name_to_code', fromVal: '车间大锤', toVal: '05000123456', modId: 'mod_hjf_embed' });
+    assert.strictEqual(r.count, i);
+    assert.strictEqual(r.promoted, false, `Edit #${i} (<5) must NOT promote`);
+    assert.strictEqual(M.lookup('name_to_code', '车间大锤'), null, `Edit #${i} (<5) must NOT auto-apply`);
+  }
+  // 不固定目标（3 次改 A + 2 次改 B = 5 次总改）：绝不自动生效
+  for (let i = 0; i < 3; i++) M.observeEdit({ field: 'mat_to_wh', fromVal: '0300001', toVal: '辅料仓', modId: 'mod_hjf_embed' });
+  for (let i = 0; i < 2; i++) M.observeEdit({ field: 'mat_to_wh', fromVal: '0300001', toVal: '综合仓', modId: 'mod_hjf_embed' });
+  assert.strictEqual(M.lookup('mat_to_wh', '0300001'), null, 'Unstable mixed edits (3+2) must NOT auto-apply');
+
+  // 第 5 次相同固定修改：正式自动激活生效！
+  const r5 = M.observeEdit({ field: 'name_to_code', fromVal: '车间大锤', toVal: '05000123456', modId: 'mod_hjf_embed' });
+  assert.strictEqual(r5.promoted, true, '5th identical fixed edit must promote to active memory');
+  const hit = M.lookup('name_to_code', '车间大锤');
+  assert.ok(hit && hit.toVal === '05000123456', 'Graduated 5x rule must match on lookup');
+
+  // 暂停/删除后立刻停止命中
+  M.toggleRule(hit.key, false);
+  assert.strictEqual(M.lookup('name_to_code', '车间大锤'), null, 'Paused rule must not match');
+
+  // 热区统计计数校验
+  M.recordTabOpen('mod_hjf_embed');
+  M.recordAction('mod_hjf_embed', '一键核算');
+  const st = M.getState();
+  assert.strictEqual(st.usageStats.tabs.mod_hjf_embed.count, 1);
+  assert.strictEqual(st.usageStats.fieldEdits['mod_hjf_embed::name_to_code'].count, 5);
+
+  console.log('[Iron 7/7] WB.Memory strict 5x rule + hotspot telemetry + Power Suite & m.html PASSED');
+}
+
+console.log('ALL 7 IRON-LAW REGRESSION SUITES PASSED!');

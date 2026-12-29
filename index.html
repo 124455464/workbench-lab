@@ -883,9 +883,25 @@
           <b>🧹 存储空间 / 清内存</b>
           <span>查看各板块占用与释放内存</span>
         </button>
-        <button type="button" id="wb-ai-history-pill" class="wb-cmd-tile" style="grid-column:1 / -1;background:#eff6ff;border-color:#93c5fd;" title="查看 Gemini / 智谱用量统计、官方额度入口与最近 120 条云端识别历史记录">
-          <b>🤖 AI 额度监控与识别历史记录</b>
-          <span>查今日/累计次数与 Token 消耗 · 直达官方额度页 · 历史记录一键重发</span>
+        <button type="button" id="wb-ai-history-pill" class="wb-cmd-tile" style="background:#eff6ff;border-color:#93c5fd;" title="查看 Gemini / 智谱用量统计、官方额度入口与最近 120 条云端识别历史记录">
+          <b>🤖 AI 额度与识别历史</b>
+          <span>Token 用量 · 官方额度 · 历史重发</span>
+        </button>
+        <button type="button" id="wb-mem-brain-pill" class="wb-cmd-tile" style="background:#f5f3ff;border-color:#c4b5fd;" title="查看高频使用/手改热区，管理满 5 次重复才生效的自动记忆规则">
+          <b>🧠 记忆大脑与高频热区</b>
+          <span>查最常改的位置 · 满5次才记忆</span>
+        </button>
+        <button type="button" id="wb-snap-pill" class="wb-cmd-tile" style="background:#ecfdf5;border-color:#6ee7b7;" title="每日 D1 自动 7 天快照、一键回滚与全站备份下载">
+          <b>🛡️ 时光机快照与备份</b>
+          <span>7天防误删回滚 · 导出全站包</span>
+        </button>
+        <button type="button" id="wb-radar-pill" class="wb-cmd-tile" style="background:#fff7ed;border-color:#fdba74;" title="收工前 1 键扫遍 5 公司黄单逾期、待打队列、负数漏回冲与数量突增">
+          <b>🚨 收工全站漏项体检</b>
+          <span>逾期黄单催收 · 数量异常预警</span>
+        </button>
+        <button type="button" id="wb-mobile-pill" class="wb-cmd-tile" style="grid-column:1 / -1;background:#f0f9ff;border-color:#7dd3fc;" title="打开手机拍单直传页 (/m.html) 与电脑收件箱，现场拍照免微信直推电脑">
+          <b>📱 手机拍照直传工作台（/m.html 收件箱）</b>
+          <span>手机摄像头拍黄单/管制卡 → 云端 AI 识图 → 3秒直推电脑待收队列</span>
         </button>
       </div>
       <div style="border-top:1px solid #e2e8f0;padding-top:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
@@ -1128,11 +1144,12 @@
   <!-- Excel 样式保留导出引擎 (ExcelJS 本地托管) -->
   <script defer src="./vendor/exceljs.min.js"></script>
   <!-- 核心公共库 -->
-  <script src="./core_utils.js?v=20261226b"></script>
+  <script src="./core_utils.js?v=20261229a"></script>
+  <script src="./wb_power_suite.js?v=20261229a"></script>
   <!-- 8 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
-  <script src="./modules/mod_hjf_embed.js?v=20261228g"></script>
-  <script src="./modules/mod_kps_embed.js?v=20261228g"></script>
-  <script src="./modules/mod_ost_embed.js?v=20261228g"></script>
+  <script src="./modules/mod_hjf_embed.js?v=20261229a"></script>
+  <script src="./modules/mod_kps_embed.js?v=20261229a"></script>
+  <script src="./modules/mod_ost_embed.js?v=20261229a"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261228d"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261228d"></script>
   <script src="./modules/mod_photo_check.js?v=20261228d"></script>
@@ -1141,7 +1158,7 @@
   <script src="./modules/mod_ost.js?v=20261220e"></script>
   <script src="./modules/mod_laobao.js?v=20261228d"></script>
   <script src="./vendor/hjf_logo_b64.js?v=20261222b"></script>
-  <script src="./modules/mod_gas_borrow.js?v=20261228h"></script>
+  <script src="./modules/mod_gas_borrow.js?v=20261229a"></script>
 
   <script>
     window.addEventListener('error', function (ev) {
@@ -1928,9 +1945,15 @@
           }
         }
 
+        if (WB.Memory && typeof WB.Memory.recordTabOpen === 'function') {
+          try { WB.Memory.recordTabOpen(id); } catch (_) {}
+        }
+
         const targetY = tabScrollY[id] || 0;
         requestAnimationFrame(() => window.scrollTo({ top: targetY, behavior: 'instant' }));
       }
+      window.wbSwitchTabWithFiles = switchTab;
+      window.__wbGetActiveModId = () => activeId;
 
       /** 全局智能文件路由器：图片默认走高阶 AI 视觉识别内容并精准决定位置，Excel 读表头/Sheet 特征分流 */
       const ROUTABLE_MODS = [
@@ -2719,11 +2742,27 @@
           window.openWbAiHistoryModal();
         };
       }
+      [
+        ['wb-mem-brain-pill', 'openMemoryBrainModal'],
+        ['wb-snap-pill', 'openSnapshotTimeMachineModal'],
+        ['wb-radar-pill', 'openDailyHealthRadarModal'],
+        ['wb-mobile-pill', 'openMobileInboxModal']
+      ].forEach(([btnId, fnName]) => {
+        const b = document.getElementById(btnId);
+        if (b) {
+          b.onclick = () => {
+            closeSettingsModal();
+            if (window.WBPower && typeof window.WBPower[fnName] === 'function') {
+              window.WBPower[fnName]();
+            }
+          };
+        }
+      });
 
       // 全局 Ctrl+V 粘贴纯截图 → 默认走顶部 AI 智能识别并自动分流（输入框/弹窗打开时自动避让绝不误触）
       document.addEventListener('paste', e => {
         if (!WB.ScreenshotOcr || typeof WB.ScreenshotOcr.extractPureClipboardImages !== 'function') return;
-        if (document.querySelector('.modal-overlay[style*="flex"], #wb-route-modal, #wb-ai-hist-modal')) return;
+        if (document.querySelector('.modal-overlay[style*="flex"], #wb-route-modal, #wb-ai-hist-modal, #wb-mem-brain-modal, #wb-snap-modal, #wb-radar-modal, #wb-mobile-inbox-modal')) return;
         const imgs = WB.ScreenshotOcr.extractPureClipboardImages(e);
         if (!imgs.length) return;
         e.preventDefault();

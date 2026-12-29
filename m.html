@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>📱 仓库手机拍单直传 · Workbench Lab</title>
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: #f1f5f9;
+      color: #0f172a;
+      min-height: 100vh;
+      padding-bottom: 28px;
+    }
+    .hdr {
+      position: sticky; top: 0; z-index: 20;
+      background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%);
+      color: #fff;
+      padding: 12px 14px;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      box-shadow: 0 2px 10px rgba(15,23,42,.22);
+    }
+    .hdr h1 { margin: 0; font-size: 16px; font-weight: 800; }
+    .hdr a {
+      color: #dbeafe; text-decoration: none; font-size: 12px;
+      background: rgba(255,255,255,.14); padding: 5px 10px; border-radius: 999px;
+      border: 1px solid rgba(255,255,255,.22);
+    }
+    .wrap { max-width: 560px; margin: 0 auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+    .card {
+      background: #fff; border: 1px solid #e2e8f0; border-radius: 12px;
+      padding: 12px; box-shadow: 0 2px 8px rgba(15,23,42,.04);
+    }
+    .big-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .btn-big {
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
+      padding: 16px 10px; border-radius: 12px; border: none; cursor: pointer; font-weight: 800;
+      font-size: 15px; transition: transform .12s ease;
+    }
+    .btn-big:active { transform: scale(0.97); }
+    .btn-cam { background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%); color: #fff; box-shadow: 0 6px 16px rgba(37,99,235,.28); }
+    .btn-gal { background: linear-gradient(135deg, #0f766e 0%, #0d9488 100%); color: #fff; box-shadow: 0 6px 16px rgba(13,148,136,.24); }
+    .btn-big small { font-size: 11px; font-weight: 500; opacity: .9; }
+    .opts-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      margin-top: 10px; padding-top: 10px; border-top: 1px solid #f1f5f9; font-size: 12.5px; color: #334155;
+      flex-wrap: wrap;
+    }
+    .opts-row select { padding: 5px 8px; border-radius: 7px; border: 1px solid #cbd5e1; font-size: 12.5px; background: #fff; }
+    .status-bar {
+      padding: 9px 12px; border-radius: 9px; font-size: 13px; font-weight: 600;
+      background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; display: none;
+    }
+    .status-bar.ok { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
+    .status-bar.err { background: #fef2f2; color: #b91c1c; border-color: #fecaca; }
+    .item-card {
+      display: flex; gap: 10px; align-items: flex-start;
+      padding: 9px; border-radius: 10px; border: 1px solid #e2e8f0; background: #f8fafc; margin-bottom: 8px;
+    }
+    .item-card img { width: 54px; height: 54px; object-fit: cover; border-radius: 7px; border: 1px solid #cbd5e1; flex: 0 0 auto; }
+    .pill {
+      display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 700;
+    }
+    .pill-blue { background: #dbeafe; color: #1d4ed8; }
+    .pill-green { background: #d1fae5; color: #047857; }
+    .pill-amber { background: #fef3c7; color: #92400e; }
+    .btn-sm {
+      padding: 4px 9px; border-radius: 7px; border: 1px solid #cbd5e1; background: #fff;
+      font-size: 12px; font-weight: 600; color: #334155; cursor: pointer;
+    }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <header class="hdr">
+    <h1>📱 手机拍单直传电脑</h1>
+    <a href="/">💻 电脑版工作台</a>
+  </header>
+
+  <main class="wrap">
+    <section class="card">
+      <div class="big-actions">
+        <button type="button" id="btn-camera" class="btn-big btn-cam">
+          <span style="font-size:24px;">📷</span>
+          <span>直接拍照</span>
+          <small>拍黄单 / 管制卡 / 领料单</small>
+        </button>
+        <button type="button" id="btn-gallery" class="btn-big btn-gal">
+          <span style="font-size:24px;">🖼️</span>
+          <span>相册连传</span>
+          <small>一次多选多张批量识图</small>
+        </button>
+      </div>
+      <input id="in-camera" type="file" accept="image/*" capture="environment" class="hidden" />
+      <input id="in-gallery" type="file" accept="image/*" multiple class="hidden" />
+
+      <div class="opts-row">
+        <label style="display:flex;align-items:center;gap:5px;cursor:pointer;">
+          <input id="chk-autopush" type="checkbox" checked />
+          <span>⚡ 识别完自动直推电脑</span>
+        </label>
+        <div style="display:flex;align-items:center;gap:5px;">
+          <span>指定板块：</span>
+          <select id="sel-mod">
+            <option value="auto">🤖 AI 自动判断</option>
+            <option value="mod_hjf_embed">🏭 HJF 出库核算</option>
+            <option value="mod_kps_embed">🏗️ KPS 领料核算</option>
+            <option value="mod_ost_embed">⚡ OST 核算(新)</option>
+            <option value="mod_gas_borrow">⛽ 气体/不在帐</option>
+            <option value="mod_yellow_slip">📄 黄单回收核对</option>
+            <option value="mod_photo_check">📸 出库照片核对</option>
+          </select>
+        </div>
+      </div>
+    </section>
+
+    <div id="status-bar" class="status-bar"></div>
+
+    <section class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <b style="font-size:14px;">📤 已推送待电脑接收（<span id="q-cnt">0</span>）</b>
+        <button type="button" id="btn-refresh" class="btn-sm">🔄 刷新</button>
+      </div>
+      <div id="queue-list" style="font-size:12.5px;color:#64748b;">加载中...</div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      'use strict';
+      const MOD_NAMES = {
+        mod_hjf_embed: '🏭 HJF 出库核算',
+        mod_kps_embed: '🏗️ KPS 领料核算',
+        mod_ost_embed: '⚡ OST 核算(新)',
+        mod_gas_borrow: '⛽ 气体/不在帐',
+        mod_yellow_slip: '📄 黄单回收核对',
+        mod_photo_check: '📸 出库照片核对',
+        mod_ost: '📦 OST 每日/P9'
+      };
+
+      const statusEl = document.getElementById('status-bar');
+      const queueListEl = document.getElementById('queue-list');
+      const qCntEl = document.getElementById('q-cnt');
+      const inCam = document.getElementById('in-camera');
+      const inGal = document.getElementById('in-gallery');
+      const selMod = document.getElementById('sel-mod');
+      const chkAuto = document.getElementById('chk-autopush');
+
+      function esc(s) {
+        return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+      }
+      function setStatus(msg, cls = '') {
+        statusEl.textContent = msg;
+        statusEl.className = 'status-bar' + (cls ? ' ' + cls : '');
+        statusEl.style.display = msg ? 'block' : 'none';
+      }
+
+      async function compressPhoto(file, maxSide, quality) {
+        const dataUrl = await new Promise((resolve, reject) => {
+          const r = new FileReader();
+          r.onload = () => resolve(String(r.result || ''));
+          r.onerror = () => reject(new Error('读取照片失败'));
+          r.readAsDataURL(file);
+        });
+        const img = await new Promise((resolve, reject) => {
+          const im = new Image();
+          im.onload = () => resolve(im);
+          im.onerror = () => reject(new Error('图片解码失败'));
+          im.src = dataUrl;
+        });
+        const w = img.naturalWidth || img.width || 1;
+        const h = img.naturalHeight || img.height || 1;
+        const scale = Math.min(1, maxSide / Math.max(w, h));
+        const cw = Math.max(1, Math.round(w * scale));
+        const ch = Math.max(1, Math.round(h * scale));
+        const c = document.createElement('canvas');
+        c.width = cw; c.height = ch;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, cw, ch);
+        ctx.drawImage(img, 0, 0, cw, ch);
+        return c.toDataURL('image/jpeg', quality);
+      }
+
+      async function handlePhotos(fileList) {
+        const files = Array.from(fileList || []).filter(Boolean);
+        if (!files.length) return;
+        let okCnt = 0;
+        for (let i = 0; i < files.length; i++) {
+          const f = files[i];
+          const prog = files.length > 1 ? ` (${i + 1}/${files.length})` : '';
+          try {
+            setStatus(`🤖 正在压缩并调用云端 AI 识图${prog}...`);
+            const [fullUrl, thumbUrl] = await Promise.all([
+              compressPhoto(f, 1500, 0.86),
+              compressPhoto(f, 180, 0.72)
+            ]);
+            const imageBase64 = fullUrl.split(',')[1] || '';
+            const resp = await fetch('/api/ocr-shot', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                imageBase64,
+                mimeType: 'image/jpeg',
+                module: 'mobile',
+                mode: 'smart_route',
+                fileName: f.name || `手机拍单_${Date.now()}.jpg`
+              })
+            });
+            const ai = await resp.json();
+            if (!ai || !ai.ok || !ai.data) {
+              throw new Error((ai && ai.error) || 'AI 识别失败');
+            }
+            const forcedMod = selMod.value;
+            const targetMod = forcedMod !== 'auto' ? forcedMod : ((ai.data.routing && ai.data.routing.targetMod) || 'mod_hjf_embed');
+            const summary = (ai.data.routing && ai.data.routing.summary) || `${(ai.data.meta && ai.data.meta.dept) || ''} ${(ai.data.rows || []).length}条物资`.trim();
+
+            if (chkAuto.checked) {
+              setStatus(`📤 识别成功（${ai.model}），正在推送到电脑工作台${prog}...`);
+              const pResp = await fetch('/api/mobile-inbox', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  fileName: f.name || '手机拍照.jpg',
+                  targetMod,
+                  company: (ai.data.routing && ai.data.routing.company) || '',
+                  summary,
+                  thumbDataUrl: thumbUrl,
+                  aiResult: ai
+                })
+              });
+              const pj = await pResp.json();
+              if (!pj || !pj.ok) throw new Error((pj && pj.error) || '推送电脑失败');
+              okCnt++;
+            }
+          } catch (err) {
+            setStatus(`❌ 第 ${i + 1} 张处理失败：${err && err.message || err}`, 'err');
+            return;
+          }
+        }
+        if (okCnt > 0) {
+          setStatus(`✅ 已成功识别并推送 ${okCnt} 张单据到电脑工作台！电脑顶栏将自动弹出提示。`, 'ok');
+          await refreshQueue();
+        }
+      }
+
+      async function refreshQueue() {
+        try {
+          const resp = await fetch('/api/mobile-inbox');
+          const j = await resp.json();
+          if (!j || !j.ok) throw new Error((j && j.error) || '读取失败');
+          const items = Array.isArray(j.items) ? j.items : [];
+          qCntEl.textContent = String(items.length);
+          if (!items.length) {
+            queueListEl.innerHTML = '<div style="text-align:center;padding:18px 0;color:#94a3b8;">暂无待收单据 — 手机拍一张会秒级出现在这里和电脑顶栏</div>';
+            return;
+          }
+          queueListEl.innerHTML = items.map(it => {
+            const d = new Date(it.ts || Date.now());
+            const tm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+            const rows = (it.aiResult && it.aiResult.data && Array.isArray(it.aiResult.data.rows)) ? it.aiResult.data.rows : [];
+            const isFree = it.aiResult && it.aiResult.tier === 'backup-free';
+            const mName = (it.aiResult && it.aiResult.model) || 'AI';
+            return `
+              <div class="item-card">
+                ${it.thumbDataUrl ? `<img src="${it.thumbDataUrl}" alt=""/>` : ''}
+                <div style="flex:1;min-width:0;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                    <span class="pill pill-amber">${esc(MOD_NAMES[it.targetMod] || it.targetMod)}</span>
+                    <span style="font-size:11px;color:#94a3b8;">${tm}</span>
+                  </div>
+                  <div style="font-size:12.5px;font-weight:700;color:#0f172a;margin:4px 0;">${esc(it.summary || it.fileName)}</div>
+                  <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;">
+                    <span class="pill ${isFree ? 'pill-green' : 'pill-blue'}">${isFree ? '🆓' : '🤖'} ${esc(mName)}</span>
+                    <span style="font-size:11px;color:#64748b;">共 ${rows.length} 条物资</span>
+                    <button type="button" class="btn-sm m-del" data-id="${esc(it.id)}" style="margin-left:auto;color:#b91c1c;">撤回</button>
+                  </div>
+                </div>
+              </div>
+            `;
+          }).join('');
+          queueListEl.querySelectorAll('.m-del').forEach(btn => {
+            btn.onclick = async () => {
+              await fetch(`/api/mobile-inbox?id=${encodeURIComponent(btn.dataset.id)}`, { method: 'DELETE' });
+              await refreshQueue();
+            };
+          });
+        } catch (err) {
+          queueListEl.innerHTML = `<div style="color:#b91c1c;">加载失败：${esc(err && err.message || err)}</div>`;
+        }
+      }
+
+      document.getElementById('btn-camera').onclick = () => inCam.click();
+      document.getElementById('btn-gallery').onclick = () => inGal.click();
+      inCam.onchange = e => { handlePhotos(e.target.files); inCam.value = ''; };
+      inGal.onchange = e => { handlePhotos(e.target.files); inGal.value = ''; };
+      document.getElementById('btn-refresh').onclick = refreshQueue;
+      refreshQueue();
+    })();
+  </script>
+</body>
+</html>
