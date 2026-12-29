@@ -111,7 +111,7 @@ function walkJs(dir) {
     vm.createContext(stagCtx);
     const instrumentedStag = stagSrc.replace(
       'WB.register({',
-      'window.__STAG_TEST__ = { parseOutboundQty, extractRoundCols, buildWeeklyHistoryReport, setState: s => Object.assign(state, s) }; WB.register({'
+      'window.__STAG_TEST__ = { parseOutboundQty, resolveRowRoundQty, extractRoundCols, buildWeeklyHistoryReport, setState: s => Object.assign(state, s) }; WB.register({'
     );
     vm.runInContext(instrumentedStag, stagCtx, { filename: 'modules/mod_stagnant.js' });
     const ST = stagCtx.window.__STAG_TEST__;
@@ -119,9 +119,24 @@ function walkJs(dir) {
     assert.strictEqual(ST.parseOutboundQty('出库3，全部出库'), 3);
     assert.strictEqual(ST.parseOutboundQty('出库-2，剩余12'), -2);
     assert.strictEqual(ST.parseOutboundQty('出库1,50，剩余2'), 1.5);
+    assert.strictEqual(ST.parseOutboundQty('出库1,200.5，剩余100'), 1200.5);
     assert.strictEqual(ST.parseOutboundQty('退库4'), -4);
     assert.strictEqual(ST.parseOutboundQty('剩余10'), null);
     assert.strictEqual(ST.parseOutboundQty('0'), null);
+
+    // 校验纯「全部出库」与纯「剩余X」逐轮余额回溯，且重复「全部出库」绝不重复计数
+    const rFull1 = ST.resolveRowRoundQty('全部出库', 7);
+    assert.strictEqual(rFull1.qty, 7);
+    assert.strictEqual(rFull1.nextRem, 0);
+    const rFull2 = ST.resolveRowRoundQty('全部出库', rFull1.nextRem);
+    assert.strictEqual(rFull2.qty, null, 'Repeated 全部出库 after 0 balance must not double-count');
+    const rRemOnly = ST.resolveRowRoundQty('剩余6', 10);
+    assert.strictEqual(rRemOnly.qty, 4);
+    assert.strictEqual(rRemOnly.nextRem, 6);
+
+    // 校验缺字表头（十二次出库数量 / 第十三次）也能精准识别不漏仓
+    const rcFlex = ST.extractRoundCols(['序号', '物料编码', '结存主数量', '十二次出库数量', '第十三次']);
+    assert.deepStrictEqual(Array.from(rcFlex, x => x.roundNo), [12, 13]);
 
     ST.setState({
       weekAnchor: { roundNo: 16, startDate: '2026-12-25' },
@@ -132,10 +147,11 @@ function walkJs(dir) {
       sheetNames: ['综合仓', '配件仓'],
       baseSheets: {
         '综合仓': {
-          headers: ['序号', '仓库', '货位', '物料编码', '物料名称', '主单位', '结存主数量', '第十四次出库数量', '第十五次出库数量', '第十六次出库数量', '第十六次出库金额'],
+          headers: ['序号', '仓库', '货位', '物料编码', '物料名称', '主单位', '结存主数量', '第十四次出库数量', '第十五次出库数量', '第十五次出库金额', '第十六次出库数量', '第十六次出库金额'],
           rows: [
-            ['1', '综合仓', 'A1', '01001', '轴承', '个', '20', '出库2，剩余18', '出库3，剩余15', '出库5，剩余10', '500.00'],
-            ['2', '综合仓', 'A2', '01001', '轴承', '个', '10', '', '出库-1，剩余11', '', '']
+            // 第十五次出库金额故意放旧版 ×7.23×1.6 残留脏值 3470.40，必须被已导入的原金额表（3*100=300）覆盖！
+            ['1', '综合仓', 'A1', '01001', '轴承', '个', '20', '出库2，剩余18', '出库3，剩余15', '3470.40', '出库5，剩余10', '500.00'],
+            ['2', '综合仓', 'A2', '01001', '轴承', '个', '10', '', '出库-1，剩余11', '', '全部出库', '']
           ]
         },
         '配件仓': {
@@ -152,19 +168,19 @@ function walkJs(dir) {
     const w15 = rpt.weeks.find(w => w.roundNo === 15);
     const w14 = rpt.weeks.find(w => w.roundNo === 14);
     assert.strictEqual(w16.dateRange, '12-25~12-31');
-    assert.strictEqual(w16.itemCount, 2);
-    assert.strictEqual(w16.totalQty, 6.5);
-    assert.strictEqual(w16.totalAmt, 575, 'Round 16 raw amount = 500 (paired col) + 1.5*50 = 575');
+    assert.strictEqual(w16.itemCount, 3, 'Round 16 includes 综合仓 row1(5) + row2(全部出库=11) + 配件仓(1.5)');
+    assert.strictEqual(w16.totalQty, 17.5, '5 + 11 + 1.5 = 17.5');
+    assert.strictEqual(w16.totalAmt, 1675, 'Round 16 raw amount = 5*100 + 11*100 + 1.5*50 = 1675');
     assert.strictEqual(w15.dateRange, '12-18~12-24');
     assert.strictEqual(w15.itemCount, 3, 'Round 15 has 3 outbound records (incl. red-ink refund)');
     assert.strictEqual(w15.skuCount, 2, 'Round 15 covers 2 unique SKUs');
     assert.strictEqual(w15.totalQty, 6, '3 + (-1) + 4 = 6');
-    assert.strictEqual(w15.totalAmt, 400, '300 - 100 + 200 = 400 raw amount');
+    assert.strictEqual(w15.totalAmt, 400, 'Must use imported price table (300 - 100 + 200 = 400), NOT stale 3470.40');
     assert.strictEqual(w14.dateRange, '12-11~12-17');
     assert.strictEqual(w14.itemCount, 1);
     assert.strictEqual(w14.totalAmt, 200);
-    assert.strictEqual(rpt.totalItems, 6);
-    assert.strictEqual(rpt.totalAmt, 1175);
+    assert.strictEqual(rpt.totalItems, 7);
+    assert.strictEqual(rpt.totalAmt, 2275);
   }
 
   // 16列 & 黄单铁律：负数回冲不算配送 + 施工管理部全自取 + P3/P7/P2 分类 + 呆滞品独立直接导入不与16列自动关联
