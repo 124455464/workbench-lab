@@ -1827,7 +1827,7 @@ async function tryHjfCloudVisionOcr(file, mode, onStatus) {
         resp = await fetch("/api/ocr-shot", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ imageBase64, mimeType, module: __LEDGER_CFG__.module, mode: mode || "auto" }),
+          body: JSON.stringify({ imageBase64, mimeType, module: __LEDGER_CFG__.module, mode: mode || "auto", fileName: (file && file.name) || "剪贴板截图" }),
           signal: ctrl ? ctrl.signal : undefined
         });
       } catch (err) {

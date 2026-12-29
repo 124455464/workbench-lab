@@ -1,7 +1,7 @@
 import fs from 'fs';
 import vm from 'vm';
 import assert from 'assert';
-import { onRequestGet, onRequestPost } from '../functions/api/ocr-shot.js';
+import { onRequestGet, onRequestPost, onRequestDelete } from '../functions/api/ocr-shot.js';
 import { runLayoutStandardsCheck } from './layout_standards.mjs';
 
 function extractInlineScripts(htmlPath) {
@@ -282,10 +282,30 @@ console.log('[1/5] Syntax check PASSED (all JS + HTML inline scripts + ESM ocr-s
     assert.strictEqual(jSlip.data.meta.remark, 'FURNACE 1 李广');
     assert.strictEqual(jSlip.data.rows.length, 2, 'mode=slip must preserve all rows');
     assert.strictEqual(jSlip.data.rows[0].code, '03000003121');
+    assert.ok(jSlip.recordId, 'Successful OCR must return recordId');
+
+    // Verify GET ?history=1 returns stats + recorded entries, and DELETE removes single record
+    const jHist = await (await onRequestGet({
+      request: new Request('https://x/api/ocr-shot?history=1'),
+      env: { GEMINI_API_KEY: 'test-key', ZHIPU_API_KEY: 'zhipu-free-key' }
+    })).json();
+    assert.strictEqual(jHist.ok, true);
+    assert.ok(jHist.stats && jHist.stats.today.total >= 4, 'Today stats must accumulate OCR calls');
+    assert.ok(Array.isArray(jHist.records) && jHist.records.some(r => r.id === jSlip.recordId), 'History records must include latest OCR call');
+    const jDel = await (await onRequestDelete({
+      request: new Request(`https://x/api/ocr-shot?history=1&id=${encodeURIComponent(jSlip.recordId)}`, { method: 'DELETE' }),
+      env: {}
+    })).json();
+    assert.strictEqual(jDel.ok, true);
+    const jHistAfter = await (await onRequestGet({
+      request: new Request('https://x/api/ocr-shot?history=1'),
+      env: {}
+    })).json();
+    assert.ok(!jHistAfter.records.some(r => r.id === jSlip.recordId), 'Deleted record must be removed from history');
   } finally {
     globalThis.fetch = origFetch;
   }
-  console.log('[2/5] /api/ocr-shot (Gemini flagship + 429->Zhipu Free failover + smart_route + mode=slip) PASSED');
+  console.log('[2/5] /api/ocr-shot (Gemini flagship + 429->Zhipu Free failover + smart_route + history/quota) PASSED');
 }
 
 // 3. core_utils.js pure-clipboard image guard + local OCR anti-pollution + stock calibration

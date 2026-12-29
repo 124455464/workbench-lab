@@ -844,8 +844,9 @@
       <span>🏭 HJF / OST</span>
     </div>
     <div style="display:flex;align-items:center;gap:8px;flex:1;max-width:740px;min-width:220px;">
-      <div id="global-drop" class="global-drop" title="任意拖入照片/截图/Excel/PDF（或在空白处 Ctrl+V 粘贴截图），图片默认交由 AI 自动识别内容并送入对应模块">
-        <span id="global-drop-label">🤖 AI 拖入/粘贴：照片 · Excel · PDF</span>
+      <div id="global-drop" class="global-drop" style="display:flex;align-items:center;justify-content:center;gap:8px;position:relative;padding-right:38px;" title="任意拖入照片/截图/Excel/PDF（或在空白处 Ctrl+V 粘贴截图），图片默认交由 AI 自动识别内容并送入对应模块">
+        <span id="global-drop-label" style="overflow:hidden;text-overflow:ellipsis;">🤖 AI 拖入/粘贴：照片 · Excel · PDF</span>
+        <button type="button" id="wb-ai-hist-quick" title="查看 AI 识别历史记录与额度用量" style="position:absolute;right:6px;top:50%;transform:translateY(-50%);background:rgba(15,23,42,.38);color:#e0f2fe;border:1px solid rgba(147,197,253,.42);border-radius:6px;padding:2px 7px;font-size:12px;cursor:pointer;line-height:1.3;">📜</button>
         <input id="global-file-input" type="file" multiple class="hidden-input" />
       </div>
       <span id="wb-search-pill" class="global-search-btn" title="全站全局搜索 (Ctrl+K)：搜编码/名称/领料人/单号查遍所有板块">
@@ -881,6 +882,10 @@
         <button type="button" id="wb-mem-btn-top" class="wb-cmd-tile" title="查看全平台 5GB D1 占用并一键释放浏览器运行内存">
           <b>🧹 存储空间 / 清内存</b>
           <span>查看各板块占用与释放内存</span>
+        </button>
+        <button type="button" id="wb-ai-history-pill" class="wb-cmd-tile" style="grid-column:1 / -1;background:#eff6ff;border-color:#93c5fd;" title="查看 Gemini / 智谱用量统计、官方额度入口与最近 120 条云端识别历史记录">
+          <b>🤖 AI 额度监控与识别历史记录</b>
+          <span>查今日/累计次数与 Token 消耗 · 直达官方额度页 · 历史记录一键重发</span>
         </button>
       </div>
       <div style="border-top:1px solid #e2e8f0;padding-top:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
@@ -1125,9 +1130,9 @@
   <!-- 核心公共库 -->
   <script src="./core_utils.js?v=20261226b"></script>
   <!-- 8 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
-  <script src="./modules/mod_hjf_embed.js?v=20261228f"></script>
-  <script src="./modules/mod_kps_embed.js?v=20261228f"></script>
-  <script src="./modules/mod_ost_embed.js?v=20261228f"></script>
+  <script src="./modules/mod_hjf_embed.js?v=20261228g"></script>
+  <script src="./modules/mod_kps_embed.js?v=20261228g"></script>
+  <script src="./modules/mod_ost_embed.js?v=20261228g"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261228d"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261228d"></script>
   <script src="./modules/mod_photo_check.js?v=20261228d"></script>
@@ -1995,7 +2000,7 @@
             resp = await fetch('/api/ocr-shot', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ imageBase64, mimeType, module: 'global', mode }),
+              body: JSON.stringify({ imageBase64, mimeType, module: 'global', mode, fileName: (file && file.name) || '剪贴板截图' }),
               signal: ctrl ? ctrl.signal : undefined
             });
           } finally {
@@ -2357,7 +2362,10 @@
 
       const dropEl = document.getElementById('global-drop');
       const fileInput = document.getElementById('global-file-input');
-      dropEl.onclick = () => fileInput.click();
+      dropEl.onclick = e => {
+        if (e.target && e.target.closest && e.target.closest('#wb-ai-hist-quick')) return;
+        fileInput.click();
+      };
       fileInput.onchange = e => { routeFiles(e.target.files); fileInput.value = ''; };
       dropEl.ondragover = e => { e.preventDefault(); e.stopPropagation(); dropEl.classList.add('dragover'); };
       dropEl.ondragleave = () => dropEl.classList.remove('dragover');
@@ -2368,10 +2376,354 @@
         routeFiles(e.dataTransfer.files);
       };
 
+      /** 🤖 AI 额度监控与云端识别历史记录弹窗（D1 全员同步 · 零重复耗额重发） */
+      const AI_REPLAY_PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+      function makeVirtualReplayFile(rec) {
+        const bin = atob(AI_REPLAY_PNG_B64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const fname = (rec.fileName && /\.(png|jpe?g|webp|bmp)$/i.test(rec.fileName)) ? rec.fileName : `${(rec.fileName || 'ai_history').replace(/[^\w\u4e00-\u9fa5.-]/g, '_')}.png`;
+        const f = new File([bytes], fname, { type: 'image/png' });
+        f.__wbAiResult = {
+          ok: true,
+          engine: rec.engine || 'gemini-vision',
+          providerLabel: rec.providerLabel || '',
+          model: rec.model || '',
+          tier: rec.tier || 'primary',
+          fallbackUsed: !!rec.fallbackUsed,
+          elapsedMs: Number(rec.elapsedMs) || 0,
+          primaryErrors: Array.isArray(rec.primaryErrors) ? rec.primaryErrors : [],
+          data: rec.data || { isControlCard: false, meta: {}, rows: [] }
+        };
+        return f;
+      }
+
+      function fmtAiTime(ts) {
+        if (!ts) return '';
+        const d = new Date(ts);
+        const p = n => String(n).padStart(2, '0');
+        return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+      }
+
+      function fmtTokens(n) {
+        const v = Number(n) || 0;
+        if (v >= 1000000) return `${(v / 1000000).toFixed(2)}M`;
+        if (v >= 1000) return `${(v / 1000).toFixed(1)}K`;
+        return String(v);
+      }
+
+      function resolveHistoryTargetMod(rec) {
+        const rMod = rec && rec.data && rec.data.routing && rec.data.routing.targetMod;
+        if (rMod && WB.modules[rMod]) return rMod;
+        const m = String(rec && rec.module || '').toLowerCase();
+        if (m === 'kps') return 'mod_kps_embed';
+        if (m === 'ost_vnext') return 'mod_ost_embed';
+        if (m === 'ost') return 'mod_ost';
+        if (m === 'gas_borrow') return 'mod_gas_borrow';
+        return 'mod_hjf_embed';
+      }
+
+      window.openWbAiHistoryModal = async function openWbAiHistoryModal() {
+        const old = document.getElementById('wb-ai-hist-modal');
+        if (old) old.remove();
+
+        const overlay = document.createElement('div');
+        overlay.id = 'wb-ai-hist-modal';
+        overlay.className = 'modal-overlay';
+        overlay.style.zIndex = '10022';
+
+        overlay.innerHTML = `
+          <div class="modal-box" style="max-width:960px;width:95vw;max-height:88vh;display:flex;flex-direction:column;gap:10px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:8px;">
+                <h3 style="margin:0;font-size:16px;color:#0f172a;">🤖 AI 额度监控与识别历史记录</h3>
+                <span class="pill pill-blue" style="font-size:11px;">云端 D1 同步 · 最近 120 条</span>
+              </div>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <button type="button" id="wb-aih-refresh" class="btn-sm">🔄 刷新</button>
+                <button type="button" id="wb-aih-clear" class="btn-sm" style="color:#b91c1c;border-color:#fca5a5;background:#fef2f2;">🗑️ 清空历史</button>
+                <button type="button" id="wb-aih-close" class="btn-sm">✕ ESC</button>
+              </div>
+            </div>
+
+            <div id="wb-aih-kpis" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(195px,1fr));gap:8px;">
+              <div style="padding:10px 12px;border-radius:8px;background:#f8fafc;border:1px solid #e2e8f0;font-size:12px;color:#64748b;">正在加载云端统计...</div>
+            </div>
+
+            <div id="wb-aih-models" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;font-size:11.5px;"></div>
+
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <input id="wb-aih-q" type="text" placeholder="搜索文件名 / 单号 / 部门 / 物资名 / 编码 / 模型..." style="flex:1;min-width:200px;padding:6px 10px;border:1px solid #cbd5e1;border-radius:7px;font-size:12.5px;" />
+              <select id="wb-aih-tier" style="padding:6px 8px;border:1px solid #cbd5e1;border-radius:7px;font-size:12px;background:#fff;">
+                <option value="all">全部引擎</option>
+                <option value="primary">🤖 仅 Gemini 主引擎</option>
+                <option value="backup-free">🆓 仅免费备援（智谱等）</option>
+              </select>
+              <span id="wb-aih-count" style="font-size:12px;color:#64748b;white-space:nowrap;"></span>
+            </div>
+
+            <div id="wb-aih-list" style="flex:1;min-height:220px;overflow:auto;border:1px solid #e2e8f0;border-radius:8px;padding:8px;background:#f8fafc;">
+              <div style="text-align:center;color:#64748b;padding:30px 0;font-size:13px;">⏳ 正在读取云端识别历史...</div>
+            </div>
+          </div>
+        `;
+        document.body.appendChild(overlay);
+
+        const close = () => {
+          document.removeEventListener('keydown', onEsc);
+          overlay.remove();
+        };
+        const onEsc = e => { if (e.key === 'Escape') close(); };
+        document.addEventListener('keydown', onEsc);
+        overlay.querySelector('#wb-aih-close').onclick = close;
+        overlay.onclick = e => { if (e.target === overlay) close(); };
+
+        let cachedData = null;
+
+        function renderList() {
+          const listEl = overlay.querySelector('#wb-aih-list');
+          const countEl = overlay.querySelector('#wb-aih-count');
+          if (!cachedData) return;
+          const kw = String(overlay.querySelector('#wb-aih-q').value || '').trim().toLowerCase();
+          const tierFilter = overlay.querySelector('#wb-aih-tier').value;
+          const allRecs = Array.isArray(cachedData.records) ? cachedData.records : [];
+          const filtered = allRecs.filter(rec => {
+            if (tierFilter !== 'all' && rec.tier !== tierFilter) return false;
+            if (!kw) return true;
+            const d = rec.data || {};
+            const m = d.meta || {};
+            const r = d.routing || {};
+            const rowsStr = (Array.isArray(d.rows) ? d.rows : []).map(x => `${x.code || ''} ${x.name || ''} ${x.spec || ''} ${x.remark || ''}`).join(' ');
+            const hay = `${rec.fileName || ''} ${rec.model || ''} ${rec.engine || ''} ${rec.user || ''} ${m.docNo || ''} ${m.dept || ''} ${m.person || ''} ${m.date || ''} ${r.company || ''} ${r.summary || ''} ${rowsStr}`.toLowerCase();
+            return kw.split(/\s+/).every(tok => hay.includes(tok));
+          });
+
+          countEl.textContent = `显示 ${filtered.length} / ${allRecs.length} 条`;
+
+          if (!filtered.length) {
+            listEl.innerHTML = `<div style="text-align:center;color:#64748b;padding:36px 12px;font-size:13px;">${allRecs.length ? '未匹配到符合条件的记录' : '暂无云端 AI 识别记录，拖一张图片到顶部框试一下就会自动记录在这里'}</div>`;
+            return;
+          }
+
+          const modTitleMap = {};
+          ROUTABLE_MODS.forEach(x => { modTitleMap[x.id] = x.label; });
+
+          listEl.innerHTML = filtered.map(rec => {
+            const d = rec.data || {};
+            const m = d.meta || {};
+            const rt = d.routing || {};
+            const rows = Array.isArray(d.rows) ? d.rows : [];
+            const targetMod = resolveHistoryTargetMod(rec);
+            const targetLabel = modTitleMap[targetMod] || targetMod;
+            const isFree = rec.tier === 'backup-free';
+            const modelPill = isFree
+              ? `<span class="pill" style="font-size:11px;background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;">🆓 ${WB.Utils.escHtml(rec.model || rec.engine)}${rec.fallbackUsed ? ' · 备援' : ''}</span>`
+              : `<span class="pill" style="font-size:11px;background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;">🤖 ${WB.Utils.escHtml(rec.model || rec.engine)}</span>`;
+            const secStr = rec.elapsedMs ? `${(rec.elapsedMs / 1000).toFixed(1)}s` : '-';
+            const tokStr = rec.usage && rec.usage.totalTokens ? `${fmtTokens(rec.usage.totalTokens)} tok` : '-';
+            const summaryBits = [
+              rt.company ? `【${rt.company}】` : '',
+              m.docNo ? `单号:${m.docNo}` : '',
+              m.date ? `日期:${m.date}` : '',
+              m.dept ? `部门:${m.dept}` : '',
+              m.person ? `领料人:${m.person}` : '',
+              `共 ${rows.length} 条物资`
+            ].filter(Boolean).join(' · ');
+            const canReplay = ['mod_hjf_embed', 'mod_kps_embed', 'mod_ost_embed', 'mod_gas_borrow'].includes(targetMod) && rows.length > 0;
+            const rowsTable = rows.length
+              ? `<table style="width:100%;border-collapse:collapse;font-size:11.5px;margin-top:6px;background:#fff;">
+                  <thead><tr style="background:#f1f5f9;color:#334155;text-align:left;">
+                    <th style="padding:4px 6px;border:1px solid #e2e8f0;">编码</th>
+                    <th style="padding:4px 6px;border:1px solid #e2e8f0;">物资名称</th>
+                    <th style="padding:4px 6px;border:1px solid #e2e8f0;">规格型号</th>
+                    <th style="padding:4px 6px;border:1px solid #e2e8f0;">数量</th>
+                    <th style="padding:4px 6px;border:1px solid #e2e8f0;">单位</th>
+                    <th style="padding:4px 6px;border:1px solid #e2e8f0;">备注</th>
+                  </tr></thead>
+                  <tbody>${rows.map(x => `<tr>
+                    <td style="padding:3px 6px;border:1px solid #e2e8f0;font-family:monospace;">${WB.Utils.escHtml(x.code || '')}</td>
+                    <td style="padding:3px 6px;border:1px solid #e2e8f0;font-weight:600;">${WB.Utils.escHtml(x.name || '')}</td>
+                    <td style="padding:3px 6px;border:1px solid #e2e8f0;">${WB.Utils.escHtml(x.spec || '')}</td>
+                    <td style="padding:3px 6px;border:1px solid #e2e8f0;font-weight:700;color:#1d4ed8;">${WB.Utils.escHtml(x.qty || '')}</td>
+                    <td style="padding:3px 6px;border:1px solid #e2e8f0;">${WB.Utils.escHtml(x.unit || '')}</td>
+                    <td style="padding:3px 6px;border:1px solid #e2e8f0;color:#475569;">${WB.Utils.escHtml(x.remark || '')}</td>
+                  </tr>`).join('')}</tbody>
+                </table>`
+              : `<div style="font-size:11.5px;color:#64748b;margin-top:4px;">（无明细物资行${rt.summary ? '：' + WB.Utils.escHtml(rt.summary) : ''}）</div>`;
+            const errTraceHtml = Array.isArray(rec.primaryErrors) && rec.primaryErrors.length
+              ? `<div style="margin-top:6px;padding:5px 8px;border-radius:6px;background:#fff7ed;border:1px solid #fed7aa;font-size:11px;color:#9a3412;word-break:break-all;"><b>前序跳过记录：</b>${WB.Utils.escHtml(rec.primaryErrors.join(' | '))}</div>`
+              : '';
+
+            return `
+              <div class="aih-card" data-id="${WB.Utils.escHtml(rec.id)}" style="background:#fff;border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;margin-bottom:7px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;">
+                    <span style="font-size:11.5px;color:#64748b;font-family:monospace;">${fmtAiTime(rec.ts)}</span>
+                    ${modelPill}
+                    <span class="pill" style="font-size:10.5px;background:#f1f5f9;color:#334155;">⏱️ ${secStr}</span>
+                    <span class="pill" style="font-size:10.5px;background:#f1f5f9;color:#334155;">🎟️ ${tokStr}</span>
+                    <span class="pill" style="font-size:10.5px;background:#fefce8;color:#854d0e;border:1px solid #fde68a;">${WB.Utils.escHtml(targetLabel)}</span>
+                    ${rec.fileName ? `<span style="font-size:11.5px;color:#0f172a;font-weight:600;">📎 ${WB.Utils.escHtml(rec.fileName)}</span>` : ''}
+                  </div>
+                  <div style="display:flex;gap:4px;align-items:center;flex:0 0 auto;">
+                    <button type="button" class="btn-sm aih-toggle" data-id="${WB.Utils.escHtml(rec.id)}" style="padding:2px 8px;font-size:11px;">👁️ 明细</button>
+                    ${canReplay ? `<button type="button" class="btn-sm aih-replay" data-id="${WB.Utils.escHtml(rec.id)}" data-target="${WB.Utils.escHtml(targetMod)}" style="padding:2px 8px;font-size:11px;background:#eff6ff;color:#1d4ed8;border-color:#93c5fd;" title="0 消耗 AI 额度，直接用历史识别结果送回对应模块">🔁 重发</button>` : ''}
+                    <button type="button" class="btn-sm aih-del" data-id="${WB.Utils.escHtml(rec.id)}" style="padding:2px 6px;font-size:11px;color:#b91c1c;">✕</button>
+                  </div>
+                </div>
+                <div style="font-size:11.5px;color:#475569;margin-top:4px;">${WB.Utils.escHtml(summaryBits || rt.summary || '已完成识别')}${rec.user ? ` <span style="color:#94a3b8;">(操作人:${WB.Utils.escHtml(rec.user)})</span>` : ''}</div>
+                <div class="aih-detail" style="display:none;margin-top:6px;padding-top:6px;border-top:1px dashed #e2e8f0;">
+                  ${rowsTable}
+                  ${errTraceHtml}
+                </div>
+              </div>
+            `;
+          }).join('');
+
+          listEl.querySelectorAll('.aih-toggle').forEach(btn => {
+            btn.onclick = () => {
+              const card = btn.closest('.aih-card');
+              const det = card && card.querySelector('.aih-detail');
+              if (!det) return;
+              const open = det.style.display !== 'none';
+              det.style.display = open ? 'none' : 'block';
+              btn.textContent = open ? '👁️ 明细' : '🔼 收起';
+            };
+          });
+
+          listEl.querySelectorAll('.aih-replay').forEach(btn => {
+            btn.onclick = async () => {
+              const id = btn.dataset.id;
+              const target = btn.dataset.target;
+              const rec = allRecs.find(x => x.id === id);
+              if (!rec) return;
+              close();
+              const vf = makeVirtualReplayFile(rec);
+              await switchTab(target, [vf]);
+              WB.Utils.toast(`🔁 已免耗额度重发历史识别结果（${rec.model || 'AI'}）→ 【${(WB.modules[target] && WB.modules[target].title) || target}】`, 'success');
+            };
+          });
+
+          listEl.querySelectorAll('.aih-del').forEach(btn => {
+            btn.onclick = async () => {
+              const id = btn.dataset.id;
+              try {
+                await fetch(`/api/ocr-shot?history=1&id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+                cachedData.records = (cachedData.records || []).filter(x => x.id !== id);
+                renderList();
+              } catch (err) {
+                WB.Utils.toast('删除失败：' + (err && err.message || err), 'error');
+              }
+            };
+          });
+        }
+
+        async function loadHistory() {
+          const kpisEl = overlay.querySelector('#wb-aih-kpis');
+          const modelsEl = overlay.querySelector('#wb-aih-models');
+          const listEl = overlay.querySelector('#wb-aih-list');
+          try {
+            const resp = await fetch('/api/ocr-shot?history=1');
+            const j = await resp.json();
+            if (!j || !j.ok) throw new Error((j && j.error) || '接口返回异常');
+            cachedData = j;
+
+            const st = j.stats || {};
+            const td = st.today || { total: 0, primary: 0, backupFree: 0, tokens: 0 };
+            const all = st.allTime || { total: 0, primary: 0, backupFree: 0, tokens: 0, byModel: {} };
+            const cds = Array.isArray(j.cooldowns) ? j.cooldowns : [];
+            const geminiCds = cds.filter(c => c.provider === 'gemini');
+            const geminiStatusHtml = !j.keyCount
+              ? `<span style="color:#b45309;">未配 GEMINI_API_KEY</span>`
+              : geminiCds.length >= (j.models || []).length
+                ? `<span style="color:#dc2626;">⏳ 冷却中（剩余约 ${Math.ceil((geminiCds[0].remainSec || 60) / 60)} 分，HTTP ${geminiCds[0].status}）</span>`
+                : `<span style="color:#15803d;">✅ 正常就绪（${j.keyCount} 把 Key）</span>`;
+            const backupNames = (j.backupProviders || []).map(p => p.label).join(' / ') || '未配置';
+
+            kpisEl.innerHTML = `
+              <div style="padding:10px 12px;border-radius:8px;background:#f8fafc;border:1px solid #cbd5e1;">
+                <div style="font-size:11px;color:#64748b;">📅 今日识别（${WB.Utils.escHtml(st.todayKey || '今日')}）</div>
+                <div style="font-size:20px;font-weight:800;color:#0f172a;margin:2px 0;">${td.total} <span style="font-size:12px;font-weight:600;color:#475569;">次 · ${fmtTokens(td.tokens)} tok</span></div>
+                <div style="font-size:11px;color:#64748b;">近90天累计：${all.total} 次（${fmtTokens(all.tokens)} tok）</div>
+              </div>
+              <div style="padding:10px 12px;border-radius:8px;background:#eff6ff;border:1px solid #bfdbfe;">
+                <div style="font-size:11px;color:#1d4ed8;">🤖 Gemini 主引擎</div>
+                <div style="font-size:20px;font-weight:800;color:#1e3a8a;margin:2px 0;">今日 ${td.primary} <span style="font-size:12px;font-weight:600;">次 · 累计 ${all.primary}</span></div>
+                <div style="font-size:11px;">${geminiStatusHtml}</div>
+              </div>
+              <div style="padding:10px 12px;border-radius:8px;background:#ecfdf5;border:1px solid #a7f3d0;">
+                <div style="font-size:11px;color:#047857;">🆓 免费备援（${WB.Utils.escHtml(backupNames)}）</div>
+                <div style="font-size:20px;font-weight:800;color:#065f46;margin:2px 0;">今日 ${td.backupFree} <span style="font-size:12px;font-weight:600;">次 · 累计 ${all.backupFree}</span></div>
+                <div style="font-size:11px;color:#047857;">智谱 GLM-4.6V-Flash 官方永久 0 元</div>
+              </div>
+              <div style="padding:10px 12px;border-radius:8px;background:#fffbeb;border:1px solid #fde68a;display:flex;flex-direction:column;justify-content:space-between;gap:5px;">
+                <div style="font-size:11px;color:#92400e;font-weight:700;">🔗 官方精确剩余额度查询</div>
+                <div style="display:flex;flex-wrap:wrap;gap:4px;">
+                  <a href="https://aistudio.google.com/usage" target="_blank" rel="noopener" class="btn-sm" style="text-decoration:none;font-size:11px;padding:2px 7px;background:#fff;">Gemini 用量 ↗</a>
+                  <a href="https://console.cloud.google.com/apis/api/aiplatform.googleapis.com/quotas" target="_blank" rel="noopener" class="btn-sm" style="text-decoration:none;font-size:11px;padding:2px 7px;background:#fff;">Cloud 配额 ↗</a>
+                  <a href="https://bigmodel.cn/finance/overview" target="_blank" rel="noopener" class="btn-sm" style="text-decoration:none;font-size:11px;padding:2px 7px;background:#fff;">智谱余额 ↗</a>
+                </div>
+              </div>
+            `;
+
+            const byModel = all.byModel || {};
+            const modelPills = Object.entries(byModel)
+              .sort((a, b) => (b[1].count || 0) - (a[1].count || 0))
+              .map(([m, v]) => {
+                const isF = v.tier === 'backup-free';
+                const stStyle = isF
+                  ? 'background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;'
+                  : 'background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;';
+                return `<span class="pill" style="font-size:11px;${stStyle}">${isF ? '🆓' : '🤖'} ${WB.Utils.escHtml(m)}: <b>${v.count}</b>次 (${fmtTokens(v.tokens)})</span>`;
+              });
+            const cdPills = cds.map(c => `<span class="pill" style="font-size:11px;background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;">⏳ ${WB.Utils.escHtml(c.model)} HTTP ${c.status} · 冷却剩 ${Math.ceil((c.remainSec || 60) / 60)}分</span>`);
+            modelsEl.innerHTML = (modelPills.length || cdPills.length)
+              ? `<span style="color:#64748b;font-weight:600;">模型分布：</span>${modelPills.join('')}${cdPills.join('')}`
+              : `<span style="color:#94a3b8;">当前尚无模型调用统计</span>`;
+
+            renderList();
+          } catch (err) {
+            listEl.innerHTML = `<div style="text-align:center;color:#b91c1c;padding:28px 12px;font-size:13px;">❌ 读取失败：${WB.Utils.escHtml(err && err.message || String(err))}</div>`;
+          }
+        }
+
+        overlay.querySelector('#wb-aih-q').oninput = renderList;
+        overlay.querySelector('#wb-aih-tier').onchange = renderList;
+        overlay.querySelector('#wb-aih-refresh').onclick = loadHistory;
+        overlay.querySelector('#wb-aih-clear').onclick = async () => {
+          if (!confirm('确认清空云端 AI 识别历史列表吗？（今日与累计用量统计会保留）')) return;
+          try {
+            await fetch('/api/ocr-shot?history=1', { method: 'DELETE' });
+            WB.Utils.toast('已清空 AI 识别历史记录', 'success');
+            await loadHistory();
+          } catch (err) {
+            WB.Utils.toast('清空失败：' + (err && err.message || err), 'error');
+          }
+        };
+
+        await loadHistory();
+      };
+
+      const aiHistQuickBtn = document.getElementById('wb-ai-hist-quick');
+      if (aiHistQuickBtn) {
+        aiHistQuickBtn.onclick = e => {
+          e.preventDefault();
+          e.stopPropagation();
+          window.openWbAiHistoryModal();
+        };
+      }
+      const aiHistSettingsBtn = document.getElementById('wb-ai-history-pill');
+      if (aiHistSettingsBtn) {
+        aiHistSettingsBtn.onclick = () => {
+          closeSettingsModal();
+          window.openWbAiHistoryModal();
+        };
+      }
+
       // 全局 Ctrl+V 粘贴纯截图 → 默认走顶部 AI 智能识别并自动分流（输入框/弹窗打开时自动避让绝不误触）
       document.addEventListener('paste', e => {
         if (!WB.ScreenshotOcr || typeof WB.ScreenshotOcr.extractPureClipboardImages !== 'function') return;
-        if (document.querySelector('.modal-overlay[style*="flex"], #wb-route-modal')) return;
+        if (document.querySelector('.modal-overlay[style*="flex"], #wb-route-modal, #wb-ai-hist-modal')) return;
         const imgs = WB.ScreenshotOcr.extractPureClipboardImages(e);
         if (!imgs.length) return;
         e.preventDefault();

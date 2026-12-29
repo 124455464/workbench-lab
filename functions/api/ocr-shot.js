@@ -1,4 +1,5 @@
-import { jsonResp } from '../_auth_lib.js';
+import { jsonResp, resolveActiveSession } from '../_auth_lib.js';
+import { readModData, writeModData } from './data/_d1_lib.js';
 
 // 第一梯队：Google Gemini 高能力视觉模型级联（优先高准确+高响应的 Gemini 4 Hydrogen/Neon 与 3.8 Flash / 3.1 Pro，避免慢速付费专属模型白卡首跳）
 const DEFAULT_MODELS = [
@@ -14,6 +15,10 @@ const DEFAULT_ZHIPU_MODELS = ['glm-4.6v-flash', 'glm-4v-flash', 'glm-4.1v-thinki
 const DEFAULT_QWEN_MODELS = ['qwen3-vl-plus', 'qwen3.8-omni-flash', 'qwen-vl-plus']; // 阿里通义千问免费额度
 const DEFAULT_OPENROUTER_MODELS = ['openrouter/free']; // OpenRouter 免费视觉自动路由
 
+const HISTORY_MOD_KEY = 'ai_ocr_history_v1';
+const MAX_HISTORY_RECORDS = 120;
+let MEMORY_HISTORY = { records: [], dailyStats: {} };
+
 // Worker 内存短周期缓存：记住已 403/404/429 的模型与 AQ. Vertex Key，后续请求 0ms 直接跳过无效试错
 const MODEL_COOLDOWN = new Map();
 const VERTEX_KEY_CACHE = new Set();
@@ -24,19 +29,163 @@ function keyTag(k) {
 }
 
 function isModelCooledDown(cacheKey) {
-  const until = MODEL_COOLDOWN.get(cacheKey);
-  if (!until) return false;
-  if (Date.now() < until) return true;
+  const rec = MODEL_COOLDOWN.get(cacheKey);
+  if (!rec) return false;
+  if (Date.now() < rec.until) return true;
   MODEL_COOLDOWN.delete(cacheKey);
   return false;
 }
 
-function markModelCooldown(cacheKey, status) {
+function markModelCooldown(cacheKey, status, label = '') {
   if (status === 401 || status === 403 || status === 404) {
-    MODEL_COOLDOWN.set(cacheKey, Date.now() + 30 * 60 * 1000); // 30分钟跳过无权限/不存在模型
+    MODEL_COOLDOWN.set(cacheKey, { until: Date.now() + 30 * 60 * 1000, status, label });
   } else if (status === 429) {
-    MODEL_COOLDOWN.set(cacheKey, Date.now() + 3 * 60 * 1000); // 3分钟跳过限流模型
+    MODEL_COOLDOWN.set(cacheKey, { until: Date.now() + 3 * 60 * 1000, status, label });
   }
+}
+
+function getActiveCooldowns() {
+  const now = Date.now();
+  const out = [];
+  for (const [k, rec] of MODEL_COOLDOWN.entries()) {
+    if (!rec || now >= rec.until) {
+      MODEL_COOLDOWN.delete(k);
+      continue;
+    }
+    const parts = k.split('|');
+    out.push({
+      provider: parts[0] || '',
+      model: rec.label || parts[2] || k,
+      status: rec.status || 0,
+      remainSec: Math.max(1, Math.round((rec.until - now) / 1000))
+    });
+  }
+  return out;
+}
+
+function getLocalDayStr(ts = Date.now()) {
+  // WITA / 北京时间 (UTC+8)
+  return new Date(ts + 8 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+function normalizeStore(raw) {
+  const s = (raw && typeof raw === 'object') ? raw : {};
+  return {
+    records: Array.isArray(s.records) ? s.records : [],
+    dailyStats: (s.dailyStats && typeof s.dailyStats === 'object') ? s.dailyStats : {}
+  };
+}
+
+async function loadHistoryStore(env) {
+  if (env && env.DB) {
+    try {
+      const res = await readModData(env.DB, HISTORY_MOD_KEY);
+      if (res && res.exists && res.data) {
+        return normalizeStore(res.data);
+      }
+      return { records: [], dailyStats: {} };
+    } catch {
+      return normalizeStore(MEMORY_HISTORY);
+    }
+  }
+  return normalizeStore(MEMORY_HISTORY);
+}
+
+async function saveHistoryStore(env, store, updatedBy = '') {
+  const cleaned = normalizeStore(store);
+  cleaned.records = cleaned.records.slice(0, MAX_HISTORY_RECORDS);
+  // 仅保留最近 90 天的按日统计，避免体积膨胀
+  const dayKeys = Object.keys(cleaned.dailyStats).sort();
+  if (dayKeys.length > 90) {
+    dayKeys.slice(0, dayKeys.length - 90).forEach(dk => { delete cleaned.dailyStats[dk]; });
+  }
+  MEMORY_HISTORY = cleaned;
+  if (env && env.DB) {
+    try {
+      await writeModData(env.DB, HISTORY_MOD_KEY, cleaned, updatedBy || 'ai-ocr');
+    } catch {
+      // D1 写入失败不阻断 OCR 正常返回
+    }
+  }
+}
+
+async function recordOcrEvent(env, user, entry) {
+  try {
+    const store = await loadHistoryStore(env);
+    const ts = entry.ts || Date.now();
+    const day = getLocalDayStr(ts);
+    const tokens = Number(entry.usage?.totalTokens) || 0;
+    const isBackup = entry.tier === 'backup-free';
+    const modelKey = entry.model || entry.engine || 'unknown';
+
+    const rec = {
+      id: entry.id || `ocr_${ts}_${Math.random().toString(36).slice(2, 6)}`,
+      ts,
+      day,
+      user: String(user || ''),
+      fileName: cleanStr(entry.fileName || '').slice(0, 120),
+      module: String(entry.module || 'hjf'),
+      mode: String(entry.mode || 'auto'),
+      engine: String(entry.engine || ''),
+      providerLabel: String(entry.providerLabel || ''),
+      model: modelKey,
+      tier: entry.tier || 'primary',
+      fallbackUsed: !!entry.fallbackUsed,
+      elapsedMs: Number(entry.elapsedMs) || 0,
+      usage: entry.usage || { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+      primaryErrors: Array.isArray(entry.primaryErrors) ? entry.primaryErrors.slice(0, 4) : [],
+      data: entry.data || { isControlCard: false, meta: {}, rows: [] }
+    };
+
+    store.records.unshift(rec);
+    if (!store.dailyStats[day]) {
+      store.dailyStats[day] = { total: 0, primary: 0, backupFree: 0, tokens: 0, byModel: {} };
+    }
+    const ds = store.dailyStats[day];
+    ds.total = (ds.total || 0) + 1;
+    if (isBackup) ds.backupFree = (ds.backupFree || 0) + 1;
+    else ds.primary = (ds.primary || 0) + 1;
+    ds.tokens = (ds.tokens || 0) + tokens;
+    if (!ds.byModel || typeof ds.byModel !== 'object') ds.byModel = {};
+    if (!ds.byModel[modelKey]) ds.byModel[modelKey] = { count: 0, tokens: 0, tier: rec.tier };
+    ds.byModel[modelKey].count += 1;
+    ds.byModel[modelKey].tokens += tokens;
+    ds.byModel[modelKey].tier = rec.tier;
+
+    await saveHistoryStore(env, store, user);
+    return rec.id;
+  } catch {
+    return '';
+  }
+}
+
+function summarizeHistoryStats(store) {
+  const today = getLocalDayStr(Date.now());
+  const d7Start = getLocalDayStr(Date.now() - 6 * 86400 * 1000);
+  const blank = () => ({ total: 0, primary: 0, backupFree: 0, tokens: 0, byModel: {} });
+  const sumToday = blank();
+  const sum7d = blank();
+  const sumAll = blank();
+  const addInto = (dst, src) => {
+    if (!src) return;
+    dst.total += Number(src.total) || 0;
+    dst.primary += Number(src.primary) || 0;
+    dst.backupFree += Number(src.backupFree) || 0;
+    dst.tokens += Number(src.tokens) || 0;
+    const bm = src.byModel && typeof src.byModel === 'object' ? src.byModel : {};
+    for (const [m, v] of Object.entries(bm)) {
+      if (!dst.byModel[m]) dst.byModel[m] = { count: 0, tokens: 0, tier: v?.tier || 'primary' };
+      dst.byModel[m].count += Number(v?.count) || 0;
+      dst.byModel[m].tokens += Number(v?.tokens) || 0;
+      if (v?.tier) dst.byModel[m].tier = v.tier;
+    }
+  };
+  for (const [day, ds] of Object.entries(store.dailyStats || {})) {
+    addInto(sumAll, ds);
+    if (day >= d7Start) addInto(sum7d, ds);
+    if (day === today) addInto(sumToday, ds);
+  }
+  return { todayKey: today, today: sumToday, last7d: sum7d, allTime: sumAll };
 }
 
 const MAX_BASE64_LEN = 8 * 1024 * 1024; // ~6MB image
@@ -494,7 +643,11 @@ async function callGeminiEndpoint({ endpoint, apiKey, body, timeoutMs = 24000 })
   const parts = parsed?.candidates?.[0]?.content?.parts || [];
   const rawText = parts.map(p => p?.text || '').join('\n').trim();
   if (!rawText) throw new Error('模型返回空内容');
-  return rawText;
+  const um = parsed?.usageMetadata || {};
+  const promptTokens = Number(um.promptTokenCount) || 0;
+  const completionTokens = Number(um.candidatesTokenCount) || 0;
+  const totalTokens = Number(um.totalTokenCount) || (promptTokens + completionTokens);
+  return { rawText, usage: { promptTokens, completionTokens, totalTokens } };
 }
 
 async function callGeminiDirect({ apiBase, apiKey, model, mimeType, imageBase64, prompt }) {
@@ -601,7 +754,11 @@ async function callOpenAiVision({ providerId, endpoint, apiKey, model, mimeType,
     rawText = msg.reasoning_content.trim();
   }
   if (!rawText) throw new Error('备用视觉模型返回空内容');
-  return rawText;
+  const u = parsed?.usage || {};
+  const promptTokens = Number(u.prompt_tokens) || 0;
+  const completionTokens = Number(u.completion_tokens) || 0;
+  const totalTokens = Number(u.total_tokens) || (promptTokens + completionTokens);
+  return { rawText, usage: { promptTokens, completionTokens, totalTokens } };
 }
 
 async function callVisionProxy({ proxyUrl, proxyToken, moduleName, modeHint, mimeType, imageBase64, prompt }) {
@@ -625,28 +782,80 @@ async function callVisionProxy({ proxyUrl, proxyToken, moduleName, modeHint, mim
     throw err;
   }
   const obj = JSON.parse(text);
-  if (typeof obj?.text === 'string') return obj.text;
-  if (obj?.data && typeof obj.data === 'object') return JSON.stringify(obj.data);
-  if (obj?.rows) return JSON.stringify(obj);
+  const emptyUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+  if (typeof obj?.text === 'string') return { rawText: obj.text, usage: emptyUsage };
+  if (obj?.data && typeof obj.data === 'object') return { rawText: JSON.stringify(obj.data), usage: emptyUsage };
+  if (obj?.rows) return { rawText: JSON.stringify(obj), usage: emptyUsage };
   const parts = obj?.candidates?.[0]?.content?.parts || [];
   const rawText = parts.map(p => p?.text || '').join('\n').trim();
   if (!rawText) throw new Error('代理返回空内容');
-  return rawText;
+  return { rawText, usage: emptyUsage };
 }
 
 export async function onRequestGet(context) {
-  const { env } = context;
+  const { env, request } = context;
   const keys = collectApiKeys(env);
   const proxyUrl = String(env?.GEMINI_VISION_PROXY_URL || '').trim();
   const backupProviders = collectBackupProviders(env);
-  return jsonResp({
+  const cooldowns = getActiveCooldowns();
+  let wantHistory = false;
+  try {
+    if (request && request.url) {
+      const u = new URL(request.url);
+      wantHistory = u.searchParams.get('history') === '1';
+    }
+  } catch {}
+
+  const baseInfo = {
     ok: true,
     configured: keys.length > 0 || !!proxyUrl || backupProviders.length > 0,
     keyCount: keys.length,
     hasProxy: !!proxyUrl,
     models: collectModels(env),
-    backupProviders: backupProviders.map(p => ({ id: p.id, label: p.label, models: p.models, keyCount: p.keys.length }))
-  });
+    backupProviders: backupProviders.map(p => ({ id: p.id, label: p.label, models: p.models, keyCount: p.keys.length })),
+    cooldowns
+  };
+
+  if (wantHistory) {
+    const store = await loadHistoryStore(env);
+    const stats = summarizeHistoryStats(store);
+    return jsonResp({
+      ...baseInfo,
+      stats,
+      records: store.records
+    });
+  }
+
+  return jsonResp(baseInfo);
+}
+
+export async function onRequestDelete(context) {
+  const { env, request } = context;
+  let id = '';
+  let resetStats = false;
+  try {
+    if (request && request.url) {
+      const u = new URL(request.url);
+      id = String(u.searchParams.get('id') || '').trim();
+      resetStats = u.searchParams.get('resetStats') === '1';
+    }
+  } catch {}
+
+  let user = '';
+  try {
+    const sess = request ? await resolveActiveSession(request, env) : null;
+    user = sess?.username || '';
+  } catch {}
+
+  const store = await loadHistoryStore(env);
+  if (id) {
+    store.records = store.records.filter(r => r && r.id !== id);
+  } else {
+    store.records = [];
+    if (resetStats) store.dailyStats = {};
+  }
+  await saveHistoryStore(env, store, user);
+  return jsonResp({ ok: true, remaining: store.records.length, stats: summarizeHistoryStats(store) });
 }
 
 export async function onRequestPost(context) {
@@ -658,6 +867,12 @@ export async function onRequestPost(context) {
   } catch {
     return jsonResp({ ok: false, configured: true, error: '无效的 JSON 请求体' }, 400);
   }
+
+  let currentUser = '';
+  try {
+    const sess = await resolveActiveSession(request, env);
+    currentUser = sess?.username || '';
+  } catch {}
 
   const keys = collectApiKeys(env);
   const proxyUrl = String(env?.GEMINI_VISION_PROXY_URL || '').trim();
@@ -693,6 +908,7 @@ export async function onRequestPost(context) {
 
   const moduleName = String(body?.module || 'hjf').toLowerCase();
   const modeHint = ['auto', 'card', 'table', 'slip', 'smart_route'].includes(body?.mode) ? body.mode : 'auto';
+  const fileName = cleanStr(body?.fileName || '');
   const prompt = buildVisionPrompt(moduleName, modeHint);
 
   const errors = [];
@@ -701,7 +917,7 @@ export async function onRequestPost(context) {
   // 第一梯队 A：自定义代理（如配置）
   if (proxyUrl) {
     try {
-      const rawText = await callVisionProxy({
+      const { rawText, usage } = await callVisionProxy({
         proxyUrl,
         proxyToken,
         moduleName,
@@ -712,6 +928,12 @@ export async function onRequestPost(context) {
       });
       const jsonObj = JSON.parse(stripJsonFences(rawText));
       const data = normalizeVisionPayload(jsonObj, modeHint);
+      const elapsedMs = Date.now() - t0;
+      const recordId = await recordOcrEvent(env, currentUser, {
+        fileName, module: moduleName, mode: modeHint,
+        engine: 'vision-proxy', model: 'proxy', tier: 'primary',
+        fallbackUsed: false, elapsedMs, usage, data
+      });
       return jsonResp({
         ok: true,
         configured: true,
@@ -719,7 +941,9 @@ export async function onRequestPost(context) {
         model: 'proxy',
         tier: 'primary',
         fallbackUsed: false,
-        elapsedMs: Date.now() - t0,
+        elapsedMs,
+        usage,
+        recordId,
         data,
         rawText
       });
@@ -743,7 +967,7 @@ export async function onRequestPost(context) {
           continue;
         }
         try {
-          const rawText = await callGeminiDirect({
+          const { rawText, usage } = await callGeminiDirect({
             apiBase,
             apiKey: k,
             model,
@@ -753,6 +977,12 @@ export async function onRequestPost(context) {
           });
           const jsonObj = JSON.parse(stripJsonFences(rawText));
           const data = normalizeVisionPayload(jsonObj, modeHint);
+          const elapsedMs = Date.now() - t0;
+          const recordId = await recordOcrEvent(env, currentUser, {
+            fileName, module: moduleName, mode: modeHint,
+            engine: 'gemini-vision', model, tier: 'primary',
+            fallbackUsed: false, elapsedMs, usage, data
+          });
           return jsonResp({
             ok: true,
             configured: true,
@@ -760,17 +990,19 @@ export async function onRequestPost(context) {
             model,
             tier: 'primary',
             fallbackUsed: false,
-            elapsedMs: Date.now() - t0,
+            elapsedMs,
+            usage,
+            recordId,
             data,
             rawText
           });
         } catch (err) {
           errors.push(`${model}[k${ki + 1}]: ${err.message}`);
-          markModelCooldown(cKey, err.status);
+          markModelCooldown(cKey, err.status, model);
           // 若同一把 Key 连报 401/403（无效 Key/未开通结算），后续模型不再空耗时间，直接切备用免费 AI
           if (err.status === 401 || err.status === 403) {
             deadKeys.add(ki);
-            models.forEach(m => markModelCooldown(`gemini|${keyTag(k)}|${m}`, err.status));
+            models.forEach(m => markModelCooldown(`gemini|${keyTag(k)}|${m}`, err.status, m));
           }
           if (err.status === 400 || err.status === 404) break;
         }
@@ -790,7 +1022,7 @@ export async function onRequestPost(context) {
           continue;
         }
         try {
-          const rawText = await callOpenAiVision({
+          const { rawText, usage } = await callOpenAiVision({
             providerId: provider.id,
             endpoint: provider.endpoint,
             apiKey: k,
@@ -802,6 +1034,13 @@ export async function onRequestPost(context) {
           });
           const jsonObj = JSON.parse(stripJsonFences(rawText));
           const data = normalizeVisionPayload(jsonObj, modeHint);
+          const elapsedMs = Date.now() - t0;
+          const primaryErrors = hadPrimary ? errors.slice(0, 4) : [];
+          const recordId = await recordOcrEvent(env, currentUser, {
+            fileName, module: moduleName, mode: modeHint,
+            engine: provider.id, providerLabel: provider.label, model, tier: 'backup-free',
+            fallbackUsed: hadPrimary, elapsedMs, usage, primaryErrors, data
+          });
           return jsonResp({
             ok: true,
             configured: true,
@@ -810,14 +1049,16 @@ export async function onRequestPost(context) {
             model,
             tier: 'backup-free',
             fallbackUsed: hadPrimary,
-            elapsedMs: Date.now() - t0,
-            primaryErrors: hadPrimary ? errors.slice(0, 4) : [],
+            elapsedMs,
+            usage,
+            recordId,
+            primaryErrors,
             data,
             rawText
           });
         } catch (err) {
           errors.push(`${provider.id}/${model}[k${ki + 1}]: ${err.message}`);
-          markModelCooldown(cKey, err.status);
+          markModelCooldown(cKey, err.status, model);
           if (err.status === 400 || err.status === 404) break;
         }
       }
