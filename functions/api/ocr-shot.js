@@ -1,20 +1,43 @@
 import { jsonResp } from '../_auth_lib.js';
 
-// 第一梯队：Google Gemini 高能力视觉模型级联（由强到快自动回退，已淘汰旧版 2.5-flash）
+// 第一梯队：Google Gemini 高能力视觉模型级联（优先高准确+高响应的 Gemini 4 Hydrogen/Neon 与 3.8 Flash / 3.1 Pro，避免慢速付费专属模型白卡首跳）
 const DEFAULT_MODELS = [
-  'gemini-4-carbon',
-  'gemini-4-neon',
   'gemini-4-hydrogen',
-  'gemini-3.1-pro-preview',
+  'gemini-4-neon',
   'gemini-3.8-flash',
-  'gemini-3.6-flash',
-  'gemini-3.5-flash-lite'
+  'gemini-3.1-pro-preview'
 ];
 
 // 第二梯队：免费视觉大模型默认模型列表（第一梯队额度受限/429/异常时自动接管）
-const DEFAULT_ZHIPU_MODELS = ['glm-4.6v-flash', 'glm-4.1v-thinking-flash', 'glm-4v-flash']; // 智谱 BigModel 永久免费视觉模型，中文表格/手写单极强
+// glm-4.6v-flash 关闭慢思考后 2~3 秒极速出表；glm-4v-flash 秒级兜底；glm-4.1v-thinking-flash 放最后
+const DEFAULT_ZHIPU_MODELS = ['glm-4.6v-flash', 'glm-4v-flash', 'glm-4.1v-thinking-flash'];
 const DEFAULT_QWEN_MODELS = ['qwen3-vl-plus', 'qwen3.8-omni-flash', 'qwen-vl-plus']; // 阿里通义千问免费额度
 const DEFAULT_OPENROUTER_MODELS = ['openrouter/free']; // OpenRouter 免费视觉自动路由
+
+// Worker 内存短周期缓存：记住已 403/404/429 的模型与 AQ. Vertex Key，后续请求 0ms 直接跳过无效试错
+const MODEL_COOLDOWN = new Map();
+const VERTEX_KEY_CACHE = new Set();
+
+function keyTag(k) {
+  const s = String(k || '');
+  return s.length <= 8 ? s : `${s.slice(0, 4)}_${s.slice(-6)}`;
+}
+
+function isModelCooledDown(cacheKey) {
+  const until = MODEL_COOLDOWN.get(cacheKey);
+  if (!until) return false;
+  if (Date.now() < until) return true;
+  MODEL_COOLDOWN.delete(cacheKey);
+  return false;
+}
+
+function markModelCooldown(cacheKey, status) {
+  if (status === 401 || status === 403 || status === 404) {
+    MODEL_COOLDOWN.set(cacheKey, Date.now() + 30 * 60 * 1000); // 30分钟跳过无权限/不存在模型
+  } else if (status === 429) {
+    MODEL_COOLDOWN.set(cacheKey, Date.now() + 3 * 60 * 1000); // 3分钟跳过限流模型
+  }
+}
 
 const MAX_BASE64_LEN = 8 * 1024 * 1024; // ~6MB image
 const ALLOWED_ROUTE_MODS = new Set([
@@ -477,7 +500,8 @@ async function callGeminiEndpoint({ endpoint, apiKey, body, timeoutMs = 24000 })
 async function callGeminiDirect({ apiBase, apiKey, model, mimeType, imageBase64, prompt }) {
   const base = String(apiBase || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/+$/, '');
   const endpoint = `${base}/models/${encodeURIComponent(model)}:generateContent`;
-  const timeoutMs = /carbon|neon|\bpro\b/i.test(model) ? 35000 : 22000;
+  const vertexEndpoint = `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(model)}:generateContent`;
+  const timeoutMs = /carbon|neon|\bpro\b/i.test(model) ? 22000 : 15000;
   const body = {
     contents: [
       {
@@ -499,21 +523,28 @@ async function callGeminiDirect({ apiBase, apiKey, model, mimeType, imageBase64,
     }
   };
 
+  const kTag = keyTag(apiKey);
+  if (!apiBase && String(apiKey || '').startsWith('AQ.') && VERTEX_KEY_CACHE.has(kTag)) {
+    return await callGeminiEndpoint({ endpoint: vertexEndpoint, apiKey, body, timeoutMs });
+  }
+
   try {
     return await callGeminiEndpoint({ endpoint, apiKey, body, timeoutMs });
   } catch (err) {
     // 兼容 Google 新版 AQ. 前缀密钥（部分属于 AI Studio，部分属于 Vertex AI Express Mode）
     if (!apiBase && String(apiKey || '').startsWith('AQ.') && (err.status === 401 || err.status === 403)) {
-      const vertexEndpoint = `https://aiplatform.googleapis.com/v1beta1/publishers/google/models/${encodeURIComponent(model)}:generateContent`;
+      VERTEX_KEY_CACHE.add(kTag);
       return await callGeminiEndpoint({ endpoint: vertexEndpoint, apiKey, body, timeoutMs });
     }
     throw err;
   }
 }
 
-async function callOpenAiVision({ endpoint, apiKey, model, mimeType, imageBase64, prompt, extraHeaders = {} }) {
+async function callOpenAiVision({ providerId, endpoint, apiKey, model, mimeType, imageBase64, prompt, extraHeaders = {} }) {
+  const isThinkingModel = /thinking/i.test(model);
+  const timeoutMs = isThinkingModel ? 24000 : 16000;
   const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = ctrl ? setTimeout(() => ctrl.abort(), 28000) : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
   const dataUrl = `data:${mimeType};base64,${imageBase64}`;
   const body = {
     model,
@@ -529,6 +560,10 @@ async function callOpenAiVision({ endpoint, apiKey, model, mimeType, imageBase64
       }
     ]
   };
+  // 智谱 GLM-4.6V-Flash / GLM-4.5+ 默认开启慢速思维链，单据 OCR 关闭思考提速 3~5 倍（2~3秒直出）
+  if (providerId === 'zhipu-free' && /^glm-(?:4\.[567]|5)/i.test(model) && !isThinkingModel) {
+    body.thinking = { type: 'disabled' };
+  }
   let resp, text;
   try {
     resp = await fetch(endpoint, {
@@ -543,7 +578,7 @@ async function callOpenAiVision({ endpoint, apiKey, model, mimeType, imageBase64
     });
     text = await resp.text();
   } catch (err) {
-    if (err?.name === 'AbortError') throw new Error('backup vision timeout (28s)');
+    if (err?.name === 'AbortError') throw new Error(`backup vision timeout (${Math.round(timeoutMs / 1000)}s)`);
     throw err;
   } finally {
     if (timer) clearTimeout(timer);
@@ -615,6 +650,7 @@ export async function onRequestGet(context) {
 }
 
 export async function onRequestPost(context) {
+  const t0 = Date.now();
   const { request, env } = context;
   let body;
   try {
@@ -683,6 +719,7 @@ export async function onRequestPost(context) {
         model: 'proxy',
         tier: 'primary',
         fallbackUsed: false,
+        elapsedMs: Date.now() - t0,
         data,
         rawText
       });
@@ -691,16 +728,24 @@ export async function onRequestPost(context) {
     }
   }
 
-  // 第一梯队 B：Google Gemini 高能力旗舰级联（4-carbon -> 4-neon -> 4-hydrogen -> 3.1-pro -> 3.8-flash -> ...）
+  // 第一梯队 B：Google Gemini 高能力级联（带 0ms 失败冷却跳过，绝不重复卡死在无权限/耗尽模型上）
   if (keys.length) {
     const models = collectModels(env);
     const apiBase = String(env?.GEMINI_API_BASE || '').trim();
+    const deadKeys = new Set();
     for (const model of models) {
       for (let ki = 0; ki < keys.length; ki++) {
+        const k = keys[ki];
+        if (deadKeys.has(ki)) continue;
+        const cKey = `gemini|${keyTag(k)}|${model}`;
+        if (isModelCooledDown(cKey)) {
+          errors.push(`${model}[k${ki + 1}]: skipped(cooldown)`);
+          continue;
+        }
         try {
           const rawText = await callGeminiDirect({
             apiBase,
-            apiKey: keys[ki],
+            apiKey: k,
             model,
             mimeType,
             imageBase64,
@@ -715,26 +760,40 @@ export async function onRequestPost(context) {
             model,
             tier: 'primary',
             fallbackUsed: false,
+            elapsedMs: Date.now() - t0,
             data,
             rawText
           });
         } catch (err) {
           errors.push(`${model}[k${ki + 1}]: ${err.message}`);
-          // 400(请求无效) 或 404(当前账号/节点无此模型) 直接切换下一模型，无需浪费同模型其他 Key
+          markModelCooldown(cKey, err.status);
+          // 若同一把 Key 连报 401/403（无效 Key/未开通结算），后续模型不再空耗时间，直接切备用免费 AI
+          if (err.status === 401 || err.status === 403) {
+            deadKeys.add(ki);
+            models.forEach(m => markModelCooldown(`gemini|${keyTag(k)}|${m}`, err.status));
+          }
           if (err.status === 400 || err.status === 404) break;
         }
       }
+      if (deadKeys.size === keys.length) break;
     }
   }
 
-  // 第二梯队：Gemini 额度耗尽 / 429 / 全线受限时，自动无缝切换免费视觉大模型（智谱 GLM-4.6V-Flash -> 通义千问 -> OpenRouter Free -> 自定义）
+  // 第二梯队：Gemini 额度耗尽 / 429 / 无权限时，0ms 接管至免费视觉大模型（智谱 GLM-4.6V-Flash 关思考极速版 -> GLM-4V-Flash -> GLM-4.1V-Thinking-Flash）
   for (const provider of backupProviders) {
     for (const model of provider.models) {
       for (let ki = 0; ki < provider.keys.length; ki++) {
+        const k = provider.keys[ki];
+        const cKey = `${provider.id}|${keyTag(k)}|${model}`;
+        if (isModelCooledDown(cKey)) {
+          errors.push(`${provider.id}/${model}[k${ki + 1}]: skipped(cooldown)`);
+          continue;
+        }
         try {
           const rawText = await callOpenAiVision({
+            providerId: provider.id,
             endpoint: provider.endpoint,
-            apiKey: provider.keys[ki],
+            apiKey: k,
             model,
             mimeType,
             imageBase64,
@@ -751,12 +810,14 @@ export async function onRequestPost(context) {
             model,
             tier: 'backup-free',
             fallbackUsed: hadPrimary,
-            primaryErrors: hadPrimary ? errors.slice(0, 2) : [],
+            elapsedMs: Date.now() - t0,
+            primaryErrors: hadPrimary ? errors.slice(0, 4) : [],
             data,
             rawText
           });
         } catch (err) {
           errors.push(`${provider.id}/${model}[k${ki + 1}]: ${err.message}`);
+          markModelCooldown(cKey, err.status);
           if (err.status === 400 || err.status === 404) break;
         }
       }
@@ -769,6 +830,7 @@ export async function onRequestPost(context) {
     ok: false,
     configured: true,
     retryable,
+    elapsedMs: Date.now() - t0,
     reason: 'VISION_FAILED',
     error: `AI 视觉服务暂不可用（${errText}）`
   }, 200);

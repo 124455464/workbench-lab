@@ -91,7 +91,7 @@ console.log('[1/5] Syntax check PASSED (all JS + HTML inline scripts + ESM ocr-s
   const gJson = await (await onRequestGet({ env: {} })).json();
   assert.strictEqual(gJson.ok, true);
   assert.strictEqual(gJson.configured, false);
-  assert.strictEqual(gJson.models[0], 'gemini-4-carbon', 'Primary flagship model must lead cascade');
+  assert.strictEqual(gJson.models[0], 'gemini-4-hydrogen', 'Primary high-capability model must lead cascade');
 
   const gFreeOnly = await (await onRequestGet({ env: { ZHIPU_API_KEY: 'zp-free-test', QWEN_API_KEY: 'qw-free-test' } })).json();
   assert.strictEqual(gFreeOnly.configured, true);
@@ -150,7 +150,7 @@ console.log('[1/5] Syntax check PASSED (all JS + HTML inline scripts + ESM ocr-s
     assert.strictEqual(jOk.data.rows[0].name, '非氧化性杀菌剂');
     assert.strictEqual(jOk.data.rows[1].qty, '20');
 
-    // Verify Gemini 429 quota exhaustion automatically fails over to Tier 2 Free Backup AI (Zhipu GLM-4.6V-Flash)
+    // Verify Gemini 429 quota exhaustion automatically fails over to Tier 2 Free Backup AI (Zhipu GLM-4.6V-Flash with thinking disabled)
     const failoverLog = [];
     globalThis.fetch = async (url, init) => {
       failoverLog.push(url);
@@ -160,6 +160,7 @@ console.log('[1/5] Syntax check PASSED (all JS + HTML inline scripts + ESM ocr-s
       if (url.includes('open.bigmodel.cn')) {
         const reqBody = JSON.parse(init.body);
         assert.strictEqual(reqBody.model, 'glm-4.6v-flash');
+        assert.deepStrictEqual(reqBody.thinking, { type: 'disabled' }, 'glm-4.6v-flash must disable slow thinking for fast OCR');
         assert.strictEqual(init.headers.Authorization, 'Bearer zhipu-free-key');
         return new Response(JSON.stringify({
           choices: [{
@@ -191,7 +192,7 @@ console.log('[1/5] Syntax check PASSED (all JS + HTML inline scripts + ESM ocr-s
     assert.strictEqual(jFailover.fallbackUsed, true);
     assert.strictEqual(jFailover.data.routing.targetMod, 'mod_gas_borrow');
     assert.strictEqual(jFailover.data.routing.docType, 'gas_borrow');
-    assert.ok(failoverLog.some(u => u.includes('gemini-4-carbon')), 'Should try flagship gemini-4-carbon first');
+    assert.ok(failoverLog.some(u => u.includes('gemini-4-hydrogen')), 'Should try gemini-4-hydrogen first');
     assert.ok(failoverLog.some(u => u.includes('open.bigmodel.cn')), 'Should fail over to Zhipu BigModel');
 
     // Verify smart_route deterministic guardrails (Yellow Slip CCHF -> mod_yellow_slip; KPS dept -> mod_kps_embed)

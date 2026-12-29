@@ -1706,6 +1706,10 @@ function calibrateHjfShotParsed(parsed) {
     isControlCard: !!parsed?.isControlCard,
     engine: parsed?.engine || "local-ocr",
     model: parsed?.model || "",
+    tier: parsed?.tier || "primary",
+    fallbackUsed: !!parsed?.fallbackUsed,
+    providerLabel: parsed?.providerLabel || "",
+    elapsedMs: Number(parsed?.elapsedMs) || 0,
     fallbackNote: parsed?.fallbackNote || "",
     meta: {
       date: String(parsed?.meta?.date || "").trim(),
@@ -1840,8 +1844,10 @@ async function tryHjfCloudVisionOcr(file, mode, onStatus) {
       }
       const json = await resp.json();
       if (json && json.ok && json.data) {
-        const tierTag = json.tier === "backup-free" ? (json.fallbackUsed ? " · 额度满自动切免费备用" : " · 免费视觉") : "";
-        const rawPreview = `[☁️ AI 视觉识别 · ${json.model || json.engine || "vision"}${tierTag}]\n` + JSON.stringify(json.data, null, 2);
+        const tierTag = json.tier === "backup-free" ? (json.fallbackUsed ? " · 额度满/受限自动切免费备用" : " · 免费视觉") : "";
+        const secTag = json.elapsedMs ? ` · ${(json.elapsedMs / 1000).toFixed(1)}s` : "";
+        const errTrace = Array.isArray(json.primaryErrors) && json.primaryErrors.length ? `\n[前序跳过记录] ${json.primaryErrors.join(" | ")}` : "";
+        const rawPreview = `[☁️ AI 视觉识别 · ${json.model || json.engine || "vision"}${tierTag}${secTag}]${errTrace}\n` + JSON.stringify(json.data, null, 2);
         return {
           ok: true,
           parsed: calibrateHjfShotParsed({
@@ -1851,6 +1857,7 @@ async function tryHjfCloudVisionOcr(file, mode, onStatus) {
             tier: json.tier || "primary",
             fallbackUsed: !!json.fallbackUsed,
             providerLabel: json.providerLabel || "",
+            elapsedMs: json.elapsedMs || 0,
             rawText: rawPreview
           })
         };
@@ -2543,8 +2550,10 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
         // 优先复用顶部 AI 智能分流框已识别的结果（0ms 秒载入，绝不重复消耗 AI 额度）
         const preAi = f && f.__wbAiResult && f.__wbAiResult.ok && f.__wbAiResult.data ? f.__wbAiResult : null;
         if (preAi) {
-          const tierTag = preAi.tier === "backup-free" ? (preAi.fallbackUsed ? " · 额度满自动切免费备用" : " · 免费视觉") : "";
-          const rawPreview = `[🤖 顶部 AI 分流复用 · ${preAi.model || preAi.engine || "vision"}${tierTag}]\n` + JSON.stringify(preAi.data, null, 2);
+          const tierTag = preAi.tier === "backup-free" ? (preAi.fallbackUsed ? " · 额度满/受限自动切免费备用" : " · 免费视觉") : "";
+          const secTag = preAi.elapsedMs ? ` · ${(preAi.elapsedMs / 1000).toFixed(1)}s` : "";
+          const errTrace = Array.isArray(preAi.primaryErrors) && preAi.primaryErrors.length ? `\n[前序跳过记录] ${preAi.primaryErrors.join(" | ")}` : "";
+          const rawPreview = `[🤖 顶部 AI 分流复用 · ${preAi.model || preAi.engine || "vision"}${tierTag}${secTag}]${errTrace}\n` + JSON.stringify(preAi.data, null, 2);
           parsed = calibrateHjfShotParsed({
             ...preAi.data,
             engine: preAi.engine || "gemini-vision",
@@ -2552,6 +2561,7 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
             tier: preAi.tier || "primary",
             fallbackUsed: !!preAi.fallbackUsed,
             providerLabel: preAi.providerLabel || "",
+            elapsedMs: preAi.elapsedMs || 0,
             rawText: rawPreview
           });
         } else {
@@ -2634,10 +2644,11 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
         const isCloud = parsed.engine && parsed.engine !== "local-ocr";
         const isFreeBackup = parsed.tier === "backup-free";
         const modelLabel = parsed.model || parsed.engine || "AI 视觉";
+        const secStr = parsed.elapsedMs ? ` · ${(parsed.elapsedMs / 1000).toFixed(1)}s` : "";
         const engBadge = isCloud
           ? (isFreeBackup
-            ? `<span class="inline-block px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-bold mr-1.5" title="${escapeHtml(parsed.fallbackUsed ? "主模型额度受限，已自动切免费备用" : "免费视觉引擎")}">🆓 ${escapeHtml(modelLabel)}${parsed.fallbackUsed ? "（自动备援）" : ""}</span>`
-            : `<span class="inline-block px-1.5 py-0.5 rounded-full bg-blue-100 text-blue-700 text-[11px] font-bold mr-1.5">🤖 ${escapeHtml(modelLabel)}</span>`)
+            ? `<span class="inline-block px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-bold mr-1.5" title="${escapeHtml(parsed.fallbackUsed ? "主模型额度受限，已自动切免费备用" : "免费视觉引擎")}">🆓 ${escapeHtml(modelLabel)}${secStr}${parsed.fallbackUsed ? "（免费备援）" : ""}</span>`
+            : `<span class="inline-block px-1.5 py-0.5 rounded-full bg-blue-100 text-blue-700 text-[11px] font-bold mr-1.5">🤖 ${escapeHtml(modelLabel)}${secStr}</span>`)
           : `<span class="inline-block px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-bold mr-1.5" title="${escapeHtml(parsed.fallbackNote || "本地引擎")}">💻 本地引擎</span>`;
         statusEl.innerHTML = parsed.isControlCard
           ? `${engBadge}<span class="text-emerald-700">📇 已按【物料管制卡】提取编码与物资（共 ${taskRows.length} 条）— 请自行补填橙框中的「数量」与「部门」后生成</span>`
