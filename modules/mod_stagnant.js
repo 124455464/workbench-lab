@@ -73,7 +73,6 @@
     if (mode === 'ost_vnext') return 'ost_vnext_stagnant_db';
     return 'mod_stagnant';
   };
-  const getStagnantInboxKey = (mode = companyMode) => (mode === 'hjf' ? 'wb_stagnant_daily_inbox_v1' : `wb_stagnant_daily_inbox_${mode}_v1`);
   const getCompanyTag = (mode = companyMode) => (mode === 'ost_vnext' ? 'OST' : String(mode || 'hjf').toUpperCase());
   const getCompanyDisplay = (mode = companyMode) => (mode === 'ost_vnext' ? 'OST(新)' : String(mode || 'hjf').toUpperCase());
   // 固定每周循环锚点：周五 -> 下周四（2026-12-25 周五 ~ 2026-12-31 周四 = 第十六次）
@@ -132,21 +131,6 @@
       label: `第${toChineseNum(rn)}次`
     };
   }
-  function getAvailableWeeklyCycles() {
-    const anc = state.weekAnchor || DEFAULT_WEEK_ANCHOR;
-    const map = new Map();
-    const cur = getCycleForDate(U.localTodayStr(), anc);
-    map.set(cur.key, { ...cur, count: 0 });
-    const prev = getCycleForDate(fmtUtcDay(parseUtcDayMs(cur.start) - 86400000), anc);
-    map.set(prev.key, { ...prev, count: 0 });
-    (state.dailyFlowPool || []).forEach(it => {
-      if (!it || !it.date) return;
-      const c = getCycleForDate(it.date, anc);
-      if (!map.has(c.key)) map.set(c.key, { ...c, count: 0 });
-      map.get(c.key).count++;
-    });
-    return Array.from(map.values()).sort((a, b) => b.roundNo - a.roundNo);
-  }
 
   function makeFreshState() {
     return {
@@ -175,9 +159,7 @@
       page: 1,
       consumeLog: [],
       matchedFlows: [],        // [{ date, wh, code, name, unit, qty, baseUnit }]
-      dailyFlowPool: [],       // 每日从 16 列或手动导入累计的出库流水池
-      weekAnchor: { ...DEFAULT_WEEK_ANCHOR },
-      selectedCycleKey: ''
+      weekAnchor: { ...DEFAULT_WEEK_ANCHOR }
     };
   }
 
@@ -211,9 +193,7 @@
       periodLabel: state.periodLabel,
       consumeLog: state.consumeLog,
       matchedFlows: state.matchedFlows,
-      dailyFlowPool: state.dailyFlowPool,
-      weekAnchor: state.weekAnchor,
-      selectedCycleKey: state.selectedCycleKey
+      weekAnchor: state.weekAnchor
     });
   }
 
@@ -222,6 +202,11 @@
     rawBaseXlsxBuf = null;
     rawBaseColCounts = {};
     rawBaseRowCounts = {};
+    // 清理旧版 16 列自动推送残留的本地 inbox 缓存，呆滞品改为仅由用户直接导入
+    try {
+      ['wb_stagnant_daily_inbox_v1', 'wb_stagnant_daily_inbox_ost_vnext_v1', 'wb_stagnant_daily_inbox_kps_v1', 'wb_stagnant_daily_inbox_bjl_v1', 'wb_stagnant_daily_inbox_ckm_v1']
+        .forEach(k => localStorage.removeItem(k));
+    } catch (_) {}
     const saved = await WB.Store.load(getStagnantStoreKey());
     // 严格校验 schemaVer=2，自动丢弃旧版未分层的脏缓存（防止旧版重复的“本期出库数量”污染留存底表）
     if (saved && saved.schemaVer === SCHEMA_VER) {
@@ -245,13 +230,10 @@
       state.periodLabel = saved.periodLabel || (state.savedSheetNames.length ? detectNextRoundTitle(state.savedBaseSheets) : '');
       state.consumeLog = saved.consumeLog || [];
       state.matchedFlows = Array.isArray(saved.matchedFlows) ? saved.matchedFlows : [];
-      state.dailyFlowPool = Array.isArray(saved.dailyFlowPool) ? saved.dailyFlowPool : [];
       state.weekAnchor = (saved.weekAnchor && saved.weekAnchor.startDate && Number(saved.weekAnchor.roundNo) > 0)
         ? saved.weekAnchor : { ...DEFAULT_WEEK_ANCHOR };
-      state.selectedCycleKey = saved.selectedCycleKey || '';
       if (state.priceCount > 0) refreshAmountsAfterPriceLoad();
     }
-    drainStagnantDailyInbox(true);
   }
 
   function normPriceName(name) {
@@ -805,44 +787,6 @@
             });
           });
         }
-      } else if ((state.dailyFlowPool || []).length) {
-        sourceKind = 'daily_pool';
-        const matched = names.length ? matchEntriesAgainstBaseOnly(state.dailyFlowPool) : state.dailyFlowPool;
-        matched.forEach(e => {
-          if (!e.date || Math.abs(Number(e.qty || 0)) < 1e-9) return;
-          if (filterWh && e.wh && !filterWh.includes(e.wh) && !e.wh.includes(filterWh)) return;
-          const cyc = getCycleForDate(e.date, anc);
-          const bucket = ensureRound(cyc.roundNo, `${cyc.start.slice(5)}~${cyc.end.slice(5)}`);
-          const pInfo = lookupPriceAndUnit(e.code, e.name);
-          const qty = Math.round(Number(e.qty) * 1e6) / 1e6;
-          const price = pInfo.price;
-          const amt = price != null ? roundMoney(qty * price * AMOUNT_FACTOR) : null;
-          bucket.itemCount += 1;
-          bucket.skuSet.add(e.code || e.name);
-          bucket.totalQty = Math.round((bucket.totalQty + qty) * 1e6) / 1e6;
-          if (amt !== null) {
-            bucket.pricedCount += 1;
-            bucket.totalAmt = roundMoney(bucket.totalAmt + amt);
-          }
-          const whTag = e.wh || '未分仓';
-          if (!bucket.whMap.has(whTag)) bucket.whMap.set(whTag, { count: 0, amt: 0 });
-          bucket.whMap.get(whTag).count += 1;
-          bucket.whMap.get(whTag).amt = roundMoney(bucket.whMap.get(whTag).amt + (amt || 0));
-          bucket.details.push({
-            roundNo: cyc.roundNo,
-            roundLabel: bucket.label,
-            dateRange: bucket.dateRange,
-            wh: whTag,
-            code: e.code || '',
-            name: e.name || '',
-            unit: e.unit || pInfo.unit || '',
-            qty,
-            price,
-            amt,
-            priceSource: pInfo.matchTag,
-            rawCell: e.date
-          });
-        });
       }
     }
 
@@ -1024,112 +968,6 @@
     persistState();
   }
 
-  function mergeIntoDailyFlowPool(entries) {
-    if (!Array.isArray(entries) || !entries.length) return 0;
-    if (!Array.isArray(state.dailyFlowPool)) state.dailyFlowPool = [];
-    const seen = new Set(state.dailyFlowPool.map(x => x.sig));
-    let added = 0;
-    entries.forEach((e, idx) => {
-      const code = U.formatCode(e.code, true);
-      const qty = Number(e.qty || 0);
-      if (!code || Math.abs(qty) < 1e-9) return;
-      const date = U.formatDate ? U.formatDate(e.date || '') : String(e.date || '').trim();
-      const wh = U.cleanStr(e.wh || '');
-      const docNo = U.cleanStr(e.docNo || '');
-      const sig = docNo ? `${docNo}|${date}|${wh}|${code}|${qty}` : `M|${date}|${wh}|${code}|${qty}|${e.seq || idx}`;
-      if (seen.has(sig)) return;
-      seen.add(sig);
-      state.dailyFlowPool.push({
-        sig,
-        docNo,
-        date,
-        wh,
-        code,
-        name: U.cleanStr(e.name || ''),
-        unit: U.cleanStr(e.unit || ''),
-        qty: Math.round(qty * 1e6) / 1e6
-      });
-      added++;
-    });
-    if (state.dailyFlowPool.length > 20000) {
-      state.dailyFlowPool = state.dailyFlowPool.slice(-20000);
-    }
-    return added;
-  }
-
-  function matchEntriesAgainstBaseOnly(entries) {
-    const sheets = state.savedSheetNames.length ? state.savedBaseSheets : state.baseSheets;
-    const names = state.savedSheetNames.length ? state.savedSheetNames : state.sheetNames;
-    if (!names.length) return [];
-    const whCodeIndex = [];
-    const baseUnitByCode = new Map();
-    names.forEach(sn => {
-      if (sn.includes('消耗') || sn.includes('统计')) return;
-      const sh = sheets[sn];
-      if (!sh || !sh.headers) return;
-      const { codeCol } = detectCols(sh.headers);
-      const unitCol = sh.headers.findIndex(h => /主单位|单位/.test(h));
-      const cleanSn = sn.replace(/呆滞.*/, '').trim();
-      const codes = new Set();
-      (sh.rows || []).forEach(row => {
-        const c = U.formatCode(U.cleanStr(row[codeCol]), true);
-        if (!c || /合计|总计/.test(c)) return;
-        codes.add(c);
-        if (unitCol >= 0 && U.cleanStr(row[unitCol]) && !baseUnitByCode.has(c)) {
-          baseUnitByCode.set(c, U.cleanStr(row[unitCol]));
-        }
-      });
-      whCodeIndex.push({ sn, cleanSn, codes });
-    });
-    const out = [];
-    (entries || []).forEach(e => {
-      const hit = whCodeIndex.some(info => info.codes.has(e.code) && (!e.wh || info.sn.includes(e.wh) || (info.cleanSn && e.wh.includes(info.cleanSn))));
-      if (!hit) return;
-      const pInfo = lookupPriceAndUnit(e.code, e.name);
-      const baseUnit = baseUnitByCode.get(e.code) || '';
-      out.push({
-        date: e.date || '',
-        wh: e.wh || '',
-        code: e.code,
-        name: e.name || '',
-        unit: e.unit || pInfo.unit || baseUnit || '',
-        baseUnit,
-        qty: Math.round(Number(e.qty || 0) * 1e6) / 1e6
-      });
-    });
-    return out;
-  }
-
-  function ingestDailyFlowsFromExternal(entries, sourceLabel, silent = false) {
-    const added = mergeIntoDailyFlowPool(entries);
-    if (!added && silent) return 0;
-    if (state.savedSheetNames.length || state.sheetNames.length) {
-      const matched = matchEntriesAgainstBaseOnly(state.dailyFlowPool);
-      if (matched.length || state.dailyFlowPool.length) {
-        state.matchedFlows = matched;
-      }
-    }
-    persistState();
-    if (!silent && added > 0) {
-      U.toast(`🧱 呆滞品每日流水已累计 +${added} 笔（来自 ${sourceLabel || '16列'}）`, 'success');
-    }
-    return added;
-  }
-
-  function drainStagnantDailyInbox(silent = true) {
-    try {
-      const inboxKey = getStagnantInboxKey();
-      const raw = localStorage.getItem(inboxKey);
-      if (!raw) return 0;
-      const list = JSON.parse(raw);
-      localStorage.removeItem(inboxKey);
-      if (Array.isArray(list) && list.length) {
-        return ingestDailyFlowsFromExternal(list, `${getCompanyDisplay()} 16列出库单`, silent);
-      }
-    } catch (_) {}
-    return 0;
-  }
-
   async function applyFlowFile(file) {
     const parsed = await U.readSpreadsheet(file);
     const aoa = parsed.sheets[parsed.sheetNames[0]] || [];
@@ -1170,7 +1008,6 @@
         seq: i
       });
     }
-    mergeIntoDailyFlowPool(rawFlowEntries);
     return applyRawFlowEntries(rawFlowEntries, file.name, '');
   }
 
@@ -1399,10 +1236,6 @@
     const hasPrice = state.priceCount > 0;
     const dailyRpt = isHistoryMode ? null : buildDailyReport();
     const histRpt = isHistoryMode ? buildWeeklyHistoryReport() : null;
-    const weeklyCycles = isWeeklyMode ? getAvailableWeeklyCycles() : [];
-    const activeCycle = isWeeklyMode
-      ? (weeklyCycles.find(c => c.key === state.selectedCycleKey) || weeklyCycles[0] || getCycleForDate(U.localTodayStr(), state.weekAnchor))
-      : null;
     const fmtMoney = n => Number(n || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
     const isDeskB = isKpsMode || isBjlMode || isCkmMode;
@@ -1466,13 +1299,9 @@
         <div class="toolbar" style="margin-bottom:0;">
           ${!hasSavedBase ? `<button class="btn btn-primary" id="s-up-base" title="导入初始呆滞品底表 (.xlsx)">📂 导入底表</button>` : ''}
           ${isWeeklyMode ? `
-            <select id="s-week-cycle" title="固定每周循环：周五至下周四" style="max-width:230px;">
-              ${weeklyCycles.map(c => `<option value="${U.escHtml(c.key)}" ${c.key === activeCycle.key ? 'selected' : ''}>${U.escHtml(c.shortLabel)} · ${c.count}笔</option>`).join('')}
-            </select>
-            ${activeCycle.count > 0 ? `<button class="btn btn-primary" id="s-run-week-cycle" title="用本周期累计流水一键核扣">⚡ 本周核扣</button>` : ''}
-            <input type="text" id="s-period" value="${U.escHtml(state.periodLabel || activeCycle.colTitle)}" placeholder="轮次名称" style="width:140px;" />
+            <input type="text" id="s-period" value="${U.escHtml(state.periodLabel || detectNextRoundTitle(state.savedBaseSheets))}" placeholder="轮次名称" style="width:140px;" />
           ` : ''}
-          <button class="btn ${hasSavedBase && !isHistoryMode ? 'btn-primary' : ''}" id="s-up-flow" title="导入材料出库单">📥 导入出库单</button>
+          <button class="btn ${hasSavedBase && !isHistoryMode ? 'btn-primary' : ''}" id="s-up-flow" title="直接导入材料出库单">📥 导入出库单</button>
           <input type="file" id="s-in-flow" accept=".xlsx,.xls,.csv" class="hidden-input" />
           <button class="btn" id="s-up-price" style="background:#fefce8;color:#854d0e;border-color:#fde047;font-weight:700;" title="导入结存单价表">💰 ${hasPrice ? '更新单价表' : '导入单价表'}</button>
           <input type="file" id="s-in-price" accept=".xlsx,.xls,.csv" class="hidden-input" />
@@ -1520,7 +1349,6 @@
             <input type="date" id="s-anc-start" value="${U.escHtml((state.weekAnchor && state.weekAnchor.startDate) || '2026-12-25')}" style="padding:3px 6px;" />
             <button type="button" class="btn-sm" id="s-anc-save">保存</button>
           </div>
-          ${(state.dailyFlowPool && state.dailyFlowPool.length) ? `<button class="btn btn-danger" id="s-clear-pool">🗑️ 清空每日流水池 (${state.dailyFlowPool.length}笔)</button>` : ''}
           ${hasSavedBase ? `<button class="btn btn-danger" id="s-clear-base">🗑️ 清空留存底表</button>` : ''}
         </div>
       </div>
@@ -1603,29 +1431,6 @@
 
     const periodInp = root.querySelector('#s-period');
     if (periodInp) periodInp.oninput = e => { state.periodLabel = e.target.value; };
-    const selCycle = root.querySelector('#s-week-cycle');
-    if (selCycle) {
-      selCycle.onchange = e => {
-        state.selectedCycleKey = e.target.value;
-        const chosen = weeklyCycles.find(c => c.key === state.selectedCycleKey);
-        if (chosen) state.periodLabel = chosen.colTitle;
-        persistState();
-        renderModule(root);
-      };
-    }
-    const btnRunWeek = root.querySelector('#s-run-week-cycle');
-    if (btnRunWeek) {
-      btnRunWeek.onclick = () => {
-        try {
-          const slice = (state.dailyFlowPool || []).filter(x => x.date && x.date >= activeCycle.start && x.date <= activeCycle.end);
-          if (!slice.length) return U.toast(`周期 ${activeCycle.start} ~ ${activeCycle.end} 内暂无累计流水`, 'warn');
-          applyRawFlowEntries(slice, `${activeCycle.shortLabel} 累计流水`, activeCycle.colTitle);
-          renderModule(root);
-        } catch (err) {
-          U.toast('周循环核扣失败：' + err.message, 'error');
-        }
-      };
-    }
     const btnAncSave = root.querySelector('#s-anc-save');
     if (btnAncSave) {
       btnAncSave.onclick = () => {
@@ -1633,33 +1438,9 @@
         const sd = U.cleanStr(root.querySelector('#s-anc-start')?.value || '2026-12-25');
         if (!(rn > 0) || !/^\d{4}-\d{2}-\d{2}$/.test(sd)) return U.toast('请输入有效轮次号与起始周五日期', 'warn');
         state.weekAnchor = { roundNo: rn, startDate: sd };
-        const curC = getCycleForDate(U.localTodayStr(), state.weekAnchor);
-        state.selectedCycleKey = curC.key;
-        state.periodLabel = curC.colTitle;
         persistState();
         renderModule(root);
-        U.toast(`已更新周循环锚点：第${toChineseNum(rn)}次起于 ${sd}（当前：${curC.shortLabel}）`, 'success');
-      };
-    }
-    const btnClearPool = root.querySelector('#s-clear-pool');
-    if (btnClearPool) {
-      btnClearPool.onclick = () => {
-        if (state.dailyFlowPool && state.dailyFlowPool.length && WB.Trash) {
-          WB.Trash.push({
-            modId: 'mod_stagnant', modLabel: '呆滞品核扣', company: getCompanyDisplay(),
-            category: 'stag_pool',
-            title: `清空 ${getCompanyDisplay()} 呆滞品每日流水池（${state.dailyFlowPool.length} 笔）`,
-            summary: state.dailyFlowPool.slice(0, 4).map(x => `${x.date || ''} ${x.name || x.code || ''}`).join('、'),
-            count: state.dailyFlowPool.length,
-            restoreAction: 'stag_pool',
-            locateHint: { companyMode },
-            payload: { companyMode, items: state.dailyFlowPool }
-          });
-        }
-        state.dailyFlowPool = [];
-        persistState();
-        renderModule(root);
-        U.toast('已清空每日流水累计池', 'info');
+        U.toast(`已更新周循环锚点：第${toChineseNum(rn)}次起于 ${sd}`, 'success');
       };
     }
     root.querySelector('#s-autosave-exp').onchange = e => {
@@ -2220,25 +2001,6 @@
     }
   }
 
-  if (WB.Bus && typeof WB.Bus.on === 'function') {
-    WB.Bus.on('16col:daily-flows', async payload => {
-      if (!payload || !Array.isArray(payload.entries) || !payload.entries.length) return false;
-      const targetMode = VALID_STAG_MODES.includes(payload.companyMode) ? payload.companyMode : 'hjf';
-      if (targetMode !== companyMode) {
-        // 非当前打开的公司：留在对应公司的 localStorage inbox，切换公司时自动消费，绝不串库
-        return false;
-      }
-      if (!state.savedSheetNames.length && !state.sheetNames.length) {
-        await hydrateState();
-      }
-      ingestDailyFlowsFromExternal(payload.entries, payload.sourceLabel || `${getCompanyDisplay()} 16列出库单`, true);
-      if (WB.activeModId === 'mod_stagnant' && WB.modules.mod_stagnant && WB.modules.mod_stagnant._root) {
-        renderModule(WB.modules.mod_stagnant._root);
-      }
-      return true;
-    });
-  }
-
   if (WB.Trash) {
     WB.Trash.registerRestorer('mod_stagnant', async (item, opts = {}) => {
       const p = item.payload || {};
@@ -2247,9 +2009,7 @@
       const prevCo = companyMode;
       if (targetCo !== companyMode) companyMode = targetCo;
       await hydrateState();
-      if (act === 'stag_pool' && Array.isArray(p.items)) {
-        state.dailyFlowPool = [...(state.dailyFlowPool || []), ...p.items];
-      } else if (act === 'stag_price') {
+      if (act === 'stag_price') {
         state.priceByCode = p.priceByCode || {};
         state.priceByName = p.priceByName || {};
         state.priceFileName = p.priceFileName || '';

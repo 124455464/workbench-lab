@@ -167,10 +167,11 @@ function walkJs(dir) {
     assert.strictEqual(rpt.totalAmt, 1175);
   }
 
-  // 16列 & 黄单铁律：负数回冲不算配送 + 施工管理部全自取 + P3/P7/P2 分类
+  // 16列 & 黄单铁律：负数回冲不算配送 + 施工管理部全自取 + P3/P7/P2 分类 + 呆滞品独立直接导入不与16列自动关联
   const c16Src = fs.readFileSync('modules/mod_16col_yellow.js', 'utf8');
   assert.ok(c16Src.includes('isCivilEngDept') && c16Src.includes('施工管理部'), 'mod_16col_yellow must force 施工管理部 to 自取');
   assert.ok(c16Src.includes("finalYellow = isNegative ? '回冲'") || c16Src.includes("? '回冲'"), 'mod_16col_yellow must mark negative qty as 回冲');
+  assert.ok(!c16Src.includes('16col:daily-flows') && !stagSrc.includes('16col:daily-flows'), 'Stagnant module must stay decoupled from 16col auto-push (direct import only)');
   const ysSrc = fs.readFileSync('modules/mod_yellow_slip.js', 'utf8');
   assert.ok(ysSrc.includes("'回冲'"), 'mod_yellow_slip must mark negative qty rows as 回冲');
 

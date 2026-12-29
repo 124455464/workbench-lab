@@ -1007,10 +1007,7 @@
   }
 
   const AUTO_YELLOW_KEY = 'wb_16col_auto_yellow_v1';
-  const AUTO_STAGNANT_KEY = 'wb_16col_auto_stagnant_v1';
-  const STAGNANT_INBOX_LS_KEY = 'wb_stagnant_daily_inbox_v1';
   const isAutoYellowOn = () => { try { return localStorage.getItem(AUTO_YELLOW_KEY) !== '0'; } catch { return true; } };
-  const isAutoStagnantOn = () => { try { return localStorage.getItem(AUTO_STAGNANT_KEY) !== '0'; } catch { return true; } };
 
   function toYellowRow16(mode, r) {
     if (!Array.isArray(r)) return null;
@@ -1085,46 +1082,6 @@
     return { added, total: prevRows.length };
   }
 
-  /** 将当日材料出库单流水推送至呆滞品每日流水池（支持 HJF / OST(新) / KPS / BJL / CKM 各自独立隔离） */
-  async function push16ColToStagnant(mode, rawRows, sourceName) {
-    if (!['hjf', 'ost_vnext', 'kps', 'bjl', 'ckm'].includes(mode)) return { count: 0 };
-    const isKps = mode === 'kps';
-    const entries = [];
-    (rawRows || []).forEach((r, idx) => {
-      const codeRaw = isKps ? r[5] : r[6];
-      const qtyRaw = isKps ? r[8] : r[9];
-      const code = U.formatCode ? U.formatCode(codeRaw, true) : U.cleanStr(codeRaw);
-      const qty = parseQty(qtyRaw);
-      if (!code || Math.abs(qty) < 1e-9) return;
-      entries.push({
-        docNo: U.cleanStr(isKps ? r[0] : r[1]),
-        date: normIsoDateAny(isKps ? r[1] : r[2]) || U.cleanStr(isKps ? r[1] : r[2]),
-        wh: U.cleanStr(isKps ? r[2] : r[3]),
-        code,
-        name: U.cleanStr(isKps ? r[6] : r[7]),
-        unit: U.cleanStr(isKps ? r[7] : r[8]),
-        qty,
-        seq: idx
-      });
-    });
-    if (!entries.length) return { count: 0 };
-    const inboxKey = mode === 'hjf' ? STAGNANT_INBOX_LS_KEY : `wb_stagnant_daily_inbox_${mode}_v1`;
-    // 先写入对应公司本地 inbox 兜底（防止呆滞品模块未打开或停在其他公司时丢消息）
-    try {
-      const prev = JSON.parse(localStorage.getItem(inboxKey) || '[]');
-      const merged = (Array.isArray(prev) ? prev : []).concat(entries).slice(-10000);
-      localStorage.setItem(inboxKey, JSON.stringify(merged));
-    } catch (_) {}
-    if (WB.Bus && typeof WB.Bus.emit === 'function') {
-      const label = mode === 'ost_vnext' ? 'OST(新) 16列' : (mode === 'kps' ? 'KPS 14列' : `${mode.toUpperCase()} 16列`);
-      const res = await WB.Bus.emit('16col:daily-flows', { companyMode: mode, entries, sourceLabel: sourceName || label });
-      if (Array.isArray(res) && res.some(v => v === true)) {
-        try { localStorage.removeItem(inboxKey); } catch (_) {}
-      }
-    }
-    return { count: entries.length };
-  }
-
   async function sync16ColDownstream(mode, rowsToSync, sourceName, force = false) {
     const notes = [];
     if (force || isAutoYellowOn()) {
@@ -1132,12 +1089,6 @@
         const yRes = await push16ColToYellowLedger(mode, rowsToSync, sourceName);
         if (yRes.added > 0) notes.push(`黄单底表 +${yRes.added} 行`);
       } catch (e) { console.warn('[16col->yellow]', e); }
-    }
-    if ((force || isAutoStagnantOn()) && ['hjf', 'ost_vnext', 'kps', 'bjl', 'ckm'].includes(mode)) {
-      try {
-        const sRes = await push16ColToStagnant(mode, rowsToSync, sourceName);
-        if (sRes.count > 0) notes.push(`呆滞品每日流水 +${sRes.count} 笔`);
-      } catch (e) { console.warn('[16col->stagnant]', e); }
     }
     return notes;
   }
@@ -2337,15 +2288,11 @@
           <button class="btn" id="btn-toggle-dedup" style="${st.dedupEnabled ? 'background:#0f766e;color:#fff;border-color:#0f766e;' : 'background:#f1f5f9;color:#475569;border-color:#cbd5e1;'}">
             🛡️ ${modeTitle}防重：${st.dedupEnabled ? '开' : '关'}
           </button>
-          <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#1e40af;cursor:pointer;padding:5px 9px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;" title="每天导入16列时自动增量累计入黄单回收底表（防重且永久保留已标是）">
+          <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#1e40af;cursor:pointer;padding:5px 9px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;" title="每天导入16列时自动增量累计入黄单回收底表">
             <input type="checkbox" id="m1-auto-yellow" ${isAutoYellowOn() ? 'checked' : ''} />
             <span>自动累计入黄单底表</span>
           </label>
-          <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#0f766e;cursor:pointer;padding:5px 9px;background:#f0fdfa;border:1px solid #99f6e4;border-radius:8px;" title="每天导入16列时自动推送至呆滞品每日流水池（支持按周五~下周四周循环核扣）">
-            <input type="checkbox" id="m1-auto-stagnant" ${isAutoStagnantOn() ? 'checked' : ''} />
-            <span>自动推呆滞品每日流水</span>
-          </label>
-          <button class="btn" id="btn-manual-sync-down" ${!mainRows.length ? 'disabled' : ''} title="将当前已加载的表格立即同步到黄单底表与呆滞品每日流水">➡️ 立即同步至黄单/呆滞品</button>
+          <button class="btn" id="btn-manual-sync-down" ${!mainRows.length ? 'disabled' : ''} title="将当前已加载的表格立即同步到黄单底表">➡️ 立即同步至黄单底表</button>
           <button class="btn" id="btn-clear-dedup" ${!seenTotal ? 'disabled' : ''}>🧹 重置防重 (${seenTotal})</button>
           <button class="btn btn-danger" id="btn-clear-table" ${!mainRows.length ? 'disabled' : ''}>🗑️ 清空</button>
         </div>
@@ -2381,18 +2328,11 @@
         U.toast(e.target.checked ? '已开启：每日16列自动累计入黄单底表' : '已关闭自动累计入黄单', 'info');
       };
     }
-    const chkAutoS = root.querySelector('#m1-auto-stagnant');
-    if (chkAutoS) {
-      chkAutoS.onchange = e => {
-        try { localStorage.setItem(AUTO_STAGNANT_KEY, e.target.checked ? '1' : '0'); } catch (_) {}
-        U.toast(e.target.checked ? '已开启：每日16列自动推呆滞品每日流水' : '已关闭自动推呆滞品', 'info');
-      };
-    }
     const btnManualSync = root.querySelector('#btn-manual-sync-down');
     if (btnManualSync) {
       btnManualSync.onclick = async () => {
         const notes = await sync16ColDownstream(companyMode, mainRows, st.sourceName || modeTitle, true);
-        U.toast(notes.length ? `✅ 已同步：${notes.join('、')}` : '当前数据均已在下游底表中（无需重复追加）', 'success');
+        U.toast(notes.length ? `✅ 已同步：${notes.join('、')}` : '当前数据均已在黄单底表中（无需重复追加）', 'success');
       };
     }
     root.querySelector('#btn-toggle-dedup').onclick = () => {
