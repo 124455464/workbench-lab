@@ -1089,21 +1089,27 @@
           <span>领料人penerima</span>
           <span>仓储领导pimpinan warehouse</span>
         </div>
-        ${state.printShortCode !== false && rec.slipNo ? `<div class="gb-slip-code">No. ${esc(rec.slipNo)}</div>` : ''}
       </div>
     `;
   }
 
+  function renderPageCornerCodeHtml(rec) {
+    if (state.printShortCode === false || !rec || !rec.slipNo) return '';
+    return `<div class="gb-page-code">${esc(rec.slipNo)}</div>`;
+  }
+
   function buildPrintStyles() {
     return `
-      @page { size: A4 portrait; margin: 8mm 10mm; }
+      @page { size: A4 portrait; margin: 0; }
       * { box-sizing: border-box; }
       html, body { width: 100%; margin: 0; padding: 0; font-family: "SimSun", "Songti SC", "Microsoft YaHei", serif; color: #000; background: #fff; }
       .gb-a4-page {
-        width: 100%;
-        max-width: 188mm;
-        min-height: 276mm;
+        position: relative;
+        width: 210mm;
+        height: 296mm;
+        padding: 8mm 11mm;
         margin: 0 auto;
+        overflow: hidden;
         display: flex;
         flex-direction: column;
         justify-content: center;
@@ -1112,7 +1118,7 @@
         page-break-after: always;
       }
       .gb-a4-page:last-child { page-break-after: auto; }
-      .gb-slip { width: 100%; margin: 0 auto; }
+      .gb-slip { width: 100%; max-width: 188mm; margin: 0 auto; }
       .gb-top-box { border: 1px solid #000; border-bottom: none; display: flex; align-items: center; padding: 6px 10px; min-height: 54px; }
       .gb-logo-wrap { flex: 0 0 134px; display: flex; align-items: center; }
       .gb-logo-img { max-width: 128px; max-height: 44px; width: auto; height: auto; display: block; object-fit: contain; }
@@ -1125,7 +1131,16 @@
       .gb-l { text-align: left; }
       .gb-notes { border: 1px solid #000; border-top: none; padding: 6px 8px; font-size: 9.8px; line-height: 1.5; color: #555; }
       .gb-sign-row { display: flex; justify-content: space-between; padding: 7px 42px 0 4px; font-size: 11.5px; font-weight: 600; }
-      .gb-slip-code { text-align: right; font-family: Consolas, 'Courier New', monospace; font-size: 8pt; color: #64748b; letter-spacing: 0.4px; margin-top: 2px; line-height: 1; }
+      .gb-page-code {
+        position: absolute;
+        left: 3.5mm;
+        bottom: 3mm;
+        font-family: Consolas, 'Courier New', monospace;
+        font-size: 6pt;
+        line-height: 1;
+        color: #94a3b8;
+        letter-spacing: 0.2px;
+      }
     `;
   }
 
@@ -1240,6 +1255,7 @@
       <div class="gb-a4-page">
         ${renderSingleSlipHtml(rec)}
         ${renderSingleSlipHtml(rec)}
+        ${renderPageCornerCodeHtml(rec)}
       </div>
     `).join('');
 
@@ -1902,7 +1918,8 @@
         .gb-dept-row select { width:62px; flex:0 0 62px; padding:0 4px; font-weight:700; font-size:12px; }
         .gb-dept-row input { flex:1; }
         .gb-stage { background:#e2e8f0; border-radius:10px; padding:12px; overflow:auto; max-height:76vh; display:flex; justify-content:center; }
-        .gb-sheet { background:#fff; width:100%; max-width:650px; padding:16px 18px; box-shadow:0 4px 18px rgba(15,23,42,.15); border-radius:4px; color:#000; font-family:"SimSun","Songti SC","Microsoft YaHei",serif; }
+        .gb-sheet { position:relative; background:#fff; width:100%; max-width:650px; padding:16px 18px 20px; box-shadow:0 4px 18px rgba(15,23,42,.15); border-radius:4px; color:#000; font-family:"SimSun","Songti SC","Microsoft YaHei",serif; }
+        .gb-sheet .gb-page-code { position:absolute; left:5px; bottom:3px; font-family:Consolas,'Courier New',monospace; font-size:8px; line-height:1; color:#94a3b8; letter-spacing:0.2px; }
         .gb-sheet .gb-slip { margin-bottom:18px; }
         .gb-sheet .gb-slip:last-child { margin-bottom:0; }
         .gb-sheet .gb-top-box { border:1px solid #000; border-bottom:none; display:flex; align-items:center; padding:4px 8px; min-height:44px; }
@@ -2122,6 +2139,7 @@
                 <div class="gb-sheet">
                   ${renderSingleSlipHtml(previewRec)}
                   ${renderSingleSlipHtml(previewRec)}
+                  ${renderPageCornerCodeHtml(previewRec)}
                 </div>
               </div>
             </div>
@@ -2482,7 +2500,7 @@
       const syncPreview = () => {
         state.selectedRecordId = '';
         const el = root.querySelector('.gb-sheet');
-        if (el) { const rec = getActivePreviewRecord(); el.innerHTML = renderSingleSlipHtml(rec) + renderSingleSlipHtml(rec); }
+        if (el) { const rec = getActivePreviewRecord(); el.innerHTML = renderSingleSlipHtml(rec) + renderSingleSlipHtml(rec) + renderPageCornerCodeHtml(rec); }
       };
       const gasTypeEl = root.querySelector('#gb-gas-type');
       const locEl = root.querySelector('#gb-gas-loc');
@@ -2517,7 +2535,7 @@
       const syncPreview = () => {
         state.selectedRecordId = '';
         const el = root.querySelector('.gb-sheet');
-        if (el) { const rec = getActivePreviewRecord(); el.innerHTML = renderSingleSlipHtml(rec) + renderSingleSlipHtml(rec); }
+        if (el) { const rec = getActivePreviewRecord(); el.innerHTML = renderSingleSlipHtml(rec) + renderSingleSlipHtml(rec) + renderPageCornerCodeHtml(rec); }
       };
       bindDeptAutoFill(
         root.querySelector('#gb-off-company'),
