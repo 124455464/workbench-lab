@@ -2532,7 +2532,23 @@
       if (offCcEl) offCcEl.onchange = e => { state.offForm.addCC = e.target.value === '1'; syncPreview(); };
       root.querySelector('#gb-off-history').onclick = () => { historyModalOpen = true; historyQuery = ''; renderModule(root); };
       root.querySelector('#gb-off-addrow').onclick = () => { state.offForm.items.push(makeBlankOffRow()); renderModule(root); };
-      root.querySelector('#gb-off-clear').onclick = () => { state.offForm.items = [makeBlankOffRow(), makeBlankOffRow(), makeBlankOffRow()]; renderModule(root); };
+      root.querySelector('#gb-off-clear').onclick = () => {
+        const nonEmpty = (state.offForm.items || []).filter(r => r && (r.name || r.code || r.model || r.qty));
+        if (nonEmpty.length && WB.Trash) {
+          WB.Trash.push({
+            modId: MOD_ID, modLabel: '气体/不在帐', company: state.offForm.company || 'HJF',
+            category: 'off_form_clear',
+            title: `清空不在帐表单 ${nonEmpty.length} 行`,
+            summary: nonEmpty.slice(0, 4).map(r => `${r.name || r.code}${r.qty ? '×' + r.qty : ''}`).join('、'),
+            count: nonEmpty.length,
+            restoreAction: 'gb_off_items',
+            locateHint: { subTab: 'offbook' },
+            payload: { items: nonEmpty }
+          });
+        }
+        state.offForm.items = [makeBlankOffRow(), makeBlankOffRow(), makeBlankOffRow()];
+        renderModule(root);
+      };
       root.querySelectorAll('[data-off-idx]').forEach(inp => {
         const rIdx = Number(inp.dataset.offIdx), cIdx = Number(inp.dataset.offCol), k = inp.dataset.offK;
         inp.oninput = () => { if (state.offForm.items[rIdx]) state.offForm.items[rIdx][k] = inp.value; syncPreview(); };
@@ -2552,7 +2568,19 @@
       });
       root.querySelectorAll('[data-off-del]').forEach(btn => {
         btn.onclick = () => {
-          state.offForm.items.splice(Number(btn.dataset.offDel), 1);
+          const [removed] = state.offForm.items.splice(Number(btn.dataset.offDel), 1);
+          if (removed && (removed.name || removed.code || removed.model || removed.qty) && WB.Trash) {
+            WB.Trash.push({
+              modId: MOD_ID, modLabel: '气体/不在帐', company: state.offForm.company || 'HJF',
+              category: 'off_form_row',
+              title: `删除不在帐表单行：${removed.name || removed.code || removed.model}`,
+              summary: `${removed.code || ''} ${removed.name || ''} ${removed.qty ? '×' + removed.qty : ''}`.trim(),
+              count: 1,
+              restoreAction: 'gb_off_items',
+              locateHint: { subTab: 'offbook' },
+              payload: { items: [removed] }
+            });
+          }
           if (!state.offForm.items.length) state.offForm.items.push(makeBlankOffRow());
           renderModule(root);
         };
@@ -2589,7 +2617,24 @@
       const btnAutoPrint = root.querySelector('#gb-auto-print');
       if (btnAutoPrint) btnAutoPrint.onclick = () => printAutoRows(root);
       const btnAutoClear = root.querySelector('#gb-auto-clear');
-      if (btnAutoClear) btnAutoClear.onclick = () => { state.autoRows = []; persistState(); renderModule(root); };
+      if (btnAutoClear) btnAutoClear.onclick = () => {
+        const nonEmpty = (state.autoRows || []).filter(r => r && (r.name || r.code || r.deptPerson || r.qty));
+        if (nonEmpty.length && WB.Trash) {
+          WB.Trash.push({
+            modId: MOD_ID, modLabel: '气体/不在帐', company: 'HJF',
+            category: 'auto_board_clear',
+            title: `清空空白识别板 ${nonEmpty.length} 行`,
+            summary: nonEmpty.slice(0, 4).map(r => `${r.name || r.code}${r.qty ? '×' + r.qty : ''}`).join('、'),
+            count: nonEmpty.length,
+            restoreAction: 'gb_auto_rows',
+            locateHint: { subTab: 'auto' },
+            payload: { items: nonEmpty }
+          });
+        }
+        state.autoRows = [];
+        persistState();
+        renderModule(root);
+      };
 
       root.querySelectorAll('[data-auto-idx]').forEach(inp => {
         const rIdx = Number(inp.dataset.autoIdx), cIdx = Number(inp.dataset.autoCol), k = inp.dataset.autoK;
@@ -2633,7 +2678,19 @@
       });
       root.querySelectorAll('[data-auto-del]').forEach(btn => {
         btn.onclick = () => {
-          state.autoRows.splice(Number(btn.dataset.autoDel), 1);
+          const [removed] = state.autoRows.splice(Number(btn.dataset.autoDel), 1);
+          if (removed && (removed.name || removed.code || removed.deptPerson) && WB.Trash) {
+            WB.Trash.push({
+              modId: MOD_ID, modLabel: '气体/不在帐', company: removed.company || 'HJF',
+              category: 'auto_board_row',
+              title: `删除识别板行：${removed.name || removed.code || removed.deptPerson}`,
+              summary: `${removed.deptPerson || ''} ${removed.name || ''} ${removed.qty ? '×' + removed.qty : ''}`.trim(),
+              count: 1,
+              restoreAction: 'gb_auto_rows',
+              locateHint: { subTab: 'auto' },
+              payload: { items: [removed] }
+            });
+          }
           persistState();
           renderModule(root);
         };
@@ -2708,6 +2765,19 @@
       if (delCheckedBtn) {
         delCheckedBtn.onclick = () => {
           if (!checkedSet.size) return;
+          const removed = state.records.filter(r => checkedSet.has(r.id));
+          if (removed.length && WB.Trash) {
+            WB.Trash.push({
+              modId: MOD_ID, modLabel: '气体/不在帐', company: removed[0]?.company || 'HJF',
+              category: 'gb_records',
+              title: `批量删除 ${removed.length} 张气体/不在帐单据`,
+              summary: removed.slice(0, 4).map(r => `${r.dept || ''}:${r.gasType || (r.items?.[0]?.name) || r.kind}`).join('、'),
+              count: removed.length,
+              restoreAction: 'gb_records',
+              locateHint: { subTab: state.activeTab || 'queue', rowIds: removed.map(r => r.id) },
+              payload: { records: removed }
+            });
+          }
           state.records = state.records.filter(r => !checkedSet.has(r.id));
           state.checkedIds = [];
           persistState();
@@ -2747,6 +2817,19 @@
     root.querySelectorAll('[data-act-del]').forEach(btn => {
       btn.onclick = () => {
         const id = btn.dataset.actDel;
+        const removed = state.records.find(r => r.id === id);
+        if (removed && WB.Trash) {
+          WB.Trash.push({
+            modId: MOD_ID, modLabel: '气体/不在帐', company: removed.company || 'HJF',
+            category: 'gb_record',
+            title: `删除${removed.kind === 'gas' ? '气体' : '不在帐'}单据：${removed.dept || ''} ${removed.gasType || (removed.items?.[0]?.name) || ''}`.trim(),
+            summary: `${removed.date || ''} · ${removed.dept || ''} ${removed.person || ''} · ${removed.kind === 'gas' ? `${removed.gasType || ''}×${removed.bottles || 0}瓶` : (removed.items || []).map(x => x.name).filter(Boolean).slice(0, 3).join('、')}`,
+            count: 1,
+            restoreAction: 'gb_records',
+            locateHint: { subTab: removed.inLedger ? 'ledger' : 'queue', rowIds: [id] },
+            payload: { records: [removed] }
+          });
+        }
         state.records = state.records.filter(r => r.id !== id);
         state.checkedIds = state.checkedIds.filter(x => x !== id);
         if (state.selectedRecordId === id) state.selectedRecordId = '';
@@ -2756,12 +2839,64 @@
     });
   }
 
+  let _gbMountedRoot = null;
+  if (WB.Trash) {
+    WB.Trash.registerRestorer(MOD_ID, async (item, opts = {}) => {
+      await hydrateState();
+      const act = item.restoreAction;
+      const p = item.payload || {};
+      const hint = item.locateHint || {};
+      if (act === 'gb_records' && Array.isArray(p.records)) {
+        const existIds = new Set(state.records.map(r => r.id));
+        const toAdd = p.records.filter(r => r && !existIds.has(r.id));
+        state.records = [...toAdd, ...state.records];
+        persistState();
+      } else if (act === 'gb_off_items' && Array.isArray(p.items)) {
+        const curNonEmpty = (state.offForm.items || []).filter(r => r && (r.name || r.code || r.model || r.qty));
+        state.offForm.items = [...curNonEmpty, ...p.items];
+      } else if (act === 'gb_auto_rows' && Array.isArray(p.items)) {
+        state.autoRows = [...(state.autoRows || []), ...p.items];
+        persistState();
+      } else {
+        return { ok: false, msg: '未知气体/不在帐恢复类型' };
+      }
+      if (opts.jump) {
+        state.activeTab = hint.subTab || (act === 'gb_off_items' ? 'offbook' : (act === 'gb_auto_rows' ? 'auto' : 'queue'));
+        if (state.activeTab === 'ledger') {
+          state.filterCompany = 'ALL';
+          state.filterKind = 'all';
+          state.filterDateStart = '';
+          state.filterDateEnd = '';
+          state.filterQuery = '';
+        }
+      }
+      if (_gbMountedRoot) {
+        renderModule(_gbMountedRoot);
+        if (opts.jump && Array.isArray(hint.rowIds) && hint.rowIds.length) {
+          setTimeout(() => {
+            const rid = hint.rowIds[0];
+            const el = _gbMountedRoot.querySelector(`[data-act-del="${rid}"], [data-chk-id="${rid}"], [data-lrec="${rid}"]`);
+            const tr = el && el.closest ? (el.closest('tr') || el) : null;
+            if (tr) {
+              tr.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+              tr.style.outline = '2.5px solid #059669';
+              tr.style.backgroundColor = '#bbf7d0';
+              setTimeout(() => { tr.style.outline = ''; tr.style.backgroundColor = ''; }, 2800);
+            }
+          }, 120);
+        }
+      }
+      return { ok: true, msg: item.title };
+    });
+  }
+
   WB.register({
     id: MOD_ID,
     title: '气体/不在帐',
     icon: '⛽',
     desc: '气体/不在帐联单打印与12列总账',
     async mount(container) {
+      _gbMountedRoot = container;
       await hydrateState();
       consumeInboxIfAny(false);
       renderModule(container);

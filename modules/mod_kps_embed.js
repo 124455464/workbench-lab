@@ -15,11 +15,11 @@
             <b style="font-size:13px;">🏗️ KPS 领料核算（PT. KARUNIA PERMAI SENTOSA）</b>
           </div>
           <div style="display:flex;gap:8px;">
-            <a href="./kps_lab_embed.html?v=20261229a" target="_blank" class="btn-sm" style="text-decoration:none;" title="在新标签页全屏打开 KPS 领料核算">↗ 全屏</a>
+            <a href="./kps_lab_embed.html?v=20261229b" target="_blank" class="btn-sm" style="text-decoration:none;" title="在新标签页全屏打开 KPS 领料核算">↗ 全屏</a>
           </div>
         </div>
         <div class="hjf-iframe-shell" style="background:transparent;border:1px solid rgba(203,213,225,0.55);border-radius:10px;overflow:hidden;height:calc(100vh - 175px);min-height:680px;">
-          <iframe id="wb-kps-iframe" src="./kps_lab_embed.html?v=20261229a" allow="clipboard-write; clipboard-read" allowtransparency="true" style="width:100%;height:100%;border:none;display:block;background:transparent;" title="KPS 领料 14 列核算"></iframe>
+          <iframe id="wb-kps-iframe" src="./kps_lab_embed.html?v=20261229b" allow="clipboard-write; clipboard-read" allowtransparency="true" style="width:100%;height:100%;border:none;display:block;background:transparent;" title="KPS 领料 14 列核算"></iframe>
         </div>
       `;
     },
@@ -41,4 +41,24 @@
       else if (excels.length) await cw.handlePageDroppedExcelFiles(excels);
     }
   });
+
+  if (WB.Trash) {
+    WB.Trash.registerRestorer('mod_kps_embed', async (item, opts) => {
+      if (!document.getElementById('wb-kps-iframe') && typeof window.wbEnsurePaneMounted === 'function') {
+        await window.wbEnsurePaneMounted('mod_kps_embed');
+      }
+      const deadline = Date.now() + 5000;
+      let cw = null;
+      while (Date.now() < deadline) {
+        const ifr = document.getElementById('wb-kps-iframe');
+        cw = ifr && ifr.contentWindow;
+        if (cw && typeof cw.__wbRestoreFromTrash === 'function') break;
+        await new Promise(r => setTimeout(r, 100));
+      }
+      if (!cw || typeof cw.__wbRestoreFromTrash !== 'function') {
+        return { ok: false, msg: 'KPS 领料页尚未加载完成，请稍后重试' };
+      }
+      return cw.__wbRestoreFromTrash(item, opts);
+    });
+  }
 })();

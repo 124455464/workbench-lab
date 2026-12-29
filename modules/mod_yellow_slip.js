@@ -1431,8 +1431,33 @@
     recomputePdfDateInfoFromSlips();
   }
 
-  // ===== 独立清空功能（支持清空任意单表 / 仅清空 PDF / 全部清空）=====
+  // ===== 独立清空功能（支持清空任意单表 / 仅清空 PDF / 全部清空，全部自动进 30 天垃圾桶）=====
+  function pushYellowTrash(title, summary, count, restoreAction, payload) {
+    if (!WB.Trash) return;
+    WB.Trash.push({
+      modId: 'mod_yellow_slip',
+      modLabel: '黄单回收核对',
+      company: (typeof getPrimaryBrand === 'function' ? getPrimaryBrand() : (companyMode || 'HJF')).toUpperCase(),
+      category: restoreAction,
+      title,
+      summary,
+      count,
+      restoreAction,
+      locateHint: { companyMode: typeof companyMode !== 'undefined' ? companyMode : 'hjf' },
+      payload: { companyMode: typeof companyMode !== 'undefined' ? companyMode : 'hjf', ...payload }
+    });
+  }
+
   function clearHjfTable() {
+    if (state.rows.length) {
+      pushYellowTrash(
+        `清空黄单主表（${state.rows.length} 行）`,
+        state.sourceName || `共 ${state.rows.length} 行出库黄单记录`,
+        state.rows.length,
+        'ys_hjf_table',
+        { rows: state.rows, origRecHjf: state.origRecHjf, sourceName: state.sourceName, hasHeaderInSource: state.hasHeaderInSource }
+      );
+    }
     rawXlsxMeta.hjf = null;
     state.rows = [];
     state.origRecHjf = [];
@@ -1444,6 +1469,15 @@
   }
 
   function clearOstTable() {
+    if (state.ostRows.length) {
+      pushYellowTrash(
+        `清空 OST 黄单表（${state.ostRows.length} 行）`,
+        state.ostSourceName || `共 ${state.ostRows.length} 行`,
+        state.ostRows.length,
+        'ys_ost_table',
+        { ostRows: state.ostRows, origRecOst: state.origRecOst, ostSourceName: state.ostSourceName, ostHasHeader: state.ostHasHeader }
+      );
+    }
     rawXlsxMeta.ost = null;
     state.ostRows = [];
     state.origRecOst = [];
@@ -1455,6 +1489,15 @@
   }
 
   function clearOffTable() {
+    if (state.offTableRows.length) {
+      pushYellowTrash(
+        `清空不在帐黄单表（${state.offTableRows.length} 行）`,
+        state.offTableSourceName || `共 ${state.offTableRows.length} 行`,
+        state.offTableRows.length,
+        'ys_off_table',
+        { offTableHeaders: state.offTableHeaders, offTableRows: state.offTableRows, origRecOff: state.origRecOff, offTableSourceName: state.offTableSourceName, offManualRecRows: state.offManualRecRows, offReasons: state.offReasons }
+      );
+    }
     rawXlsxMeta.off = null;
     state.offTableHeaders = [];
     state.offTableRows = [];
@@ -1469,6 +1512,22 @@
 
   function clearPdfResults() {
     if (state.scanning) return U.toast('后台正在扫描 PDF，请稍候完成后再清空', 'warn');
+    if (state.scannedPdfNames.length || state.recoveredSet.size || state.offLedgerList.length) {
+      pushYellowTrash(
+        `清空黄单 PDF 扫描结果（${state.recoveredSet.size + state.offLedgerList.length} 单）`,
+        state.scannedPdfNames.join('、') || 'PDF 回收扫描结果',
+        Math.max(1, state.recoveredSet.size + state.offLedgerList.length),
+        'ys_pdf_results',
+        {
+          scannedPdfNames: state.scannedPdfNames,
+          recoveredArr: Array.from(state.recoveredSet),
+          ostRecoveredList: state.ostRecoveredList,
+          offLedgerList: state.offLedgerList,
+          manualConfirmList: state.manualConfirmList,
+          pdfDateInfo: state.pdfDateInfo
+        }
+      );
+    }
     state.scannedPdfNames = [];
     state.recoveredSet = new Set();
     state.ostRecoveredList = [];
@@ -1489,6 +1548,24 @@
 
   function clearEverything() {
     if (state.scanning) return U.toast('后台正在扫描 PDF，请稍候完成后再清空', 'warn');
+    const totalCnt = state.rows.length + state.ostRows.length + state.offTableRows.length + state.recoveredSet.size;
+    if (totalCnt > 0) {
+      pushYellowTrash(
+        `清空全部黄单表与 PDF 记录（共 ${totalCnt} 项）`,
+        [state.sourceName, state.ostSourceName, state.offTableSourceName].filter(Boolean).join(' / ') || '全部黄单台账',
+        totalCnt,
+        'ys_all',
+        {
+          rows: state.rows, origRecHjf: state.origRecHjf, sourceName: state.sourceName, hasHeaderInSource: state.hasHeaderInSource,
+          ostRows: state.ostRows, origRecOst: state.origRecOst, ostSourceName: state.ostSourceName, ostHasHeader: state.ostHasHeader,
+          offTableHeaders: state.offTableHeaders, offTableRows: state.offTableRows, origRecOff: state.origRecOff, offTableSourceName: state.offTableSourceName,
+          offManualRecRows: state.offManualRecRows, offReasons: state.offReasons,
+          scannedPdfNames: state.scannedPdfNames, recoveredArr: Array.from(state.recoveredSet),
+          ostRecoveredList: state.ostRecoveredList, offLedgerList: state.offLedgerList,
+          manualConfirmList: state.manualConfirmList, pdfDateInfo: state.pdfDateInfo
+        }
+      );
+    }
     rawXlsxMeta.hjf = null; rawXlsxMeta.ost = null; rawXlsxMeta.off = null;
     state.rows = []; state.origRecHjf = []; state.sourceName = '';
     state.ostRows = []; state.origRecOst = []; state.ostSourceName = '';
@@ -5625,6 +5702,57 @@
       await hydrateState();
       applyYellowAndReasons();
       refreshIfVisible();
+    });
+  }
+
+  if (WB.Trash) {
+    WB.Trash.registerRestorer('mod_yellow_slip', async (item, opts = {}) => {
+      const p = item.payload || {};
+      const act = item.restoreAction;
+      const targetCo = p.companyMode || 'hjf';
+      const prevCo = companyMode;
+      if (targetCo !== companyMode) {
+        companyMode = targetCo;
+        state._hydrated = false;
+      }
+      await hydrateState();
+      if (act === 'ys_hjf_table' || act === 'ys_all') {
+        state.rows = Array.isArray(p.rows) ? p.rows : [];
+        state.origRecHjf = Array.isArray(p.origRecHjf) ? p.origRecHjf : [];
+        state.sourceName = p.sourceName || '';
+        state.hasHeaderInSource = !!p.hasHeaderInSource;
+      }
+      if (act === 'ys_ost_table' || act === 'ys_all') {
+        state.ostRows = Array.isArray(p.ostRows) ? p.ostRows : [];
+        state.origRecOst = Array.isArray(p.origRecOst) ? p.origRecOst : [];
+        state.ostSourceName = p.ostSourceName || '';
+        state.ostHasHeader = !!p.ostHasHeader;
+      }
+      if (act === 'ys_off_table' || act === 'ys_all') {
+        state.offTableHeaders = Array.isArray(p.offTableHeaders) ? p.offTableHeaders : [];
+        state.offTableRows = Array.isArray(p.offTableRows) ? p.offTableRows : [];
+        state.origRecOff = Array.isArray(p.origRecOff) ? p.origRecOff : [];
+        state.offTableSourceName = p.offTableSourceName || '';
+        state.offManualRecRows = p.offManualRecRows || {};
+        state.offReasons = p.offReasons || {};
+      }
+      if (act === 'ys_pdf_results' || act === 'ys_all') {
+        state.scannedPdfNames = Array.isArray(p.scannedPdfNames) ? p.scannedPdfNames : [];
+        state.recoveredSet = new Set(Array.isArray(p.recoveredArr) ? p.recoveredArr : []);
+        state.ostRecoveredList = Array.isArray(p.ostRecoveredList) ? p.ostRecoveredList : [];
+        state.offLedgerList = Array.isArray(p.offLedgerList) ? p.offLedgerList : [];
+        state.manualConfirmList = Array.isArray(p.manualConfirmList) ? p.manualConfirmList : [];
+        if (p.pdfDateInfo) state.pdfDateInfo = p.pdfDateInfo;
+      }
+      applyYellowAndReasons();
+      persistState();
+      if (!opts.jump && prevCo !== companyMode) {
+        companyMode = prevCo;
+        state._hydrated = false;
+        await hydrateState();
+      }
+      if (activeRoot && activeRoot.isConnected) renderModule(activeRoot);
+      return { ok: true, msg: item.title };
     });
   }
 

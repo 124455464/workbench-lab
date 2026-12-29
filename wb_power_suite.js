@@ -895,7 +895,20 @@
         });
         body.querySelectorAll('.wbm-drop').forEach(btn => {
           btn.onclick = async () => {
+            const dropped = items.find(x => x.id === btn.dataset.id);
             await fetch(`/api/mobile-inbox?id=${encodeURIComponent(btn.dataset.id)}`, { method: 'DELETE' });
+            if (dropped && global.WB && global.WB.Trash) {
+              global.WB.Trash.push({
+                modId: 'wb_mobile_inbox',
+                modLabel: '手机来单',
+                category: 'mobile_item',
+                title: `移除手机来单：${dropped.summary || dropped.fileName || dropped.id}`,
+                summary: `目标模块：${MOD_LABELS[dropped.targetMod] || dropped.targetMod || 'HJF'}`,
+                count: 1,
+                restoreAction: 'mobile_inbox',
+                payload: { item: dropped }
+              });
+            }
             await load();
             pollMobileInbox(false);
           };
@@ -909,7 +922,309 @@
     await load();
   }
 
-  // 被动按钮点击热区采集 + 手机收件箱轻轮询
+  // 注册手机来单垃圾桶恢复器
+  if (global.WB && global.WB.Trash) {
+    global.WB.Trash.registerRestorer('wb_mobile_inbox', async (entry, { jump }) => {
+      const it = entry && entry.payload && entry.payload.item;
+      if (!it) return { ok: false, msg: '手机来单数据缺失' };
+      const r = await fetch('/api/mobile-inbox', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(it)
+      });
+      if (!r.ok) return { ok: false, msg: '云端恢复失败' };
+      pollMobileInbox(false);
+      if (jump) setTimeout(() => openMobileInboxModal(), 60);
+      return { ok: true, msg: `已恢复手机来单：${it.summary || it.fileName || ''}` };
+    });
+  }
+
+  // =========================================================================
+  // 5. 🗑️ 全站垃圾桶（30天自动保留 · 一键静默恢复 & 一键恢复并跳回查看）
+  // =========================================================================
+  function syncTrashBadges(cnt) {
+    const n = Number(cnt != null ? cnt : (global.WB && global.WB.Trash ? global.WB.Trash.count() : 0)) || 0;
+    const b1 = document.getElementById('wb-trash-badge');
+    if (b1) {
+      b1.textContent = n > 99 ? '99+' : String(n);
+      b1.style.display = n > 0 ? 'inline-flex' : 'none';
+    }
+    const b2 = document.getElementById('wb-trash-edge-badge');
+    if (b2) {
+      b2.textContent = n > 99 ? '99+' : String(n);
+      b2.style.display = n > 0 ? 'inline-flex' : 'none';
+    }
+    const btn = document.getElementById('wb-trash-btn');
+    if (btn) {
+      btn.title = n > 0
+        ? `全站垃圾桶：当前有 ${n} 条近 30 天内可恢复的删除记录（点击查看或一键恢复）`
+        : '全站垃圾桶：负责所有删除记录（自动保留 30 天，支持静默恢复与恢复并跳回）';
+    }
+  }
+
+  function buildTrashDetailPreview(item) {
+    const p = item && item.payload;
+    if (!p) return '<div style="color:#94a3b8;font-size:11.5px;">（无额外明细快照）</div>';
+    const lines = [];
+    const pushRows = (label, arr) => {
+      if (!Array.isArray(arr) || !arr.length) return;
+      lines.push(`<div style="font-weight:700;color:#334155;margin-top:4px;">${esc(label)}（共 ${arr.length} 条）：</div>`);
+      arr.slice(0, 10).forEach((r, idx) => {
+        if (Array.isArray(r)) {
+          lines.push(`<div style="font-size:11px;color:#475569;padding-left:8px;">${idx + 1}. ${esc(r.filter(x => x !== '' && x != null).slice(0, 7).join(' | '))}</div>`);
+        } else if (r && typeof r === 'object') {
+          const core = r.row || r;
+          const parts = [
+            core.date || core.cnDate || core.createdAt,
+            core.dept || core.deptPerson || core.procDept,
+            core.person,
+            core.warehouse,
+            core.code,
+            core.name || core.gasType || core.fileName || core.docNo || core.fromRaw,
+            core.qty != null && core.qty !== '' ? `×${core.qty}${core.unit || ''}` : (core.bottles ? `×${core.bottles}瓶` : ''),
+            core.toVal ? `→ ${core.toVal}` : ''
+          ].filter(Boolean);
+          lines.push(`<div style="font-size:11px;color:#475569;padding-left:8px;">${idx + 1}. ${esc(parts.join(' · ') || JSON.stringify(core).slice(0, 110))}</div>`);
+        } else {
+          lines.push(`<div style="font-size:11px;color:#475569;padding-left:8px;">${idx + 1}. ${esc(String(r))}</div>`);
+        }
+      });
+      if (arr.length > 10) {
+        lines.push(`<div style="font-size:11px;color:#64748b;padding-left:8px;">… 还有 ${arr.length - 10} 条，恢复时将完整还原</div>`);
+      }
+    };
+    pushRows('工作台行', p.workRows);
+    pushRows('底表/台账记录', p.masterRows || p.records || p.rows || p.mainRows || p.items);
+    pushRows('自取行', p.selfRows);
+    pushRows('追踪/请购项', p.procItems);
+    pushRows('现存量/对照项', p.stockItems || p.offStockItems || p.p4RefItems);
+    pushRows('车间表/文件', p.workshops || p.pdfFiles);
+    if (!lines.length) {
+      const text = JSON.stringify(p);
+      lines.push(`<div style="font-size:11px;color:#475569;word-break:break-all;">${esc(text.slice(0, 420))}${text.length > 420 ? '…' : ''}</div>`);
+    }
+    return `<div style="margin-top:6px;padding:7px 9px;border-radius:7px;background:#f8fafc;border:1px solid #e2e8f0;max-height:170px;overflow:auto;">${lines.join('')}</div>`;
+  }
+
+  async function openTrashBinModal() {
+    const Trash = global.WB && global.WB.Trash;
+    if (!Trash) return toast('垃圾桶引擎未加载', 'error');
+
+    const { body, close, headerRight } = makeModal(
+      'wb-trash-modal',
+      '🗑️ 全站垃圾桶（近 30 天删除记录）',
+      '支持一键「🤫 静默恢复」或「🎯 恢复并跳回查看」· 解决 Ctrl+Z 失效与旧记录找回 · 满 30 天自动清理',
+      980
+    );
+
+    const btnSync = document.createElement('button');
+    btnSync.className = 'btn-sm';
+    btnSync.textContent = '🔄 刷新云端';
+    headerRight.prepend(btnSync);
+
+    let filterMod = 'ALL';
+    let filterKw = '';
+    const checkedIds = new Set();
+    const expandedIds = new Set();
+
+    function render() {
+      const allItems = Trash.list();
+      const filtered = Trash.list({ modId: filterMod, q: filterKw });
+      syncTrashBadges(allItems.length);
+
+      // 清理失效勾选
+      const visibleIdSet = new Set(filtered.map(x => x.id));
+      Array.from(checkedIds).forEach(id => { if (!visibleIdSet.has(id)) checkedIds.delete(id); });
+
+      // 按模块分组统计
+      const modCounts = new Map();
+      allItems.forEach(it => {
+        const key = it.modId || 'unknown';
+        const prev = modCounts.get(key) || { modId: key, label: it.modLabel || MOD_LABELS[key] || key, cnt: 0 };
+        prev.cnt += 1;
+        modCounts.set(key, prev);
+      });
+
+      const now = Date.now();
+      const modTabsHtml = `
+        <button type="button" class="btn-sm wbt-mod" data-mod="ALL" style="${filterMod === 'ALL' ? 'background:#0f172a;color:#fff;border-color:#0f172a;' : ''}">全部 (${allItems.length})</button>
+        ${Array.from(modCounts.values()).map(m => `
+          <button type="button" class="btn-sm wbt-mod" data-mod="${esc(m.modId)}" style="${filterMod === m.modId ? 'background:#2563eb;color:#fff;border-color:#2563eb;' : ''}">${esc(m.label)} (${m.cnt})</button>
+        `).join('')}
+      `;
+
+      const listHtml = filtered.length
+        ? filtered.map(it => {
+            const remMs = Math.max(0, (Number(it.expiresAt) || (Number(it.deletedAt) + Trash.RETENTION_MS)) - now);
+            const remDays = Math.max(1, Math.ceil(remMs / 86400000));
+            const expiringSoon = remDays <= 3;
+            const isChecked = checkedIds.has(it.id);
+            const isExpanded = expandedIds.has(it.id);
+            return `
+              <div style="border:1px solid ${isChecked ? '#60a5fa' : '#e2e8f0'};border-radius:10px;padding:10px 12px;background:${isChecked ? '#eff6ff' : '#fff'};margin-bottom:8px;">
+                <div style="display:flex;align-items:flex-start;gap:10px;justify-content:space-between;flex-wrap:wrap;">
+                  <div style="display:flex;align-items:flex-start;gap:8px;flex:1;min-width:260px;">
+                    <input type="checkbox" class="wbt-chk" data-id="${esc(it.id)}" ${isChecked ? 'checked' : ''} style="margin-top:4px;cursor:pointer;width:15px;height:15px;"/>
+                    <div style="flex:1;min-width:0;">
+                      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:3px;">
+                        <span class="pill" style="font-size:11px;background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;">${esc(it.modLabel || MOD_LABELS[it.modId] || it.modId)}</span>
+                        ${it.company ? `<span class="pill" style="font-size:11px;background:#f1f5f9;color:#334155;border:1px solid #cbd5e1;">${esc(it.company)}</span>` : ''}
+                        <span style="font-size:11px;color:#64748b;">🕒 ${fmtTime(it.deletedAt)}</span>
+                        <span class="pill" style="font-size:10.5px;background:${expiringSoon ? '#fef2f2' : '#f8fafc'};color:${expiringSoon ? '#b91c1c' : '#64748b'};border:1px solid ${expiringSoon ? '#fecaca' : '#e2e8f0'};">⏳ 剩 ${remDays} 天</span>
+                      </div>
+                      <div style="font-size:13px;font-weight:700;color:#0f172a;word-break:break-word;">${esc(it.title)}</div>
+                      ${it.summary ? `<div style="font-size:11.5px;color:#475569;margin-top:2px;word-break:break-word;">${esc(it.summary)}</div>` : ''}
+                    </div>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:0 0 auto;">
+                    <button type="button" class="btn-sm wbt-detail" data-id="${esc(it.id)}" style="background:#f8fafc;">${isExpanded ? '收起' : '👁️ 详情'}</button>
+                    <button type="button" class="btn-sm wbt-restore-silent" data-id="${esc(it.id)}" style="background:#ecfdf5;color:#047857;border-color:#6ee7b7;font-weight:700;" title="不切换当前页面，悄悄写回原位置并云同步">🤫 静默恢复</button>
+                    <button type="button" class="btn-sm wbt-restore-jump" data-id="${esc(it.id)}" style="background:#2563eb;color:#fff;border-color:#2563eb;font-weight:700;" title="恢复后立即跳转到原模块原位置并绿框高亮给你看">🎯 恢复并跳回</button>
+                    <button type="button" class="btn-sm wbt-remove" data-id="${esc(it.id)}" style="color:#b91c1c;padding:4px 7px;" title="彻底删除，不可找回">✕</button>
+                  </div>
+                </div>
+                ${isExpanded ? buildTrashDetailPreview(it) : ''}
+              </div>
+            `;
+          }).join('')
+        : `<div style="text-align:center;color:#94a3b8;padding:44px 16px;font-size:13px;">
+            ${allItems.length ? '当前筛选条件下无匹配删除记录' : '🗑️ 垃圾桶目前为空 — 以后你在任何模块删行、清空表格或删记录，都会自动留存在这里 30 天'}
+          </div>`;
+
+      body.innerHTML = `
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:space-between;padding:8px 10px;border-radius:9px;background:#f8fafc;border:1px solid #e2e8f0;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">${modTabsHtml}</div>
+          <input type="text" id="wbt-search" value="${esc(filterKw)}" placeholder="🔍 搜索物资名、单号、车间、部门…" style="height:30px;padding:0 10px;border:1px solid #cbd5e1;border-radius:7px;font-size:12px;min-width:210px;background:#fff;"/>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;">
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#334155;cursor:pointer;">
+              <input type="checkbox" id="wbt-chk-all" ${filtered.length && checkedIds.size === filtered.length ? 'checked' : ''}/>
+              <span>全选当前 (${filtered.length})</span>
+            </label>
+            <button type="button" id="wbt-batch-silent" class="btn-sm" ${checkedIds.size ? '' : 'disabled'} style="background:#ecfdf5;color:#047857;border-color:#6ee7b7;font-weight:700;">🤫 批量静默恢复 (${checkedIds.size})</button>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <span style="font-size:11px;color:#64748b;">☁️ 已云同步 · 满 ${Trash.RETENTION_DAYS} 天自动过期清理</span>
+            <button type="button" id="wbt-clear-all" class="btn-sm" ${allItems.length ? '' : 'disabled'} style="color:#b91c1c;border-color:#fecaca;background:#fef2f2;">🔥 清空垃圾桶</button>
+          </div>
+        </div>
+        <div style="flex:1;overflow:auto;padding-right:2px;">${listHtml}</div>
+      `;
+
+      body.querySelectorAll('.wbt-mod').forEach(b => {
+        b.onclick = () => { filterMod = b.dataset.mod; render(); };
+      });
+      const qInp = body.querySelector('#wbt-search');
+      if (qInp) {
+        qInp.oninput = () => {
+          filterKw = qInp.value;
+          const pos = qInp.selectionStart || filterKw.length;
+          render();
+          const q2 = body.querySelector('#wbt-search');
+          if (q2) { q2.focus(); try { q2.setSelectionRange(pos, pos); } catch (_) {} }
+        };
+      }
+      const chkAll = body.querySelector('#wbt-chk-all');
+      if (chkAll) {
+        chkAll.onchange = () => {
+          if (chkAll.checked) filtered.forEach(x => checkedIds.add(x.id));
+          else filtered.forEach(x => checkedIds.delete(x.id));
+          render();
+        };
+      }
+      body.querySelectorAll('.wbt-chk').forEach(cb => {
+        cb.onchange = () => {
+          if (cb.checked) checkedIds.add(cb.dataset.id);
+          else checkedIds.delete(cb.dataset.id);
+          render();
+        };
+      });
+      body.querySelectorAll('.wbt-detail').forEach(b => {
+        b.onclick = () => {
+          const id = b.dataset.id;
+          if (expandedIds.has(id)) expandedIds.delete(id);
+          else expandedIds.add(id);
+          render();
+        };
+      });
+      body.querySelectorAll('.wbt-restore-silent').forEach(b => {
+        b.onclick = async () => {
+          b.disabled = true;
+          b.textContent = '恢复中…';
+          const res = await Trash.restore(b.dataset.id, { jump: false });
+          if (res && res.ok) {
+            toast(`🤫 已静默恢复：${res.msg || ''}`, 'success');
+            render();
+          } else {
+            toast(`❌ 恢复失败：${(res && res.msg) || '未知错误'}`, 'error');
+            render();
+          }
+        };
+      });
+      body.querySelectorAll('.wbt-restore-jump').forEach(b => {
+        b.onclick = async () => {
+          b.disabled = true;
+          b.textContent = '跳回中…';
+          const id = b.dataset.id;
+          close();
+          const res = await Trash.restore(id, { jump: true });
+          if (res && res.ok) {
+            toast(`🎯 已恢复并跳回：${res.msg || ''}`, 'success');
+          } else {
+            toast(`❌ 恢复失败：${(res && res.msg) || '未知错误'}`, 'error');
+          }
+        };
+      });
+      body.querySelectorAll('.wbt-remove').forEach(b => {
+        b.onclick = async () => {
+          await Trash.remove(b.dataset.id);
+          toast('已彻底删除该条垃圾桶记录', 'info');
+          render();
+        };
+      });
+      const btnBatch = body.querySelector('#wbt-batch-silent');
+      if (btnBatch) {
+        btnBatch.onclick = async () => {
+          const ids = Array.from(checkedIds);
+          if (!ids.length) return;
+          btnBatch.disabled = true;
+          btnBatch.textContent = '批量恢复中…';
+          const { okCount, failCount } = await Trash.restoreMany(ids, { jump: false });
+          checkedIds.clear();
+          toast(`🤫 批量静默恢复完成：成功 ${okCount} 条${failCount ? `，失败 ${failCount} 条` : ''}`, failCount ? 'warn' : 'success');
+          render();
+        };
+      }
+      const btnClear = body.querySelector('#wbt-clear-all');
+      if (btnClear) {
+        btnClear.onclick = async () => {
+          if (!confirm(`确认彻底清空垃圾桶里的全部 ${allItems.length} 条记录吗？清空后将无法从垃圾桶恢复。`)) return;
+          await Trash.clearAll();
+          checkedIds.clear();
+          toast('🔥 垃圾桶已清空', 'info');
+          render();
+        };
+      }
+    }
+
+    btnSync.onclick = async () => {
+      btnSync.disabled = true;
+      btnSync.textContent = '⏳ 同步中…';
+      await Trash.hydrate(true);
+      btnSync.disabled = false;
+      btnSync.textContent = '🔄 刷新云端';
+      render();
+      toast('已与云端垃圾桶同步', 'success');
+    };
+
+    render();
+    Trash.hydrate(true).then(() => {
+      if (document.getElementById('wb-trash-modal')) render();
+    });
+  }
+
+  // 被动按钮点击热区采集 + 手机收件箱轻轮询 + 垃圾桶角标同步
   if (typeof document !== 'undefined' && !global.__wbPowerSuiteBound) {
     global.__wbPowerSuiteBound = true;
     document.addEventListener('click', e => {
@@ -925,10 +1240,16 @@
       } catch (_) {}
     }, true);
 
+    if (global.WB && global.WB.Trash) {
+      global.WB.Trash.onChange(cnt => syncTrashBadges(cnt));
+      document.addEventListener('DOMContentLoaded', () => syncTrashBadges());
+    }
+
     setTimeout(() => {
       if (global.WB && global.WB.Memory) global.WB.Memory.hydrate(false);
+      if (global.WB && global.WB.Trash) global.WB.Trash.hydrate(false).then(() => syncTrashBadges());
       pollMobileInbox(false);
-    }, 2500);
+    }, 2000);
     setInterval(() => {
       if (document.visibilityState === 'visible') pollMobileInbox(true);
     }, 15000);
@@ -942,6 +1263,8 @@
     openSnapshotTimeMachineModal,
     openDailyHealthRadarModal,
     openMobileInboxModal,
+    openTrashBinModal,
+    syncTrashBadges,
     pollMobileInbox
   };
 })(window);

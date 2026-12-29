@@ -199,6 +199,39 @@
       display: flex; flex-direction: column; gap: 6px;
     }
     .wb-side-footer #wb-sync-pill { display: block; text-align: center; }
+    .wb-trash-side-btn {
+      width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      padding: 7px 11px; border-radius: 8px; cursor: pointer;
+      background: #fef2f2; border: 1px solid #fecaca; color: #991b1b;
+      font-size: 12.5px; font-weight: 700;
+      transition: background-color 150ms ease, border-color 150ms ease, transform 150ms ease;
+    }
+    .wb-trash-side-btn:hover { background: #fee2e2; border-color: #f87171; color: #7f1d1d; transform: translateY(-1px); }
+    .wb-trash-badge {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-width: 20px; height: 18px; padding: 0 6px; border-radius: 999px;
+      background: #dc2626; color: #fff; font-size: 10.5px; font-weight: 800; line-height: 1;
+    }
+    .wb-trash-edge-zone {
+      position: fixed; left: 0; bottom: 18px; z-index: 9790;
+      display: flex; align-items: center; cursor: pointer;
+    }
+    .wb-trash-edge-handle {
+      min-width: 30px; height: 38px; padding: 0 7px 0 6px; border-radius: 0 11px 11px 0;
+      background: rgba(255, 255, 255, .92); color: #991b1b;
+      backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+      display: inline-flex; align-items: center; gap: 4px;
+      font-size: 14px; font-weight: 700; line-height: 1;
+      border: 1px solid rgba(248, 113, 113, .45); border-left: none;
+      box-shadow: 2px 3px 10px rgba(15, 23, 42, .12);
+      transition: background-color 160ms ease, color 160ms ease, padding 160ms ease, opacity 160ms ease;
+    }
+    .wb-trash-edge-zone:hover .wb-trash-edge-handle {
+      background: #dc2626; color: #fff; border-color: #b91c1c; padding-right: 10px;
+    }
+    .wb-trash-edge-zone:hover .wb-trash-badge { background: #fff; color: #b91c1c; }
+    body.wb-side-open .wb-trash-edge-zone,
+    body.wb-side-pinned .wb-trash-edge-zone { opacity: 0; pointer-events: none; }
     .wb-content-wrap { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 
     .mod-pane { display: none; }
@@ -1120,11 +1153,22 @@
   <div id="wb-side-edge-zone" class="wb-side-edge-zone" title="鼠标划入展开模块导航">
     <div class="wb-side-edge-handle">›</div>
   </div>
+  <!-- 左下角垃圾桶快捷入口（侧栏收起时贴左边框下方显示，展开/固定侧栏时自动隐去由侧栏底部承接） -->
+  <div id="wb-trash-edge-zone" class="wb-trash-edge-zone" title="全站垃圾桶：近 30 天内所有删除记录，一键静默恢复或跳回查看">
+    <div class="wb-trash-edge-handle">
+      <span>🗑️</span>
+      <span id="wb-trash-edge-badge" class="wb-trash-badge" style="display:none;">0</span>
+    </div>
+  </div>
 
   <div class="wb-shell">
     <aside id="wb-sidebar" class="wb-sidebar">
       <div id="wb-side-groups"></div>
       <div class="wb-side-footer">
+        <button type="button" id="wb-trash-btn" class="wb-trash-side-btn" title="全站垃圾桶：负责所有删除记录（自动保留 30 天，支持静默恢复与恢复并跳回）">
+          <span>🗑️ 垃圾桶 <span style="font-size:10.5px;font-weight:500;opacity:.75;">(30天)</span></span>
+          <span id="wb-trash-badge" class="wb-trash-badge" style="display:none;">0</span>
+        </button>
         <span id="wb-sync-pill" class="btn-sm" title="点击配置跨电脑实时云同步（Cloudflare D1 后端）" style="width:100%;justify-content:center;background:#ecfdf5;border-color:#6ee7b7;color:#047857;cursor:pointer;">☁️ 实时运输已就绪</span>
         <div style="display:flex;gap:6px;">
           <button type="button" id="wb-mem-btn" class="btn-sm" style="flex:1;justify-content:center;background:#f8fafc;border-color:#cbd5e1;color:#334155;">🧹 内存</button>
@@ -1144,21 +1188,21 @@
   <!-- Excel 样式保留导出引擎 (ExcelJS 本地托管) -->
   <script defer src="./vendor/exceljs.min.js"></script>
   <!-- 核心公共库 -->
-  <script src="./core_utils.js?v=20261229a"></script>
-  <script src="./wb_power_suite.js?v=20261229a"></script>
+  <script src="./core_utils.js?v=20261229b"></script>
+  <script src="./wb_power_suite.js?v=20261229b"></script>
   <!-- 8 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
-  <script src="./modules/mod_hjf_embed.js?v=20261229a"></script>
-  <script src="./modules/mod_kps_embed.js?v=20261229a"></script>
-  <script src="./modules/mod_ost_embed.js?v=20261229a"></script>
-  <script src="./modules/mod_16col_yellow.js?v=20261228d"></script>
-  <script src="./modules/mod_yellow_slip.js?v=20261228d"></script>
-  <script src="./modules/mod_photo_check.js?v=20261228d"></script>
-  <script src="./modules/mod_stagnant.js?v=20261228c"></script>
+  <script src="./modules/mod_hjf_embed.js?v=20261229b"></script>
+  <script src="./modules/mod_kps_embed.js?v=20261229b"></script>
+  <script src="./modules/mod_ost_embed.js?v=20261229b"></script>
+  <script src="./modules/mod_16col_yellow.js?v=20261229b"></script>
+  <script src="./modules/mod_yellow_slip.js?v=20261229b"></script>
+  <script src="./modules/mod_photo_check.js?v=20261229b"></script>
+  <script src="./modules/mod_stagnant.js?v=20261229b"></script>
   <script src="./modules/ost_ledger_v41.js?v=20261226b"></script>
-  <script src="./modules/mod_ost.js?v=20261220e"></script>
-  <script src="./modules/mod_laobao.js?v=20261228d"></script>
+  <script src="./modules/mod_ost.js?v=20261229b"></script>
+  <script src="./modules/mod_laobao.js?v=20261229b"></script>
   <script src="./vendor/hjf_logo_b64.js?v=20261222b"></script>
-  <script src="./modules/mod_gas_borrow.js?v=20261229a"></script>
+  <script src="./modules/mod_gas_borrow.js?v=20261229b"></script>
 
   <script>
     window.addEventListener('error', function (ev) {
@@ -1727,6 +1771,7 @@
           { title: '🔍 搜索 (Ctrl+K)', run: () => { const b = document.getElementById('wb-search-pill'); if (b) b.click(); } },
           { title: '↩ 撤回', run: () => { if (activeId === 'mod_hjf_embed') sendHjfCmd('undo'); else if (activeId === 'mod_kps_embed') sendKpsCmd('undo'); else if (activeId === 'mod_ost_embed') sendOstEmbedCmd('undo'); else if (WB.Undo) WB.Undo.undo(activeId); } },
           { title: '↪ 重做', run: () => { if (activeId === 'mod_hjf_embed') sendHjfCmd('redo'); else if (activeId === 'mod_kps_embed') sendKpsCmd('redo'); else if (activeId === 'mod_ost_embed') sendOstEmbedCmd('redo'); else if (WB.Undo) WB.Undo.redo(activeId); } },
+          { title: '🗑️ 垃圾桶（近30天）', run: () => { if (window.WBPower && window.WBPower.openTrashBinModal) window.WBPower.openTrashBinModal(); } },
           { title: '☁️ 云同步', run: () => { const s = document.getElementById('wb-sync-pill'); if (s) s.click(); } },
           { title: '🧹 清内存', run: () => openMemoryManagerModal() },
           { title: '⚙️ 平台设置', run: () => openSettingsModal() }
@@ -1954,6 +1999,24 @@
       }
       window.wbSwitchTabWithFiles = switchTab;
       window.__wbGetActiveModId = () => activeId;
+      window.wbEnsurePaneMounted = async function (id) {
+        if (!WB.modules[id]) return null;
+        if (mountedPanes[id]) return mountedPanes[id];
+        const main = document.getElementById('main-container');
+        if (!main) return null;
+        const pane = document.createElement('div');
+        pane.className = 'mod-pane';
+        pane.dataset.modId = id;
+        main.appendChild(pane);
+        mountedPanes[id] = pane;
+        try {
+          await WB.modules[id].mount(pane);
+          delete modErrors[id];
+        } catch (err) {
+          modErrors[id] = err.message;
+        }
+        return pane;
+      };
 
       /** 全局智能文件路由器：图片默认走高阶 AI 视觉识别内容并精准决定位置，Excel 读表头/Sheet 特征分流 */
       const ROUTABLE_MODS = [
@@ -2759,10 +2822,24 @@
         }
       });
 
+      [
+        ['wb-trash-btn', 'openTrashBinModal'],
+        ['wb-trash-edge-zone', 'openTrashBinModal']
+      ].forEach(([btnId, fnName]) => {
+        const b = document.getElementById(btnId);
+        if (b) {
+          b.onclick = () => {
+            if (window.WBPower && typeof window.WBPower[fnName] === 'function') {
+              window.WBPower[fnName]();
+            }
+          };
+        }
+      });
+
       // 全局 Ctrl+V 粘贴纯截图 → 默认走顶部 AI 智能识别并自动分流（输入框/弹窗打开时自动避让绝不误触）
       document.addEventListener('paste', e => {
         if (!WB.ScreenshotOcr || typeof WB.ScreenshotOcr.extractPureClipboardImages !== 'function') return;
-        if (document.querySelector('.modal-overlay[style*="flex"], #wb-route-modal, #wb-ai-hist-modal, #wb-mem-brain-modal, #wb-snap-modal, #wb-radar-modal, #wb-mobile-inbox-modal')) return;
+        if (document.querySelector('.modal-overlay[style*="flex"], #wb-route-modal, #wb-ai-hist-modal, #wb-mem-brain-modal, #wb-snap-modal, #wb-radar-modal, #wb-mobile-inbox-modal, #wb-trash-modal')) return;
         const imgs = WB.ScreenshotOcr.extractPureClipboardImages(e);
         if (!imgs.length) return;
         e.preventDefault();

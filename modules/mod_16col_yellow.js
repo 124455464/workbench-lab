@@ -1368,13 +1368,39 @@
   function deleteOffbookRow(rowId) {
     const idx = offState.excelRows.findIndex(r => r && r.id === rowId);
     if (idx >= 0) {
-      offState.excelRows.splice(idx, 1);
+      const [removed] = offState.excelRows.splice(idx, 1);
+      if (removed && WB.Trash) {
+        WB.Trash.push({
+          modId: 'mod_16col_yellow', modLabel: '出库整理与配送', company: '不在帐',
+          category: 'offbook_row',
+          title: `删除不在帐行：${removed.name || removed.code || rowId}`,
+          summary: `${removed.cnDate || removed.isoDate || ''} · ${removed.deptPerson || ''} · ${removed.name || ''}${removed.qty ? '×' + removed.qty : ''}`,
+          count: 1,
+          restoreAction: 'm16_off_rows',
+          locateHint: { companyMode: 'offbook', rowId },
+          payload: { rows: [removed] }
+        });
+      }
       persistState('offbook');
       return true;
     }
-    if (offState.linkedRows.some(r => r && r.id === rowId)) {
+    const linked = offState.linkedRows.find(r => r && r.id === rowId);
+    if (linked) {
+      const prevOv = offState.linkedOverrides[rowId] ? { ...offState.linkedOverrides[rowId] } : null;
       if (!offState.hiddenLinkedIds.includes(rowId)) offState.hiddenLinkedIds.push(rowId);
       delete offState.linkedOverrides[rowId];
+      if (WB.Trash) {
+        WB.Trash.push({
+          modId: 'mod_16col_yellow', modLabel: '出库整理与配送', company: '不在帐',
+          category: 'offbook_linked',
+          title: `移除联动不在帐行：${linked.name || linked.code || rowId}`,
+          summary: `${linked.cnDate || linked.isoDate || ''} · ${linked.deptPerson || ''} · ${linked.name || ''}`,
+          count: 1,
+          restoreAction: 'm16_unhide_linked',
+          locateHint: { companyMode: 'offbook', rowId },
+          payload: { rowId, override: prevOv }
+        });
+      }
       persistState('offbook');
       return true;
     }
@@ -2147,6 +2173,18 @@
       const offP4Clr = root.querySelector('#off-p4-clr');
       if (offP4Clr) {
         offP4Clr.onclick = () => {
+          if (offState.p4RefItems.length && WB.Trash) {
+            WB.Trash.push({
+              modId: 'mod_16col_yellow', modLabel: '出库整理与配送', company: 'P4',
+              category: 'p4_ref_clear',
+              title: `清空 P4 对照库（${offState.p4RefItems.length} 项）`,
+              summary: offState.p4RefSource || offState.p4RefItems.slice(0, 4).map(x => x.name || x.code).join('、'),
+              count: offState.p4RefItems.length,
+              restoreAction: 'm16_p4_ref',
+              locateHint: { companyMode: 'offbook' },
+              payload: { p4RefItems: offState.p4RefItems, p4RefSource: offState.p4RefSource }
+            });
+          }
           offState.p4RefItems = [];
           offState.p4RefSource = '';
           rebuildP4RefSets();
@@ -2162,6 +2200,18 @@
       };
       root.querySelector('#off-exp-btn').onclick = () => exportOffbookWorkbook();
       root.querySelector('#off-clr-btn').onclick = () => {
+        if (offState.excelRows.length && WB.Trash) {
+          WB.Trash.push({
+            modId: 'mod_16col_yellow', modLabel: '出库整理与配送', company: '不在帐',
+            category: 'offbook_clear',
+            title: `清空不在帐导入表（${offState.excelRows.length} 行）`,
+            summary: offState.sourceName || offState.excelRows.slice(0, 4).map(x => x.name || x.code).join('、'),
+            count: offState.excelRows.length,
+            restoreAction: 'm16_off_rows',
+            locateHint: { companyMode: 'offbook' },
+            payload: { rows: offState.excelRows, sourceName: offState.sourceName }
+          });
+        }
         offState.excelRows = [];
         offState.sourceName = '';
         persistState('offbook');
@@ -2351,6 +2401,18 @@
       renderModule(root);
     };
     root.querySelector('#btn-clear-dedup').onclick = () => {
+      if (seenTotal && WB.Trash) {
+        WB.Trash.push({
+          modId: 'mod_16col_yellow', modLabel: '出库整理与配送', company: modeTitle,
+          category: 'dedup_reset',
+          title: `重置 ${modeTitle} 防重指纹（${seenTotal} 条）`,
+          summary: `${modeTitle} 历史防重记录`,
+          count: seenTotal,
+          restoreAction: 'm16_dedup',
+          locateHint: { companyMode },
+          payload: { companyMode, seenCounts: st.seenCounts }
+        });
+      }
       st.seenCounts = {};
       st.lastSkippedCount = 0;
       persistState(companyMode);
@@ -2358,6 +2420,18 @@
       U.toast(`已重置 ${modeTitle} 防重`, 'success');
     };
     root.querySelector('#btn-clear-table').onclick = () => {
+      if ((st.mainRows.length || st.selfRows.length) && WB.Trash) {
+        WB.Trash.push({
+          modId: 'mod_16col_yellow', modLabel: '出库整理与配送', company: modeTitle,
+          category: 'table_clear',
+          title: `清空 ${modeTitle} 出库单（主表 ${st.mainRows.length} 行 / 自取 ${st.selfRows.length} 行）`,
+          summary: st.sourceName || st.mainRows.slice(0, 3).map(r => (r || []).slice(0, 5).filter(Boolean).join(' ')).join('；'),
+          count: st.mainRows.length + st.selfRows.length,
+          restoreAction: 'm16_table',
+          locateHint: { companyMode },
+          payload: { companyMode, mainRows: st.mainRows, selfRows: st.selfRows, sourceName: st.sourceName }
+        });
+      }
       st.mainRows = [];
       st.selfRows = [];
       st.sourceName = '';
@@ -2431,12 +2505,76 @@
     });
   }
 
+  let _m16Root = null;
+  if (WB.Trash) {
+    WB.Trash.registerRestorer('mod_16col_yellow', async (item, opts = {}) => {
+      const act = item.restoreAction;
+      const p = item.payload || {};
+      const hint = item.locateHint || {};
+      if (act === 'm16_off_rows' && Array.isArray(p.rows)) {
+        await hydrateOffbook(true);
+        const existIds = new Set(offState.excelRows.map(r => r && r.id));
+        const toAdd = p.rows.filter(r => r && (!r.id || !existIds.has(r.id)));
+        offState.excelRows = [...toAdd, ...offState.excelRows];
+        if (!offState.sourceName && p.sourceName) offState.sourceName = p.sourceName;
+        persistState('offbook');
+      } else if (act === 'm16_unhide_linked' && p.rowId) {
+        await hydrateOffbook(true);
+        offState.hiddenLinkedIds = offState.hiddenLinkedIds.filter(id => id !== p.rowId);
+        if (p.override) offState.linkedOverrides[p.rowId] = p.override;
+        persistState('offbook');
+      } else if (act === 'm16_p4_ref' && Array.isArray(p.p4RefItems)) {
+        await hydrateOffbook(true);
+        offState.p4RefItems = p.p4RefItems;
+        offState.p4RefSource = p.p4RefSource || '';
+        rebuildP4RefSets();
+        persistState('offbook');
+      } else if (act === 'm16_table' && p.companyMode) {
+        await hydrateBucket(p.companyMode);
+        const st = getState(p.companyMode);
+        st.mainRows = Array.isArray(p.mainRows) ? p.mainRows : [];
+        st.selfRows = Array.isArray(p.selfRows) ? p.selfRows : [];
+        if (p.sourceName) st.sourceName = p.sourceName;
+        st.page = 1;
+        persistState(p.companyMode);
+      } else if (act === 'm16_dedup' && p.companyMode) {
+        await hydrateBucket(p.companyMode);
+        const st = getState(p.companyMode);
+        st.seenCounts = { ...(st.seenCounts || {}), ...(p.seenCounts || {}) };
+        persistState(p.companyMode);
+      } else {
+        return { ok: false, msg: '未知 16 列模块恢复类型' };
+      }
+      if (opts.jump && hint.companyMode) {
+        companyMode = hint.companyMode;
+        if (hint.companyMode === 'offbook') offState.activeGroup = 'all';
+      }
+      if (_m16Root) {
+        renderModule(_m16Root);
+        if (opts.jump && hint.rowId) {
+          setTimeout(() => {
+            const el = _m16Root.querySelector(`[data-off-id="${hint.rowId}"], [data-off-del-id="${hint.rowId}"]`);
+            const tr = el && el.closest ? (el.closest('tr') || el) : null;
+            if (tr) {
+              tr.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+              tr.style.outline = '2.5px solid #059669';
+              tr.style.backgroundColor = '#bbf7d0';
+              setTimeout(() => { tr.style.outline = ''; tr.style.backgroundColor = ''; }, 2800);
+            }
+          }, 120);
+        }
+      }
+      return { ok: true, msg: item.title };
+    });
+  }
+
   WB.register({
     id: 'mod_16col_yellow',
     icon: '📦',
     title: '出库整理与配送',
     async mount(container) {
       this._root = container;
+      _m16Root = container;
       renderModule(container);
       await Promise.all([hydrateBucket('hjf'), hydrateBucket('ost'), hydrateBucket('ost_vnext'), hydrateBucket('kps'), hydrateBucket('bjl'), hydrateBucket('ckm'), hydrateOffbook(true)]);
       await syncHjfStockLocIndex(true);

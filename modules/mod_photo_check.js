@@ -2189,6 +2189,18 @@
 
     const btnClrTickets = root.querySelector('#p-clear-tickets');
     if (btnClrTickets) btnClrTickets.onclick = () => {
+      if (state.tickets.length && WB.Trash) {
+        WB.Trash.push({
+          modId: 'mod_photo_check', modLabel: '出库PDF核对', company: brand,
+          category: 'pc_tickets',
+          title: `清空 ${brand} 照片核对底表（${state.tickets.length} 单）`,
+          summary: state.sourceLabel || `${state.startDate || ''} ~ ${state.endDate || ''}`,
+          count: state.tickets.length,
+          restoreAction: 'pc_tickets',
+          locateHint: { companyMode },
+          payload: { companyMode, tickets: state.tickets, availDates: state.availDates, startDate: state.startDate, endDate: state.endDate, sourceLabel: state.sourceLabel }
+        });
+      }
       state.tickets = [];
       state.availDates = [];
       state.startDate = '';
@@ -2200,6 +2212,18 @@
     };
     const btnClrPdfs = root.querySelector('#p-clear-pdfs');
     if (btnClrPdfs) btnClrPdfs.onclick = () => {
+      if (state.pdfPages.length && WB.Trash) {
+        WB.Trash.push({
+          modId: 'mod_photo_check', modLabel: '出库PDF核对', company: brand,
+          category: 'pc_pdfs',
+          title: `清空 ${brand} 全部出库 PDF（${state.pdfPages.length} 页）`,
+          summary: Array.from(new Set(state.pdfPages.map(p => p.fileName).filter(Boolean))).join('、'),
+          count: state.pdfPages.length,
+          restoreAction: 'pc_pdfs',
+          locateHint: { companyMode },
+          payload: { companyMode, pdfPages: state.pdfPages }
+        });
+      }
       state.pdfPages = [];
       state.activePageIdx = 0;
       state.scanLog = '';
@@ -2215,6 +2239,19 @@
       btn.onclick = () => {
         const fn = pdfFileNames[Number(btn.dataset.idx)];
         if (!fn) return;
+        const removedPages = state.pdfPages.filter(p => p.fileName === fn);
+        if (removedPages.length && WB.Trash) {
+          WB.Trash.push({
+            modId: 'mod_photo_check', modLabel: '出库PDF核对', company: brand,
+            category: 'pc_pdf_file',
+            title: `移除出库 PDF：${fn}（${removedPages.length} 页）`,
+            summary: fn,
+            count: removedPages.length,
+            restoreAction: 'pc_pdfs',
+            locateHint: { companyMode },
+            payload: { companyMode, pdfPages: removedPages, append: true }
+          });
+        }
         state.pdfPages = state.pdfPages.filter(p => p.fileName !== fn);
         state.pdfPages.forEach((p, i) => { p.pageNum = i + 1; });
         state.activePageIdx = 0;
@@ -2334,6 +2371,42 @@
 
   if (WB.Bus && typeof WB.Bus.on === 'function') {
     WB.Bus.on('yellow:pdf-scanned', payload => ingestYellowScannedBatch(payload, true));
+  }
+
+  if (WB.Trash) {
+    WB.Trash.registerRestorer('mod_photo_check', async (item, opts = {}) => {
+      const p = item.payload || {};
+      const act = item.restoreAction;
+      const targetCo = p.companyMode || 'hjf';
+      const prevCo = companyMode;
+      if (targetCo !== companyMode) {
+        companyMode = targetCo;
+        state._hydrated = false;
+      }
+      await hydrateState();
+      if (act === 'pc_tickets' && Array.isArray(p.tickets)) {
+        state.tickets = p.tickets;
+        state.availDates = Array.isArray(p.availDates) ? p.availDates : [];
+        state.startDate = p.startDate || '';
+        state.endDate = p.endDate || '';
+        state.sourceLabel = p.sourceLabel || '';
+      } else if (act === 'pc_pdfs' && Array.isArray(p.pdfPages)) {
+        state.pdfPages = p.append ? [...(state.pdfPages || []), ...p.pdfPages] : p.pdfPages;
+        state.pdfPages.forEach((pg, i) => { pg.pageNum = i + 1; });
+        if (state.pdfPages.length > 0 && typeof runAutoMatchScoped === 'function') runAutoMatchScoped();
+        if (typeof savePdfPagesLocal === 'function') savePdfPagesLocal();
+      } else {
+        return { ok: false, msg: '未知出库照片核对恢复类型' };
+      }
+      persistState();
+      if (!opts.jump && prevCo !== companyMode) {
+        companyMode = prevCo;
+        state._hydrated = false;
+        await hydrateState();
+      }
+      if (activeRoot && activeRoot.isConnected) renderModule(activeRoot);
+      return { ok: true, msg: item.title };
+    });
   }
 
   WB.register({

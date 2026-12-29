@@ -284,7 +284,56 @@ function walkJs(dir) {
   assert.strictEqual(st.usageStats.tabs.mod_hjf_embed.count, 1);
   assert.strictEqual(st.usageStats.fieldEdits['mod_hjf_embed::name_to_code'].count, 5);
 
-  console.log('[Iron 7/7] WB.Memory strict 5x rule + hotspot telemetry + Power Suite & m.html PASSED');
+  // 白盒实测 WB.Trash：左侧栏入口 + 30天自动过期清理 + 静默恢复 / 恢复并跳回双模式 + 记忆规则联动
+  const idxHtml = fs.readFileSync('index.html', 'utf8');
+  assert.ok(idxHtml.includes('id="wb-trash-btn"') && idxHtml.includes('id="wb-trash-edge-zone"'), 'index.html must mount left-sidebar bottom Trash Bin button & edge trigger');
+
+  const T = memCtx.WB.Trash;
+  memCtx.WB.Store.save = async () => {};
+  assert.strictEqual(T.RETENTION_DAYS, 30, 'Trash retention must be strictly 30 days');
+  let badgeEvents = 0;
+  T.onChange(() => { badgeEvents++; });
+  let jumpedTo = '';
+  memCtx.wbSwitchTabWithFiles = (mod) => { jumpedTo = mod; };
+  const restoreLog = [];
+  T.registerRestorer('mod_hjf_embed', async (item, opts) => {
+    restoreLog.push({ id: item.id, jump: !!opts.jump });
+    return { ok: true, msg: 'ok' };
+  });
+
+  // 29天前记录必须保留，31天前记录必须自动过期清理
+  const nowMs = Date.now();
+  const kept29 = T.push({ modId: 'mod_hjf_embed', modLabel: 'HJF出库', title: '29天前旧删行', deletedAt: nowMs - 29 * 86400000, payload: { workRows: [{ name: '螺栓' }] } });
+  const old31 = T.push({ modId: 'mod_hjf_embed', modLabel: 'HJF出库', title: '31天前过期删行', deletedAt: nowMs - 31 * 86400000, payload: { workRows: [{ name: '旧项' }] } });
+  const activeList = T.list();
+  assert.ok(activeList.some(x => x.id === kept29.id), '29-day-old item must remain in Trash');
+  assert.ok(!activeList.some(x => x.id === old31.id), '31-day-old item must be auto-purged (>30 days)');
+  assert.ok(badgeEvents > 0, 'Trash onChange listeners must fire for sidebar badge');
+
+  // 静默恢复：绝不切页，jump=false，恢复后从垃圾桶移出
+  const freshItem = T.push({ modId: 'mod_hjf_embed', modLabel: 'HJF出库', title: '静默恢复测试', payload: { workRows: [{ name: '电焊条' }] } });
+  jumpedTo = '';
+  const rSilent = await T.restore(freshItem.id, { jump: false });
+  assert.strictEqual(rSilent.ok, true, 'Silent restore must succeed');
+  assert.strictEqual(jumpedTo, '', 'Silent restore must NOT switch tabs');
+  assert.strictEqual(restoreLog[restoreLog.length - 1].jump, false);
+  assert.ok(!T.getById(freshItem.id), 'Restored item must be removed from Trash');
+
+  // 恢复并跳回：必须切到目标模块并传递 jump=true
+  const rJump = await T.restore(kept29.id, { jump: true });
+  assert.strictEqual(rJump.ok, true, 'Jump-back restore must succeed');
+  assert.strictEqual(jumpedTo, 'mod_hjf_embed', 'Jump-back restore must switch to target module');
+  assert.strictEqual(restoreLog[restoreLog.length - 1].jump, true);
+
+  // 删除记忆规则自动进垃圾桶并可一键恢复
+  M.deleteRule(hit.key);
+  const memTrash = T.list({ modId: 'wb_memory' });
+  assert.strictEqual(memTrash.length, 1, 'Deleting memory rule must push to Trash');
+  const rMem = await T.restore(memTrash[0].id, { jump: false });
+  assert.strictEqual(rMem.ok, true, 'Memory rule must restore cleanly from Trash');
+  assert.strictEqual(M.lookup('name_to_code', '车间大锤')?.toVal, '05000123456', 'Restored memory rule must become active again');
+
+  console.log('[Iron 7/7] WB.Memory strict 5x + WB.Trash 30-day & dual restore + Power Suite PASSED');
 }
 
 console.log('ALL 7 IRON-LAW REGRESSION SUITES PASSED!');

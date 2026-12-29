@@ -2432,6 +2432,18 @@
     const btnClrStock = root.querySelector('#o-clr-stock');
     if (btnClrStock) btnClrStock.onclick = e => {
       e.stopPropagation();
+      if (state.stockMap.size && WB.Trash) {
+        WB.Trash.push({
+          modId: 'mod_ost', modLabel: 'OST 每日/P9', company: 'OST',
+          category: 'ost_stock',
+          title: `清空 OST 现存量底表（${state.stockCount} 条 / ${state.stockMap.size} 编码）`,
+          summary: `${state.stockMap.size} 个存货编码`,
+          count: state.stockCount || state.stockMap.size,
+          restoreAction: 'ost_stock',
+          locateHint: { subTab: state.subTab },
+          payload: { stockEntries: Array.from(state.stockMap.entries()), stockCount: state.stockCount }
+        });
+      }
       state.stockMap = new Map();
       window.__wbOstStockMap = state.stockMap;
       state.stockCount = 0;
@@ -2445,6 +2457,23 @@
     };
     const btnClrDaily = root.querySelector('#o-clr-daily');
     if (btnClrDaily) btnClrDaily.onclick = () => {
+      if ((state.dailyRawRows.length || state.dailyFileName) && WB.Trash) {
+        WB.Trash.push({
+          modId: 'mod_ost', modLabel: 'OST 每日/P9', company: 'OST',
+          category: 'ost_daily',
+          title: `清空 OST 每日申报单：${state.dailyFileName || '申报单'}`,
+          summary: `共 ${state.dailyRawRows.length} 行（日期：${state.dailyTargetDate || '全部'}）`,
+          count: Math.max(1, state.dailyRawRows.length),
+          restoreAction: 'ost_daily',
+          locateHint: { subTab: 'daily' },
+          payload: {
+            dailySheets: state.dailySheets, dailySheetNames: state.dailySheetNames, dailyActiveSheet: state.dailyActiveSheet,
+            dailyRawHeaders: state.dailyRawHeaders, dailyRawRows: state.dailyRawRows,
+            dailyFilteredHeaders: state.dailyFilteredHeaders, dailyFilteredRows: state.dailyFilteredRows,
+            dailyTargetDate: state.dailyTargetDate, dailyAvailDates: state.dailyAvailDates, dailyFileName: state.dailyFileName
+          }
+        });
+      }
       state.dailySheets = {};
       state.dailySheetNames = [];
       state.dailyActiveSheet = '';
@@ -2462,6 +2491,25 @@
     };
     const btnClrP9 = root.querySelector('#o-clr-p9');
     if (btnClrP9) btnClrP9.onclick = () => {
+      if ((state.auditRows.length || state.p9FileName) && WB.Trash) {
+        WB.Trash.push({
+          modId: 'mod_ost', modLabel: 'OST 每日/P9', company: 'OST',
+          category: 'ost_p9',
+          title: `清空 OST P9 清单：${state.p9FileName || 'P9 核对表'}`,
+          summary: `共 ${state.auditRows.length} 行核对结果`,
+          count: Math.max(1, state.auditRows.length),
+          restoreAction: 'ost_p9',
+          locateHint: { subTab: 'p9' },
+          payload: {
+            p9FileName: state.p9FileName, p9SheetName: state.p9SheetName,
+            p9BackfillHeaders: state.p9BackfillHeaders, p9BackfillRows: state.p9BackfillRows,
+            p9InAccCol: state.p9InAccCol, p9Stats: state.p9Stats,
+            auditRows: state.auditRows, p9InStockRows: state.p9InStockRows,
+            p9CellPatches: state.p9CellPatches, p9DocMeta: state.p9DocMeta,
+            p9LedgerItems: state.p9LedgerItems, p9Alerts: state.p9Alerts, p9LedgerStatus: state.p9LedgerStatus
+          }
+        });
+      }
       lastP9File = null;
       p9RawXlsxBuffer = null;
       p9CellPatches = [];
@@ -3068,6 +3116,56 @@
         const cnt = (e && e.detail && Number(e.detail.count)) || ostDeptPersonStore.list().length;
         btn.textContent = cnt ? `👥 领料人维护 (${cnt})` : '👥 领料人维护';
       }
+    });
+  }
+  if (WB.Trash) {
+    WB.Trash.registerRestorer('mod_ost', async (item, opts = {}) => {
+      await hydrateState();
+      const act = item.restoreAction;
+      const p = item.payload || {};
+      const hint = item.locateHint || {};
+      if (act === 'ost_stock' && Array.isArray(p.stockEntries)) {
+        state.stockMap = new Map(p.stockEntries);
+        window.__wbOstStockMap = state.stockMap;
+        state.stockCount = Number(p.stockCount) || state.stockMap.size;
+      } else if (act === 'ost_daily') {
+        Object.assign(state, {
+          dailySheets: p.dailySheets || {},
+          dailySheetNames: Array.isArray(p.dailySheetNames) ? p.dailySheetNames : [],
+          dailyActiveSheet: p.dailyActiveSheet || '',
+          dailyRawHeaders: Array.isArray(p.dailyRawHeaders) ? p.dailyRawHeaders : [],
+          dailyRawRows: Array.isArray(p.dailyRawRows) ? p.dailyRawRows : [],
+          dailyFilteredHeaders: Array.isArray(p.dailyFilteredHeaders) ? p.dailyFilteredHeaders : [],
+          dailyFilteredRows: Array.isArray(p.dailyFilteredRows) ? p.dailyFilteredRows : [],
+          dailyTargetDate: p.dailyTargetDate || '',
+          dailyAvailDates: Array.isArray(p.dailyAvailDates) ? p.dailyAvailDates : [],
+          dailyFileName: p.dailyFileName || '',
+          dailyPage: 1
+        });
+      } else if (act === 'ost_p9') {
+        Object.assign(state, {
+          p9FileName: p.p9FileName || '',
+          p9SheetName: p.p9SheetName || '',
+          p9BackfillHeaders: Array.isArray(p.p9BackfillHeaders) ? p.p9BackfillHeaders : [],
+          p9BackfillRows: Array.isArray(p.p9BackfillRows) ? p.p9BackfillRows : [],
+          p9InAccCol: Number.isFinite(p.p9InAccCol) ? p.p9InAccCol : -1,
+          p9Stats: p.p9Stats || { total: 0, hasAcc: 0, manual: 0, skipped: 0 },
+          auditRows: Array.isArray(p.auditRows) ? p.auditRows : [],
+          p9InStockRows: Array.isArray(p.p9InStockRows) ? p.p9InStockRows : [],
+          p9CellPatches: Array.isArray(p.p9CellPatches) ? p.p9CellPatches : [],
+          p9DocMeta: p.p9DocMeta || null,
+          p9LedgerItems: Array.isArray(p.p9LedgerItems) ? p.p9LedgerItems : [],
+          p9Alerts: Array.isArray(p.p9Alerts) ? p.p9Alerts : [],
+          p9LedgerStatus: p.p9LedgerStatus || null,
+          p9Page: 1
+        });
+      } else {
+        return { ok: false, msg: '未知 OST 恢复类型' };
+      }
+      if (opts.jump && hint.subTab) state.subTab = hint.subTab;
+      persistState();
+      if (lastMountedRoot && lastMountedRoot.isConnected) renderModule(lastMountedRoot);
+      return { ok: true, msg: item.title };
     });
   }
 })();

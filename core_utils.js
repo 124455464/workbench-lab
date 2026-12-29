@@ -4856,11 +4856,24 @@
 
     deleteRule(ruleKey) {
       if (_memState.rules && _memState.rules[ruleKey]) {
+        const snapshot = deepCloneSafe(_memState.rules[ruleKey]);
         delete _memState.rules[ruleKey];
         if (_memState.candidates && _memState.candidates[ruleKey]) {
           _memState.candidates[ruleKey].ignored = true;
         }
         scheduleMemPersist();
+        if (WB.Trash && snapshot) {
+          WB.Trash.push({
+            modId: 'wb_memory',
+            modLabel: '记忆大脑',
+            category: 'memory_rule',
+            title: `删除自动记忆规则：${snapshot.fromRaw || ruleKey}`,
+            summary: `${snapshot.fromRaw || ''} → ${snapshot.toVal || ''}（原累计 ${snapshot.count || 0} 次）`,
+            count: 1,
+            restoreAction: 'memory_rule',
+            payload: { ruleKey, rule: snapshot }
+          });
+        }
         return true;
       }
       return false;
@@ -4912,4 +4925,307 @@
       scheduleMemPersist();
     }
   };
+
+  function deepCloneSafe(obj) {
+    try { return JSON.parse(JSON.stringify(obj)); } catch (_) { return obj; }
+  }
+
+  // =========================================================================
+  // 8. 全站垃圾桶引擎 WB.Trash（云端 D1 + 本地镜像 · 自动保留 30 天 · 双模式恢复）
+  //    解决 Ctrl+Z 跨刷新/跨页签/较旧记录无法恢复的痛点：
+  //    - 🤫 静默恢复：原位写回并同步云端，不打断当前工作
+  //    - 🎯 恢复并跳回：写回原位 + 自动切回原模块/子页签 + 滚动绿框高亮定位
+  // =========================================================================
+  const TRASH_D1_KEY = 'wb_trash_bin_v1';
+  const TRASH_LS_KEY = 'wb_trash_bin_v1_cache';
+  const TRASH_RETENTION_DAYS = 30;
+  const TRASH_RETENTION_MS = TRASH_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+  const TRASH_MAX_ITEMS = 300;
+  const TRASH_LS_MAX_CHARS = 2800000;
+
+  let _trashItems = [];
+  let _trashHydrated = false;
+  let _trashHydrating = null;
+  let _trashSaveTimer = null;
+  const _trashRestorers = new Map();
+  const _trashListeners = new Set();
+
+  function loadTrashLocal() {
+    try {
+      const raw = localStorage.getItem(TRASH_LS_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed && parsed.items) ? parsed.items : (Array.isArray(parsed) ? parsed : []);
+    } catch (_) { return []; }
+  }
+
+  function saveTrashLocal() {
+    try {
+      let toSave = _trashItems;
+      let serialized = JSON.stringify({ version: 1, updatedAt: Date.now(), items: toSave });
+      if (serialized.length > TRASH_LS_MAX_CHARS) {
+        // 本地缓存空间有限时，仅裁剪本地最旧大条目的 payload（完整数据仍全量保存在 D1）
+        const slim = toSave.map((it, idx) => {
+          if (idx < 30) return it;
+          const sz = JSON.stringify(it.payload || '').length;
+          if (sz > 60000) return { ...it, _payloadInCloudOnly: true, payload: null };
+          return it;
+        });
+        serialized = JSON.stringify({ version: 1, updatedAt: Date.now(), items: slim });
+      }
+      localStorage.setItem(TRASH_LS_KEY, serialized);
+    } catch (_) {}
+  }
+
+  function purgeTrashExpired(nowMs = Date.now()) {
+    const cutoff = nowMs - TRASH_RETENTION_MS;
+    const before = _trashItems.length;
+    _trashItems = _trashItems.filter(it => {
+      if (!it || !it.id) return false;
+      const delAt = Number(it.deletedAt) || 0;
+      const expAt = Number(it.expiresAt) || (delAt + TRASH_RETENTION_MS);
+      return delAt >= cutoff && expAt > nowMs;
+    });
+    if (_trashItems.length > TRASH_MAX_ITEMS) {
+      _trashItems = _trashItems.slice(0, TRASH_MAX_ITEMS);
+    }
+    return before - _trashItems.length;
+  }
+
+  function notifyTrashChanged() {
+    const cnt = _trashItems.length;
+    _trashListeners.forEach(fn => {
+      try { fn(cnt, _trashItems); } catch (_) {}
+    });
+    try {
+      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('wb:trash-changed', { detail: { count: cnt } }));
+      }
+    } catch (_) {}
+  }
+
+  async function flushTrashToCloud() {
+    clearTimeout(_trashSaveTimer);
+    _trashSaveTimer = null;
+    purgeTrashExpired();
+    saveTrashLocal();
+    try {
+      await WB.Store.save(TRASH_D1_KEY, { version: 1, updatedAt: Date.now(), items: _trashItems });
+    } catch (_) {}
+  }
+
+  function scheduleTrashPersist() {
+    saveTrashLocal();
+    clearTimeout(_trashSaveTimer);
+    _trashSaveTimer = setTimeout(() => { flushTrashToCloud(); }, 1000);
+  }
+
+  _trashItems = loadTrashLocal();
+  purgeTrashExpired();
+
+  WB.Trash = {
+    RETENTION_DAYS: TRASH_RETENTION_DAYS,
+    RETENTION_MS: TRASH_RETENTION_MS,
+    D1_KEY: TRASH_D1_KEY,
+
+    async hydrate(force = false) {
+      if (_trashHydrated && !force) return _trashItems;
+      if (_trashHydrating && !force) return _trashHydrating;
+      _trashHydrating = (async () => {
+        try {
+          const remote = await WB.Store.load(TRASH_D1_KEY);
+          const remoteItems = Array.isArray(remote && remote.items) ? remote.items : [];
+          const byId = new Map();
+          for (const it of remoteItems) {
+            if (it && it.id) byId.set(it.id, it);
+          }
+          for (const it of _trashItems) {
+            if (!it || !it.id) continue;
+            const exist = byId.get(it.id);
+            if (!exist || (exist._payloadInCloudOnly && !it._payloadInCloudOnly)) {
+              byId.set(it.id, it);
+            }
+          }
+          _trashItems = Array.from(byId.values()).sort((a, b) => (Number(b.deletedAt) || 0) - (Number(a.deletedAt) || 0));
+          const pruned = purgeTrashExpired();
+          saveTrashLocal();
+          if (pruned > 0) scheduleTrashPersist();
+          _trashHydrated = true;
+          notifyTrashChanged();
+        } catch (_) {}
+        _trashHydrating = null;
+        return _trashItems;
+      })();
+      return _trashHydrating;
+    },
+
+    push(entry) {
+      if (!entry || typeof entry !== 'object') return null;
+      const now = Number(entry.deletedAt) || Date.now();
+      purgeTrashExpired();
+      const item = {
+        id: entry.id || `tr_${now}_${Math.random().toString(36).slice(2, 7)}`,
+        modId: String(entry.modId || 'unknown').trim(),
+        modLabel: String(entry.modLabel || entry.modId || '工作台').trim(),
+        company: String(entry.company || '').trim(),
+        category: String(entry.category || 'record').trim(),
+        title: String(entry.title || '删除记录').trim().slice(0, 140),
+        summary: String(entry.summary || '').trim().slice(0, 260),
+        count: Math.max(1, Number(entry.count) || 1),
+        deletedAt: now,
+        expiresAt: now + TRASH_RETENTION_MS,
+        restoreAction: String(entry.restoreAction || 'default').trim(),
+        locateHint: entry.locateHint ? deepCloneSafe(entry.locateHint) : null,
+        payload: deepCloneSafe(entry.payload)
+      };
+      _trashItems.unshift(item);
+      if (_trashItems.length > TRASH_MAX_ITEMS) {
+        _trashItems = _trashItems.slice(0, TRASH_MAX_ITEMS);
+      }
+      scheduleTrashPersist();
+      notifyTrashChanged();
+      return item;
+    },
+
+    list(opts = {}) {
+      const pruned = purgeTrashExpired();
+      if (pruned > 0) {
+        scheduleTrashPersist();
+        notifyTrashChanged();
+      }
+      let out = _trashItems.slice();
+      if (opts.modId && opts.modId !== 'ALL') {
+        out = out.filter(it => it.modId === opts.modId);
+      }
+      if (opts.q) {
+        const kw = String(opts.q).trim().toLowerCase();
+        if (kw) {
+          out = out.filter(it => {
+            const hay = `${it.modLabel} ${it.company} ${it.title} ${it.summary} ${it.category}`.toLowerCase();
+            return hay.includes(kw);
+          });
+        }
+      }
+      return out;
+    },
+
+    getById(id) {
+      purgeTrashExpired();
+      return _trashItems.find(it => it.id === id) || null;
+    },
+
+    count() {
+      const pruned = purgeTrashExpired();
+      if (pruned > 0) notifyTrashChanged();
+      return _trashItems.length;
+    },
+
+    purgeExpired(nowMs = Date.now()) {
+      const n = purgeTrashExpired(nowMs);
+      if (n > 0) {
+        scheduleTrashPersist();
+        notifyTrashChanged();
+      }
+      return n;
+    },
+
+    onChange(fn) {
+      if (typeof fn === 'function') _trashListeners.add(fn);
+      return () => _trashListeners.delete(fn);
+    },
+
+    registerRestorer(modId, fn) {
+      if (modId && typeof fn === 'function') _trashRestorers.set(modId, fn);
+    },
+
+    hasRestorer(modId) {
+      return _trashRestorers.has(modId);
+    },
+
+    async restore(id, opts = {}) {
+      const jump = !!(opts && opts.jump);
+      let item = _trashItems.find(it => it.id === id);
+      if (!item || item._payloadInCloudOnly) {
+        await WB.Trash.hydrate(true);
+        item = _trashItems.find(it => it.id === id);
+      }
+      if (!item) return { ok: false, msg: '该记录不存在或已超过 30 天被自动清理' };
+
+      if (jump && item.modId && item.modId !== 'wb_memory' && item.modId !== 'wb_mobile_inbox') {
+        if (typeof window.wbSwitchTabWithFiles === 'function') {
+          window.wbSwitchTabWithFiles(item.modId);
+        } else if (typeof document !== 'undefined') {
+          const nav = document.querySelector(`[data-mod="${item.modId}"]`);
+          if (nav) nav.click();
+        }
+      }
+
+      let restorer = _trashRestorers.get(item.modId);
+      if (!restorer && jump) {
+        const deadline = Date.now() + 4500;
+        while (!restorer && Date.now() < deadline) {
+          await new Promise(r => setTimeout(r, 80));
+          restorer = _trashRestorers.get(item.modId);
+        }
+      }
+      if (!restorer) {
+        return { ok: false, msg: `模块 ${item.modLabel} 暂未注册恢复器` };
+      }
+
+      const res = await restorer(deepCloneSafe(item), { jump });
+      if (!res || res.ok === false) {
+        return { ok: false, msg: (res && res.msg) || '恢复失败' };
+      }
+      _trashItems = _trashItems.filter(it => it.id !== id);
+      await flushTrashToCloud();
+      notifyTrashChanged();
+      return { ok: true, msg: res.msg || `已恢复：${item.title}`, item };
+    },
+
+    async restoreMany(ids, opts = {}) {
+      const list = Array.isArray(ids) ? ids.slice() : [];
+      let okCount = 0;
+      let failCount = 0;
+      for (const id of list) {
+        const r = await WB.Trash.restore(id, { jump: false, ...(opts || {}) });
+        if (r && r.ok) okCount++;
+        else failCount++;
+      }
+      return { okCount, failCount };
+    },
+
+    async remove(id) {
+      const before = _trashItems.length;
+      _trashItems = _trashItems.filter(it => it.id !== id);
+      if (_trashItems.length !== before) {
+        await flushTrashToCloud();
+        notifyTrashChanged();
+        return true;
+      }
+      return false;
+    },
+
+    async clearAll() {
+      _trashItems = [];
+      await flushTrashToCloud();
+      notifyTrashChanged();
+    },
+
+    flush: flushTrashToCloud
+  };
+
+  // 内置记忆规则恢复器（支持静默恢复与恢复并跳回记忆大脑面板）
+  WB.Trash.registerRestorer('wb_memory', async (item, { jump }) => {
+    const p = item && item.payload;
+    if (!p || !p.ruleKey || !p.rule) return { ok: false, msg: '记忆规则数据不完整' };
+    _memState.rules[p.ruleKey] = { ...p.rule, enabled: true };
+    if (_memState.candidates && _memState.candidates[p.ruleKey]) {
+      _memState.candidates[p.ruleKey].ignored = false;
+    }
+    scheduleMemPersist();
+    if (jump && window.WBPower && typeof window.WBPower.openMemoryBrainModal === 'function') {
+      setTimeout(() => window.WBPower.openMemoryBrainModal(), 60);
+    }
+    return { ok: true, msg: `已恢复记忆规则：${p.rule.fromRaw} → ${p.rule.toVal}` };
+  });
 })(window);

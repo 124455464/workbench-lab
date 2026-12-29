@@ -56,7 +56,7 @@ export function isValidModKey(key) {
 export function canAccessModKey(session, modKey) {
   if (!session) return false;
   if (session.role === 'admin') return true;
-  if (modKey === 'wb_memory_brain_v1' || modKey === 'wb_mobile_inbox_v1' || modKey === 'ai_ocr_history_v1') {
+  if (modKey === 'wb_memory_brain_v1' || modKey === 'wb_mobile_inbox_v1' || modKey === 'ai_ocr_history_v1' || modKey === 'wb_trash_bin_v1') {
     return true;
   }
   const allowed = Array.isArray(session.allowedMods) ? session.allowedMods : [];
@@ -207,7 +207,8 @@ export async function readModData(db, modKey) {
 const SKIP_AUTO_SNAP_KEYS = new Set([
   'ai_ocr_history_v1',
   'wb_mobile_inbox_v1',
-  'wb_memory_brain_v1'
+  'wb_memory_brain_v1',
+  'wb_trash_bin_v1'
 ]);
 
 function snapDayUtc8(ts = Date.now()) {

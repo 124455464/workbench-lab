@@ -2961,4 +2961,366 @@ window.addEventListener("DOMContentLoaded", bootApp);
       } catch {}
     });
   }
+
+  // =========================================================================
+  // 全站垃圾桶自动拦截 & 一键静默/跳回恢复（自动覆盖 HJF / KPS / OST 三家嵌套页）
+  // =========================================================================
+  if (typeof window !== "undefined" && !window.__wbEmbedTrashBound) {
+    window.__wbEmbedTrashBound = true;
+    const cfg = window.__LEDGER_CFG__ || { module: "hjf", label: "HJF" };
+    const modId = cfg.module === "ost_vnext" ? "mod_ost_embed" : (cfg.module === "kps" ? "mod_kps_embed" : "mod_hjf_embed");
+    const modLabel = cfg.module === "ost_vnext" ? "OST 核算(新)" : (cfg.module === "kps" ? "KPS 领料核算" : "HJF 出库核算");
+    const company = cfg.label || "HJF";
+
+    const getTrash = () => {
+      try { return (window.WB && window.WB.Trash) || (window.parent && window.parent.WB && window.parent.WB.Trash) || null; }
+      catch (_) { return null; }
+    };
+    const clone = (x) => { try { return JSON.parse(JSON.stringify(x)); } catch (_) { return x; } };
+    const summarizeRows = (rows) => {
+      const real = (rows || []).filter(r => r && !r._isBlank);
+      return real.slice(0, 4).map(r => {
+        const core = r.row || r;
+        return `${core.dept ? core.dept + ':' : ''}${core.name || core.code || '空行'}${core.qty ? '×' + core.qty : ''}`;
+      }).join('、') + (real.length > 4 ? ` 等${real.length}条` : '');
+    };
+    const pushTrash = (entry) => {
+      const T = getTrash();
+      if (!T || typeof T.push !== "function") return;
+      T.push({ modId, modLabel, company, ...entry });
+    };
+
+    const wrapFn = (fnName, handler) => {
+      const orig = window[fnName];
+      if (typeof orig !== "function" || orig.__wbTrashWrapped) return;
+      const wrapped = function (...args) {
+        return handler(orig, this, args);
+      };
+      wrapped.__wbTrashWrapped = true;
+      window[fnName] = wrapped;
+    };
+
+    // 1) 工作台删行（同步删底表）
+    wrapFn("deleteSelectedWorkRows", (orig, ctx, args) => {
+      const beforeWork = (typeof workRows !== "undefined" && Array.isArray(workRows)) ? workRows.map(r => clone(r)) : [];
+      const beforeMaster = (typeof masterRecords !== "undefined" && Array.isArray(masterRecords)) ? masterRecords.map(r => clone(r)) : [];
+      const res = orig.apply(ctx, args);
+      const afterWorkIds = new Set((typeof workRows !== "undefined" ? workRows : []).map(r => r && r._id).filter(Boolean));
+      const removedWork = beforeWork.filter(r => r && !r._isBlank && (!r._id || !afterWorkIds.has(r._id)));
+      const afterMasterIds = new Set((typeof masterRecords !== "undefined" ? masterRecords : []).map(r => r && r._id).filter(Boolean));
+      const removedMaster = beforeMaster.filter(r => r && r._id && !afterMasterIds.has(r._id));
+      if (removedWork.length || removedMaster.length) {
+        const refRows = removedWork.length ? removedWork : removedMaster;
+        pushTrash({
+          category: "work_rows",
+          title: `工作台删除 ${refRows.length} 行物资`,
+          summary: summarizeRows(refRows),
+          count: refRows.length,
+          restoreAction: "ledger_work_rows",
+          locateHint: { subTab: "work", rowIds: refRows.map(r => r._id).filter(Boolean), date: refRows[0]?.date || "" },
+          payload: { workRows: removedWork, masterRows: removedMaster }
+        });
+      }
+      return res;
+    });
+
+    // 2) 工作台「不开/去掉」
+    wrapFn("cancelSelectedWorkRows", async (orig, ctx, args) => {
+      const beforeWork = (typeof workRows !== "undefined" && Array.isArray(workRows)) ? workRows.map(r => clone(r)) : [];
+      const beforeMaster = (typeof masterRecords !== "undefined" && Array.isArray(masterRecords)) ? masterRecords.map(r => clone(r)) : [];
+      const beforeProc = (typeof procApprovals !== "undefined" && Array.isArray(procApprovals)) ? procApprovals.map(p => clone(p)) : [];
+      const res = await orig.apply(ctx, args);
+      const afterWorkIds = new Set((typeof workRows !== "undefined" ? workRows : []).map(r => r && r._id).filter(Boolean));
+      const removedWork = beforeWork.filter(r => r && !r._isBlank && (!r._id || !afterWorkIds.has(r._id)));
+      const afterMasterIds = new Set((typeof masterRecords !== "undefined" ? masterRecords : []).map(r => r && r._id).filter(Boolean));
+      const removedMaster = beforeMaster.filter(r => r && r._id && !afterMasterIds.has(r._id));
+      const afterProcIds = new Set((typeof procApprovals !== "undefined" ? procApprovals : []).map(p => p && p.id).filter(Boolean));
+      const removedProc = beforeProc.filter(p => p && p.id && !afterProcIds.has(p.id));
+      if (removedWork.length || removedMaster.length || removedProc.length) {
+        const refRows = removedWork.length ? removedWork : removedMaster;
+        pushTrash({
+          category: "cancel_rows",
+          title: `工作台去掉（不开单）${refRows.length || removedProc.length} 项`,
+          summary: summarizeRows(refRows.length ? refRows : removedProc),
+          count: refRows.length || removedProc.length,
+          restoreAction: "ledger_cancel_rows",
+          locateHint: { subTab: "work", rowIds: refRows.map(r => r._id).filter(Boolean) },
+          payload: { workRows: removedWork, masterRows: removedMaster, procItems: removedProc }
+        });
+      }
+      return res;
+    });
+
+    // 3) 今日汇总表删行
+    wrapFn("deleteSelectedTodayRows", (orig, ctx, args) => {
+      const beforeMaster = (typeof masterRecords !== "undefined" && Array.isArray(masterRecords)) ? masterRecords.map(r => clone(r)) : [];
+      const res = orig.apply(ctx, args);
+      const afterIds = new Set((typeof masterRecords !== "undefined" ? masterRecords : []).map(r => r && r._id).filter(Boolean));
+      const removed = beforeMaster.filter(r => r && r._id && !afterIds.has(r._id));
+      if (removed.length) {
+        pushTrash({
+          category: "today_rows",
+          title: `今日汇总表删除 ${removed.length} 条记录`,
+          summary: summarizeRows(removed),
+          count: removed.length,
+          restoreAction: "ledger_master_rows",
+          locateHint: { subTab: "today", rowIds: removed.map(r => r._id).filter(Boolean), date: removed[0]?.date || "" },
+          payload: { masterRows: removed }
+        });
+      }
+      return res;
+    });
+
+    // 4) 历史底表删行
+    wrapFn("deleteSelectedMasterRows", (orig, ctx, args) => {
+      const beforeMaster = (typeof masterRecords !== "undefined" && Array.isArray(masterRecords)) ? masterRecords.map(r => clone(r)) : [];
+      const res = orig.apply(ctx, args);
+      const afterIds = new Set((typeof masterRecords !== "undefined" ? masterRecords : []).map(r => r && r._id).filter(Boolean));
+      const removed = beforeMaster.filter(r => r && r._id && !afterIds.has(r._id));
+      if (removed.length) {
+        pushTrash({
+          category: "master_rows",
+          title: `历史底表删除 ${removed.length} 条记录`,
+          summary: summarizeRows(removed),
+          count: removed.length,
+          restoreAction: "ledger_master_rows",
+          locateHint: { subTab: "master", rowIds: removed.map(r => r._id).filter(Boolean), date: removed[0]?.date || "" },
+          payload: { masterRows: removed }
+        });
+      }
+      return res;
+    });
+
+    // 5) 清空当日 / 清理 7 天前旧底表
+    ["clearMasterBySelectedDate", "pruneMasterKeepRecent7Days"].forEach(fn => {
+      wrapFn(fn, (orig, ctx, args) => {
+        const beforeMaster = (typeof masterRecords !== "undefined" && Array.isArray(masterRecords)) ? masterRecords.map(r => clone(r)) : [];
+        const selDate = document.getElementById("masterDateFilter")?.value || "";
+        const res = orig.apply(ctx, args);
+        const afterIds = new Set((typeof masterRecords !== "undefined" ? masterRecords : []).map(r => r && r._id).filter(Boolean));
+        const removed = beforeMaster.filter(r => r && (!r._id || !afterIds.has(r._id)));
+        if (removed.length) {
+          pushTrash({
+            category: "master_clear",
+            title: fn === "clearMasterBySelectedDate" ? `清空 ${selDate || "当日"} 底表 ${removed.length} 条` : `清理 7 天前旧底表 ${removed.length} 条`,
+            summary: summarizeRows(removed),
+            count: removed.length,
+            restoreAction: "ledger_master_rows",
+            locateHint: { subTab: "master", date: selDate !== "ALL" ? selDate : (removed[0]?.date || ""), rowIds: removed.slice(0, 10).map(r => r._id).filter(Boolean) },
+            payload: { masterRows: removed }
+          });
+        }
+        return res;
+      });
+    });
+
+    // 6) 清空全部后台数据（第二次确认真正清空时才记录）
+    wrapFn("clearAllMasterConfirm", (orig, ctx, args) => {
+      const beforeWork = (typeof workRows !== "undefined" && Array.isArray(workRows)) ? workRows.filter(r => r && !r._isBlank).map(r => clone(r)) : [];
+      const beforeMaster = (typeof masterRecords !== "undefined" && Array.isArray(masterRecords)) ? masterRecords.map(r => clone(r)) : [];
+      const res = orig.apply(ctx, args);
+      if ((beforeMaster.length > 0 || beforeWork.length > 0) && Array.isArray(masterRecords) && masterRecords.length === 0 && Array.isArray(workRows) && workRows.length === 0) {
+        pushTrash({
+          category: "clear_all",
+          title: `清空全部后台底表（底表 ${beforeMaster.length} 条 / 工作台 ${beforeWork.length} 行）`,
+          summary: summarizeRows(beforeMaster.length ? beforeMaster : beforeWork),
+          count: beforeMaster.length + beforeWork.length,
+          restoreAction: "ledger_clear_all",
+          locateHint: { subTab: "master" },
+          payload: { workRows: beforeWork, masterRows: beforeMaster }
+        });
+      }
+      return res;
+    });
+
+    // 7) 第 3 页请购/未开单删除与清空
+    ["deleteProcItem", "clearApprovedProc", "clearRejectedProc"].forEach(fn => {
+      wrapFn(fn, async (orig, ctx, args) => {
+        const beforeProc = (typeof procApprovals !== "undefined" && Array.isArray(procApprovals)) ? procApprovals.map(p => clone(p)) : [];
+        const res = await orig.apply(ctx, args);
+        const afterIds = new Set((typeof procApprovals !== "undefined" ? procApprovals : []).map(p => p && p.id).filter(Boolean));
+        const removed = beforeProc.filter(p => p && p.id && !afterIds.has(p.id));
+        if (removed.length) {
+          pushTrash({
+            category: "proc_items",
+            title: fn === "deleteProcItem" ? `删除请购/未开单记录 1 条` : `清空请购追踪记录 ${removed.length} 条`,
+            summary: summarizeRows(removed),
+            count: removed.length,
+            restoreAction: "ledger_proc_items",
+            locateHint: { subTab: "proc", rowIds: removed.map(p => p.id) },
+            payload: { procItems: removed }
+          });
+        }
+        return res;
+      });
+    });
+
+    // 8) 清空不在帐/在账现存量 & 钢材折算表 & 钢材字典
+    wrapFn("clearOffStockItems", (orig, ctx, args) => {
+      const before = (typeof offStockItems !== "undefined" && Array.isArray(offStockItems)) ? clone(offStockItems) : [];
+      const res = orig.apply(ctx, args);
+      if (before.length && typeof offStockItems !== "undefined" && offStockItems.length === 0) {
+        pushTrash({
+          category: "off_stock",
+          title: `清空不在帐现存量（${before.length} 条）`,
+          summary: before.slice(0, 3).map(x => x.name || x.code).filter(Boolean).join("、"),
+          count: before.length,
+          restoreAction: "ledger_off_stock",
+          locateHint: { subTab: "work" },
+          payload: { offStockItems: before }
+        });
+      }
+      return res;
+    });
+
+    wrapFn("clearHjfStockBase", async (orig, ctx, args) => {
+      const before = (typeof hjfStockBase !== "undefined" && Array.isArray(hjfStockBase)) ? clone(hjfStockBase) : [];
+      const res = await orig.apply(ctx, args);
+      if (before.length && typeof hjfStockBase !== "undefined" && hjfStockBase.length === 0) {
+        pushTrash({
+          category: "stock_base",
+          title: `清空 ${company} 在账现存量（${before.length} 个编码）`,
+          summary: before.slice(0, 4).map(x => `${x.code || ""} ${x.name || ""}`.trim()).join("、"),
+          count: before.length,
+          restoreAction: "ledger_stock_base",
+          locateHint: { subTab: "work" },
+          payload: { stockItems: before }
+        });
+      }
+      return res;
+    });
+
+    wrapFn("clearSteelCalcRows", (orig, ctx, args) => {
+      const before = Array.isArray(steelCalcRows) ? clone(steelCalcRows) : [];
+      const res = orig.apply(ctx, args);
+      if (before.length && steelCalcRows.length === 0) {
+        pushTrash({
+          category: "steel_calc",
+          title: `清空钢材折算列表（${before.length} 条）`,
+          summary: before.slice(0, 4).map(x => `${x.name || x.code}`).join("、"),
+          count: before.length,
+          restoreAction: "ledger_steel_calc",
+          locateHint: { subTab: "work" },
+          payload: { items: before }
+        });
+      }
+      return res;
+    });
+
+    function flashHighlightRow(tr) {
+      if (!tr) return;
+      try {
+        tr.scrollIntoView({ behavior: "smooth", block: "center" });
+        const prevBg = tr.style.backgroundColor;
+        const prevOutline = tr.style.outline;
+        tr.style.transition = "background-color 0.3s ease, outline 0.3s ease";
+        tr.style.backgroundColor = "#bbf7d0";
+        tr.style.outline = "2.5px solid #059669";
+        setTimeout(() => {
+          tr.style.backgroundColor = prevBg || "";
+          tr.style.outline = prevOutline || "";
+        }, 2800);
+      } catch (_) {}
+    }
+
+    // 统一恢复入口：由父页面 WB.Trash 调度（支持静默恢复 jump=false 与 恢复并跳回定位 jump=true）
+    window.__wbRestoreFromTrash = async function (item, opts = {}) {
+      const jump = !!(opts && opts.jump);
+      const act = item && item.restoreAction;
+      const p = (item && item.payload) || {};
+      const hint = (item && item.locateHint) || {};
+
+      const mergeById = (arr, incoming, idKey = "_id") => {
+        const existingIds = new Set((arr || []).map(x => x && x[idKey]).filter(Boolean));
+        const toAdd = (incoming || []).filter(x => x && (!x[idKey] || !existingIds.has(x[idKey])));
+        return [...(arr || []), ...toAdd];
+      };
+
+      if (act === "ledger_work_rows" || act === "ledger_cancel_rows" || act === "ledger_clear_all") {
+        if (Array.isArray(p.workRows) && p.workRows.length && typeof workRows !== "undefined") {
+          const curReal = (workRows || []).filter(r => r && !r._isBlank);
+          const mergedWork = mergeById(curReal, p.workRows, "_id");
+          workRows = typeof sortAndInsertBlankRows === "function" ? sortAndInsertBlankRows(mergedWork) : mergedWork;
+        }
+        if (Array.isArray(p.masterRows) && p.masterRows.length && typeof masterRecords !== "undefined") {
+          masterRecords = mergeById(masterRecords, p.masterRows, "_id");
+        }
+        if (Array.isArray(p.procItems) && p.procItems.length && typeof procApprovals !== "undefined") {
+          procApprovals = mergeById(procApprovals, p.procItems, "id");
+          if (typeof persistProcApprovals === "function") await persistProcApprovals();
+        }
+        if (typeof persistAllState === "function") persistAllState(true);
+        if (typeof renderWorkTable === "function") renderWorkTable();
+        if (typeof renderTodayTable === "function") renderTodayTable();
+        if (typeof refreshMasterDateOptions === "function") refreshMasterDateOptions();
+        if (typeof renderMasterTable === "function") renderMasterTable();
+        if (typeof renderHjfStockBadge === "function") renderHjfStockBadge();
+      } else if (act === "ledger_master_rows") {
+        if (Array.isArray(p.masterRows) && p.masterRows.length && typeof masterRecords !== "undefined") {
+          masterRecords = mergeById(masterRecords, p.masterRows, "_id");
+        }
+        if (typeof persistAllState === "function") persistAllState(true);
+        if (typeof refreshMasterDateOptions === "function") refreshMasterDateOptions();
+        if (typeof renderTodayTable === "function") renderTodayTable();
+        if (typeof renderMasterTable === "function") renderMasterTable();
+        if (typeof renderHjfStockBadge === "function") renderHjfStockBadge();
+      } else if (act === "ledger_proc_items") {
+        if (Array.isArray(p.procItems) && p.procItems.length && typeof procApprovals !== "undefined") {
+          procApprovals = mergeById(procApprovals, p.procItems, "id");
+          if (typeof persistProcApprovals === "function") await persistProcApprovals();
+          if (typeof renderProcTable === "function") renderProcTable();
+        }
+      } else if (act === "ledger_off_stock") {
+        if (Array.isArray(p.offStockItems) && typeof offStockItems !== "undefined") {
+          offStockItems = clone(p.offStockItems);
+          if (typeof saveOffStockItems === "function") saveOffStockItems();
+          if (typeof renderOffStockBadge === "function") renderOffStockBadge();
+        }
+      } else if (act === "ledger_stock_base") {
+        if (Array.isArray(p.stockItems) && typeof hjfStockBase !== "undefined") {
+          hjfStockBase = clone(p.stockItems);
+          if (typeof persistHjfStockBase === "function") await persistHjfStockBase();
+          if (typeof renderHjfStockBadge === "function") renderHjfStockBadge();
+        }
+      } else if (act === "ledger_steel_calc") {
+        if (Array.isArray(p.items)) {
+          steelCalcRows = mergeById(steelCalcRows, p.items, "id");
+          if (typeof renderSteelCalcTable === "function") renderSteelCalcTable();
+        }
+      } else {
+        return { ok: false, msg: "未知的出库恢复类型" };
+      }
+
+      if (jump) {
+        const sub = hint.subTab || "work";
+        if (typeof switchPage === "function") switchPage(sub);
+        if (sub === "master" && hint.date) {
+          const sel = document.getElementById("masterDateFilter");
+          if (sel && sel.value !== "ALL" && sel.value !== hint.date) {
+            sel.value = Array.from(sel.options).some(o => o.value === hint.date) ? hint.date : "ALL";
+            if (typeof renderMasterTable === "function") renderMasterTable();
+          }
+        }
+        setTimeout(() => {
+          const ids = new Set(Array.isArray(hint.rowIds) ? hint.rowIds : []);
+          let targetTr = null;
+          if (sub === "work" && typeof workRows !== "undefined") {
+            const idx = workRows.findIndex(r => r && ids.has(r._id));
+            if (idx >= 0) targetTr = document.querySelector(`#workTbody tr:nth-child(${idx + 1})`);
+          } else if (sub === "today" && typeof todayViewRows !== "undefined") {
+            const idx = todayViewRows.findIndex(r => r && ids.has(r._id));
+            if (idx >= 0) targetTr = document.querySelector(`#todayTbody tr:nth-child(${idx + 1})`);
+          } else if (sub === "master" && typeof masterViewRows !== "undefined") {
+            const idx = masterViewRows.findIndex(r => r && ids.has(r._id));
+            if (idx >= 0) targetTr = document.querySelector(`#masterTbody tr:nth-child(${idx + 1})`);
+          } else if (sub === "proc") {
+            targetTr = document.querySelector("#procTbody tr");
+          }
+          if (targetTr) flashHighlightRow(targetTr);
+        }, 180);
+      }
+
+      return { ok: true, msg: `${modLabel}：${item.title}` };
+    };
+  }
 })();

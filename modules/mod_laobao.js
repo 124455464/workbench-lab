@@ -2219,6 +2219,18 @@
   }
 
   function clearAllDeductions(root) {
+    if ((state.deductEntries.length || state.deductManualKeys.length) && WB.Trash) {
+      WB.Trash.push({
+        modId: 'mod_laobao', modLabel: '劳保发放统计', company: '全公司',
+        category: 'lb_deductions',
+        title: `清空劳保扣减名单（${state.deductEntries.length + state.deductManualKeys.length} 条）`,
+        summary: state.deductFileName || '扣减名单与手动勾选',
+        count: state.deductEntries.length + state.deductManualKeys.length,
+        restoreAction: 'lb_deductions',
+        locateHint: { viewMode: 'deducted' },
+        payload: { deductEntries: state.deductEntries, deductManualKeys: state.deductManualKeys, deductFileName: state.deductFileName }
+      });
+    }
     state.deductEntries = [];
     state.deductManualKeys = [];
     state.deductFileName = '';
@@ -3506,7 +3518,19 @@
   function removeWorkshopFile(fileName, root) {
     const idx = state.workshops.findIndex(w => w.fileName === fileName);
     if (idx < 0) return;
-    state.workshops.splice(idx, 1);
+    const [removed] = state.workshops.splice(idx, 1);
+    if (removed && WB.Trash) {
+      WB.Trash.push({
+        modId: 'mod_laobao', modLabel: '劳保发放统计', company: removed.expectedCompany || 'HJF',
+        category: 'lb_workshop',
+        title: `移除劳保车间表：${removed.fileName}`,
+        summary: `归属：${removed.expectedCompany || 'HJF'} · 有效行 ${(removed.records || []).length} 条`,
+        count: 1,
+        restoreAction: 'lb_workshops',
+        locateHint: { viewMode: 'workshops' },
+        payload: { workshops: [removed] }
+      });
+    }
     sessionWorkbooks.delete(fileName);
     state.selectedWorkshops = (state.selectedWorkshops || []).filter(fn => fn !== fileName);
     syncWorkshopFilter();
@@ -4933,6 +4957,18 @@
     const btnClear = root.querySelector('#l-clear-ws');
     if (btnClear) {
       btnClear.onclick = () => {
+        if (state.workshops.length && WB.Trash) {
+          WB.Trash.push({
+            modId: 'mod_laobao', modLabel: '劳保发放统计', company: '全公司',
+            category: 'lb_workshops_clear',
+            title: `清空全部劳保车间表（${state.workshops.length} 份）`,
+            summary: state.workshops.slice(0, 4).map(w => w.fileName).join('、'),
+            count: state.workshops.length,
+            restoreAction: 'lb_workshops',
+            locateHint: { viewMode: 'workshops' },
+            payload: { workshops: state.workshops }
+          });
+        }
         state.workshops = [];
         state.selectedWorkshops = [];
         state.sheetConfigFile = '';
@@ -6348,6 +6384,33 @@
         onPageChange: pg => { state.page = pg; renderModule(root); }
       });
     }
+  }
+
+  if (WB.Trash) {
+    WB.Trash.registerRestorer('mod_laobao', async (item, opts = {}) => {
+      await hydrateState();
+      const act = item.restoreAction;
+      const p = item.payload || {};
+      const hint = item.locateHint || {};
+      if (act === 'lb_workshops' && Array.isArray(p.workshops)) {
+        const existNames = new Set((state.workshops || []).map(w => w && w.fileName));
+        const toAdd = p.workshops.filter(w => w && (!w.fileName || !existNames.has(w.fileName)));
+        state.workshops = [...(state.workshops || []), ...toAdd];
+        syncWorkshopFilter();
+      } else if (act === 'lb_deductions') {
+        state.deductEntries = [...(state.deductEntries || []), ...(Array.isArray(p.deductEntries) ? p.deductEntries : [])];
+        state.deductManualKeys = Array.from(new Set([...(state.deductManualKeys || []), ...(Array.isArray(p.deductManualKeys) ? p.deductManualKeys : [])]));
+        if (!state.deductFileName && p.deductFileName) state.deductFileName = p.deductFileName;
+      } else {
+        return { ok: false, msg: '未知劳保恢复类型' };
+      }
+      if (opts.jump && hint.viewMode) state.viewMode = hint.viewMode;
+      persistState();
+      if (WB.modules.mod_laobao && WB.modules.mod_laobao._root) {
+        renderModule(WB.modules.mod_laobao._root);
+      }
+      return { ok: true, msg: item.title };
+    });
   }
 
   WB.register({

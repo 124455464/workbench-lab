@@ -1154,6 +1154,18 @@
     const btnClearPool = root.querySelector('#s-clear-pool');
     if (btnClearPool) {
       btnClearPool.onclick = () => {
+        if (state.dailyFlowPool && state.dailyFlowPool.length && WB.Trash) {
+          WB.Trash.push({
+            modId: 'mod_stagnant', modLabel: '呆滞品核扣', company: getCompanyDisplay(),
+            category: 'stag_pool',
+            title: `清空 ${getCompanyDisplay()} 呆滞品每日流水池（${state.dailyFlowPool.length} 笔）`,
+            summary: state.dailyFlowPool.slice(0, 4).map(x => `${x.date || ''} ${x.name || x.code || ''}`).join('、'),
+            count: state.dailyFlowPool.length,
+            restoreAction: 'stag_pool',
+            locateHint: { companyMode },
+            payload: { companyMode, items: state.dailyFlowPool }
+          });
+        }
         state.dailyFlowPool = [];
         persistState();
         renderModule(root);
@@ -1178,6 +1190,18 @@
     const btnClearPrice = root.querySelector('#s-clear-price');
     if (btnClearPrice) {
       btnClearPrice.onclick = () => {
+        if (state.priceCount && WB.Trash) {
+          WB.Trash.push({
+            modId: 'mod_stagnant', modLabel: '呆滞品核扣', company: getCompanyDisplay(),
+            category: 'stag_price',
+            title: `清空 ${getCompanyDisplay()} 呆滞品单价表（${state.priceCount} 项）`,
+            summary: state.priceFileName || `${state.priceCount} 条单价映射`,
+            count: state.priceCount,
+            restoreAction: 'stag_price',
+            locateHint: { companyMode },
+            payload: { companyMode, priceByCode: state.priceByCode, priceByName: state.priceByName, priceFileName: state.priceFileName, priceCount: state.priceCount }
+          });
+        }
         state.priceByCode = {};
         state.priceByName = {};
         state.priceFileName = '';
@@ -1190,6 +1214,18 @@
     const btnClear = root.querySelector('#s-clear-base');
     if (btnClear) {
       btnClear.onclick = () => {
+        if ((state.savedSheetNames.length || state.sheetNames.length) && WB.Trash) {
+          WB.Trash.push({
+            modId: 'mod_stagnant', modLabel: '呆滞品核扣', company: getCompanyDisplay(),
+            category: 'stag_base',
+            title: `清空 ${getCompanyDisplay()} 呆滞品留存底表`,
+            summary: state.savedFileName || state.fileName || '呆滞品底表',
+            count: Math.max(1, state.savedSheetNames.length || state.sheetNames.length),
+            restoreAction: 'stag_base',
+            locateHint: { companyMode },
+            payload: { companyMode, savedSheets: state.savedSheets, savedSheetNames: state.savedSheetNames, savedFileName: state.savedFileName, sheets: state.sheets, sheetNames: state.sheetNames, fileName: state.fileName }
+          });
+        }
         clearSavedBase();
         state.matchedFlows = [];
         state.dailyDate = '';
@@ -1525,6 +1561,43 @@
         renderModule(WB.modules.mod_stagnant._root);
       }
       return true;
+    });
+  }
+
+  if (WB.Trash) {
+    WB.Trash.registerRestorer('mod_stagnant', async (item, opts = {}) => {
+      const p = item.payload || {};
+      const act = item.restoreAction;
+      const targetCo = p.companyMode || 'hjf';
+      const prevCo = companyMode;
+      if (targetCo !== companyMode) companyMode = targetCo;
+      await hydrateState();
+      if (act === 'stag_pool' && Array.isArray(p.items)) {
+        state.dailyFlowPool = [...(state.dailyFlowPool || []), ...p.items];
+      } else if (act === 'stag_price') {
+        state.priceByCode = p.priceByCode || {};
+        state.priceByName = p.priceByName || {};
+        state.priceFileName = p.priceFileName || '';
+        state.priceCount = Number(p.priceCount) || Object.keys(state.priceByCode).length;
+      } else if (act === 'stag_base') {
+        state.savedSheets = p.savedSheets || {};
+        state.savedSheetNames = Array.isArray(p.savedSheetNames) ? p.savedSheetNames : [];
+        state.savedFileName = p.savedFileName || '';
+        state.sheets = p.sheets || p.savedSheets || {};
+        state.sheetNames = Array.isArray(p.sheetNames) ? p.sheetNames : state.savedSheetNames;
+        state.fileName = p.fileName || state.savedFileName;
+      } else {
+        return { ok: false, msg: '未知呆滞品恢复类型' };
+      }
+      persistState();
+      if (!opts.jump && prevCo !== companyMode) {
+        companyMode = prevCo;
+        await hydrateState();
+      }
+      if (WB.modules.mod_stagnant && WB.modules.mod_stagnant._root) {
+        renderModule(WB.modules.mod_stagnant._root);
+      }
+      return { ok: true, msg: item.title };
     });
   }
 
