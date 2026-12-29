@@ -2035,7 +2035,7 @@
     if (btnPModeBjl) btnPModeBjl.onclick = () => switchPhotoCompany('bjl');
     if (btnPModeCkm) btnPModeCkm.onclick = () => switchPhotoCompany('ckm');
 
-    U.wireToolsTrigger(root, '#p-tools-btn', '#p-tools-vault', '出库 PDF 核对 · 工具箱', '手动导入总账与清空底表/PDF 记录');
+    U.wireToolsTrigger(root, '#p-tools-btn', '#p-tools-vault', '出库 PDF 核对 · 工具箱', '');
     root.querySelector('#p-sync-hjf').onclick = async () => {
       await syncFromHjfLedger(false);
       renderModule(root);

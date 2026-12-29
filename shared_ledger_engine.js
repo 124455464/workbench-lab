@@ -418,7 +418,7 @@ function renderSteelCalcTable() {
   const tbody = document.getElementById("steelCalcTbody");
   if (!tbody) return;
   if (!steelCalcRows.length) {
-    tbody.innerHTML = `<tr><td colspan="10" class="text-center py-8 text-slate-400 text-xs">支持自动识别 <b>根/个/kg/吨/米</b> 并统一折算为 <b>kg / 个 / m</b>（例：1 吨自动×1000转kg四舍五入整根；100kg÷9→11根→99kg；12米÷6→2根→对应kg或m）</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="10" class="text-center py-8 text-slate-400 text-xs">暂无数据</td></tr>`;
     return;
   }
 
@@ -570,23 +570,20 @@ function ensureSteelDictModalDom() {
   wrap.innerHTML = `
     <div class="bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[88vh] flex flex-col overflow-hidden text-xs">
       <div class="px-5 py-3.5 bg-slate-800 text-white flex items-center justify-between">
-        <div>
-          <h3 class="font-bold text-sm">⚙️ 维护钢材单重库（每根重量 kg/根 · 永久保存在本地）</h3>
-          <p class="text-[11px] text-slate-300 mt-0.5">支持批量粘贴（编码 [Tab] 名称 [Tab] 每根重量）或单条新增，换算时按编码自动匹配每根重量</p>
-        </div>
+        <h3 class="font-bold text-sm">⚙️ 钢材单重库</h3>
         <button onclick="closeSteelDictModal()" class="px-2.5 py-1 bg-white/20 hover:bg-white/30 rounded-lg font-bold">✕ 关闭</button>
       </div>
       <div class="p-4 border-b border-slate-200 bg-slate-50 space-y-2.5">
         <div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
-          <input id="steelAddCode" placeholder="物料编码（如 05000106981）" class="h-8 px-2.5 border border-slate-300 rounded bg-white font-mono" />
-          <input id="steelAddName" placeholder="钢材名称及规格（选填）" class="h-8 px-2.5 border border-slate-300 rounded bg-white" />
-          <input id="steelAddWeight" type="number" step="any" min="0" placeholder="每根重量(kg)，如 9" class="h-8 px-2.5 border border-slate-300 rounded bg-white font-mono" />
-          <button onclick="addSingleSteelDictItem()" class="h-8 px-3 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded">➕ 保存到单重库</button>
+          <input id="steelAddCode" placeholder="物料编码" class="h-8 px-2.5 border border-slate-300 rounded bg-white font-mono" />
+          <input id="steelAddName" placeholder="钢材名称及规格" class="h-8 px-2.5 border border-slate-300 rounded bg-white" />
+          <input id="steelAddWeight" type="number" step="any" min="0" placeholder="每根重量(kg)" class="h-8 px-2.5 border border-slate-300 rounded bg-white font-mono" />
+          <button onclick="addSingleSteelDictItem()" class="h-8 px-3 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded">➕ 保存</button>
         </div>
         <div class="space-y-1">
           <div class="flex items-center justify-between">
-            <span class="font-semibold text-slate-700">📋 批量粘贴导入（支持 <code>编码 [Tab] 名称 [Tab] 单重kg</code> 或 <code>编码 [Tab] 单重kg</code>）：</span>
-            <button onclick="batchPasteSteelDict()" class="h-7 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded">批量导入保存</button>
+            <span class="font-semibold text-slate-700">📋 批量粘贴：</span>
+            <button onclick="batchPasteSteelDict()" class="h-7 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded">批量导入</button>
           </div>
           <textarea id="steelDictBatchInput" rows="2" placeholder="05000106981&#9;角钢∠50×50×5mm&#9;22.62" class="w-full p-2 border border-slate-300 rounded bg-white font-mono text-xs"></textarea>
         </div>
@@ -1215,7 +1212,7 @@ function ensurePageDropOverlayDom() {
     <div class="bg-white/95 border-4 border-dashed border-blue-500 rounded-2xl px-10 py-8 text-center shadow-2xl max-w-lg">
       <div class="text-4xl mb-2">📥</div>
       <div class="text-lg font-extrabold text-blue-900">松开鼠标，立即自动载入并一键核算</div>
-      <div class="text-xs text-slate-600 mt-1.5">支持一次拖入 1 份或多份车间领料单（.xlsx / .xls），无需回滚到顶部；<br/>若在第 3 页拖入图片截图，将自动进行 OCR 识别</div>
+      <div class="text-xs text-slate-600 mt-1">松开导入</div>
     </div>
   `;
   document.body.appendChild(ov);
@@ -2289,17 +2286,14 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
   overlay.innerHTML = `
     <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-[1180px] max-h-[90vh] flex flex-col overflow-hidden">
       <div class="px-5 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 flex-wrap">
-        <div>
-          <h3 class="text-sm sm:text-base font-bold text-slate-900">📷 ${__LEDGER_CFG__.label} 截图 / 物料管制卡识单 · 可填空任务窗</h3>
-          <p class="text-[11.5px] text-slate-500 mt-0.5">优先云端 AI 视觉结构化提取编码/名称/数量/备注并自动按现存量校准，填写车间自动带出默认领料人（输入框粘贴文本绝不误加截图）</p>
-        </div>
+        <h3 class="text-sm sm:text-base font-bold text-slate-900">📷 ${__LEDGER_CFG__.label} 截图识单</h3>
         <div class="flex items-center gap-2 flex-wrap">
           <div id="hjfShotModeBar" class="inline-flex bg-slate-200/80 p-0.5 rounded-lg border border-slate-300 text-[11.5px]">
             <button type="button" class="hs-mode px-2.5 py-1 rounded-md font-bold bg-blue-600 text-white" data-m="auto">✨ 自动识别</button>
             <button type="button" class="hs-mode px-2.5 py-1 rounded-md font-semibold text-slate-700" data-m="card">📇 物料管制卡</button>
             <button type="button" class="hs-mode px-2.5 py-1 rounded-md font-semibold text-slate-700" data-m="table">📊 表格截图</button>
           </div>
-          <button type="button" id="hjfShotPickBtn" class="px-3 py-1.5 text-xs font-bold rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-300">📂 选择/追加图片</button>
+          <button type="button" id="hjfShotPickBtn" class="px-3 py-1.5 text-xs font-bold rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-300">📂 选择图片</button>
           <input type="file" id="hjfShotFileIn" accept="image/*" multiple class="hidden" />
           <button type="button" id="hjfShotCloseBtn" class="px-2.5 py-1 text-xs font-semibold rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700">✕ ESC</button>
         </div>
@@ -2309,13 +2303,11 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
         <div id="hjfShotDrop" class="border-2 border-dashed border-blue-400 bg-blue-50/40 hover:bg-blue-50 rounded-xl px-4 py-2.5 flex items-center justify-between gap-3 flex-wrap cursor-pointer">
           <div class="flex items-center gap-3 flex-1 min-w-[240px]">
             <div id="hjfShotThumbs" class="flex gap-1.5 flex-wrap"></div>
-            <div id="hjfShotStatus" class="text-xs font-semibold text-blue-800">
-              📋 焦点不在输入框时按 <b>Ctrl+V</b> 粘贴纯图片截图，或拖进这里（支持连续追加多张）
-            </div>
+            <div id="hjfShotStatus" class="text-xs font-semibold text-blue-800">📋 Ctrl+V 粘贴或拖入截图</div>
           </div>
           <details class="text-[11.5px] text-slate-600">
-            <summary class="cursor-pointer font-semibold">查看识别原文</summary>
-            <pre id="hjfShotRaw" class="mt-1.5 max-w-[440px] max-h-28 overflow-auto bg-white border border-slate-200 rounded p-2 text-[11px] whitespace-pre-wrap text-slate-700">（尚未识别图片）</pre>
+            <summary class="cursor-pointer font-semibold">识别原文</summary>
+            <pre id="hjfShotRaw" class="mt-1.5 max-w-[440px] max-h-28 overflow-auto bg-white border border-slate-200 rounded p-2 text-[11px] whitespace-pre-wrap text-slate-700">暂无</pre>
           </details>
         </div>
 
@@ -2330,21 +2322,21 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
           </div>
           <div>
             <label class="block font-bold text-slate-700 mb-1">领料部门/车间 <span class="text-rose-600">*</span></label>
-            <input id="hjfShotDept" type="text" list="hjfShotDeptList" value="${escapeHtml(curDeptVal)}" placeholder="填车间自动带默认领料人" class="w-full h-8 px-2 rounded-lg border text-xs ${curDeptVal ? "border-slate-300 bg-white" : "border-amber-400 bg-amber-50"}" />
+            <input id="hjfShotDept" type="text" list="hjfShotDeptList" value="${escapeHtml(curDeptVal)}" placeholder="车间" class="w-full h-8 px-2 rounded-lg border text-xs ${curDeptVal ? "border-slate-300 bg-white" : "border-amber-400 bg-amber-50"}" />
             <datalist id="hjfShotDeptList">${deptListHtml}</datalist>
           </div>
           <div>
-            <label class="block font-bold text-slate-700 mb-1">领料人（自动联动）</label>
-            <input id="hjfShotPerson" type="text" list="hjfShotPersonList" placeholder="填车间自动带默认 / 可手改" class="w-full h-8 px-2 rounded-lg border border-slate-300 bg-white text-xs" />
+            <label class="block font-bold text-slate-700 mb-1">领料人</label>
+            <input id="hjfShotPerson" type="text" list="hjfShotPersonList" placeholder="领料人" class="w-full h-8 px-2 rounded-lg border border-slate-300 bg-white text-xs" />
             <datalist id="hjfShotPersonList">${personListHtml}</datalist>
             <div id="hjfShotPersonChips" class="flex flex-wrap gap-1 mt-1"></div>
           </div>
           <div>
-            <label class="block font-bold text-slate-700 mb-1">整批补充备注</label>
-            <input id="hjfShotRem" type="text" placeholder="行内无备注时填入" class="w-full h-8 px-2 rounded-lg border border-slate-300 bg-white text-xs" />
+            <label class="block font-bold text-slate-700 mb-1">补充备注</label>
+            <input id="hjfShotRem" type="text" placeholder="备注" class="w-full h-8 px-2 rounded-lg border border-slate-300 bg-white text-xs" />
           </div>
           <div>
-            <label class="block font-bold text-slate-700 mb-1">是否自取 / 补单</label>
+            <label class="block font-bold text-slate-700 mb-1">配送方式</label>
             <select id="hjfShotPickup" class="w-full h-8 px-2 rounded-lg border border-slate-300 bg-white text-xs">
               <option value="">正常配送</option>
               <option value="自取">自取</option>
@@ -2377,10 +2369,10 @@ function openHjfScreenshotTaskModal(initialFiles = []) {
 
       <div class="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-3 flex-wrap">
         <div class="flex items-center gap-3 flex-wrap text-xs">
-          <button type="button" id="hjfShotAddRowBtn" class="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 font-semibold text-slate-700">➕ 手动加一行</button>
+          <button type="button" id="hjfShotAddRowBtn" class="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 font-semibold text-slate-700">➕ 加一行</button>
           <label class="inline-flex items-center gap-1.5 font-semibold text-slate-700 cursor-pointer">
             <input type="checkbox" id="hjfShotAppend" checked />
-            <span>追加到当前工作台（不勾选则替换当前工作台）</span>
+            <span>追加到工作台</span>
           </label>
         </div>
         <div class="flex items-center gap-2">

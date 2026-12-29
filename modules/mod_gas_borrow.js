@@ -2347,7 +2347,7 @@
       }
     }
     if (typeof U.wireToolsTrigger === 'function') {
-      U.wireToolsTrigger(root, '#gb-tools-btn', '#gb-tools-vault', '气体 / 不在帐 · 设置', '默认开启与低频选项');
+      U.wireToolsTrigger(root, '#gb-tools-btn', '#gb-tools-vault', '气体 / 不在帐 · 设置', '');
     }
     const chkShort = root.querySelector('#gb-toggle-shortcode');
     if (chkShort) {

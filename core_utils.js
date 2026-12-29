@@ -1561,7 +1561,7 @@
       html += `</tbody></table></div><div class="table-resize-bar" title="上下拖动调整表格面板高度（双击恢复默认）"></div>`;
 
       html += `<div class="pager-bar">
-        <span class="pager-info">共 <b>${total}</b> 行（当前第 ${total ? start + 1 : 0}–${Math.min(start + pageSize, total)} 行 · <b>左键拖到边界自动滚屏框选 / 拖表头边界调列宽 / 拖底边调面板高度 / 双击单元格复制</b>）</span>
+        <span class="pager-info">共 <b>${total}</b> 行（${total ? start + 1 : 0}–${Math.min(start + pageSize, total)}）</span>
         <div class="pager-btns">
           <button class="btn-sm btn-copy-sel" style="display:none;background:#059669;color:#fff;border-color:#059669;">📋 复制选中区域</button>
           <button class="btn-sm" data-pg="1" ${curPage <= 1 ? 'disabled' : ''}>首页</button>
@@ -2712,11 +2712,10 @@
     box.className = 'modal-box';
     box.style.cssText = 'max-width:640px;width:94vw;max-height:82vh;display:flex;flex-direction:column;';
     box.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-        <h3 style="margin:0;font-size:15.5px;color:#0f172a;">⚙️ ${Utils.escHtml(title || '本页工具箱')}</h3>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <h3 style="margin:0;font-size:15.5px;color:#0f172a;">⚙️ ${Utils.escHtml(title || '工具箱')}</h3>
         <button type="button" class="btn-sm wb-tm-close">✕ ESC</button>
       </div>
-      <div style="font-size:12px;color:#64748b;margin-bottom:12px;">${Utils.escHtml(subtitle)}</div>
       <div class="wb-tm-body" style="overflow-y:auto;display:flex;flex-direction:column;gap:10px;"></div>
       <div style="display:flex;justify-content:flex-end;margin-top:14px;padding-top:10px;border-top:1px solid #e2e8f0;">
         <button type="button" class="btn btn-primary wb-tm-done">完成</button>
@@ -4076,17 +4075,14 @@
       overlay.innerHTML = `
         <div class="modal-box" style="max-width:1160px;width:96vw;max-height:90vh;display:flex;flex-direction:column;gap:10px;padding:16px 18px;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-            <div>
-              <h3 style="margin:0;font-size:15.5px;color:#0f172a;">📷 ${Utils.escHtml(cfg.title || '截图 / 物料管制卡识别 · 可填空任务窗')}</h3>
-              <div style="font-size:11.5px;color:#64748b;margin-top:2px;">优先云端 AI 视觉结构化提取 + 现存量编码校准，离线自动回退本地引擎（输入框粘贴文本绝不误触发截图）</div>
-            </div>
+            <h3 style="margin:0;font-size:15.5px;color:#0f172a;">📷 ${Utils.escHtml(cfg.title || '截图识别')}</h3>
             <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
               <div id="wbs-mode-bar" style="display:inline-flex;background:#f1f5f9;padding:2px;border-radius:8px;gap:2px;border:1px solid #cbd5e1;">
                 <button type="button" class="btn-sm wbs-mode" data-m="auto" style="border:none;background:#2563eb;color:#fff;font-size:11.5px;padding:3px 9px;">✨ 自动识别</button>
                 <button type="button" class="btn-sm wbs-mode" data-m="card" style="border:none;background:transparent;color:#475569;font-size:11.5px;padding:3px 9px;">📇 物料管制卡</button>
                 <button type="button" class="btn-sm wbs-mode" data-m="table" style="border:none;background:transparent;color:#475569;font-size:11.5px;padding:3px 9px;">📊 表格截图</button>
               </div>
-              <button type="button" id="wbs-pick-btn" class="btn-sm" style="background:#eff6ff;color:#1d4ed8;border-color:#93c5fd;">📂 选择/追加图片</button>
+              <button type="button" id="wbs-pick-btn" class="btn-sm" style="background:#eff6ff;color:#1d4ed8;border-color:#93c5fd;">📂 选择图片</button>
               <input type="file" id="wbs-file-in" accept="image/*" multiple class="hidden-input" />
               <button type="button" id="wbs-close" class="btn-sm">✕ ESC</button>
             </div>
@@ -4095,13 +4091,11 @@
           <div id="wbs-drop" style="border:1.5px dashed #60a5fa;background:#f8fafc;border-radius:10px;padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;cursor:pointer;">
             <div style="display:flex;align-items:center;gap:10px;flex:1;min-width:240px;">
               <div id="wbs-thumbs" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
-              <div id="wbs-status" style="font-size:12.5px;font-weight:600;color:#1e40af;">
-                📋 焦点不在输入框时按 <b>Ctrl+V</b> 粘贴纯图片截图，或拖进这里（支持连续放多张）
-              </div>
+              <div id="wbs-status" style="font-size:12.5px;font-weight:600;color:#1e40af;">📋 Ctrl+V 粘贴或拖入截图</div>
             </div>
             <details style="font-size:11.5px;color:#64748b;">
-              <summary style="cursor:pointer;font-weight:600;">查看识别原文</summary>
-              <pre id="wbs-raw" style="margin:6px 0 0;max-width:440px;max-height:110px;overflow:auto;background:#fff;border:1px solid #e2e8f0;border-radius:6px;padding:6px;font-size:11px;white-space:pre-wrap;color:#334155;">（尚未识别图片）</pre>
+              <summary style="cursor:pointer;font-weight:600;">识别原文</summary>
+              <pre id="wbs-raw" style="margin:6px 0 0;max-width:440px;max-height:110px;overflow:auto;background:#fff;border:1px solid #e2e8f0;border-radius:6px;padding:6px;font-size:11px;white-space:pre-wrap;color:#334155;">暂无</pre>
             </details>
           </div>
 
@@ -4116,23 +4110,23 @@
             ${hasDeptSplit ? `
             <div>
               <label style="display:block;font-size:11.5px;font-weight:700;color:#334155;margin-bottom:3px;">${Utils.escHtml(cfg.deptLabel || '领料部门 / 车间')}</label>
-              <input id="wbs-dept" type="text" list="${dlDeptId}" value="${Utils.escHtml(cfg.defaultDept || '')}" placeholder="填车间自动带默认领料人" style="width:100%;height:32px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;font-size:12.5px;" />
+              <input id="wbs-dept" type="text" list="${dlDeptId}" value="${Utils.escHtml(cfg.defaultDept || '')}" placeholder="车间" style="width:100%;height:32px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;font-size:12.5px;" />
               <datalist id="${dlDeptId}">${deptOptions}</datalist>
             </div>
             ` : ''}
             <div>
               <label style="display:block;font-size:11.5px;font-weight:700;color:#334155;margin-bottom:3px;">${Utils.escHtml(cfg.personLabel || '领料人 / 部门')}</label>
-              <input id="wbs-person" type="text" list="${hasDeptSplit ? dlPersonId : dlDeptId}" value="${Utils.escHtml(cfg.defaultPerson || '')}" placeholder="截图/管制卡无此项时自己填" style="width:100%;height:32px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;font-size:12.5px;" />
+              <input id="wbs-person" type="text" list="${hasDeptSplit ? dlPersonId : dlDeptId}" value="${Utils.escHtml(cfg.defaultPerson || '')}" placeholder="领料人" style="width:100%;height:32px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;font-size:12.5px;" />
               ${hasDeptSplit ? `<datalist id="${dlPersonId}">${personOptions}</datalist>` : `<datalist id="${dlDeptId}">${deptOptions}</datalist>`}
               <div id="wbs-person-chips" style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;"></div>
             </div>
             <div>
-              <label style="display:block;font-size:11.5px;font-weight:700;color:#334155;margin-bottom:3px;">默认仓库（现存量查到时自动带出）</label>
-              <input id="wbs-wh" type="text" value="${Utils.escHtml(cfg.defaultWh || '')}" placeholder="如：综合仓 / 配件仓" style="width:100%;height:32px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;font-size:12.5px;" />
+              <label style="display:block;font-size:11.5px;font-weight:700;color:#334155;margin-bottom:3px;">默认仓库</label>
+              <input id="wbs-wh" type="text" value="${Utils.escHtml(cfg.defaultWh || '')}" placeholder="综合仓 / 配件仓" style="width:100%;height:32px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;font-size:12.5px;" />
             </div>
             <div>
-              <label style="display:block;font-size:11.5px;font-weight:700;color:#334155;margin-bottom:3px;">整批补充备注（行内没备注时自动填入）</label>
-              <input id="wbs-rem" type="text" value="" placeholder="可选：如单号/用途" style="width:100%;height:32px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;font-size:12.5px;" />
+              <label style="display:block;font-size:11.5px;font-weight:700;color:#334155;margin-bottom:3px;">补充备注</label>
+              <input id="wbs-rem" type="text" value="" placeholder="单号 / 用途" style="width:100%;height:32px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;font-size:12.5px;" />
             </div>
           </div>
 
@@ -4157,10 +4151,10 @@
 
           <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding-top:4px;">
             <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-              <button type="button" id="wbs-add-row" class="btn-sm">➕ 手动加一行</button>
+              <button type="button" id="wbs-add-row" class="btn-sm">➕ 加一行</button>
               <label style="font-size:12px;color:#334155;display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-weight:600;">
                 <input type="checkbox" id="wbs-append" checked />
-                <span>追加到现有列表（不勾选则覆盖当前表）</span>
+                <span>追加到列表</span>
               </label>
             </div>
             <div style="display:flex;gap:8px;">

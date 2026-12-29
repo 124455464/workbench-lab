@@ -1159,8 +1159,8 @@
         </div>
         <div class="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <span class="font-bold text-slate-700">📸 部门月度领料单缓存（跨日新增对比）</span>
-            <div id="deptSnapshotStatusText" class="text-[11px] text-slate-500 mt-0.5">⚪ 尚未缓存任何车间月度文件（核算后自动按车间+月份建立）</div>
+            <span class="font-bold text-slate-700">📸 部门月度领料单缓存</span>
+            <div id="deptSnapshotStatusText" class="text-[11px] text-slate-500 mt-0.5">⚪ 暂无缓存</div>
           </div>
           <div class="flex items-center gap-1.5">
             <button type="button" onclick="clearDeptSnapshots(true)" class="h-8 px-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg">🗓️ 清理旧月</button>
@@ -1168,11 +1168,11 @@
           </div>
         </div>
         <div class="pt-3 border-t border-slate-200 space-y-2.5">
-          <div class="font-bold text-slate-700">📦 更新现存量底表（每日更新一次即可）</div>
+          <div class="font-bold text-slate-700">📦 更新现存量底表</div>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div class="p-3 rounded-xl border border-emerald-200 bg-emerald-50/40 space-y-2">
               <div class="flex items-center justify-between gap-2">
-                <span class="font-bold text-emerald-900">📂 不在帐物资总现存量（GD1 / P3 / P4）</span>
+                <span class="font-bold text-emerald-900">📂 不在帐物资总现存量</span>
                 <button type="button" onclick="clearOffStockItems()" class="text-[11px] text-rose-600 hover:underline font-semibold">清空</button>
               </div>
               <div id="offStockCardStatus" class="text-[11.5px] text-slate-500 leading-relaxed min-h-[32px]">⚪ 尚未导入</div>
@@ -1186,7 +1186,7 @@
             </div>
             <div class="p-3 rounded-xl border border-indigo-200 bg-indigo-50/40 space-y-2">
               <div class="flex items-center justify-between gap-2">
-                <span class="font-bold text-indigo-900">📦 HJF 原始现存量（在账实时扣减）</span>
+                <span class="font-bold text-indigo-900">📦 HJF 原始现存量</span>
                 <button type="button" onclick="clearHjfStockBase()" class="text-[11px] text-rose-600 hover:underline font-semibold">清空</button>
               </div>
               <div id="hjfStockCardStatus" class="text-[11.5px] text-slate-500 leading-relaxed min-h-[32px]">⚪ 尚未导入</div>
@@ -1263,7 +1263,7 @@
 
       <div id="workBulkBar" class="hidden bg-blue-50 border border-blue-200 rounded-lg px-3 py-2 flex flex-wrap items-center gap-2 text-xs">
         <span id="workSelInfo" class="font-bold text-blue-900">已选中 0 格</span>
-        <input type="text" id="workBulkInput" placeholder="输入填充内容（留空则清空）" class="h-7 px-2.5 border border-blue-300 rounded bg-white text-slate-800 w-48" />
+        <input type="text" id="workBulkInput" placeholder="批量填充内容" class="h-7 px-2.5 border border-blue-300 rounded bg-white text-slate-800 w-48" />
         <button onclick="applyBulkFill('work')" class="h-7 px-3 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded" title="批量填充选中格">批量填充</button>
         <button onclick="copySelectedRange('work')" class="h-7 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded" title="复制选中区域">复制</button>
         <button onclick="undoHjfAction()" class="h-7 px-3 bg-slate-600 hover:bg-slate-700 text-white font-semibold rounded" title="撤回上一步修改 (Ctrl+Z)，Ctrl+Y 可重做">↩ 撤回</button>
@@ -1294,7 +1294,7 @@
           </tr>
         </thead>
         <tbody id="workTbody">
-          <tr><td colspan="15" class="text-center py-8 text-slate-400">请先上传车间领料申报单并点击“一键核算”</td></tr>
+          <tr><td colspan="15" class="text-center py-8 text-slate-400">暂无数据</td></tr>
         </tbody>
       </table>
     </div>
@@ -1303,7 +1303,7 @@
     <div id="steelConverterPanel" class="bg-slate-50 border border-slate-300 rounded-xl overflow-hidden text-xs shadow-2xs">
       <div class="px-4 py-2.5 bg-slate-800 text-white flex flex-wrap items-center justify-between gap-2">
         <div class="flex flex-wrap items-center gap-2">
-          <span class="font-bold text-sm">⚖️ 钢材重量 / 根数智能换算（自动关联上方工作台）</span>
+          <span class="font-bold text-sm">⚖️ 钢材重量 / 根数换算</span>
           <span id="steelDictBadge" class="px-2 py-0.5 rounded-full bg-amber-500/30 border border-amber-300/50 text-amber-100 font-semibold">钢材单重库：0 条</span>
         </div>
         <div class="flex flex-wrap items-center gap-1.5">
@@ -1348,10 +1348,10 @@
         <!-- HJF 格式粘贴区（默认折叠，点击「粘贴 HJF 格式」展开） -->
         <div id="steelPasteBox" class="hidden bg-amber-50/70 border border-amber-200 rounded-lg p-3 space-y-2">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="text-amber-950 font-semibold">直接从 Excel 或 HJF 出库表复制粘贴（支持：<code>编码 | 物资名称 | 数量 | 单位</code>，自动识别 <b>根/个/kg/吨/米</b>）：</span>
+            <span class="text-amber-950 font-semibold">粘贴钢材明细：</span>
             <div class="flex items-center gap-2">
               <select id="steelPasteModeSel" class="h-7 px-2 border border-amber-300 rounded bg-white text-slate-800">
-                <option value="auto">按原单位自动识别（根/个/kg/吨/米）</option>
+                <option value="auto">自动识别</option>
                 <option value="pcs">强制按「根/个」计算</option>
                 <option value="kg">强制按「kg/千克」计算</option>
                 <option value="ton">强制按「吨(自动×1000转kg)」计算</option>
@@ -1381,7 +1381,7 @@
               </tr>
             </thead>
             <tbody id="steelCalcTbody">
-              <tr><td colspan="10" class="text-center py-8 text-slate-400 text-xs">支持自动识别 <b>根/个/kg/吨/米</b> 并统一折算为 <b>kg / 个 / m</b>（例：1 吨自动×1000转kg四舍五入整根；100kg÷9→11根→99kg；12米÷6→2根→对应kg或m）</td></tr>
+              <tr><td colspan="10" class="text-center py-8 text-slate-400 text-xs">暂无数据</td></tr>
             </tbody>
           </table>
         </div>
@@ -1524,7 +1524,7 @@
 
     <div id="masterBulkBar" class="hidden bg-blue-50 border border-blue-200 rounded-lg px-3 py-2 flex flex-wrap items-center gap-2 text-xs">
       <span id="masterSelInfo" class="font-bold text-blue-900">已选中 0 格</span>
-      <input type="text" id="masterBulkInput" placeholder="输入填充内容（留空则清空）" class="h-7 px-2.5 border border-blue-300 rounded bg-white text-slate-800 w-52" />
+      <input type="text" id="masterBulkInput" placeholder="批量填充内容" class="h-7 px-2.5 border border-blue-300 rounded bg-white text-slate-800 w-52" />
       <button onclick="applyBulkFill('master')" class="h-7 px-3 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded" title="批量填充选中格">批量填充</button>
       <button onclick="openSendSelectedToProcModal('master')" class="h-7 px-3 bg-amber-500 hover:bg-amber-600 text-white font-semibold rounded" title="选中行询问请购">📨 请购</button>
       <button onclick="copySelectedRange('master')" class="h-7 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded" title="复制选中区域">复制</button>
@@ -1668,7 +1668,7 @@
           </tr>
         </thead>
         <tbody id="procApprovalTbody">
-          <tr><td colspan="14" class="text-center py-8 text-slate-400">暂无请购审批记录（在工作台点「📸 综合/配件仓请购询问图」即可自动记入待同意清单）</td></tr>
+          <tr><td colspan="14" class="text-center py-8 text-slate-400">暂无记录</td></tr>
         </tbody>
       </table>
     </div>
@@ -1695,15 +1695,15 @@
         <div class="font-bold text-blue-900">➕ 新增 / 覆盖领料人映射</div>
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
           <div>
-            <label class="block text-slate-600 mb-1">领料人姓名（支持中文或英文名）</label>
+            <label class="block text-slate-600 mb-1">领料人姓名</label>
             <input type="text" id="modalPersonInput" placeholder="如：Susi Kasamu 苏西 / 张三" class="w-full h-8 px-2.5 border border-slate-300 rounded bg-white text-slate-800" />
           </div>
           <div>
-            <label class="block text-slate-600 mb-1">归属车间（选标准车间或自定义）</label>
+            <label class="block text-slate-600 mb-1">归属车间</label>
             <select id="modalDeptSelect" onchange="onModalDeptSelectChange()" class="w-full h-8 px-2 border border-slate-300 rounded bg-white text-slate-800"></select>
           </div>
           <div>
-            <label class="block text-slate-600 mb-1">英文前缀（留空则不加前缀）</label>
+            <label class="block text-slate-600 mb-1">英文前缀</label>
             <input type="text" id="modalPrefixInput" placeholder="如：ENVIRONMENT" class="w-full h-8 px-2.5 border border-slate-300 rounded bg-white text-slate-800" />
           </div>
         </div>
@@ -1722,7 +1722,7 @@
       <!-- 已保存的自定义变动列表 -->
       <div>
         <div class="flex items-center justify-between mb-1.5">
-          <span class="font-bold text-slate-700">📌 已保存的自定义领料人映射（优先级最高）</span>
+          <span class="font-bold text-slate-700">📌 自定义领料人映射</span>
           <span id="customMapCount" class="text-slate-400">0 条</span>
         </div>
         <div class="border border-slate-200 rounded-lg overflow-hidden">
@@ -2338,7 +2338,7 @@ function renderDeptSnapshotStatus() {
     .map(([k, s]) => normalizeSnapSlot(s, k))
     .filter(Boolean);
   if (!slots.length) {
-    el.textContent = "⚪ 尚未缓存任何车间月度文件（核算后自动按车间+月份建立）";
+    el.textContent = "⚪ 暂无缓存";
     return;
   }
   const byMonth = {};
@@ -4072,7 +4072,7 @@ function rebuildPgMap() {
   const offCard = document.getElementById("offStockCardStatus");
   if (offCard) {
     if (!pgList.length) {
-      offCard.innerHTML = `<span class="text-slate-500">⚪ 尚未导入（导入后自动持久保存）</span>`;
+      offCard.innerHTML = `<span class="text-slate-500">⚪ 未导入</span>`;
     } else {
       const fName = localStorage.getItem("hjf_off_stock_filename_v1") || "";
       const allWh = Array.from(whCounts.entries())
@@ -5512,7 +5512,7 @@ function renderHjfLoadedFileChips() {
   }
   box.classList.remove("hidden");
   box.innerHTML = `
-    <span class="text-slate-500 font-semibold">已载入申报单（${wbBatchCache.length} 份，点 × 单独移除）：</span>
+    <span class="text-slate-500 font-semibold">已载入申报单（${wbBatchCache.length} 份）：</span>
     ${wbBatchCache.map((item, idx) => `
       <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white border border-slate-300 text-slate-700 font-medium max-w-[260px]">
         <span class="truncate" title="${escapeHtml(item.fileName)}">${escapeHtml(item.fileName)}</span>
@@ -6527,7 +6527,7 @@ function renderWorkTable() {
   const tbody = document.getElementById("workTbody");
   if (!tbody) return;
   if (!workRows || workRows.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="15" class="text-center py-8 text-slate-400">请先上传车间领料申报单并点击“一键核算”</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="15" class="text-center py-8 text-slate-400">暂无数据</td></tr>`;
     return;
   }
   const html = workRows.map((row, rIdx) => {
@@ -8094,7 +8094,7 @@ function renderHjfStockBadge() {
       el.className = "text-[11.5px] px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-700 font-semibold cursor-pointer transition";
     }
     if (card) {
-      card.innerHTML = `<span class="text-slate-500">⚪ 尚未导入（导入后自动持久保存）</span>`;
+      card.innerHTML = `<span class="text-slate-500">⚪ 未导入</span>`;
     }
     return;
   }
@@ -8498,7 +8498,7 @@ function ensureHjfStockModalDom() {
             <button type="button" id="hjfStockTabIn" onclick="switchHjfStockModalTab('in')" class="px-3 py-1 rounded-lg text-xs font-bold bg-white text-indigo-800 shadow-xs cursor-pointer">📦 在账实时现存量</button>
             <button type="button" id="hjfStockTabOff" onclick="switchHjfStockModalTab('off')" class="px-3 py-1 rounded-lg text-xs font-semibold bg-white/15 hover:bg-white/25 text-indigo-100 cursor-pointer">📂 不在帐总现存量</button>
           </div>
-          <span class="text-[11px] text-indigo-100">💡 点击编码/名称/规格/货位可直接一键复制，也支持划选 Ctrl+C</span>
+          
         </div>
         <button onclick="document.getElementById('hjfStockModal').classList.add('hidden')" class="px-2.5 py-1 bg-white/20 hover:bg-white/30 rounded-lg text-xs font-bold whitespace-nowrap">✕ 关闭</button>
       </div>
@@ -8599,7 +8599,7 @@ function renderHjfStockModalTable() {
       thead.innerHTML = `<tr>
         <th class="px-2 py-2 text-center whitespace-nowrap">序号</th>
         <th class="px-2 py-2 text-left whitespace-nowrap">物资名称</th>
-        <th class="px-2 py-2 text-left whitespace-nowrap">物料编码（点选复制）</th>
+        <th class="px-2 py-2 text-left whitespace-nowrap">物料编码</th>
         <th class="px-2 py-2 text-center whitespace-nowrap">仓库</th>
         <th class="px-2 py-2 text-center whitespace-nowrap">分类</th>
         <th class="px-2 py-2 text-left whitespace-nowrap">规格型号</th>
@@ -8618,7 +8618,7 @@ function renderHjfStockModalTable() {
     lastOffStockModalRows = rows;
     if (statEl) statEl.textContent = `匹配 ${rows.length} / ${pgList.length} 项（展示前 300 项）`;
     if (!rows.length) {
-      tbody.innerHTML = `<tr><td colspan="10" class="text-center py-8 text-slate-400">暂无匹配的不在帐总现存量记录（可点上方「📥 导入不在帐总现存量」）</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="10" class="text-center py-8 text-slate-400">暂无记录</td></tr>`;
       return;
     }
     const shown = rows.slice(0, 300);
@@ -8678,7 +8678,7 @@ function renderHjfStockModalTable() {
   // 默认：HJF 在账实时现存量
   if (thead) {
     thead.innerHTML = `<tr>
-      <th class="px-2 py-2 text-left whitespace-nowrap">物料编码（点选复制）</th>
+      <th class="px-2 py-2 text-left whitespace-nowrap">物料编码</th>
       <th class="px-2 py-2 text-left whitespace-nowrap">物资名称</th>
       <th class="px-2 py-2 text-left whitespace-nowrap">规格型号</th>
       <th class="px-2 py-2 text-center whitespace-nowrap">仓库</th>
@@ -9254,7 +9254,7 @@ function renderProcApprovalTable() {
   // 1) 渲染按「领用部门大组 → 同仓库+同日期合并单据卡片（每行独立显示并可编辑请购部门）」视图
   if (cardWrap) {
     if (!list.length) {
-      cardWrap.innerHTML = `<div class="bg-white border border-slate-200 rounded-xl py-10 text-center text-slate-400 text-xs">当前筛选下暂无记录（在工作台点「📌 标记未开单」或「📨 选中行询问请购」即可记入）</div>`;
+      cardWrap.innerHTML = `<div class="bg-white border border-slate-200 rounded-xl py-10 text-center text-slate-400 text-xs">暂无记录</div>`;
     } else {
       const groups = new Map();
       for (const p of list) {
@@ -9463,13 +9463,13 @@ function ensureSendSelectedProcModalDom() {
       <div class="px-5 py-3.5 bg-amber-600 text-white flex items-center justify-between">
         <div>
           <h3 class="font-bold text-sm">📨 选中行询问请购 — 填写请购部门并转入请购审批面板</h3>
-          <p class="text-[11px] text-amber-100 mt-0.5">转入后自动归入「3. 请购审批 / 未开单」等待同意（同意前不入历史底表、不扣现存量）</p>
+          
         </div>
         <button onclick="closeSendSelectedProcModal()" class="px-2.5 py-1 bg-white/20 hover:bg-white/30 rounded-lg font-bold">✕</button>
       </div>
       <div class="p-4 space-y-3 overflow-y-auto">
         <div class="bg-amber-50/80 border border-amber-200 rounded-xl p-3 space-y-2">
-          <label class="block font-bold text-amber-950">请购部门 / 询问对象（可点击快捷标签，也支持自由输入多部门如「维修 设备」）：</label>
+          <label class="block font-bold text-amber-950">请购部门 / 询问对象：</label>
           <div class="flex items-center gap-2">
             <input type="text" id="quickProcDeptInput" list="procDeptPresetList" placeholder="输入请购部门，如：设备 / 电气 / 机修..."
               onkeydown="if(event.key==='Enter'){event.preventDefault();confirmSendSelectedToProc();}"
@@ -9585,7 +9585,7 @@ function ensureProcurementModalDom() {
     <div class="bg-white rounded-2xl shadow-2xl w-full max-w-6xl max-h-[92vh] flex flex-col overflow-hidden">
       <div class="px-5 py-3.5 bg-amber-600 text-white flex items-center justify-between">
         <div>
-          <h3 class="font-bold text-sm sm:text-base">📸 综合仓 / 配件仓 — 请购部自由挑选询问图（完整规格无截断 + 实时现存量）</h3>
+          <h3 class="font-bold text-sm sm:text-base">📸 请购询问图</h3>
           <p class="text-[11px] text-amber-100">支持自由勾选 1~N 项分批询问不同请购部门；填写「请购部门」后点复制或记入待审，将自动按部门归类进「3. 请购审批记录」</p>
         </div>
         <button onclick="closeProcurementModal()" class="px-2.5 py-1 bg-white/20 hover:bg-white/30 rounded-lg text-xs font-bold">✕ 关闭</button>
@@ -9624,14 +9624,14 @@ function ensureProcurementModalDom() {
           </div>
           <div class="flex flex-wrap items-center gap-2">
             <button onclick="pushActiveProcToApproval()" class="h-8 px-3 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg shadow-sm">📨 记入「请购审批」待同意</button>
-            <button onclick="copyProcurementImage()" class="h-8 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg shadow-sm">📋 复制高清图片（Ctrl+V发群）</button>
+            <button onclick="copyProcurementImage()" class="h-8 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg shadow-sm">📋 复制图片</button>
             <button onclick="copyProcurementText()" class="h-8 px-3 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg">💬 复制询问话术</button>
             <button onclick="downloadProcurementImage()" class="h-8 px-3 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg">📥 下载 PNG</button>
           </div>
         </div>
       </div>
       <div class="p-4 overflow-auto flex-1 space-y-3">
-        <div class="text-[11px] text-slate-500">💡 提示：点击下方卡片即可勾选或取消单条物资（点「全部取消」后再点 1~2 条，即可单独发给对应请购部门）：</div>
+        
         <div id="procCheckList" class="flex flex-wrap gap-1.5 text-[11px]"></div>
         <div class="border border-slate-200 rounded-xl p-2 bg-slate-100 overflow-auto text-center">
           <canvas id="procCanvas" class="mx-auto shadow bg-white max-w-full"></canvas>
@@ -10149,7 +10149,7 @@ function renderGasBorrowPanel() {
   if (badge) badge.textContent = `气体 ${gCnt} · 不在帐 ${oCnt}`;
   if (!tbody) return;
   if (!gasBorrowDetectedRows.length) {
-    tbody.innerHTML = `<tr><td colspan="9" class="text-center py-5 text-slate-400">核算完成后，自动检出 <b>气体（氧气→kps氧气站、二氧化碳→P7、40升=1瓶）</b> 与 <b>排除气体后的不在帐物资</b>；勾选即可一键推送生成 A4 上下两联单并记入账单。</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="9" class="text-center py-5 text-slate-400">暂无数据</td></tr>`;
     return;
   }
   tbody.innerHTML = gasBorrowDetectedRows.map((g, i) => {
@@ -10279,6 +10279,6 @@ window.autoLoadSteelAndGasFromWorktable = autoLoadSteelAndGasFromWorktable;
 
 window.__LEDGER_CFG__ = { module: "hjf", label: "HJF", steelWeightsKey: "hjf_steel_weights_v1" };
 </script>
-<script src="./shared_ledger_engine.js?v=20261229b"></script>
+<script src="./shared_ledger_engine.js?v=20261229c"></script>
 </body>
 </html>

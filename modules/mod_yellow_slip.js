@@ -4208,7 +4208,7 @@
         return `
           <div class="panel" style="border-color:#fca5a5;background:#fef2f2;">
             <div class="panel-title" style="margin-bottom:8px;">
-              <span style="color:#991b1b;">🔴 ${panelTitle}（共 <b>${items.length}</b> 张 · 可直接就地核销填「是」，无需翻回顶部）</span>
+              <span style="color:#991b1b;">🔴 ${panelTitle}（${items.length}）</span>
               ${isOst && badOstCount > 0 ? `<button type="button" class="btn-sm" id="y-ost-move-bad-off" style="background:#7c3aed;border-color:#6d28d9;color:#fff;font-weight:700;" title="将非 OST ERP 格式的领用单（如去横杠短号/借用单）一键移入不在帐">🧹 移至不在帐 (${badOstCount})</button>` : ''}
             </div>
             <div data-scroll-id="unmatched-photos" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(235px,1fr));gap:10px;max-height:460px;overflow-y:auto;">
@@ -4394,7 +4394,7 @@
         ${(state.offTableRows.length > 0 && offUnmatchedList.length > 0) ? `
         <div class="panel" style="border-color:#fca5a5;background:#fef2f2;">
           <div class="panel-title" style="margin-bottom:8px;">
-            <span style="color:#991b1b;">🔴 不在帐照片未核对上（共 <b>${offUnmatchedList.length}</b> 张 · 可点右上「✨ AI识别照片」或在卡片内直接输编码/品名填「是」）</span>
+            <span style="color:#991b1b;">🔴 不在帐照片未核对上（${offUnmatchedList.length}）</span>
           </div>
           <div data-scroll-id="off-unmatched" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(235px,1fr));gap:10px;max-height:460px;overflow-y:auto;">
             ${offUnmatchedList.map(o => {
@@ -4631,7 +4631,7 @@
       tabBodyHtml = `
         <div class="panel">
           <div class="panel-title" style="margin-bottom:10px;flex-wrap:wrap;gap:8px;">
-            <span>📷 已上传黄单照片分类总览（点击任意照片可全屏放大 + 键盘左右翻页）</span>
+            <span>📷 黄单照片总览</span>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               ${pfBtn('all', `📷 全部已上传 (${allUploadedPhotos.length})`, '#1e40af')}
               ${pfBtn('matched', `✅ 核对成功 (${photoMatchedCnt})`, '#16a34a')}
@@ -4640,7 +4640,7 @@
             </div>
           </div>
           ${shownPhotos.length === 0
-            ? `<div class="empty-cell">${allUploadedPhotos.length === 0 ? '请先点击上方「📄 导入黄单 PDF」上传扫描件，即可在此按「全部 / 核对成功 / 未核对成功 / 有问题」查看全部照片' : '当前分类下暂无照片'}</div>`
+            ? `<div class="empty-cell">${allUploadedPhotos.length === 0 ? '暂无照片' : '当前分类下暂无照片'}</div>`
             : `<div data-scroll-id="photo-gallery" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(225px,1fr));gap:10px;max-height:620px;overflow-y:auto;">
                 ${shownPhotos.map((p, i) => {
                   const borderC = p.status === 'matched' ? '#86efac' : (p.status === 'unmatched' ? '#fca5a5' : '#fcd34d');
@@ -4828,7 +4828,7 @@
             <h3 style="margin:0;font-size:15px;">📅 已识别黄单日期明细（共 ${dates.length} 天）</h3>
             <button type="button" id="y-db-close" class="btn-sm">✕</button>
           </div>
-          <div style="font-size:12px;color:#64748b;margin-bottom:8px;">仅按真实单据号（CCHF / CK / 不在帐）统计，已自动剔除 OCR 模糊杂音与文件名序号误判：</div>
+          
           <div style="overflow:auto;flex:1;">${rowsHtml}</div>
         </div>`;
         document.body.appendChild(overlay);
@@ -4955,7 +4955,7 @@
         e.target.value = '';
       };
     };
-    U.wireToolsTrigger(root, '#y-tools-btn', '#y-tools-vault', '黄单回收核对 · 工具箱', '选择 OCR 识别引擎、手动粘贴单号补录或一键清空全部数据');
+    U.wireToolsTrigger(root, '#y-tools-btn', '#y-tools-vault', '黄单回收核对 · 工具箱', '');
     bindUpload('#y-up-xlsx', '#y-in-xlsx', 'hjf');
     bindUpload('#y-up-ost-xlsx', '#y-in-ost-xlsx', 'ost');
     bindUpload('#y-up-off-xlsx', '#y-in-off-xlsx', 'off');
@@ -4978,24 +4978,20 @@
       wrap.innerHTML = `
         <div style="background:#fff;border-radius:12px;width:94%;max-width:560px;padding:18px 20px;box-shadow:0 20px 50px rgba(0,0,0,.35);">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-            <b style="font-size:15px;color:#0f172a;">📋 粘贴同步 WPS 金山文档台账</b>
+            <b style="font-size:15px;color:#0f172a;">📋 粘贴同步台账</b>
             <button id="y-pt-close" class="btn-sm">✕ ESC</button>
-          </div>
-          <div style="font-size:12px;color:#475569;line-height:1.55;margin-bottom:10px;">
-            1. 在 WPS 金山文档里按 <b>Ctrl + A</b> 全选 → <b>Ctrl + C</b> 复制；<br/>
-            2. 点下方绿色按钮直接读取剪贴板，或直接在输入框里按 <b>Ctrl + V</b> 粘贴即可秒同步（已扫完的黄单记录 100% 保留并自动重算）。
           </div>
           <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap;">
             <label style="font-size:12px;font-weight:600;color:#334155;">同步目标台账：</label>
             <select id="y-pt-target" style="padding:5px 8px;border:1px solid #cbd5e1;border-radius:6px;font-size:12px;">
-              <option value="auto" ${defaultTarget === 'auto' ? 'selected' : ''}>🤖 自动识别（HJF / OST / 不在帐）</option>
+              <option value="auto" ${defaultTarget === 'auto' ? 'selected' : ''}>🤖 自动识别</option>
               <option value="hjf" ${defaultTarget === 'hjf' ? 'selected' : ''}>🟦 HJF 台账</option>
               <option value="ost" ${defaultTarget === 'ost' ? 'selected' : ''}>🟩 OST 台账</option>
               <option value="off" ${defaultTarget === 'off' ? 'selected' : ''}>🟪 不在帐台账</option>
             </select>
             <select id="y-pt-mode" style="padding:5px 8px;border:1px solid #cbd5e1;border-radius:6px;font-size:12px;">
-              <option value="auto" selected>🤖 智能（整表覆盖 / 新行追加）</option>
-              <option value="append">➕ 增量追加新行（自动防重）</option>
+              <option value="auto" selected>🤖 智能模式</option>
+              <option value="append">➕ 增量追加</option>
               <option value="overwrite">🔄 覆盖更新整表</option>
             </select>
             <button id="y-pt-read-clip" class="btn btn-success" style="margin-left:auto;padding:5px 12px;font-size:12px;">⚡ 一键读取剪贴板同步</button>
@@ -5625,7 +5621,7 @@
 
         U.renderPagedTable(tblBox, {
           headers: state.offTableHeaders.length ? state.offTableHeaders : OFF_HEADERS_10,
-          rows: state.offTableRows.length ? displayRows : [['点击上方「📂 导不在帐表」或直接 Ctrl+V 粘贴10列模板数据即可自动回填 J 列「是」', '', '', '', '', '', '', '', '', '']],
+          rows: state.offTableRows.length ? displayRows : [['暂无数据', '', '', '', '', '', '', '', '', '']],
           page: state.page,
           pageSize: 100,
           rowClassFn: row => (rc >= 0 && isRecYesVal(row[rc]) ? 'row-ok' : (rc >= 0 && !U.cleanStr(row[rc]) ? 'row-warn' : '')),

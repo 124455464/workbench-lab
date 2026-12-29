@@ -2114,11 +2114,8 @@
             </label>
             <label style="display:flex;flex-direction:column;gap:4px;">
               <span style="font-weight:700;color:#1e293b;">领料人</span>
-              <input id="op9-req" type="text" value="${U.escHtml(p9Payload.requester && p9Payload.requester !== '未填' ? p9Payload.requester : '')}" placeholder="选填（后续导入出库单也可自动补齐）" style="height:34px;padding:0 10px;border:1px solid #cbd5e1;border-radius:7px;font-size:13px;" />
+              <input id="op9-req" type="text" value="${U.escHtml(p9Payload.requester && p9Payload.requester !== '未填' ? p9Payload.requester : '')}" placeholder="选填" style="height:34px;padding:0 10px;border:1px solid #cbd5e1;border-radius:7px;font-size:13px;" />
             </label>
-          </div>
-          <div style="font-size:11.5px;color:#475569;background:#eff6ff;border:1px solid #bfdbfe;border-radius:7px;padding:8px 10px;">
-            💡 若你现在刚核对完还没开单，<b>单号可以先留空</b>：有现存量的 ${sysCnt} 项会先记为「系统出库单(待填单号)」，做完单后再到总账点「✏️ 填单号」或直接导入《材料出库单》一键回填！
           </div>
         </div>
         <div style="padding:11px 16px;background:#f8fafc;border-top:1px solid #e2e8f0;display:flex;justify-content:flex-end;gap:8px;">
@@ -2237,12 +2234,12 @@
             </label>
           </div>
           <label style="display:flex;flex-direction:column;gap:4px;">
-            <span style="font-weight:700;color:#1e293b;">领料人（选填，填写后同步补全本单空白领料人）</span>
+            <span style="font-weight:700;color:#1e293b;">领料人</span>
             <input id="ofc-req" type="text" placeholder="如 张素根" style="height:34px;padding:0 10px;border:1px solid #cbd5e1;border-radius:7px;font-size:13px;" />
           </label>
           <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;color:#334155;">
             <input type="checkbox" id="ofc-overwrite" />
-            <span>同时覆盖本文件已填过单号的系统单行（不勾选则仅填充「待填单号」行）</span>
+            <span>覆盖已填单号</span>
           </label>
         </div>
         <div style="padding:11px 16px;background:#f8fafc;border-top:1px solid #e2e8f0;display:flex;justify-content:flex-end;gap:8px;">
@@ -2474,7 +2471,7 @@
     overlay.innerHTML = `
       <div class="modal-box" style="max-width:660px;width:95vw;padding:0;overflow:hidden;">
         <div style="padding:12px 16px;background:linear-gradient(135deg,#0f172a,#1e3a8a);color:#fff;display:flex;justify-content:space-between;align-items:center;">
-          <h3 style="margin:0;font-size:14.5px;color:#fff;">✏️ 编辑总账明细行（全部字段可改）</h3>
+          <h3 style="margin:0;font-size:14.5px;color:#fff;">✏️ 编辑明细行</h3>
           <button type="button" id="oer-close" class="btn-sm" style="background:rgba(255,255,255,.15);color:#fff;border-color:rgba(255,255,255,.3);">✕</button>
         </div>
         <div style="padding:14px 16px;display:flex;flex-direction:column;gap:10px;font-size:12.5px;max-height:72vh;overflow:auto;">
@@ -2485,7 +2482,7 @@
               <input id="oer-ck" type="text" value="${U.escHtml((it.ckNos || []).join('、'))}" placeholder="如 CK261207001" style="height:33px;padding:0 9px;border:1.5px solid #2563eb;border-radius:7px;font-family:monospace;" />
             </label>
             <label style="display:flex;flex-direction:column;gap:3px;">
-              <span style="font-weight:700;">系统出库日期（多日用 / 隔开）</span>
+              <span style="font-weight:700;">系统出库日期</span>
               <input id="oer-dates" type="text" value="${U.escHtml((it.sysDates || []).join('/'))}" placeholder="YYYY-MM-DD" style="height:33px;padding:0 9px;border:1px solid #cbd5e1;border-radius:7px;" />
             </label>
             <label style="display:flex;flex-direction:column;gap:3px;">
@@ -2524,7 +2521,7 @@
               <input id="oer-purpose" type="text" value="${U.escHtml(it.purpose || '')}" style="height:33px;padding:0 9px;border:1px solid #cbd5e1;border-radius:7px;" />
             </label>
             <label style="display:flex;flex-direction:column;gap:3px;">
-              <span style="font-weight:700;">备注（留空自动算同唛头部分出库）</span>
+              <span style="font-weight:700;">备注</span>
               <input id="oer-rem" type="text" value="${U.escHtml(it.customRemark || '')}" style="height:33px;padding:0 9px;border:1px solid #cbd5e1;border-radius:7px;" />
             </label>
           </div>
@@ -3174,7 +3171,7 @@
       </div>
     `;
 
-    U.wireToolsTrigger(container, '#ol-tools-btn', '#ol-tools-vault', 'OST 永久总账 · 更多工具', '追加文件夹、手动新增、复制导出、严格校验与颜色图例');
+    U.wireToolsTrigger(container, '#ol-tools-btn', '#ol-tools-vault', 'OST 永久总账 · 工具箱', '');
 
     const inSys = container.querySelector('#ol-in-sys-files');
     const inReq = container.querySelector('#ol-in-req-files');
@@ -3296,11 +3293,7 @@
   function renderTableInto(box, container) {
     if (!box) return;
     if (activeTab !== 'errors' && !state.docs.length) {
-      box.innerHTML = `<div style="padding:36px 16px;text-align:center;color:#64748b;background:#f8fafc;border:1px dashed #cbd5e1;border-radius:10px;font-size:12.5px;line-height:1.8;">
-        <b>永久领料总账目前为空</b><br/>
-        ① 日常做完 <b>🔍 OST P9 核对</b> 后，点工具栏 <b>「📥 记入永久总账（填单号）」</b> 自动把箱件清单记入总账（有现存量 = 系统单，无现存量 = 手工单）<br/>
-        ② 也可以直接把历史大批领料单/文件夹拖入右上方卡片追加建账，或点击上方 <b>「➕ 新增一行」</b> 手工录入！
-      </div>`;
+      box.innerHTML = `<div style="padding:36px 16px;text-align:center;color:#94a3b8;background:#f8fafc;border:1px dashed #cbd5e1;border-radius:10px;font-size:12.5px;">暂无记录</div>`;
       return;
     }
     const headers = HEADERS[activeTab];

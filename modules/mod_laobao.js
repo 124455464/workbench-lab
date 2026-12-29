@@ -4413,7 +4413,7 @@
 
         <div id="l-tools-vault" style="display:none;flex-direction:column;gap:10px;width:100%;">
           <div style="width:100%;box-sizing:border-box;display:flex;flex-direction:column;gap:8px;padding:10px 12px;border:1px solid #bfdbfe;background:#eff6ff;border-radius:10px;">
-            <div style="font-weight:700;font-size:12.5px;color:#1e3a8a;">A岗名单（HJF / OST）· 支持直接拖入按钮</div>
+            <div style="font-weight:700;font-size:12.5px;color:#1e3a8a;">A岗名单（HJF / OST）</div>
             <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
               ${renderRosterItem('HJF', 'cn')}
               ${renderRosterItem('OST', 'cn')}
@@ -4424,7 +4424,7 @@
           </div>
 
           <div style="width:100%;box-sizing:border-box;display:flex;flex-direction:column;gap:8px;padding:10px 12px;border:1px solid #99f6e4;background:#f0fdfa;border-radius:10px;">
-            <div style="font-weight:700;font-size:12.5px;color:#115e59;">B岗名单（KPS / BJL / CKM）· 支持直接拖入按钮</div>
+            <div style="font-weight:700;font-size:12.5px;color:#115e59;">B岗名单（KPS / BJL / CKM）</div>
             <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
               ${renderRosterItem('KPS', 'cn')}
               ${renderRosterItem('BJL', 'cn')}
@@ -4625,7 +4625,7 @@
       </div>
     `;
 
-    U.wireToolsTrigger(root, '#l-tools-btn', '#l-tools-vault', '劳保发放统计 · 5家公司名单底库', 'A岗（HJF/OST）与 B岗（KPS/BJL/CKM）中/印花名册互不覆盖，支持点击或直接拖入按钮');
+    U.wireToolsTrigger(root, '#l-tools-btn', '#l-tools-vault', '5家公司名单底库', '');
     const rosterPillTrigger = root.querySelector('#l-roster-pill-trigger');
     if (rosterPillTrigger) {
       rosterPillTrigger.onclick = () => {

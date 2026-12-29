@@ -104,10 +104,7 @@
     overlay.innerHTML = `
       <div class="modal-box" style="max-width:${maxWidth}px;width:95vw;max-height:88vh;display:flex;flex-direction:column;gap:10px;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <h3 style="margin:0;font-size:16px;color:#0f172a;">${title}</h3>
-            ${subtitle ? `<span class="pill pill-blue" style="font-size:11px;">${subtitle}</span>` : ''}
-          </div>
+          <h3 style="margin:0;font-size:16px;color:#0f172a;">${title}</h3>
           <div class="wbp-hdr-actions" style="display:flex;gap:6px;align-items:center;">
             <button type="button" class="btn-sm wbp-close">✕ ESC</button>
           </div>
@@ -143,7 +140,7 @@
     const { body, hdrActions } = createModalShell(
       'wb-mem-brain-modal',
       '🧠 记忆大脑与高频热区',
-      `严格 ${mem.GRADUATION_THRESHOLD} 次固定重复才自动生效 · 云端 D1 共享`,
+      '',
       940
     );
 
@@ -266,19 +263,16 @@
                 </tbody>
               </table>
             </div>`
-          : `<div style="text-align:center;color:#64748b;padding:34px 12px;font-size:13px;">暂无已生效记忆规则 — 同一项被你手动重复改成固定目标满 <b>5 次</b> 后会自动出现在这里（绝不会因偶发纠错乱改数据）</div>`;
+          : `<div style="text-align:center;color:#64748b;padding:34px 12px;font-size:13px;">暂无已生效记忆规则</div>`;
       } else {
         contentHtml = candEntries.length
-          ? `<div style="font-size:11.5px;color:#92400e;background:#fffbeb;border:1px solid #fde68a;border-radius:7px;padding:6px 10px;">
-              🔒 下列记录仅在后台静默观察，<b>不会自动修改任何数据</b>；只有同一原值重复改成同一个目标达到 <b>5/5 次</b> 才会自动激活（你也可以点「提前启用」或「忽略」）。
-            </div>
-            <div style="border:1px solid #e2e8f0;border-radius:8px;overflow:auto;background:#fff;">
+          ? `<div style="border:1px solid #e2e8f0;border-radius:8px;overflow:auto;background:#fff;">
               <table style="width:100%;border-collapse:collapse;font-size:12px;">
                 <thead><tr style="background:#f8fafc;text-align:left;color:#475569;">
                   <th style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">类型</th>
                   <th style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">原值</th>
-                  <th style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">你改成的新值</th>
-                  <th style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">重复进度</th>
+                  <th style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">目标值</th>
+                  <th style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">进度</th>
                   <th style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">操作</th>
                 </tr></thead>
                 <tbody>${candEntries.slice(0, 80).map(c => `
@@ -295,7 +289,7 @@
                 </tbody>
               </table>
             </div>`
-          : `<div style="text-align:center;color:#64748b;padding:34px 12px;font-size:13px;">暂无观察中的手改候选记录</div>`;
+          : `<div style="text-align:center;color:#64748b;padding:34px 12px;font-size:13px;">暂无候选记录</div>`;
       }
 
       body.innerHTML = navHtml + contentHtml;
@@ -325,8 +319,8 @@
   async function openSnapshotTimeMachineModal() {
     const { body, hdrActions } = createModalShell(
       'wb-snap-modal',
-      '🛡️ 云端 D1 时光机快照与全站备份',
-      '每日自动留存 7 天 · 回滚前自动双保险',
+      '🛡️ 时光机快照与备份',
+      '',
       920
     );
 
@@ -344,7 +338,7 @@
     hdrActions.insertBefore(btnSnapAll, hdrActions.firstChild);
 
     async function load() {
-      body.innerHTML = '<div style="text-align:center;color:#64748b;padding:28px 0;font-size:13px;">⏳ 正在读取云端快照列表...</div>';
+      body.innerHTML = '<div style="text-align:center;color:#64748b;padding:28px 0;font-size:13px;">⏳ 加载中...</div>';
       try {
         const resp = await fetch('/api/snapshots');
         const j = await resp.json();
@@ -353,8 +347,7 @@
         const reasonMap = { daily: '📅 每日自动', manual: '📸 手动备份', pre_restore: '🛟 回滚前保险', pre_delete: '🗑️ 删除前保险' };
         const summaryHtml = `
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;padding:8px 12px;border-radius:8px;background:#f8fafc;border:1px solid #cbd5e1;font-size:12px;">
-            <span>共 <b>${snaps.length}</b> 份云端快照 · 总占用 <b>${fmtBytes(j.totalSnapBytes)}</b></span>
-            <span style="color:#64748b;">每天首次写入任何板块前，系统自动留存当天改前快照（保留近 7 天），误清/误导入随时一键回滚。</span>
+            <span>共 <b>${snaps.length}</b> 份快照 · 占用 <b>${fmtBytes(j.totalSnapBytes)}</b></span>
           </div>
         `;
         const tableHtml = snaps.length
@@ -489,8 +482,8 @@
   async function openDailyHealthRadarModal() {
     const { body, hdrActions, close } = createModalShell(
       'wb-radar-modal',
-      '🚨 每日收工全站漏项体检雷达',
-      '跨 5 公司自动扫雷 · 催单文本一键复制',
+      '🚨 每日收工体检雷达',
+      '',
       980
     );
 
@@ -501,7 +494,7 @@
     hdrActions.insertBefore(btnRescan, hdrActions.firstChild);
 
     async function runScan() {
-      body.innerHTML = '<div style="text-align:center;color:#64748b;padding:32px 0;font-size:13px;">⏳ 正在并发扫描 5 家公司黄单底表、16列台账、气体/不在帐待打队列与呆滞品...</div>';
+      body.innerHTML = '<div style="text-align:center;color:#64748b;padding:32px 0;font-size:13px;">⏳ 扫描中...</div>';
       try {
         const load = k => (global.WB && global.WB.Store ? global.WB.Store.load(k).catch(() => null) : Promise.resolve(null));
         const todayIso = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
@@ -691,7 +684,7 @@
           sections.push(`
             <div style="border:1px solid #fed7aa;border-radius:8px;overflow:hidden;background:#fff;">
               <div style="padding:7px 10px;background:#fff7ed;display:flex;justify-content:space-between;align-items:center;">
-                <b style="font-size:12.5px;color:#9a3412;">📈 数量异常突增预警（单笔 ≥ 历史中位数 10 倍，防少打小数点/多打 0）</b>
+                <b style="font-size:12.5px;color:#9a3412;">📈 数量异常突增 (${qtySpikes.length})</b>
               </div>
               <div style="padding:6px 10px;font-size:11.5px;color:#475569;max-height:140px;overflow:auto;">
                 ${qtySpikes.slice(0, 20).map(x => `<div>• [${esc(x.comp)}] ${esc(x.date)} ${esc(x.docNo)} · <b>${esc(x.name)}</b>（${esc(x.code)}）：本笔 <b style="color:#c2410c;">${x.qty}</b> vs 历史中位 ${x.median}（<b>${x.ratio}x</b>）</div>`).join('')}
@@ -709,7 +702,7 @@
 
         body.innerHTML = summaryHtml
           + (totalAlerts === 0
-            ? '<div style="text-align:center;padding:24px;border-radius:10px;background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;font-weight:700;font-size:14px;">✅ 全部检查通过！今日 5 公司台账无明显漏项，可以安心收工！</div>'
+            ? '<div style="text-align:center;padding:24px;border-radius:10px;background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;font-weight:700;font-size:14px;">✅ 无异常</div>'
             : sections.join(''))
           + stagBar;
 
@@ -803,8 +796,8 @@
   async function openMobileInboxModal() {
     const { body, hdrActions, close } = createModalShell(
       'wb-mobile-inbox-modal',
-      '📱 手机拍单直传收件箱',
-      '手机拍照 → 云端 AI 识图 → 电脑一键免耗额接收',
+      '📱 手机拍单收件箱',
+      '',
       860
     );
 
@@ -817,19 +810,18 @@
 
     async function load() {
       const topBanner = `
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 12px;border-radius:8px;background:#eff6ff;border:1px solid #bfdbfe;font-size:12.5px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 12px;border-radius:8px;background:#eff6ff;border:1px solid #bfdbfe;font-size:12.5px;">
           <div>
-            <b>📲 手机端极速拍单网址：</b>
+            <b>📲 手机拍单网址：</b>
             <code style="background:#fff;padding:2px 6px;border-radius:5px;border:1px solid #cbd5e1;color:#1d4ed8;">${esc(mobileUrl)}</code>
-            <div style="font-size:11px;color:#475569;margin-top:3px;">手机浏览器打开并登录同一账号（建议添加到手机主屏幕），在仓库现场拍照自动识图直推到这里，彻底省掉微信中转！</div>
           </div>
           <div style="display:flex;gap:6px;">
-            <button type="button" id="wbm-copy-url" class="btn-sm" style="background:#2563eb;color:#fff;border-color:#2563eb;">📋 复制手机网址</button>
-            <a href="/m.html" target="_blank" class="btn-sm" style="text-decoration:none;">↗ 预览手机页</a>
+            <button type="button" id="wbm-copy-url" class="btn-sm" style="background:#2563eb;color:#fff;border-color:#2563eb;">📋 复制网址</button>
+            <a href="/m.html" target="_blank" class="btn-sm" style="text-decoration:none;">↗ 打开</a>
           </div>
         </div>
       `;
-      body.innerHTML = topBanner + '<div style="text-align:center;color:#64748b;padding:24px;">⏳ 正在读取手机来单...</div>';
+      body.innerHTML = topBanner + '<div style="text-align:center;color:#64748b;padding:24px;">⏳ 加载中...</div>';
       const copyBtn = body.querySelector('#wbm-copy-url');
       if (copyBtn) {
         copyBtn.onclick = () => {
@@ -1010,17 +1002,17 @@
     const Trash = global.WB && global.WB.Trash;
     if (!Trash) return toast('垃圾桶引擎未加载', 'error');
 
-    const { body, close, headerRight } = makeModal(
+    const { body, close, hdrActions } = createModalShell(
       'wb-trash-modal',
-      '🗑️ 全站垃圾桶（近 30 天删除记录）',
-      '支持一键「🤫 静默恢复」或「🎯 恢复并跳回查看」· 解决 Ctrl+Z 失效与旧记录找回 · 满 30 天自动清理',
+      '🗑️ 垃圾桶',
+      '',
       980
     );
 
     const btnSync = document.createElement('button');
     btnSync.className = 'btn-sm';
-    btnSync.textContent = '🔄 刷新云端';
-    headerRight.prepend(btnSync);
+    btnSync.textContent = '🔄 刷新';
+    hdrActions.insertBefore(btnSync, hdrActions.firstChild);
 
     let filterMod = 'ALL';
     let filterKw = '';
@@ -1088,25 +1080,25 @@
             `;
           }).join('')
         : `<div style="text-align:center;color:#94a3b8;padding:44px 16px;font-size:13px;">
-            ${allItems.length ? '当前筛选条件下无匹配删除记录' : '🗑️ 垃圾桶目前为空 — 以后你在任何模块删行、清空表格或删记录，都会自动留存在这里 30 天'}
+            ${allItems.length ? '无匹配记录' : '暂无记录'}
           </div>`;
 
       body.innerHTML = `
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:space-between;padding:8px 10px;border-radius:9px;background:#f8fafc;border:1px solid #e2e8f0;">
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">${modTabsHtml}</div>
-          <input type="text" id="wbt-search" value="${esc(filterKw)}" placeholder="🔍 搜索物资名、单号、车间、部门…" style="height:30px;padding:0 10px;border:1px solid #cbd5e1;border-radius:7px;font-size:12px;min-width:210px;background:#fff;"/>
+          <input type="text" id="wbt-search" value="${esc(filterKw)}" placeholder="🔍 搜索…" style="height:30px;padding:0 10px;border:1px solid #cbd5e1;border-radius:7px;font-size:12px;min-width:210px;background:#fff;"/>
         </div>
         <div style="display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;">
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
             <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#334155;cursor:pointer;">
               <input type="checkbox" id="wbt-chk-all" ${filtered.length && checkedIds.size === filtered.length ? 'checked' : ''}/>
-              <span>全选当前 (${filtered.length})</span>
+              <span>全选 (${filtered.length})</span>
             </label>
             <button type="button" id="wbt-batch-silent" class="btn-sm" ${checkedIds.size ? '' : 'disabled'} style="background:#ecfdf5;color:#047857;border-color:#6ee7b7;font-weight:700;">🤫 批量静默恢复 (${checkedIds.size})</button>
           </div>
           <div style="display:flex;gap:6px;align-items:center;">
-            <span style="font-size:11px;color:#64748b;">☁️ 已云同步 · 满 ${Trash.RETENTION_DAYS} 天自动过期清理</span>
-            <button type="button" id="wbt-clear-all" class="btn-sm" ${allItems.length ? '' : 'disabled'} style="color:#b91c1c;border-color:#fecaca;background:#fef2f2;">🔥 清空垃圾桶</button>
+            <span style="font-size:11px;color:#64748b;">保留 ${Trash.RETENTION_DAYS} 天</span>
+            <button type="button" id="wbt-clear-all" class="btn-sm" ${allItems.length ? '' : 'disabled'} style="color:#b91c1c;border-color:#fecaca;background:#fef2f2;">🔥 清空</button>
           </div>
         </div>
         <div style="flex:1;overflow:auto;padding-right:2px;">${listHtml}</div>

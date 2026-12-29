@@ -28,7 +28,7 @@ function walkJs(dir) {
     const src = fs.readFileSync(f, 'utf8');
     assert.ok(!secretRe.test(src), `SECURITY FAIL: potential hardcoded API key detected in ${f}`);
   }
-  console.log(`[Iron 1/7] All ${fnFiles.length} Cloudflare Pages Functions syntax + zero-secret check PASSED`);
+  console.log(`[Iron 1/8] All ${fnFiles.length} Cloudflare Pages Functions syntax + zero-secret check PASSED`);
 }
 
 // 2. HTML 外链脚本完整性 & 3 大出库嵌套页（HJF / KPS / OST）关键 DOM 一致性
@@ -61,7 +61,7 @@ function walkJs(dir) {
     assert.ok(src.includes('openHjfScreenshotTaskModal'), `${modF} must forward dropped/AI-routed images to screenshot modal`);
     assert.ok(src.includes('Date.now() + 4500') || src.includes('deadline'), `${modF} must wait for iframe readiness on cold tab switch`);
   }
-  console.log(`[Iron 2/7] HTML script/asset integrity (${checkedRefs} refs) + HJF/KPS/OST embed parity PASSED`);
+  console.log(`[Iron 2/8] HTML script/asset integrity (${checkedRefs} refs) + HJF/KPS/OST embed parity PASSED`);
 }
 
 // 3. 5 家公司覆盖 & A/B 岗核心业务铁律（呆滞品原金额、负数回冲、施工管理部全自取）
@@ -98,7 +98,7 @@ function walkJs(dir) {
   assert.ok(pcSrc.includes('丁烷') || pcSrc.includes('氧气'), 'mod_photo_check must retain gas exclusion filter');
   assert.ok(pcSrc.includes('pdfNames'), 'mod_photo_check must initialize pdfNames cleanly');
 
-  console.log('[Iron 3/7] 5-Company coverage + Stagnant raw amount + Negative 回冲 + 施工管理部自取 PASSED');
+  console.log('[Iron 3/8] 5-Company coverage + Stagnant raw amount + Negative 回冲 + 施工管理部自取 PASSED');
 }
 
 // 4. 气体/不在帐打印布局运行时实测（手写部门不吞字 + 存货位置→领料人→CC/在账 紧凑顺排）
@@ -193,7 +193,7 @@ function walkJs(dir) {
   assert.strictEqual(rOffAcct[1].loc, '沙海红');
   assert.strictEqual(rOffAcct[2].loc, 'CC', 'Row 3 must place CC directly below 领料人 when addCC=true');
 
-  console.log('[Iron 4/7] Gas/Offbook runtime checks (custom dept + 存货位置->领料人->CC/在账) PASSED');
+  console.log('[Iron 4/8] Gas/Offbook runtime checks (custom dept + 存货位置->领料人->CC/在账) PASSED');
 }
 
 // 5. AI 视觉双引擎与顶部路由 + 额度历史闭环守卫
@@ -213,7 +213,7 @@ function walkJs(dir) {
   assert.ok(engSrc.includes('f.__wbAiResult'), 'shared_ledger_engine.js must reuse pre-extracted AI result');
   assert.ok(engSrc.includes('elapsedMs'), 'shared_ledger_engine.js must preserve elapsedMs telemetry');
 
-  console.log('[Iron 5/7] AI two-tier failover + top smart router + D1 history/quota hooks PASSED');
+  console.log('[Iron 5/8] AI two-tier failover + top smart router + D1 history/quota hooks PASSED');
 }
 
 // 6. 删除线文本保留（不吞字）守卫
@@ -222,7 +222,7 @@ function walkJs(dir) {
   const engSrc = fs.readFileSync('shared_ledger_engine.js', 'utf8');
   const combined = coreSrc + '\n' + engSrc + '\n' + fs.readFileSync('hjf_lab_embed.html', 'utf8');
   assert.ok(/line-through|<del|<s\b/i.test(combined), 'Paste sanitizer must strip strikethrough formatting while preserving text');
-  console.log('[Iron 6/7] Strikethrough text-preservation guard PASSED');
+  console.log('[Iron 6/8] Strikethrough text-preservation guard PASSED');
 }
 
 // 7. 严格 5 次重复记忆铁律 + 热区追踪 + 四大中枢（wb_power_suite / m.html / snapshots / mobile-inbox）校验
@@ -333,7 +333,49 @@ function walkJs(dir) {
   assert.strictEqual(rMem.ok, true, 'Memory rule must restore cleanly from Trash');
   assert.strictEqual(M.lookup('name_to_code', '车间大锤')?.toVal, '05000123456', 'Restored memory rule must become active again');
 
-  console.log('[Iron 7/7] WB.Memory strict 5x + WB.Trash 30-day & dual restore + Power Suite PASSED');
+  console.log('[Iron 7/8] WB.Memory strict 5x + WB.Trash 30-day & dual restore + Power Suite PASSED');
 }
 
-console.log('ALL 7 IRON-LAW REGRESSION SUITES PASSED!');
+// 8. 全站 UI 零说明废话铁律（确保现有页面与未来新增模块绝不再出现括号说明/弹窗副标题/💡提示教程，说明只允许留在代码注释里）
+{
+  const uiFiles = [
+    'index.html',
+    'm.html',
+    'wb_power_suite.js',
+    'core_utils.js',
+    'shared_ledger_engine.js',
+    'hjf_lab_embed.html',
+    'kps_lab_embed.html',
+    'ost_lab_embed.html',
+    ...fs.readdirSync('modules').filter(f => f.endsWith('.js')).map(f => path.join('modules', f))
+  ];
+  const bannedUiPatterns = [
+    /（(?:每日更新一次即可|跨日新增对比|在账实时扣减|点选复制|自动关联上方|不勾选则|留空则|支持中文或|选标准车间|导入后自动|点击任意照片|点击下方|存在本机|越低壁纸越|仅旧网址或|每根重量\s*kg\/根|自动联动|当列数超出)[^）]*）/,
+    /💡\s*提示[：:]/,
+    /💡\s*点击(?:编码|下方)/,
+    /wireToolsTrigger\([^)]*,\s*['"`][^'"`]{2,}['"`]\s*\)/,
+    /createModalShell\([^)]*,\s*['"`][^'"`]{2,}['"`]\s*,\s*\d+\s*\)/
+  ];
+  const violations = [];
+  for (const f of uiFiles) {
+    const lines = fs.readFileSync(f, 'utf8').split('\n');
+    lines.forEach((line, idx) => {
+      const trimmed = line.trim();
+      // 代码注释里允许自由写说明，绝不拦截
+      if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*') || trimmed.startsWith('<!--')) return;
+      for (const re of bannedUiPatterns) {
+        if (re.test(line)) {
+          violations.push(`${f}:${idx + 1}: ${trimmed.slice(0, 120)}`);
+        }
+      }
+    });
+  }
+  assert.strictEqual(
+    violations.length,
+    0,
+    `UI ZERO-FLUFF IRON LAW FAIL (${violations.length} violations):\n` + violations.join('\n')
+  );
+  console.log(`[Iron 8/8] UI zero-fluff guard PASSED (${uiFiles.length} UI files verified, 0 explanatory subtitles/tips)`);
+}
+
+console.log('ALL 8 IRON-LAW REGRESSION SUITES PASSED!');

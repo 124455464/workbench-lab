@@ -1084,7 +1084,7 @@
       `}
     `;
 
-    U.wireToolsTrigger(root, '#s-tools-btn', '#s-tools-vault', `${brand} 呆滞品统计 · 底表与单价工具箱`, '更换呆滞品底表、还原底表、清空单价表与自动留存开关');
+    U.wireToolsTrigger(root, '#s-tools-btn', '#s-tools-vault', `${brand} 呆滞品 · 工具箱`, '');
     const switchStagnantCompany = async (nextMode) => {
       if (companyMode === nextMode) return;
       companyMode = nextMode;

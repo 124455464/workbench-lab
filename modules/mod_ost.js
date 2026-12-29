@@ -315,7 +315,7 @@
         <div style="background:#1e293b;color:#fff;padding:12px 16px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
           <div>
             <div style="font-size:15px;font-weight:800;">👥 OST 维护车间与领料人对应关系</div>
-            <div style="font-size:11.5px;color:#cbd5e1;margin-top:2px;">OST 车间与 HJF 一致（安环为 HSE (SAFETY)），领料人完全独立；劳保表格里的 OST 领料人也会自动记录到此缓存</div>
+            
           </div>
           <button type="button" id="ost-dm-close" style="border:none;background:rgba(255,255,255,.14);color:#fff;border-radius:8px;padding:4px 10px;cursor:pointer;font-weight:700;">✕</button>
         </div>
@@ -324,15 +324,15 @@
             <div style="font-weight:800;color:#1e3a8a;">➕ 新增 / 覆盖 OST 领料人映射</div>
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;">
               <div>
-                <label style="display:block;color:#475569;font-size:12px;margin-bottom:4px;">领料人姓名（支持中文或英文名）</label>
+                <label style="display:block;color:#475569;font-size:12px;margin-bottom:4px;">领料人姓名</label>
                 <input type="text" id="ost-dm-person" value="${U.escHtml(prefillPerson)}" placeholder="如：张素根 / 吕志超（Andy Wijaya）" style="width:100%;height:34px;padding:0 10px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;box-sizing:border-box;" />
               </div>
               <div>
-                <label style="display:block;color:#475569;font-size:12px;margin-bottom:4px;">归属车间（选标准车间或自定义）</label>
+                <label style="display:block;color:#475569;font-size:12px;margin-bottom:4px;">归属车间</label>
                 <select id="ost-dm-dept" style="width:100%;height:34px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;box-sizing:border-box;">${presetOpts}</select>
               </div>
               <div>
-                <label style="display:block;color:#475569;font-size:12px;margin-bottom:4px;">英文前缀（安环默认 HSE (SAFETY)）</label>
+                <label style="display:block;color:#475569;font-size:12px;margin-bottom:4px;">英文前缀</label>
                 <input type="text" id="ost-dm-prefix" placeholder="如：HSE (SAFETY)" style="width:100%;height:34px;padding:0 10px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;box-sizing:border-box;" />
               </div>
             </div>
@@ -347,7 +347,7 @@
 
           <div>
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
-              <span style="font-weight:800;color:#334155;">📌 已缓存的 OST 领料人映射（OST 与劳保共用）</span>
+              <span style="font-weight:800;color:#334155;">📌 OST 领料人映射</span>
               <span id="ost-dm-count" style="color:#64748b;font-size:12px;">0 条</span>
             </div>
             <div style="border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;max-height:320px;overflow-y:auto;">
@@ -401,7 +401,7 @@
       const list = ostDeptPersonStore.list();
       cntEl.textContent = `${list.length} 条`;
       if (!list.length) {
-        tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:18px;color:#94a3b8;">暂无 OST 领料人缓存（可上方手动新增，或导入劳保表自动学习记录）</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:18px;color:#94a3b8;">暂无记录</td></tr>`;
         return;
       }
       tbody.innerHTML = list.map((m, idx) => `
@@ -1925,7 +1925,7 @@
           <table style="width:100%;border-collapse:collapse;font-size:12px;">
             <thead style="position:sticky;top:0;z-index:2;background:#1e293b;color:#fff;">
               <tr>
-                <th style="padding:8px 10px;text-align:left;white-space:nowrap;">存货编码（点选复制）</th>
+                <th style="padding:8px 10px;text-align:left;white-space:nowrap;">存货编码</th>
                 <th style="padding:8px 10px;text-align:left;white-space:nowrap;">存货名称</th>
                 <th style="padding:8px 10px;text-align:left;white-space:nowrap;">规格型号</th>
                 <th style="padding:8px 10px;text-align:center;white-space:nowrap;">仓库</th>
@@ -2369,7 +2369,7 @@
     `;
 
     lastMountedRoot = root;
-    U.wireToolsTrigger(root, '#o-tools-btn', '#o-tools-vault', 'OST 每日筛选 · 工具箱', '防重开关与防重底库重置');
+    U.wireToolsTrigger(root, '#o-tools-btn', '#o-tools-vault', 'OST 每日筛选 · 工具箱', '');
     root.querySelector('#ost-sub-daily').onclick = () => { state.subTab = 'daily'; persistState(); renderModule(root); };
     root.querySelector('#ost-sub-p9').onclick = () => { state.subTab = 'p9'; persistState(); renderModule(root); };
     root.querySelector('#ost-sub-ledger').onclick = () => { state.subTab = 'ledger'; persistState(); renderModule(root); };
@@ -2621,7 +2621,7 @@
           onPageChange: pg => { state.dailyPage = pg; renderModule(root); }
         });
       } else {
-        root.querySelector('#o-daily-table').innerHTML = `<div class="empty-cell">请导入 OST 申报单（自动追加子项号/用途编码/货位编码，综合仓置顶、P3/P7/P9 沉底）</div>`;
+        root.querySelector('#o-daily-table').innerHTML = `<div class="empty-cell">暂无数据</div>`;
       }
     } else if (state.subTab === 'ledger') {
       const ledgerRoot = root.querySelector('#o-ledger-root');
