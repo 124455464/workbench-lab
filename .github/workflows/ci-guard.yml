@@ -1,0 +1,41 @@
+name: Workbench CI Regression Guard
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  verify:
+    name: Smoke + OST Rules + Iron Laws
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run 7 Smoke & Global Layout Suites
+        run: node tests/smoke.mjs
+
+      - name: Verify OST vNext 14-Col & 32-Workshop Rules
+        run: node ost_vnext/verify_ost_rules.mjs
+
+      - name: Run 6 Core Business Iron-Law & Asset Integrity Suites
+        run: node tests/iron_laws.mjs
+
+      - name: Write Job Summary
+        if: success()
+        run: |
+          {
+            echo "## ✅ Workbench Lab CI Guard Passed"
+            echo "- **7/7** Smoke + Global Layout Standards (\`tests/smoke.mjs\`)"
+            echo "- **OST vNext** 14-col & 32-workshop isolation (\`ost_vnext/verify_ost_rules.mjs\`)"
+            echo "- **6/6** Business Iron-Laws + Pages Functions + Asset Integrity (\`tests/iron_laws.mjs\`)"
+          } >> "$GITHUB_STEP_SUMMARY"

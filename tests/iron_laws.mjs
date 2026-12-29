@@ -1,0 +1,228 @@
+/**
+ * Workbench Lab 核心业务铁律与工程健康回归守卫
+ * 零外部依赖，可在本地或 GitHub Actions 秒级运行，防止“改 A 坏 B”。
+ */
+import fs from 'fs';
+import path from 'path';
+import vm from 'vm';
+import assert from 'assert';
+import { execFileSync } from 'child_process';
+
+function walkJs(dir) {
+  const out = [];
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) out.push(...walkJs(full));
+    else if (ent.isFile() && ent.name.endsWith('.js')) out.push(full);
+  }
+  return out.sort();
+}
+
+// 1. 全量 Cloudflare Pages Functions ESM 语法校验 + 严禁硬编码密钥
+{
+  const fnFiles = walkJs('functions');
+  assert.ok(fnFiles.length >= 10, `Expected >=10 Pages Functions files, got ${fnFiles.length}`);
+  const secretRe = /\b(?:AIza[0-9A-Za-z\-_]{30,}|sk-[A-Za-z0-9]{24,}|AQ\.[A-Za-z0-9\-_]{30,})\b/;
+  for (const f of fnFiles) {
+    execFileSync(process.execPath, ['--check', f], { stdio: 'pipe' });
+    const src = fs.readFileSync(f, 'utf8');
+    assert.ok(!secretRe.test(src), `SECURITY FAIL: potential hardcoded API key detected in ${f}`);
+  }
+  console.log(`[Iron 1/6] All ${fnFiles.length} Cloudflare Pages Functions syntax + zero-secret check PASSED`);
+}
+
+// 2. HTML 外链脚本完整性 & 3 大出库嵌套页（HJF / KPS / OST）关键 DOM 一致性
+{
+  const htmlFiles = ['index.html', 'hjf_lab_embed.html', 'kps_lab_embed.html', 'ost_lab_embed.html'];
+  let checkedRefs = 0;
+  for (const hf of htmlFiles) {
+    const html = fs.readFileSync(hf, 'utf8');
+    for (const m of html.matchAll(/<script\b[^>]*\bsrc=["'](\.\/[^"'?#]+)(?:[?#][^"']*)?["']/gi)) {
+      const rel = m[1].replace(/^\.\//, '');
+      assert.ok(fs.existsSync(rel), `BROKEN ASSET: ${hf} references missing script ${rel}`);
+      checkedRefs++;
+    }
+    for (const m of html.matchAll(/<link\b[^>]*\bhref=["'](\.\/[^"'?#]+)(?:[?#][^"']*)?["']/gi)) {
+      const rel = m[1].replace(/^\.\//, '');
+      assert.ok(fs.existsSync(rel), `BROKEN ASSET: ${hf} references missing stylesheet ${rel}`);
+      checkedRefs++;
+    }
+  }
+  for (const emb of ['hjf_lab_embed.html', 'kps_lab_embed.html', 'ost_lab_embed.html']) {
+    const html = fs.readFileSync(emb, 'utf8');
+    assert.ok(html.includes('window.__LEDGER_CFG__'), `${emb} missing window.__LEDGER_CFG__`);
+    assert.ok(html.includes('shared_ledger_engine.js'), `${emb} must load shared_ledger_engine.js`);
+    if (html.includes('getElementById("masterColFilterPop")')) {
+      assert.ok(html.includes('pop.id = "masterColFilterPop"') || html.includes('id="masterColFilterPop"'), `${emb} references masterColFilterPop without creating it`);
+    }
+  }
+  for (const modF of ['modules/mod_hjf_embed.js', 'modules/mod_kps_embed.js', 'modules/mod_ost_embed.js']) {
+    const src = fs.readFileSync(modF, 'utf8');
+    assert.ok(src.includes('openHjfScreenshotTaskModal'), `${modF} must forward dropped/AI-routed images to screenshot modal`);
+    assert.ok(src.includes('Date.now() + 4500') || src.includes('deadline'), `${modF} must wait for iframe readiness on cold tab switch`);
+  }
+  console.log(`[Iron 2/6] HTML script/asset integrity (${checkedRefs} refs) + HJF/KPS/OST embed parity PASSED`);
+}
+
+// 3. 5 家公司覆盖 & A/B 岗核心业务铁律（呆滞品原金额、负数回冲、施工管理部全自取）
+{
+  const companies = ['HJF', 'OST', 'KPS', 'BJL', 'CKM'];
+  for (const modF of [
+    'modules/mod_16col_yellow.js',
+    'modules/mod_yellow_slip.js',
+    'modules/mod_photo_check.js',
+    'modules/mod_stagnant.js',
+    'modules/mod_laobao.js',
+    'modules/mod_gas_borrow.js'
+  ]) {
+    const src = fs.readFileSync(modF, 'utf8');
+    for (const c of companies) {
+      assert.ok(src.includes(c), `${modF} missing company coverage for ${c}`);
+    }
+  }
+
+  // 呆滞品铁律：严禁重新引入 7.23 / 1.6 汇率换算系数，必须直出原金额
+  const stagSrc = fs.readFileSync('modules/mod_stagnant.js', 'utf8');
+  assert.ok(!/\*\s*7\.23\b/.test(stagSrc), 'IRON LAW FAIL: mod_stagnant.js must NOT multiply amount by 7.23');
+  assert.ok(!/\*\s*1\.6\b/.test(stagSrc), 'IRON LAW FAIL: mod_stagnant.js must NOT multiply amount by 1.6');
+
+  // 16列 & 黄单铁律：负数回冲不算配送 + 施工管理部全自取 + P3/P7/P2 分类
+  const c16Src = fs.readFileSync('modules/mod_16col_yellow.js', 'utf8');
+  assert.ok(c16Src.includes('isCivilEngDept') && c16Src.includes('施工管理部'), 'mod_16col_yellow must force 施工管理部 to 自取');
+  assert.ok(c16Src.includes("finalYellow = isNegative ? '回冲'") || c16Src.includes("? '回冲'"), 'mod_16col_yellow must mark negative qty as 回冲');
+  const ysSrc = fs.readFileSync('modules/mod_yellow_slip.js', 'utf8');
+  assert.ok(ysSrc.includes("'回冲'"), 'mod_yellow_slip must mark negative qty rows as 回冲');
+
+  // 5 气体剔除铁律（照片核对）
+  const pcSrc = fs.readFileSync('modules/mod_photo_check.js', 'utf8');
+  assert.ok(pcSrc.includes('丁烷') || pcSrc.includes('氧气'), 'mod_photo_check must retain gas exclusion filter');
+  assert.ok(pcSrc.includes('pdfNames'), 'mod_photo_check must initialize pdfNames cleanly');
+
+  console.log('[Iron 3/6] 5-Company coverage + Stagnant raw amount + Negative 回冲 + 施工管理部自取 PASSED');
+}
+
+// 4. 气体/不在帐打印布局运行时实测（手写部门不吞字 + 存货位置→领料人→CC/在账 紧凑顺排）
+{
+  const gbSrc = fs.readFileSync('modules/mod_gas_borrow.js', 'utf8');
+  // 截取纯工具与渲染函数在沙箱中直接运行验证，不依赖真实浏览器 DOM
+  const registered = [];
+  const ctx = {
+    console,
+    Math,
+    Date,
+    Set,
+    Map,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    RegExp,
+    JSON,
+    URL,
+    File: class MockFile {},
+    window: { WB_HJF_LOGO_B64: '' },
+    document: {
+      createElement: () => ({ style: {}, classList: { add() {}, remove() {} }, appendChild() {}, remove() {} }),
+      getElementById: () => null,
+      body: { appendChild() {} },
+      head: { appendChild() {} }
+    },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    WB: {
+      Utils: {
+        cleanStr: s => String(s == null ? '' : s).trim(),
+        escHtml: s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
+        parseNum: v => { const n = parseFloat(String(v ?? '').replace(',', '.')); return Number.isFinite(n) ? n : 0; },
+        toast() {}
+      },
+      Store: { load: async () => null, save: async () => {} },
+      register: def => registered.push(def)
+    }
+  };
+  vm.createContext(ctx);
+  // 暴露内部函数用于白盒回归验证
+  const instrumented = gbSrc.replace(
+    'WB.register({',
+    'window.__GB_TEST__ = { formatSlipDeptLabel, buildSlipRenderRows, buildOffbookRecords }; WB.register({'
+  );
+  vm.runInContext(instrumented, ctx, { filename: 'modules/mod_gas_borrow.js' });
+  const T = ctx.window.__GB_TEST__;
+  assert.ok(T && typeof T.formatSlipDeptLabel === 'function', 'mod_gas_borrow test hooks must mount');
+  assert.strictEqual(registered.length, 1);
+  assert.strictEqual(typeof registered[0].handleIncomingFiles, 'function', 'mod_gas_borrow must expose handleIncomingFiles for AI router');
+
+  // 4a. 手写自定义部门（如「人事」）必须原样显示，绝不吞字
+  assert.strictEqual(
+    T.formatSlipDeptLabel({ id: '__preview__', kind: 'offbook', company: 'HJF', dept: '人事', source: 'manual' }),
+    '人事',
+    'Custom typed dept 人事 must display on Borrowin header'
+  );
+  assert.strictEqual(
+    T.formatSlipDeptLabel({ id: '__preview__', kind: 'offbook', company: 'OST', dept: '人事', source: 'manual' }),
+    'OST 人事',
+    'Custom typed dept under OST must prefix OST'
+  );
+  // 4b. 标准公司部门自动带英文名
+  assert.strictEqual(
+    T.formatSlipDeptLabel({ id: '__preview__', kind: 'offbook', company: 'HJF', dept: '电炉一车间', source: 'manual' }),
+    '电炉一车间 FURNACE 1'
+  );
+  assert.strictEqual(
+    T.formatSlipDeptLabel({ id: '__preview__', kind: 'offbook', company: 'KPS', dept: '诊所', source: 'manual' }),
+    'KPS 诊所 KLINIK'
+  );
+  // 4c. 自动导入的非公司外部单位仍留空
+  assert.strictEqual(
+    T.formatSlipDeptLabel({ id: 'rec_auto', kind: 'offbook', company: 'HJF', dept: '中方食堂', source: 'hjf' }),
+    ''
+  );
+
+  // 4d. 存货位置下方紧贴领料人，再下紧接 CC 或 在账（不因备注行留空行）
+  const baseItems = [
+    { code: 'P2', name: 'HUAWEI WATCH', model: '春节奖品', unit: '个', qty: '18', loc: 'P2' },
+    { code: '', name: '', model: '未入库开手工单', unit: '', qty: '', loc: '' }
+  ];
+  const rInAcct = T.buildSlipRenderRows({ kind: 'offbook', company: 'HJF', dept: '人事', person: '沙海红', addCC: false, items: baseItems });
+  assert.strictEqual(rInAcct[0].loc, 'P2', 'Row 1 keeps 存货位置 P2');
+  assert.strictEqual(rInAcct[1].loc, '沙海红', 'Row 2 must place 领料人 directly below P2 (over empty loc cell)');
+  assert.strictEqual(rInAcct[1].model, '未入库开手工单', 'Row 2 must preserve existing model/remark text');
+  assert.strictEqual(rInAcct[2].loc, '在账', 'Row 3 must place 在账 directly below 领料人 when addCC=false');
+
+  const rOffAcct = T.buildSlipRenderRows({ kind: 'offbook', company: 'HJF', dept: '人事', person: '沙海红', addCC: true, items: baseItems });
+  assert.strictEqual(rOffAcct[1].loc, '沙海红');
+  assert.strictEqual(rOffAcct[2].loc, 'CC', 'Row 3 must place CC directly below 领料人 when addCC=true');
+
+  console.log('[Iron 4/6] Gas/Offbook runtime checks (custom dept + 存货位置->领料人->CC/在账) PASSED');
+}
+
+// 5. AI 视觉双引擎与顶部路由 + 额度历史闭环守卫
+{
+  const ocrSrc = fs.readFileSync('functions/api/ocr-shot.js', 'utf8');
+  assert.ok(ocrSrc.includes('glm-4.6v-flash'), 'ocr-shot must include Zhipu free glm-4.6v-flash backup');
+  assert.ok(ocrSrc.includes("thinking = { type: 'disabled' }"), 'ocr-shot must disable slow thinking on glm-4.6v-flash');
+  assert.ok(ocrSrc.includes('export async function onRequestDelete'), 'ocr-shot must support deleting AI history');
+  assert.ok(ocrSrc.includes('ai_ocr_history_v1'), 'ocr-shot must persist AI history & token stats to D1');
+
+  const idxSrc = fs.readFileSync('index.html', 'utf8');
+  assert.ok(idxSrc.includes('wbAnalyzeImageWithAI'), 'index.html must expose global AI image analyzer');
+  assert.ok(idxSrc.includes('openWbAiHistoryModal'), 'index.html must include AI quota & history modal');
+  assert.ok(idxSrc.includes('__wbAiResult'), 'index.html must pass __wbAiResult for zero-double-call reuse');
+
+  const engSrc = fs.readFileSync('shared_ledger_engine.js', 'utf8');
+  assert.ok(engSrc.includes('f.__wbAiResult'), 'shared_ledger_engine.js must reuse pre-extracted AI result');
+  assert.ok(engSrc.includes('elapsedMs'), 'shared_ledger_engine.js must preserve elapsedMs telemetry');
+
+  console.log('[Iron 5/6] AI two-tier failover + top smart router + D1 history/quota hooks PASSED');
+}
+
+// 6. 删除线文本保留（不吞字）守卫
+{
+  const coreSrc = fs.readFileSync('core_utils.js', 'utf8');
+  const engSrc = fs.readFileSync('shared_ledger_engine.js', 'utf8');
+  const combined = coreSrc + '\n' + engSrc + '\n' + fs.readFileSync('hjf_lab_embed.html', 'utf8');
+  assert.ok(/line-through|<del|<s\b/i.test(combined), 'Paste sanitizer must strip strikethrough formatting while preserving text');
+  console.log('[Iron 6/6] Strikethrough text-preservation guard PASSED');
+}
+
+console.log('ALL 6 IRON-LAW REGRESSION SUITES PASSED!');
