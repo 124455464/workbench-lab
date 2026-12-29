@@ -181,6 +181,48 @@ function walkJs(dir) {
     assert.strictEqual(w14.totalAmt, 200);
     assert.strictEqual(rpt.totalItems, 7);
     assert.strictEqual(rpt.totalAmt, 2275);
+
+    // 校验同一物资出库总表按「消耗量统计」逐笔次数统计（5笔角钢=5次，总数量873.228，按原金额表算原金额，兼容第1行合并标题+第2行表头）
+    ST.setState({
+      weekAnchor: { roundNo: 16, startDate: '2026-12-25' },
+      historySource: 'auto',
+      priceByCode: {
+        '05000108669': { code: '05000108669', name: '角钢', unit: '千克', price: 0.85934 },
+        '05000044446': { code: '05000044446', name: '[停用]蓬布', unit: '个', price: 10 }
+      },
+      sheetNames: ['综合仓呆滞品', '呆滞物资消耗量统计'],
+      baseSheets: {
+        '综合仓呆滞品': {
+          headers: ['序号', '仓库', '货位', '物料编码', '物料名称', '主单位', '结存主数量', '第十六次出库数量'],
+          rows: [
+            ['1', '综合仓', 'A1', '05000108669', '角钢', '千克', '51151.228', '出库873.228，剩余50278'],
+            ['2', '综合仓', 'A2', '05000044446', '[停用]蓬布', '个', '50', '出库28，剩余22']
+          ]
+        },
+        '呆滞物资消耗量统计': {
+          headers: ['呆滞物资消耗量统计', '', '', '', '', '', '', '', ''],
+          rows: [
+            ['序号', '日期', '姓名', '公司', '物资编码', '物资名称', '单位', '消耗数量', '备注'],
+            ['1', '2026-03-20', '刘凯', 'HJF', '05000108669', '角钢', '千克', '247.14', ''],
+            ['2', '2026-03-21', '刘凯', 'HJF', '05000108669', '角钢', '千克', '247.14', ''],
+            ['3', '2026-03-22', '刘凯', 'HJF', '05000108669', '角钢', '千克', '164.76', ''],
+            ['4', '2026-03-23', '刘凯', 'HJF', '05000108669', '角钢', '千克', '49.428', ''],
+            ['5', '2026-03-24', '刘凯', 'HJF', '05000108669', '角钢', '千克', '164.76', ''],
+            ['6', '2026-03-25', '刘凯', 'HJF', '05000044446', '[停用]蓬布', '个', '10', ''],
+            ['7', '2026-03-26', '刘凯', 'HJF', '05000044446', '[停用]蓬布', '个', '16', ''],
+            ['8', '2026-03-26', '刘凯', 'HJF', '05000044446', '[停用]蓬布', '个', '2', '']
+          ]
+        }
+      }
+    });
+    const rptConsume = ST.buildWeeklyHistoryReport();
+    assert.strictEqual(rptConsume.sourceKind, 'consume_sheet', 'Must default to consume_sheet per-issuance counting');
+    assert.strictEqual(rptConsume.weeks.length, 1);
+    assert.strictEqual(rptConsume.weeks[0].dateRange, '03-20~03-26', 'Must compute real Fri-Thu dates from consume sheet');
+    assert.strictEqual(rptConsume.weeks[0].itemCount, 8, '5 角钢 + 3 蓬布 = 8 issuance times (NOT 2 merged rows)');
+    assert.strictEqual(rptConsume.weeks[0].skuCount, 2, '2 unique SKUs');
+    assert.strictEqual(rptConsume.weeks[0].totalQty, 901.228, '873.228 + 28 = 901.228');
+    assert.strictEqual(rptConsume.weeks[0].whBreakdown, '综合仓 8次', 'Must map warehouse from base sheet by code');
   }
 
   // 16列 & 黄单铁律：负数回冲不算配送 + 施工管理部全自取 + P3/P7/P2 分类 + 呆滞品独立直接导入不与16列自动关联

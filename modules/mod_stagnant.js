@@ -140,6 +140,7 @@
       historyRoundNo: '',      // '' = 全部周次，否则数字轮次号
       historyWh: '',           // '' = 全部仓库，否则仓库 sheet 名
       historyQuery: '',
+      historySource: 'auto',   // 'auto' | 'consume'（按消耗量逐笔次数） | 'base'（按底表轮次列）
       priceByCode: {},         // code -> { code, name, unit, price }
       priceByName: {},         // normName -> { code, name, unit, price }
       priceFileName: '',
@@ -644,43 +645,148 @@
     return cols;
   }
 
-  /** 汇总历周呆滞品出库物资项次数、数量与原金额（严格优先使用已导入的原金额表/单价表计算，杜绝旧版 ×7.23 / ×1.6 残留表内金额污染） */
+  /** 将任意 YYYY-MM-DD 日期精确归属到对应的「周五 ~ 下周四」自然周（跨年绝不塌缩） */
+  function getFriThuWeek(isoDate) {
+    const ms = parseUtcDayMs(isoDate);
+    if (isNaN(ms)) return null;
+    const dow = new Date(ms).getUTCDay(); // 0=日..5=五,6=六
+    const deltaToFri = (dow - 5 + 7) % 7;
+    const startMs = ms - deltaToFri * 86400000;
+    const endMs = startMs + 6 * 86400000;
+    const start = fmtUtcDay(startMs);
+    const end = fmtUtcDay(endMs);
+    return { weekKey: start, start, end, startMs };
+  }
+
+  /** 解析「呆滞物资消耗量统计」工作表逐笔明细（自动兼容第1行合并标题+第2行表头） */
+  function parseConsumeSheetEntries(shStat) {
+    const entries = [];
+    const statPriceByCode = new Map();
+    if (!shStat) return { entries, statPriceByCode };
+    const allRows = [
+      Array.isArray(shStat.headers) ? shStat.headers : [],
+      ...(Array.isArray(shStat.rows) ? shStat.rows : [])
+    ];
+    let hdrIdx = -1;
+    for (let r = 0; r < Math.min(6, allRows.length); r++) {
+      const joined = (allRows[r] || []).map(v => U.cleanStr(v)).join(' ');
+      if (/日期/.test(joined) && /编码/.test(joined) && /数量/.test(joined)) {
+        hdrIdx = r;
+        break;
+      }
+    }
+    if (hdrIdx < 0) {
+      for (let r = 0; r < Math.min(6, allRows.length); r++) {
+        const joined = (allRows[r] || []).map(v => U.cleanStr(v)).join(' ');
+        if (/编码/.test(joined) && /数量/.test(joined)) {
+          hdrIdx = r;
+          break;
+        }
+      }
+    }
+    if (hdrIdx < 0) return { entries, statPriceByCode };
+
+    const shHdr = (allRows[hdrIdx] || []).map(h => U.cleanStr(h));
+    const iDate = shHdr.findIndex(h => /日期|时间/.test(h));
+    const iCode = shHdr.findIndex(h => /物资编码|物料编码|存货编码|编码/.test(h));
+    const iName = shHdr.findIndex(h => /物资名称|物料名称|存货名称|名称/.test(h));
+    const iUnit = shHdr.findIndex(h => /^(主单位|主计量单位|计量单位|单位)$/.test(h) || /单位/.test(h));
+    const iQty = shHdr.findIndex(h => /消耗数量|出库数量|数量/.test(h));
+    const iWh = shHdr.findIndex(h => /仓库/.test(h));
+    const iRemark = shHdr.findIndex(h => /备注/.test(h));
+    const iAmt = shHdr.findIndex(h => /金额/.test(h));
+    if (iCode < 0 || iQty < 0) return { entries, statPriceByCode };
+
+    for (let r = hdrIdx + 1; r < allRows.length; r++) {
+      const row = allRows[r] || [];
+      const rawCode = U.cleanStr(row[iCode]);
+      const name = iName >= 0 ? U.cleanStr(row[iName]) : '';
+      if (!rawCode && !name) continue;
+      if (/合计|总计|小计/.test(rawCode) || /合计|总计|小计/.test(name)) continue;
+      const qty = Math.round(U.parseNum(row[iQty]) * 1e6) / 1e6;
+      if (Math.abs(qty) < 1e-9) continue;
+      const code = rawCode ? U.formatCode(rawCode, true) : '';
+      const rawDate = iDate >= 0 ? row[iDate] : '';
+      const dateStr = U.formatDate ? U.formatDate(rawDate) : U.cleanStr(rawDate);
+      const unit = iUnit >= 0 ? U.cleanStr(row[iUnit]) : '';
+      const whCell = iWh >= 0 ? U.cleanStr(row[iWh]) : '';
+      const remark = iRemark >= 0 ? U.cleanStr(row[iRemark]) : '';
+      const amtRaw = iAmt >= 0 ? U.cleanStr(row[iAmt]) : '';
+      const amtNum = amtRaw !== '' ? U.parseNum(amtRaw) : NaN;
+      const hasAmt = amtRaw !== '' && !isNaN(amtNum) && Math.abs(amtNum) > 1e-9;
+      if (code && hasAmt && !statPriceByCode.has(code)) {
+        statPriceByCode.set(code, Math.abs(amtNum / qty));
+      }
+      entries.push({
+        date: dateStr,
+        code,
+        name,
+        unit,
+        qty,
+        whCell,
+        remark,
+        amtVal: hasAmt ? roundMoney(amtNum) : null
+      });
+    }
+    return { entries, statPriceByCode };
+  }
+
+  /** 汇总历周呆滞品出库物资项次数、数量与原金额（默认按消耗量统计逐笔出库次数核算，同一物资出库多次按次数累计；严格优先用原金额表单价） */
   function buildWeeklyHistoryReport(opts = {}) {
     const sheets = state.sheetNames.length ? state.baseSheets : state.savedBaseSheets;
     const names = state.sheetNames.length ? state.sheetNames : state.savedSheetNames;
     const anc = state.weekAnchor || DEFAULT_WEEK_ANCHOR;
     const filterWh = opts.wh !== undefined ? opts.wh : (state.historyWh || '');
     const kw = U.cleanStr(opts.query !== undefined ? opts.query : (state.historyQuery || '')).toUpperCase();
+    const reqSource = opts.source !== undefined ? opts.source : (state.historySource || 'auto');
 
-    // 从消耗量统计表建立备用单价索引（仅当原金额表未导入且底表无单价时使用）
-    const statPriceByCode = new Map();
+    // 1. 解析「呆滞物资消耗量统计」逐笔出库记录
     const statSn = names.find(sn => sn.includes('消耗') || sn.includes('统计'));
-    if (statSn && sheets[statSn]) {
-      const shStat = sheets[statSn];
-      const shHdr = (shStat.headers || []).map(h => U.cleanStr(h));
-      const iCode = shHdr.findIndex(h => /物资编码|物料编码|存货编码|编码/.test(h));
-      const iQty = shHdr.findIndex(h => /消耗数量|出库数量|数量/.test(h));
-      const iAmt = shHdr.findIndex(h => /金额/.test(h));
-      if (iCode >= 0 && iQty >= 0 && iAmt >= 0) {
-        (shStat.rows || []).forEach(r => {
-          const code = U.formatCode(r[iCode], true);
-          const q = U.parseNum(r[iQty]);
-          const a = U.parseNum(r[iAmt]);
-          if (code && Math.abs(q) > 1e-9 && Math.abs(a) > 1e-9 && !statPriceByCode.has(code)) {
-            statPriceByCode.set(code, Math.abs(a / q));
-          }
-        });
-      }
-    }
+    const { entries: consumeEntries, statPriceByCode } = (statSn && sheets[statSn])
+      ? parseConsumeSheetEntries(sheets[statSn])
+      : { entries: [], statPriceByCode: new Map() };
+
+    // 2. 扫描各仓库呆滞表：建立 编码→仓库 / 底表单价 索引，并检查是否存在底表轮次列
+    const availWhs = [];
+    const whByCode = new Map();
+    const inlinePriceByCode = new Map();
+    let hasBaseRounds = false;
+    names.forEach(sn => {
+      if (sn.includes('消耗') || sn.includes('统计')) return;
+      const sh = sheets[sn];
+      if (!sh || !Array.isArray(sh.headers)) return;
+      availWhs.push(sn);
+      if (extractRoundCols(sh.headers).length) hasBaseRounds = true;
+      const { codeCol } = detectCols(sh.headers);
+      const inlinePriceCol = sh.headers.findIndex(h => /单价/.test(h) && !/金额/.test(h));
+      (sh.rows || []).forEach(row => {
+        const rawCode = U.cleanStr(row[codeCol]);
+        if (!rawCode || /合计|总计|小计/.test(rawCode)) return;
+        const code = U.formatCode(rawCode, true);
+        if (!code) return;
+        if (!whByCode.has(code)) whByCode.set(code, []);
+        const list = whByCode.get(code);
+        if (!list.includes(sn)) list.push(sn);
+        if (inlinePriceCol >= 0 && !inlinePriceByCode.has(code)) {
+          const ip = U.parseNum(row[inlinePriceCol]);
+          if (ip > 0) inlinePriceByCode.set(code, ip);
+        }
+      });
+    });
+
+    const hasConsumeSource = consumeEntries.length > 0;
+    const useConsume = reqSource === 'consume'
+      ? hasConsumeSource
+      : (reqSource === 'base' ? !hasBaseRounds && hasConsumeSource : hasConsumeSource);
+    const sourceKind = useConsume ? 'consume_sheet' : 'base_rounds';
 
     const roundMap = new Map();
-    const availWhs = [];
-    const ensureRound = (rn, overrideDateRange = '') => {
+    const ensureRound = (rn, overrideDateRange = '', overrideLabel = '') => {
       if (!roundMap.has(rn)) {
-        const cyc = getCycleForRound(rn, anc);
+        const cyc = rn > 0 ? getCycleForRound(rn, anc) : { roundNo: 0, start: '', end: '', dateRange: '-', label: '未填日期' };
         roundMap.set(rn, {
           roundNo: rn,
-          label: cyc.label,
+          label: overrideLabel || cyc.label,
           dateRange: overrideDateRange || cyc.dateRange,
           start: cyc.start,
           end: cyc.end,
@@ -696,143 +802,172 @@
       return roundMap.get(rn);
     };
 
-    let foundRoundCols = 0;
-    names.forEach(sn => {
-      if (sn.includes('消耗') || sn.includes('统计')) return;
-      const sh = sheets[sn];
-      if (!sh || !Array.isArray(sh.headers)) return;
-      availWhs.push(sn);
-      if (filterWh && sn !== filterWh) return;
-      const roundCols = extractRoundCols(sh.headers);
-      if (!roundCols.length) return;
-      foundRoundCols += roundCols.length;
-      const { codeCol, baseCol } = detectCols(sh.headers);
-      const nameCol = sh.headers.findIndex(h => /物料名称|存货名称|物资名称/.test(h));
-      const unitCol = sh.headers.findIndex(h => /主单位|单位/.test(h));
-      const inlinePriceCol = sh.headers.findIndex(h => /单价/.test(h) && !/金额/.test(h));
+    if (useConsume) {
+      // 按每笔真实出库日期归入精确的「周五~下周四」自然周
+      const weekMetaMap = new Map();
+      consumeEntries.forEach(e => {
+        const w = getFriThuWeek(e.date);
+        if (w && !weekMetaMap.has(w.weekKey)) weekMetaMap.set(w.weekKey, w);
+      });
+      const sortedWeekKeys = Array.from(weekMetaMap.values()).sort((a, b) => a.startMs - b.startMs);
 
-      roundCols.forEach(rc => ensureRound(rc.roundNo));
-
-      (sh.rows || []).forEach(row => {
-        const rawCode = U.cleanStr(row[codeCol]);
-        const name = nameCol >= 0 ? U.cleanStr(row[nameCol]) : '';
-        if (!rawCode && !name) return;
-        if (/合计|总计|小计/.test(rawCode) || /合计|总计|小计/.test(name)) return;
-        const code = rawCode ? U.formatCode(rawCode, true) : '';
-        const unit = unitCol >= 0 ? U.cleanStr(row[unitCol]) : '';
-        const inlinePrice = inlinePriceCol >= 0 ? U.parseNum(row[inlinePriceCol]) : 0;
-        const pInfo = lookupPriceAndUnit(code, name);
-
-        // 按轮次升序推进该行余额，精准还原纯「全部出库」与纯「剩余X」记录
-        let prevRem = U.parseNum(row[baseCol]);
-        roundCols.forEach(rc => {
-          const rawCell = U.cleanStr(row[rc.qtyCol]);
-          const res = resolveRowRoundQty(rawCell, prevRem);
-          prevRem = res.nextRem;
-          const qty = res.qty;
-          if (qty === null || Math.abs(qty) < 1e-9) return;
-          const bucket = ensureRound(rc.roundNo);
-
-          // 金额优先级：1. 已导入的原金额表/单价表（直出原金额，不被底表旧 ×7.23 / ×1.6 列覆盖）→ 2. 底表单价列 → 3. 底表配对金额列兜底 → 4. 消耗表反推
-          let price = null;
-          let amt = null;
-          let priceSource = '未匹配单价';
-          if (pInfo.price != null) {
-            price = pInfo.price;
-            amt = roundMoney(qty * price * AMOUNT_FACTOR);
-            priceSource = pInfo.matchTag;
-          } else if (inlinePrice > 0) {
-            price = inlinePrice;
-            amt = roundMoney(qty * price * AMOUNT_FACTOR);
-            priceSource = '底表单价';
-          } else if (rc.amtCol >= 0) {
-            const rawAmtStr = U.cleanStr(row[rc.amtCol]);
-            if (rawAmtStr !== '') {
-              const parsedAmt = U.parseNum(rawAmtStr);
-              if (Math.abs(parsedAmt) > 1e-9) {
-                amt = roundMoney(parsedAmt);
-                price = Math.abs(qty) > 1e-9 ? Math.abs(amt / qty) : null;
-                priceSource = '表内金额(兜底)';
-              }
-            }
-          } else if (code && statPriceByCode.has(code)) {
-            price = statPriceByCode.get(code);
-            amt = roundMoney(qty * price * AMOUNT_FACTOR);
-            priceSource = '消耗表反推';
-          }
-
-          bucket.itemCount += 1;
-          bucket.skuSet.add(code || name);
-          bucket.totalQty = Math.round((bucket.totalQty + qty) * 1e6) / 1e6;
-          if (amt !== null) {
-            bucket.pricedCount += 1;
-            bucket.totalAmt = roundMoney(bucket.totalAmt + amt);
-          }
-          if (!bucket.whMap.has(sn)) bucket.whMap.set(sn, { count: 0, amt: 0 });
-          const ws = bucket.whMap.get(sn);
-          ws.count += 1;
-          ws.amt = roundMoney(ws.amt + (amt || 0));
-
-          bucket.details.push({
-            roundNo: rc.roundNo,
-            roundLabel: bucket.label,
-            dateRange: bucket.dateRange,
-            wh: sn,
-            code,
-            name,
-            unit: unit || pInfo.unit || '',
-            qty,
-            price,
-            amt,
-            priceSource,
-            rawCell
-          });
+      // 若用户周循环锚点与实际数据日期接近且所有周次 >= 1，则按锚点轮次号对齐；否则按时间先后从第1次顺延编号
+      const ancMs = parseUtcDayMs(anc.startDate);
+      const latestMs = sortedWeekKeys.length ? sortedWeekKeys[sortedWeekKeys.length - 1].startMs : NaN;
+      let useAnchorNums = false;
+      if (!isNaN(ancMs) && !isNaN(latestMs) && Math.abs(latestMs - ancMs) <= 180 * 86400000) {
+        const minAncRound = sortedWeekKeys.reduce((minV, w) => {
+          const rn = Number(anc.roundNo) + Math.round((w.startMs - ancMs) / (7 * 86400000));
+          return Math.min(minV, rn);
+        }, Infinity);
+        if (minAncRound >= 1) useAnchorNums = true;
+      }
+      const weekKeyToRound = new Map();
+      sortedWeekKeys.forEach((w, idx) => {
+        const rn = useAnchorNums
+          ? Number(anc.roundNo) + Math.round((w.startMs - ancMs) / (7 * 86400000))
+          : (idx + 1);
+        weekKeyToRound.set(w.weekKey, {
+          roundNo: rn,
+          label: `第${toChineseNum(rn)}次`,
+          dateRange: `${w.start.slice(5)}~${w.end.slice(5)}`
         });
       });
-    });
 
-    // 兜底：若底表暂无任何「第X次出库数量」列，则从消耗量统计表或每日流水池按周五~下周四自动归周
-    let sourceKind = 'base_rounds';
-    if (foundRoundCols === 0) {
-      if (statSn && sheets[statSn] && (sheets[statSn].rows || []).length) {
-        sourceKind = 'consume_sheet';
-        const shStat = sheets[statSn];
-        const shHdr = (shStat.headers || []).map(h => U.cleanStr(h));
-        const iDate = shHdr.findIndex(h => /日期/.test(h));
-        const iCode = shHdr.findIndex(h => /物资编码|物料编码|存货编码|编码/.test(h));
-        const iName = shHdr.findIndex(h => /物资名称|物料名称|存货名称|名称/.test(h));
-        const iUnit = shHdr.findIndex(h => /单位/.test(h));
-        const iQty = shHdr.findIndex(h => /消耗数量|出库数量|数量/.test(h));
-        const iAmt = shHdr.findIndex(h => /金额/.test(h));
-        if (iDate >= 0 && iQty >= 0) {
-          (shStat.rows || []).forEach(r => {
-            const dStr = U.formatDate ? U.formatDate(r[iDate]) : U.cleanStr(r[iDate]);
-            const qty = U.parseNum(r[iQty]);
-            if (!dStr || Math.abs(qty) < 1e-9) return;
-            const cyc = getCycleForDate(dStr, anc);
-            const bucket = ensureRound(cyc.roundNo, `${cyc.start.slice(5)}~${cyc.end.slice(5)}`);
-            const code = iCode >= 0 ? U.formatCode(r[iCode], true) : '';
-            const name = iName >= 0 ? U.cleanStr(r[iName]) : '';
-            const unit = iUnit >= 0 ? U.cleanStr(r[iUnit]) : '';
-            let amt = null;
+      consumeEntries.forEach(e => {
+        // 解析仓库归属（优先消耗表仓库列 → 否则按编码反查底表仓库）
+        let wh = e.whCell || '';
+        const matchedWhs = e.code ? (whByCode.get(e.code) || []) : [];
+        if (!wh) {
+          if (matchedWhs.length === 1) wh = matchedWhs[0];
+          else if (matchedWhs.length > 1) wh = matchedWhs.map(s => s.replace(/呆滞.*/, '') || s).join('/');
+          else wh = '未分仓';
+        }
+        if (filterWh) {
+          const cleanFilter = filterWh.replace(/呆滞.*/, '').trim();
+          const whHit = wh === filterWh || matchedWhs.includes(filterWh) || (cleanFilter && wh.includes(cleanFilter));
+          if (!whHit) return;
+        }
+
+        const wInfo = getFriThuWeek(e.date);
+        const mapped = wInfo ? weekKeyToRound.get(wInfo.weekKey) : null;
+        const rn = mapped ? mapped.roundNo : 0;
+        const bucket = ensureRound(rn, mapped ? mapped.dateRange : '-', mapped ? mapped.label : '未填日期');
+
+        // 金额优先级：1. 已导入的原金额表/单价表 → 2. 底表单价列 → 3. 消耗表金额兜底
+        const pInfo = lookupPriceAndUnit(e.code, e.name);
+        const inlinePrice = e.code ? (inlinePriceByCode.get(e.code) || 0) : 0;
+        let price = null;
+        let amt = null;
+        let priceSource = '未匹配单价';
+        if (pInfo.price != null) {
+          price = pInfo.price;
+          amt = roundMoney(e.qty * price * AMOUNT_FACTOR);
+          priceSource = pInfo.matchTag;
+        } else if (inlinePrice > 0) {
+          price = inlinePrice;
+          amt = roundMoney(e.qty * price * AMOUNT_FACTOR);
+          priceSource = '底表单价';
+        } else if (e.amtVal !== null) {
+          amt = e.amtVal;
+          price = Math.abs(e.qty) > 1e-9 ? Math.abs(amt / e.qty) : null;
+          priceSource = '消耗表金额(兜底)';
+        } else if (e.code && statPriceByCode.has(e.code)) {
+          price = statPriceByCode.get(e.code);
+          amt = roundMoney(e.qty * price * AMOUNT_FACTOR);
+          priceSource = '消耗表反推';
+        }
+
+        bucket.itemCount += 1;
+        bucket.skuSet.add(e.code || e.name);
+        bucket.totalQty = Math.round((bucket.totalQty + e.qty) * 1e6) / 1e6;
+        if (amt !== null) {
+          bucket.pricedCount += 1;
+          bucket.totalAmt = roundMoney(bucket.totalAmt + amt);
+        }
+        if (!bucket.whMap.has(wh)) bucket.whMap.set(wh, { count: 0, amt: 0 });
+        const ws = bucket.whMap.get(wh);
+        ws.count += 1;
+        ws.amt = roundMoney(ws.amt + (amt || 0));
+
+        bucket.details.push({
+          roundNo: rn,
+          roundLabel: bucket.label,
+          dateRange: bucket.dateRange,
+          wh,
+          code: e.code,
+          name: e.name,
+          unit: e.unit || pInfo.unit || '',
+          qty: e.qty,
+          price,
+          amt,
+          priceSource,
+          rawCell: e.remark ? `${e.date} · ${e.remark}` : (e.date || '-')
+        });
+      });
+    } else {
+      names.forEach(sn => {
+        if (sn.includes('消耗') || sn.includes('统计')) return;
+        const sh = sheets[sn];
+        if (!sh || !Array.isArray(sh.headers)) return;
+        if (filterWh && sn !== filterWh) return;
+        const roundCols = extractRoundCols(sh.headers);
+        if (!roundCols.length) return;
+        const { codeCol, baseCol } = detectCols(sh.headers);
+        const nameCol = sh.headers.findIndex(h => /物料名称|存货名称|物资名称/.test(h));
+        const unitCol = sh.headers.findIndex(h => /主单位|单位/.test(h));
+        const inlinePriceCol = sh.headers.findIndex(h => /单价/.test(h) && !/金额/.test(h));
+
+        roundCols.forEach(rc => ensureRound(rc.roundNo));
+
+        (sh.rows || []).forEach(row => {
+          const rawCode = U.cleanStr(row[codeCol]);
+          const name = nameCol >= 0 ? U.cleanStr(row[nameCol]) : '';
+          if (!rawCode && !name) return;
+          if (/合计|总计|小计/.test(rawCode) || /合计|总计|小计/.test(name)) return;
+          const code = rawCode ? U.formatCode(rawCode, true) : '';
+          const unit = unitCol >= 0 ? U.cleanStr(row[unitCol]) : '';
+          const inlinePrice = inlinePriceCol >= 0 ? U.parseNum(row[inlinePriceCol]) : 0;
+          const pInfo = lookupPriceAndUnit(code, name);
+
+          // 按轮次升序推进该行余额，精准还原纯「全部出库」与纯「剩余X」记录
+          let prevRem = U.parseNum(row[baseCol]);
+          roundCols.forEach(rc => {
+            const rawCell = U.cleanStr(row[rc.qtyCol]);
+            const res = resolveRowRoundQty(rawCell, prevRem);
+            prevRem = res.nextRem;
+            const qty = res.qty;
+            if (qty === null || Math.abs(qty) < 1e-9) return;
+            const bucket = ensureRound(rc.roundNo);
+
+            // 金额优先级：1. 已导入的原金额表/单价表（直出原金额，不被底表旧 ×7.23 / ×1.6 列覆盖）→ 2. 底表单价列 → 3. 底表配对金额列兜底 → 4. 消耗表反推
             let price = null;
+            let amt = null;
             let priceSource = '未匹配单价';
-            if (iAmt >= 0 && U.cleanStr(r[iAmt]) !== '') {
-              const a = U.parseNum(r[iAmt]);
-              if (Math.abs(a) > 1e-9) {
-                amt = roundMoney(a);
-                price = Math.abs(amt / qty);
-                priceSource = '消耗表金额';
+            if (pInfo.price != null) {
+              price = pInfo.price;
+              amt = roundMoney(qty * price * AMOUNT_FACTOR);
+              priceSource = pInfo.matchTag;
+            } else if (inlinePrice > 0) {
+              price = inlinePrice;
+              amt = roundMoney(qty * price * AMOUNT_FACTOR);
+              priceSource = '底表单价';
+            } else if (rc.amtCol >= 0) {
+              const rawAmtStr = U.cleanStr(row[rc.amtCol]);
+              if (rawAmtStr !== '') {
+                const parsedAmt = U.parseNum(rawAmtStr);
+                if (Math.abs(parsedAmt) > 1e-9) {
+                  amt = roundMoney(parsedAmt);
+                  price = Math.abs(qty) > 1e-9 ? Math.abs(amt / qty) : null;
+                  priceSource = '表内金额(兜底)';
+                }
               }
+            } else if (code && statPriceByCode.has(code)) {
+              price = statPriceByCode.get(code);
+              amt = roundMoney(qty * price * AMOUNT_FACTOR);
+              priceSource = '消耗表反推';
             }
-            if (amt === null) {
-              const pInfo = lookupPriceAndUnit(code, name);
-              if (pInfo.price != null) {
-                price = pInfo.price;
-                amt = roundMoney(qty * price * AMOUNT_FACTOR);
-                priceSource = pInfo.matchTag;
-              }
-            }
+
             bucket.itemCount += 1;
             bucket.skuSet.add(code || name);
             bucket.totalQty = Math.round((bucket.totalQty + qty) * 1e6) / 1e6;
@@ -840,27 +975,28 @@
               bucket.pricedCount += 1;
               bucket.totalAmt = roundMoney(bucket.totalAmt + amt);
             }
-            const whTag = statSn;
-            if (!bucket.whMap.has(whTag)) bucket.whMap.set(whTag, { count: 0, amt: 0 });
-            bucket.whMap.get(whTag).count += 1;
-            bucket.whMap.get(whTag).amt = roundMoney(bucket.whMap.get(whTag).amt + (amt || 0));
+            if (!bucket.whMap.has(sn)) bucket.whMap.set(sn, { count: 0, amt: 0 });
+            const ws = bucket.whMap.get(sn);
+            ws.count += 1;
+            ws.amt = roundMoney(ws.amt + (amt || 0));
+
             bucket.details.push({
-              roundNo: cyc.roundNo,
+              roundNo: rc.roundNo,
               roundLabel: bucket.label,
               dateRange: bucket.dateRange,
-              wh: whTag,
+              wh: sn,
               code,
               name,
-              unit,
+              unit: unit || pInfo.unit || '',
               qty,
               price,
               amt,
               priceSource,
-              rawCell: dStr
+              rawCell
             });
           });
-        }
-      }
+        });
+      });
     }
 
     const allSkuSet = new Set();
@@ -883,7 +1019,7 @@
         if (Math.abs(w.totalAmt) > maxAmt) maxAmt = Math.abs(w.totalAmt);
         const whBreakdown = Array.from(w.whMap.entries())
           .sort((a, b) => b[1].count - a[1].count)
-          .map(([whName, st]) => `${whName.replace(/呆滞.*/, '') || whName} ${st.count}项`)
+          .map(([whName, st]) => `${whName.replace(/呆滞.*/, '') || whName} ${st.count}次`)
           .join(' / ');
         return {
           roundNo: w.roundNo,
@@ -936,6 +1072,8 @@
 
     return {
       sourceKind,
+      hasConsumeSource,
+      hasBaseRounds,
       availWhs,
       weeks,
       totalItems,
@@ -1385,6 +1523,12 @@
             </select>
             <input type="text" id="s-daily-q" value="${U.escHtml(state.dailyQuery)}" placeholder="🔍 搜编码/名称/仓库..." style="width:165px;" />
           ` : isHistoryMode ? `
+            ${(histRpt.hasConsumeSource && histRpt.hasBaseRounds) ? `
+              <select id="s-hist-src" title="切换统计口径">
+                <option value="consume" ${histRpt.sourceKind === 'consume_sheet' ? 'selected' : ''}>按消耗次数</option>
+                <option value="base" ${histRpt.sourceKind === 'base_rounds' ? 'selected' : ''}>按底表轮次</option>
+              </select>
+            ` : ''}
             <select id="s-hist-wh" title="按仓库筛选历周统计">
               <option value="">全部仓库 (${histRpt.availWhs.length})</option>
               ${histRpt.availWhs.map(w => `<option value="${U.escHtml(w)}" ${w === state.historyWh ? 'selected' : ''}>${U.escHtml(w)}</option>`).join('')}
@@ -1614,6 +1758,8 @@
     };
 
     if (isHistoryMode) {
+      const selSrc = root.querySelector('#s-hist-src');
+      if (selSrc) selSrc.onchange = e => { state.historySource = e.target.value; state.historyRoundNo = ''; state.page = 1; renderModule(root); };
       const selWh = root.querySelector('#s-hist-wh');
       if (selWh) selWh.onchange = e => { state.historyWh = e.target.value; state.page = 1; renderModule(root); };
       const qHist = root.querySelector('#s-hist-q');
