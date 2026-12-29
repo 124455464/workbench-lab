@@ -3361,8 +3361,8 @@ const KPS_DEPT_MAPS = [
   { keys: ['仓储物流部', '仓储物流部公共', '仓储'], persons: ['王明宏', '王云龙', '胡朋飞', '肖大川', '姚佳亮', '孔润强', '黄钱声'], std: '仓储物流部公共', prefix: '', noPrefix: true, project: 'KP999999999NT9999', line: '公用', type: 'prod', rank: 72 },
   { keys: ['码头', '码头运营中心', '码头运营中心公共', 'JETTY'], persons: ['刘俊飞'], std: '码头运营中心公共', prefix: '', noPrefix: true, defaultPickup: true, project: 'KP999999999NT9999', line: '公用', type: 'prod', rank: 73 },
 
-  // 工程 / 施工管理部
-  { keys: ['施工管理部', '施工管理部公共', 'CIVIL ENGINEERING'], persons: ['陈建明', '杨加才', '黄芳芳'], std: '施工管理部公共', deptCode: 'KP0030199', prefix: '', noPrefix: true, project: 'KPS99999999GG9999', line: '无', type: 'other', rank: 80 },
+  // 工程 / 施工管理部（全部自取）
+  { keys: ['施工管理部', '施工管理部公共', 'CIVIL ENGINEERING'], persons: ['陈建明', '杨加才', '黄芳芳'], std: '施工管理部公共', deptCode: 'KP0030199', prefix: '', noPrefix: true, defaultPickup: true, project: 'KPS99999999GG9999', line: '无', type: 'other', rank: 80 },
 
   // 安环 / 诊所
   { keys: ['安全部', 'SAFETY'], persons: ['Kintan', '文娟'], std: '现场管理安环部', prefix: '安全部 SAFETY', suffix: '送 KPS 办公室', project: 'KP999999999NT9999', line: '公用', type: 'admin', rank: 90 },
@@ -4721,9 +4721,10 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
   const rawRemarkOrig = kText(raw.remark);
   let remark = cleanRemark(rawRemarkOrig, deptCfg.std);
 
-  // 补丁 3：无编码气体自动补码 + 40 升/瓶换算 + 5大气体统一「空瓶换满瓶X瓶」纯净备注（严格按固定气体名称精确匹配，彻底杜绝氧气回火器/阀/表/灭火器等误命中）
+  // 补丁 3：无编码气体自动补码 + 40 升/瓶换算 + 5大气体统一「空瓶换满瓶X瓶」纯净备注（与 HJF 1:1 一致：去掉括号、CO2/O2 自动换算）
   const pureGasName = kText(raw.name || fullName)
     .replace(/[\[【]\s*停用\s*[\]】]/g, "")
+    .split(/[\\\/]/)[0]
     .replace(/[（(][^）)]*[）)]/g, "")
     .replace(/\s+/g, "")
     .trim();
@@ -4746,7 +4747,23 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
     }
   }
   const isFiveGas = Boolean(matchedGasKey);
-  if (matchedGasCfg && (!code || code === matchedGasCfg.code || !wh)) {
+  // 兼容源单数量格写成「1080（27瓶）」「27瓶」等带括号文本：自动提取纯数字，去掉括号并统一按40升/瓶换算备注
+  let parsedGasBottleHint = 0;
+  if (isFiveGas && (!Number.isFinite(qtyNum) || qtyNum <= 0 || /[（(]/.test(qtyStr))) {
+    const rawQtyTxt = kText(raw.qty);
+    const mBot = rawQtyTxt.match(/(\d+(?:\.\d+)?)\s*瓶/);
+    if (mBot) parsedGasBottleHint = Math.max(1, Math.round(Number(mBot[1])));
+    const leadPart = rawQtyTxt.replace(/[（(][^）)]*[）)]/g, "").trim();
+    const leadNum = parseQtyValue(leadPart);
+    if (leadNum !== null && leadNum > 0) {
+      qtyNum = leadNum;
+      qtyStr = formatQtyNum(qtyNum);
+    } else if (parsedGasBottleHint > 0) {
+      qtyNum = parsedGasBottleHint;
+      qtyStr = formatQtyNum(qtyNum);
+    }
+  }
+  if (matchedGasCfg && (!code || code === matchedGasCfg.code || !wh || wh === "不在账" || wh === "不在帐")) {
     code = matchedGasCfg.code;
     wh = matchedGasCfg.warehouse;
     if (!fullName || fullName.replace(/[\[【]停用[\]】]/g, "").trim() === matchedGasKey || fullName.length <= 6) {
@@ -4756,7 +4773,7 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
       const isInputLiter = /^(?:升|l|liter|litre)s?$/i.test(unit) || /升/.test(unit);
       const bottles = isInputLiter
         ? Math.max(1, Math.round(qtyNum / KPS_WAREHOUSE_RULES.gasLitersPerBottle))
-        : Math.round(qtyNum);
+        : (parsedGasBottleHint > 0 && qtyNum === parsedGasBottleHint ? parsedGasBottleHint : Math.round(qtyNum));
       if (bottles > 0) {
         qtyNum = matchedGasCfg.isLiter ? bottles * KPS_WAREHOUSE_RULES.gasLitersPerBottle : bottles;
         qtyStr = formatQtyNum(qtyNum);
@@ -4767,10 +4784,11 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
       unit = matchedGasCfg.unit;
     }
   } else if (isFiveGas && Number.isFinite(qtyNum) && qtyNum > 0) {
+    qtyStr = formatQtyNum(qtyNum);
     const isInputLiter = /^(?:升|l|liter|litre)s?$/i.test(unit) || /升/.test(unit);
     const bottles = isInputLiter
       ? Math.max(1, Math.round(qtyNum / KPS_WAREHOUSE_RULES.gasLitersPerBottle))
-      : Math.round(qtyNum);
+      : (parsedGasBottleHint > 0 && qtyNum === parsedGasBottleHint ? parsedGasBottleHint : Math.round(qtyNum));
     if (bottles > 0) {
       remark = `空瓶换满瓶${bottles}瓶`;
     }

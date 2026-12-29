@@ -3378,7 +3378,7 @@ const DEPT_MAPS = [
   { keys: ["煤气站二车间", "煤气站二", "煤气二", "GAS STATION 2"], persons: ["李勋世"], std: "煤气站二车间", prefix: "GAS STATION 2", project: "HF999999999NT9999", line: "镍铁冶炼共用", type: "prod", rank: 80 },
   { keys: ["原料一车间", "原料一", "RAW MATRIAL 1", "RAW MATERIAL 1"], persons: ["陈宝州"], std: "原料一车间", prefix: "RAW MATRIAL 1", project: "HF999999999NT9999", line: "镍铁冶炼共用", type: "prod", rank: 90 },
   { keys: ["原料二车间", "原料二", "RAW MATEIAL 2", "RAW MATERIAL 2"], persons: ["赵鹏辉"], std: "原料二车间", prefix: "RAW MATEIAL 2", project: "HF999999999NT9999", line: "镍铁冶炼共用", type: "prod", rank: 100 },
-  { keys: ["施工管理部", "土建", "CIVIL ENGINEERING"], persons: [], std: "施工管理部", prefix: "CIVIL ENGINEERING", project: "HF999999999NT9999", line: "镍铁冶炼共用", type: "prod", rank: 110 },
+  { keys: ["施工管理部", "土建", "CIVIL ENGINEERING"], persons: [], std: "施工管理部", prefix: "CIVIL ENGINEERING", defaultPickup: true, project: "HF999999999NT9999", line: "镍铁冶炼共用", type: "prod", rank: 110 },
   { keys: ["质检部", "化验室", "质检中心", "检化验", "实验室", "LABOLATORIUM", "LABORATORIUM", "LABORATORY"], persons: ["赵丽红"], std: "质检部", prefix: "LABOLATORIUM", project: "HF999999999NT9999", line: "镍铁冶炼共用", type: "lab", rank: 120 },
   { keys: ["火法码头", "码头运营中心", "码头", "JETTY HJF", "JETTY"], persons: ["李国胜"], std: "火法码头", prefix: "JETTY HJF", project: "HF999999999NT9999", line: "镍铁冶炼共用", type: "prod", rank: 130 },
   { keys: ["设备部", "设备科", "EQUIPMENT"], persons: [], std: "设备部", prefix: "EQUIPMENT", project: "HF999999999NT9999", line: "镍铁冶炼共用", type: "prod", rank: 140 },
@@ -5056,7 +5056,7 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
   let pickupFlag = "";
   if (/补单|补领|补开/.test(pickupRaw) || /补单|补领|补开/.test(allText)) {
     pickupFlag = "补单";
-  } else if (/自取|自提/.test(pickupRaw) || /自取|自提/.test(allText)) {
+  } else if (/自取|自提/.test(pickupRaw) || /自取|自提/.test(allText) || deptCfg.defaultPickup) {
     pickupFlag = "自取";
   }
   const pickupCol13 = pickupFlag === "补单" ? "已领取" : (pickupFlag === "自取" ? "自取" : pickupRaw);

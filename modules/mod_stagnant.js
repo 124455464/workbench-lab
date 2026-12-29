@@ -854,7 +854,7 @@
         const rn = mapped ? mapped.roundNo : 0;
         const bucket = ensureRound(rn, mapped ? mapped.dateRange : '-', mapped ? mapped.label : '未填日期');
 
-        // 金额优先级：1. 已导入的原金额表/单价表 → 2. 底表单价列 → 3. 消耗表金额兜底
+        // 金额严格只按「数量 × 原金额表单价（或底表单价列）」实时计算，绝不读取底表/消耗表残留的旧版换算金额列
         const pInfo = lookupPriceAndUnit(e.code, e.name);
         const inlinePrice = e.code ? (inlinePriceByCode.get(e.code) || 0) : 0;
         let price = null;
@@ -868,14 +868,6 @@
           price = inlinePrice;
           amt = roundMoney(e.qty * price * AMOUNT_FACTOR);
           priceSource = '底表单价';
-        } else if (e.amtVal !== null) {
-          amt = e.amtVal;
-          price = Math.abs(e.qty) > 1e-9 ? Math.abs(amt / e.qty) : null;
-          priceSource = '消耗表金额(兜底)';
-        } else if (e.code && statPriceByCode.has(e.code)) {
-          price = statPriceByCode.get(e.code);
-          amt = roundMoney(e.qty * price * AMOUNT_FACTOR);
-          priceSource = '消耗表反推';
         }
 
         bucket.itemCount += 1;
@@ -940,7 +932,7 @@
             if (qty === null || Math.abs(qty) < 1e-9) return;
             const bucket = ensureRound(rc.roundNo);
 
-            // 金额优先级：1. 已导入的原金额表/单价表（直出原金额，不被底表旧 ×7.23 / ×1.6 列覆盖）→ 2. 底表单价列 → 3. 底表配对金额列兜底 → 4. 消耗表反推
+            // 金额严格只按「数量 × 原金额表单价（或底表单价列）」实时计算，绝不读取底表残留的旧版换算金额列
             let price = null;
             let amt = null;
             let priceSource = '未匹配单价';
@@ -952,20 +944,6 @@
               price = inlinePrice;
               amt = roundMoney(qty * price * AMOUNT_FACTOR);
               priceSource = '底表单价';
-            } else if (rc.amtCol >= 0) {
-              const rawAmtStr = U.cleanStr(row[rc.amtCol]);
-              if (rawAmtStr !== '') {
-                const parsedAmt = U.parseNum(rawAmtStr);
-                if (Math.abs(parsedAmt) > 1e-9) {
-                  amt = roundMoney(parsedAmt);
-                  price = Math.abs(qty) > 1e-9 ? Math.abs(amt / qty) : null;
-                  priceSource = '表内金额(兜底)';
-                }
-              }
-            } else if (code && statPriceByCode.has(code)) {
-              price = statPriceByCode.get(code);
-              amt = roundMoney(qty * price * AMOUNT_FACTOR);
-              priceSource = '消耗表反推';
             }
 
             bucket.itemCount += 1;

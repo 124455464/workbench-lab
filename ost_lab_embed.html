@@ -3419,7 +3419,7 @@ const DEPT_MAPS = [
   { keys: ["煤气站二车间", "煤气站二", "煤气二", "GAS STATION 2"], persons: [], std: "煤气站二车间", prefix: "GAS STATION 2", project: _OP.prod, line: _OL.prod, type: "prod", rank: 80 },
   { keys: ["原料一车间", "原料一", "RAW MATRIAL 1", "RAW MATERIAL 1"], persons: [], std: "原料一车间", prefix: "RAW MATRIAL 1", project: _OP.prod, line: _OL.prod, type: "prod", rank: 90 },
   { keys: ["原料二车间", "原料二", "RAW MATEIAL 2", "RAW MATERIAL 2"], persons: [], std: "原料二车间", prefix: "RAW MATEIAL 2", project: _OP.prod, line: _OL.prod, type: "prod", rank: 100 },
-  { keys: ["施工管理部", "土建", "CIVIL ENGINEERING"], persons: [], std: "施工管理部", prefix: "CIVIL ENGINEERING", project: _OP.prod, line: _OL.prod, type: "prod", rank: 110 },
+  { keys: ["施工管理部", "土建", "CIVIL ENGINEERING"], persons: [], std: "施工管理部", prefix: "CIVIL ENGINEERING", defaultPickup: true, project: _OP.prod, line: _OL.prod, type: "prod", rank: 110 },
   { keys: ["质检部", "化验室", "质检中心", "检化验", "实验室", "LABOLATORIUM", "LABORATORIUM", "LABORATORY"], persons: [], std: "质检部", prefix: "LABOLATORIUM", project: _OP.prod, line: _OL.prod, type: "lab", rank: 120 },
   { keys: ["火法码头", "码头运营中心", "码头", "JETTY HJF", "JETTY"], persons: [], std: "火法码头", prefix: "JETTY HJF", project: _OP.prod, line: _OL.prod, type: "prod", rank: 130 },
   { keys: ["设备部", "设备科", "EQUIPMENT"], persons: [], std: "设备部", prefix: "EQUIPMENT", project: _OP.prod, line: _OL.prod, type: "prod", rank: 140 },
@@ -4850,8 +4850,8 @@ function resolveDeptConfig(rawDept, rawPerson = "") {
         return {
           std: cm.std,
           prefix: cm.prefix !== undefined ? cm.prefix : (base.prefix || ""),
-          project: cm.project || base.project || "HF999999999NT9999",
-          line: cm.line || base.line || "镍铁冶炼共用",
+          project: cm.project || base.project || _OP.prod,
+          line: cm.line || base.line || _OL.prod,
           type: cm.type || base.type || "prod",
           rank: base.rank || 500,
           _personMatched: true,
@@ -4887,7 +4887,7 @@ function resolveDeptConfig(rawDept, rawPerson = "") {
 
   // 4. 兜底返回
   const cleanDept = isPureNumericSpecialCode(s) ? "" : s;
-  return { std: cleanDept, prefix: "", project: "HF999999999NT9999", line: "镍铁冶炼共用", type: "prod", rank: 999, _personMatched: false, _deptMatched: false };
+  return { std: cleanDept, prefix: "", project: _OP.prod, line: _OL.prod, type: "prod", rank: 999, _personMatched: false, _deptMatched: false };
 }
 
 function extractSheetMeta(matrix, headerRow, sheetName, fileName, cols) {
@@ -5088,8 +5088,8 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
 
   const allText = `${fullName} ${rawRemarkOrig} ${remark} ${raw.special || ""}`;
 
-  let project = kText(raw.project) || deptCfg.project || "HF999999999NT9999";
-  let line = deptCfg.line || "镍铁冶炼共用";
+  let project = kText(raw.project) || deptCfg.project || _OP.prod;
+  let line = deptCfg.line || _OL.prod;
   let usage = "其他综合物资";
   let subject = "510107";
   let pickupRaw = kText(raw.pickup);
@@ -5099,7 +5099,7 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
   let pickupFlag = "";
   if (/补单|补领|补开/.test(pickupRaw) || /补单|补领|补开/.test(allText)) {
     pickupFlag = "补单";
-  } else if (/自取|自提/.test(pickupRaw) || /自取|自提/.test(allText)) {
+  } else if (/自取|自提/.test(pickupRaw) || /自取|自提/.test(allText) || deptCfg.defaultPickup) {
     pickupFlag = "自取";
   }
   const pickupCol13 = pickupFlag === "补单" ? "已领取" : (pickupFlag === "自取" ? "自取" : pickupRaw);
@@ -5129,7 +5129,7 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
     if (isMedical && !isOffice && !isLabor) {
       usage = "医疗物资";
       subject = "660247";
-      project = "HF99999999999SSED";
+      project = _OP.clinic;
       line = "无生产线";
     } else if (isLabor) {
       usage = "劳保用品";
@@ -7144,7 +7144,7 @@ function addBlankWorkRow() {
     _id: `manual_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     _intakeDate: getLocalTodayDateStr(),
     date: targetDate, dept, person: "", warehouse: "", code: "", name: "", qty: "", unit: "",
-    project: "HF999999999NT9999", line: "镍铁冶炼共用", usage: "其他综合物资", subject: "510107",
+    project: _OP.prod, line: _OL.prod, usage: "其他综合物资", subject: "510107",
     remark: "", pickup: "", special: ""
   };
   workRows.push(newRow);
@@ -7258,7 +7258,7 @@ function addBlankTodayRow() {
     _id: `today_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     _intakeDate: todayStr,
     date: dateStr, dept: "", person: "", warehouse: "", code: "", name: "", qty: "", unit: "",
-    project: "HF999999999NT9999", line: "镍铁冶炼共用", usage: "其他综合物资", subject: "510107",
+    project: _OP.prod, line: _OL.prod, usage: "其他综合物资", subject: "510107",
     remark: "", pickup: "", special: ""
   };
   masterRecords.push(newRow);
@@ -7295,7 +7295,7 @@ function addBlankMasterRow() {
     _id: `master_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     _intakeDate: getLocalTodayDateStr(),
     date: dateStr, dept: "", person: "", warehouse: "", code: "", name: "", qty: "", unit: "",
-    project: "HF999999999NT9999", line: "镍铁冶炼共用", usage: "其他综合物资", subject: "510107",
+    project: _OP.prod, line: _OL.prod, usage: "其他综合物资", subject: "510107",
     remark: "", pickup: "", special: ""
   };
   masterRecords.push(newRow);

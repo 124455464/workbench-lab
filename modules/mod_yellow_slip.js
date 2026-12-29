@@ -518,8 +518,8 @@
         }
       }
     }
-    // 负数数量（回冲/退库）自动清空「是否配送」并标「回冲」
-    const markNegRows = (arr, qIdx, dIdx, yIdx) => {
+    // 负数数量（回冲/退库）自动清空「是否配送」并标「回冲」；施工管理部全部为自取（不计配送）
+    const markNegRows = (arr, qIdx, dIdx, yIdx, deptIdx = -1) => {
       if (!Array.isArray(arr) || qIdx < 0 || yIdx < 0) return;
       arr.forEach(r => {
         if (!r || typeof r !== 'object') return;
@@ -527,13 +527,15 @@
         if (qv !== '' && qv != null && U.parseNum(qv) < 0) {
           if (dIdx >= 0) r[dIdx] = '';
           r[yIdx] = '回冲';
+        } else if (deptIdx >= 0 && dIdx >= 0 && String(r[deptIdx] || '').includes('施工管理部')) {
+          r[dIdx] = '';
         }
       });
     };
-    markNegRows(state.rows, 9, 12, 13);
-    markNegRows(state.ostRows, 9, 12, 13);
+    markNegRows(state.rows, 9, 12, 13, 5);
+    markNegRows(state.ostRows, 9, 12, 13, 5);
     if (state.offTableMeta && state.offTableMeta.qtyCol >= 0 && state.offTableMeta.recCol >= 0) {
-      markNegRows(state.offTableRows, state.offTableMeta.qtyCol, state.offTableMeta.delivCol, state.offTableMeta.recCol);
+      markNegRows(state.offTableRows, state.offTableMeta.qtyCol, state.offTableMeta.delivCol, state.offTableMeta.recCol, state.offTableMeta.deptCol ?? -1);
     }
     state._hydrated = true;
   }

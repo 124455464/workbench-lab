@@ -223,15 +223,39 @@ function walkJs(dir) {
     assert.strictEqual(rptConsume.weeks[0].skuCount, 2, '2 unique SKUs');
     assert.strictEqual(rptConsume.weeks[0].totalQty, 901.228, '873.228 + 28 = 901.228');
     assert.strictEqual(rptConsume.weeks[0].whBreakdown, '综合仓 8次', 'Must map warehouse from base sheet by code');
+
+    // 铁律：未匹配单价表时绝不回退读取底表/消耗表残留的旧版换算金额列（杜绝旧版 ×7.23 / ×1.6 死灰复燃）
+    assert.ok(!stagSrc.includes('表内金额(兜底)') && !stagSrc.includes('消耗表金额(兜底)') && !stagSrc.includes('消耗表反推'),
+      'IRON LAW FAIL: mod_stagnant must NEVER read stale workbook amount cells as fallback');
+    ST.setState({
+      priceByCode: {},
+      priceByName: {},
+      historySource: 'base',
+      sheetNames: ['综合仓'],
+      baseSheets: {
+        '综合仓': {
+          headers: ['序号', '仓库', '货位', '物料编码', '物料名称', '主单位', '结存主数量', '第十五次出库数量', '第十五次出库金额'],
+          rows: [['1', '综合仓', 'A1', '01001', '轴承', '个', '20', '出库3，剩余17', '3470.40']]
+        }
+      }
+    });
+    const rptNoPrice = ST.buildWeeklyHistoryReport();
+    assert.strictEqual(rptNoPrice.totalAmt, 0, 'Without price table, stale x7.23x1.6 workbook amount (3470.40) must NEVER be counted');
+    assert.strictEqual(rptNoPrice.weeks[0].pricedCount, 0);
   }
 
-  // 16列 & 黄单铁律：负数回冲不算配送 + 施工管理部全自取 + P3/P7/P2 分类 + 呆滞品独立直接导入不与16列自动关联
+  // 16列 & 黄单 & 3大出库页铁律：负数回冲不算配送 + 施工管理部全自取 + KPS与HJF气体括号规则一致 + 呆滞品独立直接导入
   const c16Src = fs.readFileSync('modules/mod_16col_yellow.js', 'utf8');
   assert.ok(c16Src.includes('isCivilEngDept') && c16Src.includes('施工管理部'), 'mod_16col_yellow must force 施工管理部 to 自取');
   assert.ok(c16Src.includes("finalYellow = isNegative ? '回冲'") || c16Src.includes("? '回冲'"), 'mod_16col_yellow must mark negative qty as 回冲');
   assert.ok(!c16Src.includes('16col:daily-flows') && !stagSrc.includes('16col:daily-flows'), 'Stagnant module must stay decoupled from 16col auto-push (direct import only)');
   const ysSrc = fs.readFileSync('modules/mod_yellow_slip.js', 'utf8');
-  assert.ok(ysSrc.includes("'回冲'"), 'mod_yellow_slip must mark negative qty rows as 回冲');
+  assert.ok(ysSrc.includes("'回冲'") && ysSrc.includes('施工管理部'), 'mod_yellow_slip must mark negative qty as 回冲 and clear delivery for 施工管理部');
+  for (const emb of ['hjf_lab_embed.html', 'kps_lab_embed.html', 'ost_lab_embed.html']) {
+    const embSrc = fs.readFileSync(emb, 'utf8');
+    assert.ok(embSrc.includes('parsedGasBottleHint'), `${emb} must strip parenthetical gas qty and auto-convert without brackets`);
+    assert.ok(/施工管理部[^\n]*defaultPickup:\s*true/.test(embSrc), `${emb} must mark 施工管理部 as defaultPickup: true`);
+  }
 
   // 5 气体剔除铁律（照片核对）
   const pcSrc = fs.readFileSync('modules/mod_photo_check.js', 'utf8');
