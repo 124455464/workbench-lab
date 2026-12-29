@@ -357,7 +357,35 @@ function walkJs(dir) {
   assert.strictEqual(rOffAcct[1].loc, '沙海红');
   assert.strictEqual(rOffAcct[2].loc, 'CC', 'Row 3 must place CC directly below 领料人 when addCC=true');
 
-  console.log('[Iron 4/8] Gas/Offbook runtime checks (custom dept + 存货位置->领料人->CC/在账) PASSED');
+  // 4e. 规格型号严格按物资一行一行对应（允许为空），备注紧排在规格型号下方一格，绝不塞进物资行的规格型号格
+  const rEmptyModel = T.buildSlipRenderRows({
+    kind: 'offbook', company: 'HJF', dept: '电炉一车间', person: '李广', addCC: true,
+    items: [{ code: '221仓库', name: '耐磨浇注料', model: '', unit: '包', qty: '12', loc: '206', remark: '1.2.4炉修补溜槽使用' }]
+  });
+  assert.strictEqual(rEmptyModel[0].model, '', 'Material row with empty 规格型号 must stay blank');
+  assert.strictEqual(rEmptyModel[0].loc, '206', 'Row 1 keeps 存货位置 206');
+  assert.strictEqual(rEmptyModel[1].model, '1.2.4炉修补溜槽使用', 'Remark must sit directly below 规格型号 cell');
+  assert.strictEqual(rEmptyModel[1].loc, '李广', '领料人 sits directly below 206 on Row 2');
+  assert.strictEqual(rEmptyModel[2].loc, 'CC', 'CC sits directly below 李广 on Row 3');
+
+  // 多条物资且备注去重：型号各归各行，备注紧排最后一条物资下方一格
+  const rMulti = T.buildSlipRenderRows({
+    kind: 'offbook', company: 'HJF', dept: '电炉一车间', person: '李广', addCC: true,
+    items: [
+      { code: 'A', name: '物资1', model: 'M1', unit: '个', qty: '1', loc: '206', remark: '共用备注' },
+      { code: 'B', name: '物资2', model: '', unit: '个', qty: '2', loc: '206', remark: '共用备注' },
+      { code: 'C', name: '物资3', model: 'M3', unit: '个', qty: '3', loc: '206', remark: '单独备注' }
+    ]
+  });
+  assert.strictEqual(rMulti[0].model, 'M1');
+  assert.strictEqual(rMulti[1].model, '', 'Row 2 keeps empty 规格型号');
+  assert.strictEqual(rMulti[2].model, 'M3');
+  assert.strictEqual(rMulti[3].model, '共用备注');
+  assert.strictEqual(rMulti[3].loc, '李广');
+  assert.strictEqual(rMulti[4].model, '单独备注');
+  assert.strictEqual(rMulti[4].loc, 'CC');
+
+  console.log('[Iron 4/8] Gas/Offbook runtime checks (custom dept + 备注排规格型号下方 + 存货位置->领料人->CC/在账) PASSED');
 }
 
 // 5. AI 视觉双引擎与顶部路由 + 额度历史闭环守卫

@@ -994,7 +994,10 @@
     return comp === 'HJF' ? deptClean : `${comp} ${deptClean}`;
   }
 
-  /** 生成打印与导出用的行数组：不在帐单据将「领料人」紧贴在最后一个「存货位置」正下方一格，其下紧接「CC」或「在账」 */
+  /** 生成打印与导出用的行数组：
+   *  - 每行物资的规格型号(model)严格一一对应本行，允许为空，绝不拿备注(remark)顶替
+   *  - 不在帐单据将「备注」紧排在最后一个物资/规格型号正下方一格（规格型号列）
+   *  - 不在帐单据将「领料人」紧贴在最后一个「存货位置」正下方一格，其下紧接「CC」或「在账」 */
   function buildSlipRenderRows(rec) {
     const raw = Array.isArray(rec && rec.items) ? rec.items : [];
     if (!rec || rec.kind !== 'offbook') {
@@ -1005,7 +1008,43 @@
       .slice(0, 12)
       .map(it => ({ ...it }));
 
-    // 兼容旧数据：若 rec.person 为空但旧 items 里曾存过 _isPersonRow，自动拾回
+    if (rows.length === 0) {
+      rows.push({ code: '', name: '', indo: '', model: '', unit: '', qty: '', loc: '', remark: '' });
+    }
+
+    // 1. 提取物资备注（去重保序，跳过已单独存在于空物资行 model 的同文备注），紧排在规格型号列下方一格
+    const remarkTags = [];
+    const seenRemarks = new Set();
+    rows.forEach(it => {
+      const rm = String(it.remark || '').trim();
+      if (!rm || seenRemarks.has(rm)) return;
+      const alreadyNoteRow = rows.some(x => !String(x.code || '').trim() && !String(x.name || '').trim() && String(x.model || '').trim() === rm);
+      if (alreadyNoteRow) return;
+      seenRemarks.add(rm);
+      remarkTags.push(rm);
+    });
+    if (remarkTags.length) {
+      let lastItemOrModelIdx = -1;
+      for (let i = rows.length - 1; i >= 0; i--) {
+        const it = rows[i];
+        if (String(it.code || '').trim() || String(it.name || '').trim() || String(it.indo || '').trim() || String(it.model || '').trim() || String(it.unit || '').trim() || String(it.qty || '').trim()) {
+          lastItemOrModelIdx = i;
+          break;
+        }
+      }
+      let remarkCursor = lastItemOrModelIdx >= 0 ? (lastItemOrModelIdx + 1) : rows.length;
+      for (const rm of remarkTags) {
+        while (remarkCursor < rows.length && String(rows[remarkCursor].model || '').trim()) remarkCursor++;
+        if (remarkCursor < rows.length) {
+          rows[remarkCursor].model = rm;
+        } else {
+          rows.push({ code: '', name: '', indo: '', model: rm, unit: '', qty: '', loc: '', remark: '' });
+        }
+        remarkCursor++;
+      }
+    }
+
+    // 2. 兼容旧数据：若 rec.person 为空但旧 items 里曾存过 _isPersonRow，自动拾回
     let person = stripDeptPrefix(rec.person, normCompany(rec.company), rec.dept);
     if (!person) {
       const legacyP = raw.find(it => it && it._isPersonRow && it.loc);
@@ -1016,9 +1055,6 @@
     for (let i = rows.length - 1; i >= 0; i--) {
       if (String(rows[i].loc || '').trim()) { lastLocIdx = i; break; }
     }
-    if (rows.length === 0) {
-      rows.push({ code: '', name: '', indo: '', model: '', unit: '', qty: '', loc: '', remark: '' });
-    }
     let cursor = lastLocIdx >= 0 ? (lastLocIdx + 1) : rows.length;
 
     const locTags = [];
@@ -1027,7 +1063,6 @@
 
     for (const tag of locTags) {
       while (cursor < rows.length && String(rows[cursor].loc || '').trim()) cursor++;
-      if (cursor >= 12) break;
       if (cursor < rows.length) {
         rows[cursor].loc = tag;
       } else {
@@ -1035,7 +1070,7 @@
       }
       cursor++;
     }
-    return rows.slice(0, 12);
+    return rows.slice(0, 14);
   }
 
   function renderSingleSlipHtml(rec) {
@@ -1046,7 +1081,7 @@
     const bodyTrs = [];
     for (let i = 0; i < totalRows; i++) {
       const r = rows[i] || {};
-      const slipModel = r.model || (rec.kind === 'offbook' ? r.remark : '') || '';
+      const slipModel = r.model || '';
       bodyTrs.push(`
         <tr style="height:${rowHeightMm}mm;">
           <td class="gb-c">${i + 1}</td>
@@ -1343,7 +1378,7 @@
       const rIdx = startRow + 3 + i;
       ws.getRow(rIdx).height = dynRowPt;
       const it = items[i] || {};
-      const slipModel = it.model || (rec.kind === 'offbook' ? it.remark : '') || '';
+      const slipModel = it.model || '';
       [i + 1, it.code || '', it.name || '', it.indo || '', slipModel, it.unit || '', it.qty ?? '', it.loc || ''].forEach((v, cIdx) => {
         const cell = ws.getCell(rIdx, cIdx + 1);
         cell.value = v;
