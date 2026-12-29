@@ -565,16 +565,10 @@
 
     const addCC = opts.addCC !== false;
     const out = [];
-    const maxPerSlip = (addCC && person) ? 8 : (person || addCC ? 9 : 10);
+    const maxPerSlip = person ? 10 : 11;
     const baseTs = opts.createdAt || Date.now();
     for (let i = 0; i < cleaned.length; i += maxPerSlip) {
       const chunk = cleaned.slice(i, i + maxPerSlip).map(x => ({ ...x }));
-      if (person && !chunk.some(it => it.loc === person)) {
-        chunk.push({ code: '', name: '', indo: '', model: '', unit: '', qty: '', loc: person, extra1: '', extra2: '', remark: '', _isPersonRow: true });
-      }
-      if (addCC) {
-        chunk.push({ code: '', name: '', indo: '', model: '', unit: '', qty: '', loc: 'CC', extra1: '', extra2: '', remark: '', _isCcRow: true });
-      }
       const rec = {
         id: (i === 0 && opts.id) ? opts.id : uid(),
         slipNo: (i === 0 && opts.slipNo) ? String(opts.slipNo).trim() : allocateSlipNo('offbook', date),
@@ -961,7 +955,7 @@
   function formatSlipDeptLabel(rec) {
     const raw = String((rec && rec.dept) || '').trim();
     if (!raw) return '';
-    // 气体单保持原样；仅限不在帐出库打印/导出按公司白名单格式化
+    // 气体单保持原样；不在帐出库优先按公司部门中英文映射，用户手动输入的自定义部门也原样显示不吞字
     if (!rec || rec.kind !== 'offbook') return raw;
 
     let comp = normCompany(rec.company);
@@ -981,18 +975,68 @@
       return false;
     });
 
-    // 不在公司部门白名单内（如中方食堂、生产调度室、印尼建工、仓储物流部等）→ 留空不写
-    if (!hit) return '';
+    if (hit) {
+      const baseOut = hit.out;
+      // HJF 正常写；OST/KPS/BJL/CKM 在前面加分公司前缀（若白名单输出已自带公司前缀则不重复加）
+      if (comp === 'HJF') return baseOut;
+      if (/^(HJF|OST|KPS|BJL|CKM)\s+/i.test(baseOut)) return baseOut;
+      return `${comp} ${baseOut}`;
+    }
 
-    const baseOut = hit.out;
-    // HJF 正常写；OST/KPS/BJL/CKM 在前面加分公司前缀（若白名单输出已自带公司前缀则不重复加）
-    if (comp === 'HJF') return baseOut;
-    if (/^(HJF|OST|KPS|BJL|CKM)\s+/i.test(baseOut)) return baseOut;
-    return `${comp} ${baseOut}`;
+    // 自动推送过来的非公司外部单位保持留空；用户手动填写或预览的部门始终原样展示
+    const isManualOrPreview = rec.id === '__preview__' || rec.source === 'manual' || !rec.source;
+    if (!isManualOrPreview && /^(?:中方食堂|生产调度室|印尼建工|仓储物流部)$/.test(deptClean)) {
+      return '';
+    }
+    return comp === 'HJF' ? deptClean : `${comp} ${deptClean}`;
+  }
+
+  /** 生成打印与导出用的行数组：不在帐单据将「领料人」紧贴在最后一个「存货位置」正下方一格，其下紧接「CC」或「在账」 */
+  function buildSlipRenderRows(rec) {
+    const raw = Array.isArray(rec && rec.items) ? rec.items : [];
+    if (!rec || rec.kind !== 'offbook') {
+      return raw.slice(0, 12).map(r => ({ ...r }));
+    }
+    const rows = raw
+      .filter(it => it && !it._isPersonRow && !it._isCcRow)
+      .slice(0, 12)
+      .map(it => ({ ...it }));
+
+    // 兼容旧数据：若 rec.person 为空但旧 items 里曾存过 _isPersonRow，自动拾回
+    let person = stripDeptPrefix(rec.person, normCompany(rec.company), rec.dept);
+    if (!person) {
+      const legacyP = raw.find(it => it && it._isPersonRow && it.loc);
+      if (legacyP) person = stripDeptPrefix(legacyP.loc, normCompany(rec.company), rec.dept);
+    }
+
+    let lastLocIdx = -1;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      if (String(rows[i].loc || '').trim()) { lastLocIdx = i; break; }
+    }
+    if (rows.length === 0) {
+      rows.push({ code: '', name: '', indo: '', model: '', unit: '', qty: '', loc: '', remark: '' });
+    }
+    let cursor = lastLocIdx >= 0 ? (lastLocIdx + 1) : rows.length;
+
+    const locTags = [];
+    if (person) locTags.push(person);
+    locTags.push(rec.addCC === false ? '在账' : 'CC');
+
+    for (const tag of locTags) {
+      while (cursor < rows.length && String(rows[cursor].loc || '').trim()) cursor++;
+      if (cursor >= 12) break;
+      if (cursor < rows.length) {
+        rows[cursor].loc = tag;
+      } else {
+        rows.push({ code: '', name: '', indo: '', model: '', unit: '', qty: '', loc: tag, remark: '' });
+      }
+      cursor++;
+    }
+    return rows.slice(0, 12);
   }
 
   function renderSingleSlipHtml(rec) {
-    const rows = Array.isArray(rec.items) ? rec.items.slice(0, 12) : [];
+    const rows = buildSlipRenderRows(rec);
     const totalRows = Math.max(6, rows.length);
     // 动态行高：6行时 10.6mm（两联共占 A4 纸约 85% 高度）；不在帐超出6行时自动按比例压缩行高，保持整体上下饱满一致
     const rowHeightMm = Math.max(6.2, Math.round((64 / totalRows) * 10) / 10);
@@ -1273,7 +1317,7 @@
       cell.border = allBorder;
     });
 
-    const items = Array.isArray(rec.items) ? rec.items.slice(0, 12) : [];
+    const items = buildSlipRenderRows(rec);
     const totalRows = Math.max(6, items.length);
     const dynRowPt = Math.max(18, Math.round(180 / totalRows));
     for (let i = 0; i < totalRows; i++) {
