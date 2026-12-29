@@ -81,10 +81,91 @@ function walkJs(dir) {
     }
   }
 
-  // 呆滞品铁律：严禁重新引入 7.23 / 1.6 汇率换算系数，必须直出原金额
+  // 呆滞品铁律：严禁重新引入 7.23 / 1.6 汇率换算系数，必须直出原金额，且历周汇总必须精准核算每周项次与原金额
   const stagSrc = fs.readFileSync('modules/mod_stagnant.js', 'utf8');
   assert.ok(!/\*\s*7\.23\b/.test(stagSrc), 'IRON LAW FAIL: mod_stagnant.js must NOT multiply amount by 7.23');
   assert.ok(!/\*\s*1\.6\b/.test(stagSrc), 'IRON LAW FAIL: mod_stagnant.js must NOT multiply amount by 1.6');
+  {
+    const stagCtx = {
+      console, Math, Date, Set, Map, Array, Object, String, Number, Boolean, RegExp, JSON,
+      localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+      window: {},
+      WB: {
+        Utils: {
+          cleanStr: s => String(s == null ? '' : s).trim(),
+          formatCode: (s) => String(s == null ? '' : s).trim(),
+          parseNum: v => {
+            const s = String(v ?? '').trim();
+            if (/^[+-]?\d+,\d{1,2}$/.test(s)) return parseFloat(s.replace(',', '.'));
+            const n = parseFloat(s.replace(/,/g, ''));
+            return Number.isFinite(n) ? n : 0;
+          },
+          fmtNum: n => String(Math.round(Number(n || 0) * 1e6) / 1e6),
+          localTodayStr: () => '2026-12-29',
+          toast() {}
+        },
+        Store: { load: async () => null, save: async () => {} },
+        register() {}
+      }
+    };
+    vm.createContext(stagCtx);
+    const instrumentedStag = stagSrc.replace(
+      'WB.register({',
+      'window.__STAG_TEST__ = { parseOutboundQty, extractRoundCols, buildWeeklyHistoryReport, setState: s => Object.assign(state, s) }; WB.register({'
+    );
+    vm.runInContext(instrumentedStag, stagCtx, { filename: 'modules/mod_stagnant.js' });
+    const ST = stagCtx.window.__STAG_TEST__;
+    assert.strictEqual(ST.parseOutboundQty('出库5，剩余10'), 5);
+    assert.strictEqual(ST.parseOutboundQty('出库3，全部出库'), 3);
+    assert.strictEqual(ST.parseOutboundQty('出库-2，剩余12'), -2);
+    assert.strictEqual(ST.parseOutboundQty('出库1,50，剩余2'), 1.5);
+    assert.strictEqual(ST.parseOutboundQty('退库4'), -4);
+    assert.strictEqual(ST.parseOutboundQty('剩余10'), null);
+    assert.strictEqual(ST.parseOutboundQty('0'), null);
+
+    ST.setState({
+      weekAnchor: { roundNo: 16, startDate: '2026-12-25' },
+      priceByCode: {
+        '01001': { code: '01001', name: '轴承', unit: '个', price: 100 },
+        '02002': { code: '02002', name: '阀门', unit: '个', price: 50 }
+      },
+      sheetNames: ['综合仓', '配件仓'],
+      baseSheets: {
+        '综合仓': {
+          headers: ['序号', '仓库', '货位', '物料编码', '物料名称', '主单位', '结存主数量', '第十四次出库数量', '第十五次出库数量', '第十六次出库数量', '第十六次出库金额'],
+          rows: [
+            ['1', '综合仓', 'A1', '01001', '轴承', '个', '20', '出库2，剩余18', '出库3，剩余15', '出库5，剩余10', '500.00'],
+            ['2', '综合仓', 'A2', '01001', '轴承', '个', '10', '', '出库-1，剩余11', '', '']
+          ]
+        },
+        '配件仓': {
+          headers: ['序号', '仓库', '货位', '物料编码', '物料名称', '主单位', '结存主数量', '第十五次出库数量', '第十六次出库数量'],
+          rows: [
+            ['1', '配件仓', 'B1', '02002', '阀门', '个', '8', '出库4，剩余4', '出库1,50，剩余2.5']
+          ]
+        }
+      }
+    });
+    const rpt = ST.buildWeeklyHistoryReport();
+    assert.strictEqual(rpt.weeks.length, 3, 'Should aggregate all 3 historical weeks');
+    const w16 = rpt.weeks.find(w => w.roundNo === 16);
+    const w15 = rpt.weeks.find(w => w.roundNo === 15);
+    const w14 = rpt.weeks.find(w => w.roundNo === 14);
+    assert.strictEqual(w16.dateRange, '12-25~12-31');
+    assert.strictEqual(w16.itemCount, 2);
+    assert.strictEqual(w16.totalQty, 6.5);
+    assert.strictEqual(w16.totalAmt, 575, 'Round 16 raw amount = 500 (paired col) + 1.5*50 = 575');
+    assert.strictEqual(w15.dateRange, '12-18~12-24');
+    assert.strictEqual(w15.itemCount, 3, 'Round 15 has 3 outbound records (incl. red-ink refund)');
+    assert.strictEqual(w15.skuCount, 2, 'Round 15 covers 2 unique SKUs');
+    assert.strictEqual(w15.totalQty, 6, '3 + (-1) + 4 = 6');
+    assert.strictEqual(w15.totalAmt, 400, '300 - 100 + 200 = 400 raw amount');
+    assert.strictEqual(w14.dateRange, '12-11~12-17');
+    assert.strictEqual(w14.itemCount, 1);
+    assert.strictEqual(w14.totalAmt, 200);
+    assert.strictEqual(rpt.totalItems, 6);
+    assert.strictEqual(rpt.totalAmt, 1175);
+  }
 
   // 16列 & 黄单铁律：负数回冲不算配送 + 施工管理部全自取 + P3/P7/P2 分类
   const c16Src = fs.readFileSync('modules/mod_16col_yellow.js', 'utf8');
@@ -98,7 +179,7 @@ function walkJs(dir) {
   assert.ok(pcSrc.includes('丁烷') || pcSrc.includes('氧气'), 'mod_photo_check must retain gas exclusion filter');
   assert.ok(pcSrc.includes('pdfNames'), 'mod_photo_check must initialize pdfNames cleanly');
 
-  console.log('[Iron 3/8] 5-Company coverage + Stagnant raw amount + Negative 回冲 + 施工管理部自取 PASSED');
+  console.log('[Iron 3/8] 5-Company coverage + Stagnant raw amount & weekly history + Negative 回冲 + 施工管理部自取 PASSED');
 }
 
 // 4. 气体/不在帐打印布局运行时实测（手写部门不吞字 + 存货位置→领料人→CC/在账 紧凑顺排）

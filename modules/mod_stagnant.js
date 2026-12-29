@@ -111,6 +111,27 @@
       key: `${roundNo}|${start}|${end}`
     };
   }
+  function getCycleForRound(roundNo, anchorInput) {
+    const rn = Math.max(1, parseInt(roundNo, 10) || 1);
+    const anc = (anchorInput && anchorInput.startDate && Number(anchorInput.roundNo) > 0)
+      ? anchorInput : DEFAULT_WEEK_ANCHOR;
+    const baseMs = parseUtcDayMs(anc.startDate);
+    if (isNaN(baseMs)) {
+      return { roundNo: rn, start: '', end: '', dateRange: '', label: `第${toChineseNum(rn)}次` };
+    }
+    const offsetWeeks = rn - Number(anc.roundNo);
+    const startMs = baseMs + offsetWeeks * 7 * 86400000;
+    const endMs = startMs + 6 * 86400000;
+    const start = fmtUtcDay(startMs);
+    const end = fmtUtcDay(endMs);
+    return {
+      roundNo: rn,
+      start,
+      end,
+      dateRange: `${start.slice(5)}~${end.slice(5)}`,
+      label: `第${toChineseNum(rn)}次`
+    };
+  }
   function getAvailableWeeklyCycles() {
     const anc = state.weekAnchor || DEFAULT_WEEK_ANCHOR;
     const map = new Map();
@@ -129,9 +150,12 @@
 
   function makeFreshState() {
     return {
-      viewMode: 'daily',       // 'daily'（每日出库+金额对比） | 'weekly'（每周核扣顺延）
+      viewMode: 'daily',       // 'daily'（每日出库+金额对比） | 'weekly'（每周核扣顺延） | 'history'（历周汇总）
       dailyDate: '',           // '' = 全部日期，否则 YYYY-MM-DD
       dailyQuery: '',
+      historyRoundNo: '',      // '' = 全部周次，否则数字轮次号
+      historyWh: '',           // '' = 全部仓库，否则仓库 sheet 名
+      historyQuery: '',
       priceByCode: {},         // code -> { code, name, unit, price }
       priceByName: {},         // normName -> { code, name, unit, price }
       priceFileName: '',
@@ -201,7 +225,7 @@
     const saved = await WB.Store.load(getStagnantStoreKey());
     // 严格校验 schemaVer=2，自动丢弃旧版未分层的脏缓存（防止旧版重复的“本期出库数量”污染留存底表）
     if (saved && saved.schemaVer === SCHEMA_VER) {
-      state.viewMode = saved.viewMode === 'weekly' ? 'weekly' : 'daily';
+      state.viewMode = (saved.viewMode === 'weekly' || saved.viewMode === 'history') ? saved.viewMode : 'daily';
       state.dailyDate = saved.dailyDate || '';
       state.priceByCode = saved.priceByCode && typeof saved.priceByCode === 'object' ? saved.priceByCode : {};
       state.priceByName = saved.priceByName && typeof saved.priceByName === 'object' ? saved.priceByName : {};
@@ -498,6 +522,418 @@
       if (rem !== null) return { qty: rem, hasHistory: true };
     }
     return { qty: U.parseNum(row[baseCol]), hasHistory: false };
+  }
+
+  /** 解析呆滞品出库列单元格的实际出库数量（兼容「出库5，剩余10」「出库3，全部出库」「出库-2，剩余12」「出库1,50，剩余2」「退库2」及纯数字） */
+  function parseOutboundQty(val) {
+    const s = U.cleanStr(val).replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0));
+    if (!s || s === '0' || s === '0.0' || s === '0.00') return null;
+    const mOut = s.match(/出库\s*([+-]?\d+(?:[.,]\d+)?)/);
+    if (mOut) {
+      const q = U.parseNum(mOut[1]);
+      return Math.abs(q) > 1e-9 ? Math.round(q * 1e6) / 1e6 : null;
+    }
+    const mRet = s.match(/退库\s*([+-]?\d+(?:[.,]\d+)?)/);
+    if (mRet) {
+      const q = -Math.abs(U.parseNum(mRet[1]));
+      return Math.abs(q) > 1e-9 ? Math.round(q * 1e6) / 1e6 : null;
+    }
+    if (s.includes('剩余') || s.includes('全部出库')) return null;
+    if (/^[+-]?\d[\d.,]*$/.test(s)) {
+      const q = U.parseNum(s);
+      return Math.abs(q) > 1e-9 ? Math.round(q * 1e6) / 1e6 : null;
+    }
+    return null;
+  }
+
+  /** 探测仓库呆滞表中的所有历史轮次出库列及配对金额列 */
+  function extractRoundCols(headers) {
+    const hdrs = (headers || []).map(h => U.cleanStr(h));
+    const amtByRound = new Map();
+    let plainAmtCol = -1;
+    hdrs.forEach((h, i) => {
+      if (!h.includes('金额')) return;
+      const m = h.match(/第([一二三四五六七八九十百两\d]+)次/);
+      if (m) {
+        const rn = parseChineseNum(m[1]);
+        if (rn > 0 && !amtByRound.has(rn)) amtByRound.set(rn, i);
+      } else if (h.includes('出库金额') && plainAmtCol < 0) {
+        plainAmtCol = i;
+      }
+    });
+
+    const cols = [];
+    const seenRounds = new Set();
+    hdrs.forEach((h, i) => {
+      if (!h || h.includes('金额') || h.includes('总数量') || h.includes('结存')) return;
+      const m = h.match(/第([一二三四五六七八九十百两\d]+)次.*出库/);
+      if (m) {
+        const rn = parseChineseNum(m[1]);
+        if (rn > 0) {
+          let amtCol = amtByRound.has(rn) ? amtByRound.get(rn) : -1;
+          if (amtCol < 0 && i + 1 < hdrs.length && hdrs[i + 1].includes('金额') && !/第([一二三四五六七八九十百两\d]+)次/.test(hdrs[i + 1])) {
+            amtCol = i + 1;
+          }
+          cols.push({ roundNo: rn, qtyCol: i, amtCol, header: h });
+          seenRounds.add(rn);
+        }
+      }
+    });
+    hdrs.forEach((h, i) => {
+      if (h === '出库数量' && !seenRounds.has(1)) {
+        let amtCol = amtByRound.has(1) ? amtByRound.get(1) : plainAmtCol;
+        if (amtCol < 0 && i + 1 < hdrs.length && hdrs[i + 1].includes('金额')) amtCol = i + 1;
+        cols.push({ roundNo: 1, qtyCol: i, amtCol, header: h });
+        seenRounds.add(1);
+      }
+    });
+    cols.sort((a, b) => a.roundNo - b.roundNo);
+    return cols;
+  }
+
+  /** 汇总历周呆滞品出库物资项次数、数量与原金额（支持仓库底表各轮次列 + 消耗表/流水池兜底） */
+  function buildWeeklyHistoryReport(opts = {}) {
+    const sheets = state.sheetNames.length ? state.baseSheets : state.savedBaseSheets;
+    const names = state.sheetNames.length ? state.sheetNames : state.savedSheetNames;
+    const anc = state.weekAnchor || DEFAULT_WEEK_ANCHOR;
+    const filterWh = opts.wh !== undefined ? opts.wh : (state.historyWh || '');
+    const kw = U.cleanStr(opts.query !== undefined ? opts.query : (state.historyQuery || '')).toUpperCase();
+
+    // 从消耗量统计表建立备用单价索引（当单价表未导入且底表无金额列时，从历史消耗表金额/数量反推单价）
+    const statPriceByCode = new Map();
+    const statSn = names.find(sn => sn.includes('消耗') || sn.includes('统计'));
+    if (statSn && sheets[statSn]) {
+      const shStat = sheets[statSn];
+      const shHdr = (shStat.headers || []).map(h => U.cleanStr(h));
+      const iCode = shHdr.findIndex(h => /物资编码|物料编码|存货编码|编码/.test(h));
+      const iQty = shHdr.findIndex(h => /消耗数量|出库数量|数量/.test(h));
+      const iAmt = shHdr.findIndex(h => /金额/.test(h));
+      if (iCode >= 0 && iQty >= 0 && iAmt >= 0) {
+        (shStat.rows || []).forEach(r => {
+          const code = U.formatCode(r[iCode], true);
+          const q = U.parseNum(r[iQty]);
+          const a = U.parseNum(r[iAmt]);
+          if (code && Math.abs(q) > 1e-9 && Math.abs(a) > 1e-9 && !statPriceByCode.has(code)) {
+            statPriceByCode.set(code, Math.abs(a / q));
+          }
+        });
+      }
+    }
+
+    const roundMap = new Map();
+    const availWhs = [];
+    const ensureRound = (rn, overrideDateRange = '') => {
+      if (!roundMap.has(rn)) {
+        const cyc = getCycleForRound(rn, anc);
+        roundMap.set(rn, {
+          roundNo: rn,
+          label: cyc.label,
+          dateRange: overrideDateRange || cyc.dateRange,
+          start: cyc.start,
+          end: cyc.end,
+          itemCount: 0,
+          skuSet: new Set(),
+          totalQty: 0,
+          pricedCount: 0,
+          totalAmt: 0,
+          whMap: new Map(),
+          details: []
+        });
+      }
+      return roundMap.get(rn);
+    };
+
+    let foundRoundCols = 0;
+    names.forEach(sn => {
+      if (sn.includes('消耗') || sn.includes('统计')) return;
+      const sh = sheets[sn];
+      if (!sh || !Array.isArray(sh.headers)) return;
+      availWhs.push(sn);
+      if (filterWh && sn !== filterWh) return;
+      const roundCols = extractRoundCols(sh.headers);
+      if (!roundCols.length) return;
+      foundRoundCols += roundCols.length;
+      const { codeCol } = detectCols(sh.headers);
+      const nameCol = sh.headers.findIndex(h => /物料名称|存货名称|物资名称/.test(h));
+      const unitCol = sh.headers.findIndex(h => /主单位|单位/.test(h));
+      const inlinePriceCol = sh.headers.findIndex(h => /单价/.test(h) && !/金额/.test(h));
+
+      roundCols.forEach(rc => ensureRound(rc.roundNo));
+
+      (sh.rows || []).forEach(row => {
+        const rawCode = U.cleanStr(row[codeCol]);
+        const name = nameCol >= 0 ? U.cleanStr(row[nameCol]) : '';
+        if (!rawCode && !name) return;
+        if (/合计|总计|小计/.test(rawCode) || /合计|总计|小计/.test(name)) return;
+        const code = rawCode ? U.formatCode(rawCode, true) : '';
+        const unit = unitCol >= 0 ? U.cleanStr(row[unitCol]) : '';
+        const inlinePrice = inlinePriceCol >= 0 ? U.parseNum(row[inlinePriceCol]) : 0;
+
+        roundCols.forEach(rc => {
+          const rawCell = U.cleanStr(row[rc.qtyCol]);
+          const qty = parseOutboundQty(rawCell);
+          if (qty === null || Math.abs(qty) < 1e-9) return;
+          const bucket = ensureRound(rc.roundNo);
+
+          let price = null;
+          let amt = null;
+          let priceSource = '未匹配单价';
+          if (rc.amtCol >= 0) {
+            const rawAmtStr = U.cleanStr(row[rc.amtCol]);
+            if (rawAmtStr !== '') {
+              const parsedAmt = U.parseNum(rawAmtStr);
+              if (Math.abs(parsedAmt) > 1e-9) {
+                amt = roundMoney(parsedAmt);
+                price = Math.abs(qty) > 1e-9 ? Math.abs(amt / qty) : null;
+                priceSource = '表内金额';
+              }
+            }
+          }
+          if (amt === null) {
+            const pInfo = lookupPriceAndUnit(code, name);
+            if (pInfo.price != null) {
+              price = pInfo.price;
+              amt = roundMoney(qty * price * AMOUNT_FACTOR);
+              priceSource = pInfo.matchTag;
+            } else if (inlinePrice > 0) {
+              price = inlinePrice;
+              amt = roundMoney(qty * price * AMOUNT_FACTOR);
+              priceSource = '底表单价';
+            } else if (code && statPriceByCode.has(code)) {
+              price = statPriceByCode.get(code);
+              amt = roundMoney(qty * price * AMOUNT_FACTOR);
+              priceSource = '消耗表反推';
+            }
+          }
+
+          bucket.itemCount += 1;
+          bucket.skuSet.add(code || name);
+          bucket.totalQty = Math.round((bucket.totalQty + qty) * 1e6) / 1e6;
+          if (amt !== null) {
+            bucket.pricedCount += 1;
+            bucket.totalAmt = roundMoney(bucket.totalAmt + amt);
+          }
+          if (!bucket.whMap.has(sn)) bucket.whMap.set(sn, { count: 0, amt: 0 });
+          const ws = bucket.whMap.get(sn);
+          ws.count += 1;
+          ws.amt = roundMoney(ws.amt + (amt || 0));
+
+          bucket.details.push({
+            roundNo: rc.roundNo,
+            roundLabel: bucket.label,
+            dateRange: bucket.dateRange,
+            wh: sn,
+            code,
+            name,
+            unit: unit || lookupPriceAndUnit(code, name).unit || '',
+            qty,
+            price,
+            amt,
+            priceSource,
+            rawCell
+          });
+        });
+      });
+    });
+
+    // 兜底：若底表暂无任何「第X次出库数量」列，则从消耗量统计表或每日流水池按周五~下周四自动归周
+    let sourceKind = 'base_rounds';
+    if (foundRoundCols === 0) {
+      if (statSn && sheets[statSn] && (sheets[statSn].rows || []).length) {
+        sourceKind = 'consume_sheet';
+        const shStat = sheets[statSn];
+        const shHdr = (shStat.headers || []).map(h => U.cleanStr(h));
+        const iDate = shHdr.findIndex(h => /日期/.test(h));
+        const iCode = shHdr.findIndex(h => /物资编码|物料编码|存货编码|编码/.test(h));
+        const iName = shHdr.findIndex(h => /物资名称|物料名称|存货名称|名称/.test(h));
+        const iUnit = shHdr.findIndex(h => /单位/.test(h));
+        const iQty = shHdr.findIndex(h => /消耗数量|出库数量|数量/.test(h));
+        const iAmt = shHdr.findIndex(h => /金额/.test(h));
+        if (iDate >= 0 && iQty >= 0) {
+          (shStat.rows || []).forEach(r => {
+            const dStr = U.formatDate ? U.formatDate(r[iDate]) : U.cleanStr(r[iDate]);
+            const qty = U.parseNum(r[iQty]);
+            if (!dStr || Math.abs(qty) < 1e-9) return;
+            const cyc = getCycleForDate(dStr, anc);
+            const bucket = ensureRound(cyc.roundNo, `${cyc.start.slice(5)}~${cyc.end.slice(5)}`);
+            const code = iCode >= 0 ? U.formatCode(r[iCode], true) : '';
+            const name = iName >= 0 ? U.cleanStr(r[iName]) : '';
+            const unit = iUnit >= 0 ? U.cleanStr(r[iUnit]) : '';
+            let amt = null;
+            let price = null;
+            let priceSource = '未匹配单价';
+            if (iAmt >= 0 && U.cleanStr(r[iAmt]) !== '') {
+              const a = U.parseNum(r[iAmt]);
+              if (Math.abs(a) > 1e-9) {
+                amt = roundMoney(a);
+                price = Math.abs(amt / qty);
+                priceSource = '消耗表金额';
+              }
+            }
+            if (amt === null) {
+              const pInfo = lookupPriceAndUnit(code, name);
+              if (pInfo.price != null) {
+                price = pInfo.price;
+                amt = roundMoney(qty * price * AMOUNT_FACTOR);
+                priceSource = pInfo.matchTag;
+              }
+            }
+            bucket.itemCount += 1;
+            bucket.skuSet.add(code || name);
+            bucket.totalQty = Math.round((bucket.totalQty + qty) * 1e6) / 1e6;
+            if (amt !== null) {
+              bucket.pricedCount += 1;
+              bucket.totalAmt = roundMoney(bucket.totalAmt + amt);
+            }
+            const whTag = statSn;
+            if (!bucket.whMap.has(whTag)) bucket.whMap.set(whTag, { count: 0, amt: 0 });
+            bucket.whMap.get(whTag).count += 1;
+            bucket.whMap.get(whTag).amt = roundMoney(bucket.whMap.get(whTag).amt + (amt || 0));
+            bucket.details.push({
+              roundNo: cyc.roundNo,
+              roundLabel: bucket.label,
+              dateRange: bucket.dateRange,
+              wh: whTag,
+              code,
+              name,
+              unit,
+              qty,
+              price,
+              amt,
+              priceSource,
+              rawCell: dStr
+            });
+          });
+        }
+      } else if ((state.dailyFlowPool || []).length) {
+        sourceKind = 'daily_pool';
+        const matched = names.length ? matchEntriesAgainstBaseOnly(state.dailyFlowPool) : state.dailyFlowPool;
+        matched.forEach(e => {
+          if (!e.date || Math.abs(Number(e.qty || 0)) < 1e-9) return;
+          if (filterWh && e.wh && !filterWh.includes(e.wh) && !e.wh.includes(filterWh)) return;
+          const cyc = getCycleForDate(e.date, anc);
+          const bucket = ensureRound(cyc.roundNo, `${cyc.start.slice(5)}~${cyc.end.slice(5)}`);
+          const pInfo = lookupPriceAndUnit(e.code, e.name);
+          const qty = Math.round(Number(e.qty) * 1e6) / 1e6;
+          const price = pInfo.price;
+          const amt = price != null ? roundMoney(qty * price * AMOUNT_FACTOR) : null;
+          bucket.itemCount += 1;
+          bucket.skuSet.add(e.code || e.name);
+          bucket.totalQty = Math.round((bucket.totalQty + qty) * 1e6) / 1e6;
+          if (amt !== null) {
+            bucket.pricedCount += 1;
+            bucket.totalAmt = roundMoney(bucket.totalAmt + amt);
+          }
+          const whTag = e.wh || '未分仓';
+          if (!bucket.whMap.has(whTag)) bucket.whMap.set(whTag, { count: 0, amt: 0 });
+          bucket.whMap.get(whTag).count += 1;
+          bucket.whMap.get(whTag).amt = roundMoney(bucket.whMap.get(whTag).amt + (amt || 0));
+          bucket.details.push({
+            roundNo: cyc.roundNo,
+            roundLabel: bucket.label,
+            dateRange: bucket.dateRange,
+            wh: whTag,
+            code: e.code || '',
+            name: e.name || '',
+            unit: e.unit || pInfo.unit || '',
+            qty,
+            price,
+            amt,
+            priceSource: pInfo.matchTag,
+            rawCell: e.date
+          });
+        });
+      }
+    }
+
+    const allSkuSet = new Set();
+    let totalItems = 0;
+    let totalQty = 0;
+    let totalPriced = 0;
+    let totalAmt = 0;
+    let maxItems = 0;
+    let maxAmt = 0;
+
+    const weeks = Array.from(roundMap.values())
+      .sort((a, b) => b.roundNo - a.roundNo)
+      .map(w => {
+        w.skuSet.forEach(s => allSkuSet.add(s));
+        totalItems += w.itemCount;
+        totalQty = Math.round((totalQty + w.totalQty) * 1e6) / 1e6;
+        totalPriced += w.pricedCount;
+        totalAmt = roundMoney(totalAmt + w.totalAmt);
+        if (w.itemCount > maxItems) maxItems = w.itemCount;
+        if (Math.abs(w.totalAmt) > maxAmt) maxAmt = Math.abs(w.totalAmt);
+        const whBreakdown = Array.from(w.whMap.entries())
+          .sort((a, b) => b[1].count - a[1].count)
+          .map(([whName, st]) => `${whName.replace(/呆滞.*/, '') || whName} ${st.count}项`)
+          .join(' / ');
+        return {
+          roundNo: w.roundNo,
+          label: w.label,
+          dateRange: w.dateRange,
+          itemCount: w.itemCount,
+          skuCount: w.skuSet.size,
+          totalQty: w.totalQty,
+          pricedCount: w.pricedCount,
+          totalAmt: w.totalAmt,
+          whBreakdown: whBreakdown || '-',
+          details: w.details
+        };
+      });
+
+    const selectedRoundNo = opts.roundNo !== undefined ? String(opts.roundNo) : String(state.historyRoundNo || '');
+    const allDetails = weeks.flatMap(w => w.details);
+    const filteredDetails = allDetails.filter(d => {
+      if (selectedRoundNo && String(d.roundNo) !== selectedRoundNo) return false;
+      if (kw) {
+        const hay = `${d.roundLabel} 第${d.roundNo}次 ${d.dateRange} ${d.wh} ${d.code} ${d.name} ${d.rawCell}`.toUpperCase();
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
+    });
+
+    const summaryRows = weeks.map(w => [
+      w.label,
+      w.dateRange,
+      w.itemCount,
+      w.skuCount,
+      w.totalQty,
+      w.whBreakdown,
+      `${w.pricedCount}/${w.itemCount}`,
+      w.totalAmt.toFixed(2)
+    ]);
+    const detailRows = filteredDetails.map(d => [
+      d.roundLabel,
+      d.dateRange,
+      d.wh,
+      d.code,
+      d.name,
+      d.unit,
+      d.qty,
+      d.price != null ? Number(d.price.toFixed(6)) : '',
+      d.amt != null ? d.amt.toFixed(2) : '',
+      d.priceSource,
+      d.rawCell
+    ]);
+
+    return {
+      sourceKind,
+      availWhs,
+      weeks,
+      totalItems,
+      totalSkuCount: allSkuSet.size,
+      totalQty,
+      totalPriced,
+      totalAmt,
+      maxItems,
+      maxAmt,
+      selectedRoundNo,
+      allDetails,
+      filteredDetails,
+      summaryRows,
+      detailRows
+    };
   }
 
   async function loadBaseFile(file) {
@@ -936,9 +1372,13 @@
 
   const CONSUME_HEADERS_10 = ['序号', '日期', '姓名', '公司', '物资编码', '物资名称', '单位', '消耗数量', '备注', '金额'];
   const DAILY_HEADERS_10 = ['序号', '日期', '仓库', '物资编码', '物资名称', '单位', '出库数量', '单价', '金额', '匹配方式'];
+  const HIST_SUMMARY_HEADERS = ['轮次', '周期', '出库项次', '涉及编码', '出库数量', '仓库分布', '已配单价', '出库金额'];
+  const HIST_DETAIL_HEADERS = ['轮次', '周期', '仓库', '物资编码', '物资名称', '单位', '出库数量', '单价', '金额', '单价来源', '原记录'];
 
   function renderModule(root) {
     const isDailyMode = state.viewMode === 'daily';
+    const isHistoryMode = state.viewMode === 'history';
+    const isWeeklyMode = !isDailyMode && !isHistoryMode;
     const isConsumeView = state.activeSheet === '__CONSUME__';
     const isKpsMode = companyMode === 'kps';
     const isBjlMode = companyMode === 'bjl';
@@ -957,9 +1397,13 @@
       : state.baseSheets[state.activeSheet];
     const hasSavedBase = state.savedSheetNames.length > 0;
     const hasPrice = state.priceCount > 0;
-    const dailyRpt = buildDailyReport();
-    const weeklyCycles = getAvailableWeeklyCycles();
-    const activeCycle = weeklyCycles.find(c => c.key === state.selectedCycleKey) || weeklyCycles[0] || getCycleForDate(U.localTodayStr(), state.weekAnchor);
+    const dailyRpt = isHistoryMode ? null : buildDailyReport();
+    const histRpt = isHistoryMode ? buildWeeklyHistoryReport() : null;
+    const weeklyCycles = isWeeklyMode ? getAvailableWeeklyCycles() : [];
+    const activeCycle = isWeeklyMode
+      ? (weeklyCycles.find(c => c.key === state.selectedCycleKey) || weeklyCycles[0] || getCycleForDate(U.localTodayStr(), state.weekAnchor))
+      : null;
+    const fmtMoney = n => Number(n || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
     const isDeskB = isKpsMode || isBjlMode || isCkmMode;
     root.innerHTML = `
@@ -974,16 +1418,17 @@
             <div style="display:inline-flex;align-items:center;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;background:#f8fafc;">
               ${!isDeskB ? `
                 <button type="button" id="s-co-hjf" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isHjfMode ? 'background:#2563eb;color:#fff;' : 'background:transparent;color:#475569;'}">HJF</button>
-                <button type="button" id="s-co-ost-vn" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isOstVnMode ? 'background:#d97706;color:#fff;' : 'background:transparent;color:#475569;'}" title="A岗 · OST(新) 呆滞品（按 HJF 规则）">OST(新)</button>
+                <button type="button" id="s-co-ost-vn" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isOstVnMode ? 'background:#d97706;color:#fff;' : 'background:transparent;color:#475569;'}" title="A岗 · OST(新) 呆滞品">OST(新)</button>
               ` : `
                 <button type="button" id="s-co-kps" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isKpsMode ? 'background:#0f766e;color:#fff;' : 'background:transparent;color:#475569;'}" title="B岗 · KPS 呆滞品">KPS</button>
-                <button type="button" id="s-co-bjl" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isBjlMode ? 'background:#7c3aed;color:#fff;' : 'background:transparent;color:#475569;'}" title="B岗 · BJL 呆滞品（按 HJF 规则）">BJL</button>
-                <button type="button" id="s-co-ckm" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isCkmMode ? 'background:#db2777;color:#fff;' : 'background:transparent;color:#475569;'}" title="B岗 · CKM 呆滞品（按 HJF 规则）">CKM</button>
+                <button type="button" id="s-co-bjl" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isBjlMode ? 'background:#7c3aed;color:#fff;' : 'background:transparent;color:#475569;'}" title="B岗 · BJL 呆滞品">BJL</button>
+                <button type="button" id="s-co-ckm" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isCkmMode ? 'background:#db2777;color:#fff;' : 'background:transparent;color:#475569;'}" title="B岗 · CKM 呆滞品">CKM</button>
               `}
             </div>
             <div style="display:inline-flex;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;background:#f8fafc;">
-              <button type="button" id="s-mode-daily" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isDailyMode ? 'background:#2563eb;color:#fff;' : 'background:transparent;color:#475569;'}" title="按天查看呆滞品出库物资、数量与金额（不区分第几次）">📅 每日</button>
-              <button type="button" id="s-mode-weekly" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${!isDailyMode ? 'background:#0f766e;color:#fff;' : 'background:transparent;color:#475569;'}" title="每周顺延轮次核扣底表与原表无损导出">📦 每周</button>
+              <button type="button" id="s-mode-daily" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isDailyMode ? 'background:#2563eb;color:#fff;' : 'background:transparent;color:#475569;'}" title="按天查看呆滞品出库物资、数量与金额">📅 每日</button>
+              <button type="button" id="s-mode-weekly" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isWeeklyMode ? 'background:#0f766e;color:#fff;' : 'background:transparent;color:#475569;'}" title="每周顺延轮次核扣底表与原表无损导出">📦 每周</button>
+              <button type="button" id="s-mode-history" class="btn-sm" style="border:none;border-radius:0;padding:4px 11px;font-weight:700;${isHistoryMode ? 'background:#7c3aed;color:#fff;' : 'background:transparent;color:#475569;'}" title="查看历周呆滞品出库物资项次数、数量与原金额">📊 历周汇总</button>
             </div>
           </div>
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
@@ -1001,28 +1446,35 @@
             <div class="kpi-card blue"><div class="kpi-label">命中明细笔数</div><div class="kpi-val">${dailyRpt.rows.length}</div></div>
             <div class="kpi-card green"><div class="kpi-label">出库总数量</div><div class="kpi-val">${U.fmtNum(dailyRpt.totalQty)}</div></div>
             <div class="kpi-card"><div class="kpi-label">已匹配单价</div><div class="kpi-val">${dailyRpt.pricedCnt}/${dailyRpt.rows.length}</div></div>
-            <div class="kpi-card orange"><div class="kpi-label">出库总金额</div><div class="kpi-val">${dailyRpt.totalCalcAmt.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div></div>
+            <div class="kpi-card orange"><div class="kpi-label">出库总金额</div><div class="kpi-val">${fmtMoney(dailyRpt.totalCalcAmt)}</div></div>
+          </div>
+        ` : isHistoryMode ? `
+          <div class="kpi-grid">
+            <div class="kpi-card blue"><div class="kpi-label">统计周数</div><div class="kpi-val">${histRpt.weeks.length}</div></div>
+            <div class="kpi-card green"><div class="kpi-label">累计出库项次</div><div class="kpi-val">${histRpt.totalItems}</div></div>
+            <div class="kpi-card"><div class="kpi-label">累计出库数量</div><div class="kpi-val">${U.fmtNum(histRpt.totalQty)}</div></div>
+            <div class="kpi-card orange"><div class="kpi-label">累计出库金额</div><div class="kpi-val">${fmtMoney(histRpt.totalAmt)}</div></div>
           </div>
         ` : `
           <div class="kpi-grid">
             <div class="kpi-card blue"><div class="kpi-label">当前表行数</div><div class="kpi-val">${cur ? cur.rows.length : 0}</div></div>
             <div class="kpi-card"><div class="kpi-label">导入流水</div><div class="kpi-val">${state.flowCount}</div></div>
             <div class="kpi-card green"><div class="kpi-label">命中核扣</div><div class="kpi-val">${state.matchedCount}</div></div>
-            <div class="kpi-card orange"><div class="kpi-label">出库总金额</div><div class="kpi-val">${dailyRpt.totalCalcAmt.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div></div>
+            <div class="kpi-card orange"><div class="kpi-label">出库总金额</div><div class="kpi-val">${fmtMoney(dailyRpt.totalCalcAmt)}</div></div>
           </div>
         `}
         <div class="toolbar" style="margin-bottom:0;">
           ${!hasSavedBase ? `<button class="btn btn-primary" id="s-up-base" title="导入初始呆滞品底表 (.xlsx)">📂 导入底表</button>` : ''}
-          ${!isDailyMode ? `
-            <select id="s-week-cycle" title="固定每周循环：周五至下周四（锚点可在 ⚙️更多 微调）" style="max-width:230px;">
+          ${isWeeklyMode ? `
+            <select id="s-week-cycle" title="固定每周循环：周五至下周四" style="max-width:230px;">
               ${weeklyCycles.map(c => `<option value="${U.escHtml(c.key)}" ${c.key === activeCycle.key ? 'selected' : ''}>${U.escHtml(c.shortLabel)} · ${c.count}笔</option>`).join('')}
             </select>
-            ${activeCycle.count > 0 ? `<button class="btn btn-primary" id="s-run-week-cycle" title="用本周期（${activeCycle.start} 周五 ~ ${activeCycle.end} 周四）内每日累计的 ${activeCycle.count} 笔流水一键核扣">⚡ 本周核扣</button>` : ''}
+            ${activeCycle.count > 0 ? `<button class="btn btn-primary" id="s-run-week-cycle" title="用本周期累计流水一键核扣">⚡ 本周核扣</button>` : ''}
             <input type="text" id="s-period" value="${U.escHtml(state.periodLabel || activeCycle.colTitle)}" placeholder="轮次名称" style="width:140px;" />
           ` : ''}
-          <button class="btn ${hasSavedBase ? 'btn-primary' : ''}" id="s-up-flow" title="导入材料出库单（自动匹配呆滞品并按天/按周汇总）">📥 导入出库单</button>
+          <button class="btn ${hasSavedBase && !isHistoryMode ? 'btn-primary' : ''}" id="s-up-flow" title="导入材料出库单">📥 导入出库单</button>
           <input type="file" id="s-in-flow" accept=".xlsx,.xls,.csv" class="hidden-input" />
-          <button class="btn" id="s-up-price" style="background:#fefce8;color:#854d0e;border-color:#fde047;font-weight:700;" title="导入结存单价表（自动按编码/名称匹配单价与主单位，直接显示原金额）">💰 ${hasPrice ? '更新单价表' : '导入单价表'}</button>
+          <button class="btn" id="s-up-price" style="background:#fefce8;color:#854d0e;border-color:#fde047;font-weight:700;" title="导入结存单价表">💰 ${hasPrice ? '更新单价表' : '导入单价表'}</button>
           <input type="file" id="s-in-price" accept=".xlsx,.xls,.csv" class="hidden-input" />
           ${isDailyMode ? `
             <select id="s-daily-date" title="按自然日筛选呆滞品出库">
@@ -1030,11 +1482,21 @@
               ${dailyRpt.availDates.map(d => `<option value="${d}" ${d === dailyRpt.targetDate ? 'selected' : ''}>${d}</option>`).join('')}
             </select>
             <input type="text" id="s-daily-q" value="${U.escHtml(state.dailyQuery)}" placeholder="🔍 搜编码/名称/仓库..." style="width:165px;" />
+          ` : isHistoryMode ? `
+            <select id="s-hist-wh" title="按仓库筛选历周统计">
+              <option value="">全部仓库 (${histRpt.availWhs.length})</option>
+              ${histRpt.availWhs.map(w => `<option value="${U.escHtml(w)}" ${w === state.historyWh ? 'selected' : ''}>${U.escHtml(w)}</option>`).join('')}
+            </select>
+            <input type="text" id="s-hist-q" value="${U.escHtml(state.historyQuery)}" placeholder="🔍 搜轮次/编码/名称..." style="width:165px;" />
           ` : ''}
           <span style="flex:1"></span>
           ${isDailyMode ? `
             <button class="btn" id="s-copy-daily" ${!dailyRpt.rows.length ? 'disabled' : ''} title="复制当前每日呆滞品出库与金额明细">📋 复制明细</button>
             <button class="btn btn-success" id="s-exp-daily" ${!dailyRpt.rows.length ? 'disabled' : ''} title="导出每日呆滞品出库与金额对比 (.xlsx)">💾 导出每日</button>
+          ` : isHistoryMode ? `
+            <button class="btn" id="s-copy-hist-sum" ${!histRpt.weeks.length ? 'disabled' : ''} title="复制每周出库项次与金额汇总">📋 复制汇总</button>
+            <button class="btn" id="s-copy-hist-dtl" ${!histRpt.detailRows.length ? 'disabled' : ''} title="复制当前历周出库明细">📋 复制明细</button>
+            <button class="btn btn-success" id="s-exp-hist" ${!histRpt.weeks.length ? 'disabled' : ''} title="导出历周出库汇总与明细 (.xlsx)">💾 导出历周</button>
           ` : `
             <button class="btn" id="s-copy-consume" ${!state.consumeLog.length ? 'disabled' : ''} title="复制本期消耗量统计">📋 复制消耗量</button>
             <button class="btn btn-success" id="s-exp" ${!state.sheetNames.length ? 'disabled' : ''} title="导出呆滞品核扣总表 (.xlsx)">💾 导出</button>
@@ -1068,11 +1530,38 @@
           <div class="panel-title">
             <span>📅 ${brand} 每日呆滞品出库与金额对比${dailyRpt.targetDate ? ` · ${dailyRpt.targetDate}` : ' · 全部日期'}</span>
             <span style="font-size:12px;color:#475569;">
-              金额合计：<b style="color:#b45309;">${dailyRpt.totalRawAmt.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b>
+              金额合计：<b style="color:#b45309;">${fmtMoney(dailyRpt.totalRawAmt)}</b>
             </span>
           </div>
           <div id="s-table-box"></div>
         </div>
+      ` : isHistoryMode ? `
+        <div class="panel">
+          <div class="panel-title">
+            <span>📊 ${brand} 每周出库项次与金额汇总</span>
+            <span style="font-size:12px;color:#475569;">
+              共 <b>${histRpt.weeks.length}</b> 周 · <b style="color:#0f766e;">${histRpt.totalItems}</b> 项次 · 金额 <b style="color:#b45309;">${fmtMoney(histRpt.totalAmt)}</b>
+            </span>
+          </div>
+          <div id="s-hist-sum-box"></div>
+        </div>
+        ${histRpt.weeks.length ? `
+          <div class="panel">
+            <div class="panel-title">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span>📋 出库明细</span>
+                <select id="s-hist-round" style="padding:3px 8px;font-size:12.5px;">
+                  <option value="">全部周次 (${histRpt.allDetails.length}项)</option>
+                  ${histRpt.weeks.map(w => `<option value="${w.roundNo}" ${String(w.roundNo) === histRpt.selectedRoundNo ? 'selected' : ''}>${U.escHtml(w.label)} ${U.escHtml(w.dateRange)} · ${w.itemCount}项 · ${fmtMoney(w.totalAmt)}</option>`).join('')}
+                </select>
+              </div>
+              <span style="font-size:12px;color:#475569;">
+                当前 <b>${histRpt.detailRows.length}</b> 项
+              </span>
+            </div>
+            <div id="s-table-box"></div>
+          </div>
+        ` : ''}
       ` : `
         <div class="panel">
           <div class="toolbar">
@@ -1110,6 +1599,7 @@
 
     root.querySelector('#s-mode-daily').onclick = () => { state.viewMode = 'daily'; state.page = 1; persistState(); renderModule(root); };
     root.querySelector('#s-mode-weekly').onclick = () => { state.viewMode = 'weekly'; state.page = 1; persistState(); renderModule(root); };
+    root.querySelector('#s-mode-history').onclick = () => { state.viewMode = 'history'; state.page = 1; persistState(); renderModule(root); };
 
     const periodInp = root.querySelector('#s-period');
     if (periodInp) periodInp.oninput = e => { state.periodLabel = e.target.value; };
@@ -1219,11 +1709,20 @@
             modId: 'mod_stagnant', modLabel: '呆滞品核扣', company: getCompanyDisplay(),
             category: 'stag_base',
             title: `清空 ${getCompanyDisplay()} 呆滞品留存底表`,
-            summary: state.savedFileName || state.fileName || '呆滞品底表',
+            summary: state.savedBaseLabel || state.flowFileName || '呆滞品底表',
             count: Math.max(1, state.savedSheetNames.length || state.sheetNames.length),
             restoreAction: 'stag_base',
             locateHint: { companyMode },
-            payload: { companyMode, savedSheets: state.savedSheets, savedSheetNames: state.savedSheetNames, savedFileName: state.savedFileName, sheets: state.sheets, sheetNames: state.sheetNames, fileName: state.fileName }
+            payload: {
+              companyMode,
+              savedBaseSheets: state.savedBaseSheets,
+              savedSheetNames: state.savedSheetNames,
+              savedBaseLabel: state.savedBaseLabel,
+              baseSheets: state.baseSheets,
+              sheetNames: state.sheetNames,
+              activeSheet: state.activeSheet,
+              periodLabel: state.periodLabel
+            }
           });
         }
         clearSavedBase();
@@ -1259,6 +1758,182 @@
       }
       e.target.value = '';
     };
+
+    if (isHistoryMode) {
+      const selWh = root.querySelector('#s-hist-wh');
+      if (selWh) selWh.onchange = e => { state.historyWh = e.target.value; state.page = 1; renderModule(root); };
+      const qHist = root.querySelector('#s-hist-q');
+      if (qHist) {
+        qHist.oninput = e => {
+          state.historyQuery = e.target.value;
+          state.page = 1;
+          renderModule(root);
+          const nextQ = root.querySelector('#s-hist-q');
+          if (nextQ) { nextQ.focus(); nextQ.setSelectionRange(nextQ.value.length, nextQ.value.length); }
+        };
+      }
+      const selRound = root.querySelector('#s-hist-round');
+      if (selRound) selRound.onchange = e => { state.historyRoundNo = e.target.value; state.page = 1; renderModule(root); };
+
+      const btnCopySum = root.querySelector('#s-copy-hist-sum');
+      if (btnCopySum) {
+        btnCopySum.onclick = async () => {
+          const out = [
+            ...histRpt.summaryRows,
+            ['合计', `共${histRpt.weeks.length}周`, histRpt.totalItems, histRpt.totalSkuCount, histRpt.totalQty, '', `${histRpt.totalPriced}/${histRpt.totalItems}`, histRpt.totalAmt.toFixed(2)]
+          ];
+          const ok = await U.copyAsTSV(HIST_SUMMARY_HEADERS, out, true);
+          U.toast(ok ? `已复制 ${histRpt.weeks.length} 周出库汇总（累计 ${histRpt.totalItems} 项次 / ${fmtMoney(histRpt.totalAmt)}）` : '复制失败', ok ? 'success' : 'error');
+        };
+      }
+      const btnCopyDtl = root.querySelector('#s-copy-hist-dtl');
+      if (btnCopyDtl) {
+        btnCopyDtl.onclick = async () => {
+          const ok = await U.copyAsTSV(HIST_DETAIL_HEADERS, histRpt.detailRows, true);
+          U.toast(ok ? `已复制 ${histRpt.detailRows.length} 行历周出库明细` : '复制失败', ok ? 'success' : 'error');
+        };
+      }
+      const btnExpHist = root.querySelector('#s-exp-hist');
+      if (btnExpHist) {
+        btnExpHist.onclick = () => {
+          const sumOut = [
+            ...histRpt.summaryRows,
+            ['合计', `共${histRpt.weeks.length}周`, histRpt.totalItems, histRpt.totalSkuCount, histRpt.totalQty, '', `${histRpt.totalPriced}/${histRpt.totalItems}`, histRpt.totalAmt.toFixed(2)]
+          ];
+          const outName = `${brand}_呆滞品历周出库汇总.xlsx`;
+          U.exportWorkbook([
+            {
+              name: '每周出库汇总',
+              headers: HIST_SUMMARY_HEADERS,
+              rows: sumOut,
+              textCols: [0, 1, 5, 6],
+              numCols: [2, 3, 4, 7],
+              colWidths: [10, 14, 11, 11, 12, 28, 12, 16]
+            },
+            {
+              name: '每周出库明细',
+              headers: HIST_DETAIL_HEADERS,
+              rows: histRpt.detailRows,
+              textCols: [0, 1, 3, 10],
+              numCols: [6, 7, 8],
+              colWidths: [10, 14, 14, 16, 28, 8, 12, 14, 16, 14, 22]
+            }
+          ], outName);
+          U.toast(`✅ 已导出 ${outName}（${histRpt.weeks.length} 周 / ${histRpt.totalItems} 项次 / ${fmtMoney(histRpt.totalAmt)}）`, 'success');
+        };
+      }
+
+      const sumBox = root.querySelector('#s-hist-sum-box');
+      if (sumBox) {
+        if (!histRpt.weeks.length) {
+          sumBox.innerHTML = `<div class="empty-cell">暂无数据</div>`;
+        } else {
+          sumBox.innerHTML = `
+            <div class="table-wrap" style="max-height:380px;overflow:auto;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>轮次</th>
+                    <th>周期</th>
+                    <th style="text-align:right;">出库项次</th>
+                    <th style="text-align:right;">涉及编码</th>
+                    <th style="text-align:right;">出库数量</th>
+                    <th>仓库分布</th>
+                    <th style="text-align:center;">已配单价</th>
+                    <th style="text-align:right;">出库金额</th>
+                    <th style="text-align:center;">明细</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${histRpt.weeks.map(w => {
+                    const isSel = String(w.roundNo) === histRpt.selectedRoundNo;
+                    const itemPct = histRpt.maxItems > 0 ? Math.min(100, Math.round((w.itemCount / histRpt.maxItems) * 100)) : 0;
+                    const amtPct = histRpt.maxAmt > 0 ? Math.min(100, Math.round((Math.abs(w.totalAmt) / histRpt.maxAmt) * 100)) : 0;
+                    const unpriced = w.itemCount > 0 && w.pricedCount < w.itemCount;
+                    return `
+                      <tr data-hround="${w.roundNo}" style="cursor:pointer;${isSel ? 'background:#eff6ff;font-weight:700;' : ''}">
+                        <td style="font-weight:700;color:#1e293b;white-space:nowrap;">${U.escHtml(w.label)}</td>
+                        <td style="color:#475569;white-space:nowrap;">${U.escHtml(w.dateRange || '-')}</td>
+                        <td style="text-align:right;white-space:nowrap;">
+                          <div style="display:inline-flex;align-items:center;gap:6px;justify-content:flex-end;">
+                            <span style="display:inline-block;width:44px;height:6px;background:#e2e8f0;border-radius:999px;overflow:hidden;"><span style="display:block;height:100%;width:${itemPct}%;background:#0f766e;"></span></span>
+                            <b style="color:#0f766e;">${w.itemCount}</b>
+                          </div>
+                        </td>
+                        <td style="text-align:right;color:#334155;">${w.skuCount}</td>
+                        <td style="text-align:right;color:#334155;">${U.fmtNum(w.totalQty)}</td>
+                        <td style="color:#475569;font-size:12px;">${U.escHtml(w.whBreakdown)}</td>
+                        <td style="text-align:center;white-space:nowrap;${unpriced ? 'color:#b45309;font-weight:700;' : 'color:#047857;'}">${w.pricedCount}/${w.itemCount}</td>
+                        <td style="text-align:right;white-space:nowrap;">
+                          <div style="display:inline-flex;align-items:center;gap:6px;justify-content:flex-end;">
+                            <span style="display:inline-block;width:54px;height:6px;background:#fef3c7;border-radius:999px;overflow:hidden;"><span style="display:block;height:100%;width:${amtPct}%;background:#d97706;"></span></span>
+                            <b style="color:${w.totalAmt < 0 ? '#dc2626' : '#b45309'};">${fmtMoney(w.totalAmt)}</b>
+                          </div>
+                        </td>
+                        <td style="text-align:center;white-space:nowrap;">
+                          <button type="button" class="btn-sm" data-hpick="${w.roundNo}" style="${isSel ? 'background:#2563eb;color:#fff;border-color:#2563eb;' : ''}">${isSel ? '已选' : '查看'}</button>
+                        </td>
+                      </tr>
+                    `;
+                  }).join('')}
+                </tbody>
+                <tfoot>
+                  <tr style="background:#f8fafc;font-weight:800;border-top:2px solid #cbd5e1;">
+                    <td>合计</td>
+                    <td>${histRpt.weeks.length} 周</td>
+                    <td style="text-align:right;color:#0f766e;">${histRpt.totalItems}</td>
+                    <td style="text-align:right;">${histRpt.totalSkuCount}</td>
+                    <td style="text-align:right;">${U.fmtNum(histRpt.totalQty)}</td>
+                    <td></td>
+                    <td style="text-align:center;">${histRpt.totalPriced}/${histRpt.totalItems}</td>
+                    <td style="text-align:right;color:#b45309;">${fmtMoney(histRpt.totalAmt)}</td>
+                    <td style="text-align:center;">${histRpt.selectedRoundNo ? `<button type="button" class="btn-sm" id="s-hist-all-btn">全部</button>` : ''}</td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          `;
+          sumBox.querySelectorAll('tr[data-hround]').forEach(tr => {
+            tr.onclick = () => {
+              const rn = tr.getAttribute('data-hround') || '';
+              state.historyRoundNo = (String(state.historyRoundNo) === rn) ? '' : rn;
+              state.page = 1;
+              renderModule(root);
+            };
+          });
+          const btnAll = sumBox.querySelector('#s-hist-all-btn');
+          if (btnAll) {
+            btnAll.onclick = e => {
+              e.stopPropagation();
+              state.historyRoundNo = '';
+              state.page = 1;
+              renderModule(root);
+            };
+          }
+        }
+      }
+
+      const dtlBox = root.querySelector('#s-table-box');
+      if (dtlBox) {
+        if (histRpt.detailRows.length) {
+          U.renderPagedTable(dtlBox, {
+            headers: HIST_DETAIL_HEADERS,
+            rows: histRpt.detailRows,
+            page: state.page,
+            pageSize: 100,
+            rowClassFn: r => {
+              if (Number(r[6]) < 0) return 'row-err';
+              if (String(r[9] || '').includes('未匹配')) return 'row-warn';
+              return '';
+            },
+            onPageChange: pg => { state.page = pg; renderModule(root); }
+          });
+        } else {
+          dtlBox.innerHTML = `<div class="empty-cell">暂无数据</div>`;
+        }
+      }
+      return;
+    }
 
     if (isDailyMode) {
       const selDate = root.querySelector('#s-daily-date');
@@ -1316,7 +1991,7 @@
           onPageChange: pg => { state.page = pg; renderModule(root); }
         });
       } else {
-        root.querySelector('#s-table-box').innerHTML = `<div class="empty-cell">${hasSavedBase ? '请导入材料出库单查看每日呆滞品出库与金额' : '请先导入呆滞品底表，再导入材料出库单与结存单价表'}</div>`;
+        root.querySelector('#s-table-box').innerHTML = `<div class="empty-cell">暂无数据</div>`;
       }
       return;
     }
@@ -1541,7 +2216,7 @@
         onPageChange: pg => { state.page = pg; renderModule(root); }
       });
     } else {
-      root.querySelector('#s-table-box').innerHTML = `<div class="empty-cell">请导入呆滞品底表开始核扣</div>`;
+      root.querySelector('#s-table-box').innerHTML = `<div class="empty-cell">暂无数据</div>`;
     }
   }
 
@@ -1580,12 +2255,13 @@
         state.priceFileName = p.priceFileName || '';
         state.priceCount = Number(p.priceCount) || Object.keys(state.priceByCode).length;
       } else if (act === 'stag_base') {
-        state.savedSheets = p.savedSheets || {};
+        state.savedBaseSheets = p.savedBaseSheets || p.savedSheets || {};
         state.savedSheetNames = Array.isArray(p.savedSheetNames) ? p.savedSheetNames : [];
-        state.savedFileName = p.savedFileName || '';
-        state.sheets = p.sheets || p.savedSheets || {};
-        state.sheetNames = Array.isArray(p.sheetNames) ? p.sheetNames : state.savedSheetNames;
-        state.fileName = p.fileName || state.savedFileName;
+        state.savedBaseLabel = p.savedBaseLabel || p.savedFileName || '恢复的底表';
+        state.baseSheets = p.baseSheets || p.sheets || deepCloneSheets(state.savedBaseSheets);
+        state.sheetNames = Array.isArray(p.sheetNames) ? p.sheetNames : [...state.savedSheetNames];
+        state.activeSheet = p.activeSheet || state.sheetNames[0] || '';
+        state.periodLabel = p.periodLabel || detectNextRoundTitle(state.savedBaseSheets);
       } else {
         return { ok: false, msg: '未知呆滞品恢复类型' };
       }
