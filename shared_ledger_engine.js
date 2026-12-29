@@ -3304,7 +3304,10 @@ window.addEventListener("DOMContentLoaded", bootApp);
             if (idx >= 0) targetTr = document.querySelector(`#todayTbody tr:nth-child(${idx + 1})`);
           } else if (sub === "master" && typeof masterViewRows !== "undefined") {
             const idx = masterViewRows.findIndex(r => r && ids.has(r._id));
-            if (idx >= 0) targetTr = document.querySelector(`#masterTbody tr:nth-child(${idx + 1})`);
+            if (idx >= 0) {
+              if (typeof window.__wbEnsureMasterRow === "function") window.__wbEnsureMasterRow(idx);
+              targetTr = document.querySelector(`#masterTbody tr:nth-child(${idx + 1})`);
+            }
           } else if (sub === "proc") {
             targetTr = document.querySelector("#procTbody tr");
           }
@@ -3314,5 +3317,377 @@ window.addEventListener("DOMContentLoaded", bootApp);
 
       return { ok: true, msg: `${modLabel}：${item.title}` };
     };
+  }
+
+  // =========================================================================
+  // 极速性能引擎（统一加速 HJF / KPS / OST 工作台与万行历史底表，消除卡顿）
+  // 1. persistAllState 异步防抖写库 + 跳过未变更大型现存量/月度缓存的重复序列化
+  // 2. renderMasterTable 隐藏页签跳过渲染 + 首屏分片 250 行 + 滚底自动无缝续载 + 搜索防抖
+  // 3. applySelectionStyles 精准缓存已选格 O(k) 局部更新，取消全表 querySelectorAll 扫描
+  // =========================================================================
+  if (typeof window !== "undefined" && !window.__wbPerfEngineBound) {
+    window.__wbPerfEngineBound = true;
+
+    // 1) 非阻塞防抖持久化（避免每次改 1 个格就同步序列化 5~10MB 全量 JSON 卡死主线程）
+    if (typeof window.persistAllState === "function" && typeof STORAGE_KEYS !== "undefined") {
+      let _saveTimer = 0;
+      let _histTimer = 0;
+      let _cloudTimer = 0;
+      let _pendingCloud = false;
+      let _dirtyAll = false;
+      let _lastOffRef = null, _lastOffLen = -1;
+      let _lastP3Ref = null, _lastP3Len = -1;
+      let _lastGd1Ref = null, _lastGd1Len = -1;
+      let _lastSnapKeys = "";
+
+      const flushKvNow = () => {
+        if (_saveTimer) { clearTimeout(_saveTimer); _saveTimer = 0; }
+        if (!_dirtyAll) return;
+        _dirtyAll = false;
+        try {
+          if (typeof saveKv === "function") {
+            if (typeof masterRecords !== "undefined") saveKv(STORAGE_KEYS.MASTER, masterRecords);
+            if (typeof workRows !== "undefined") saveKv(STORAGE_KEYS.WORK, workRows);
+            if (typeof customPersonMaps !== "undefined") saveKv(STORAGE_KEYS.CUSTOM_MAP, customPersonMaps);
+            if (typeof offStockItems !== "undefined" && (offStockItems !== _lastOffRef || offStockItems.length !== _lastOffLen)) {
+              _lastOffRef = offStockItems; _lastOffLen = offStockItems.length;
+              saveKv(STORAGE_KEYS.OFF_STOCK, offStockItems);
+            }
+            if (typeof p3Items !== "undefined" && (p3Items !== _lastP3Ref || p3Items.length !== _lastP3Len)) {
+              _lastP3Ref = p3Items; _lastP3Len = p3Items.length;
+              saveKv(STORAGE_KEYS.P3, p3Items);
+            }
+            if (typeof gd1Items !== "undefined" && (gd1Items !== _lastGd1Ref || gd1Items.length !== _lastGd1Len)) {
+              _lastGd1Ref = gd1Items; _lastGd1Len = gd1Items.length;
+              saveKv(STORAGE_KEYS.GD1, gd1Items);
+            }
+            if (typeof deptFileSnapshots !== "undefined" && STORAGE_KEYS.DEPT_SNAPSHOTS) {
+              const sk = Object.keys(deptFileSnapshots || {}).map(k => `${k}:${(deptFileSnapshots[k]?.rows || []).length}`).join("|");
+              if (sk !== _lastSnapKeys) {
+                _lastSnapKeys = sk;
+                saveKv(STORAGE_KEYS.DEPT_SNAPSHOTS, deptFileSnapshots);
+                if (typeof renderDeptSnapshotStatus === "function") renderDeptSnapshotStatus();
+              }
+            }
+          }
+        } catch (_) {}
+      };
+
+      const flushCloudNow = () => {
+        if (_cloudTimer) { clearTimeout(_cloudTimer); _cloudTimer = 0; }
+        if (!_pendingCloud) return;
+        _pendingCloud = false;
+        try {
+          if (typeof window.__pushToCloudDb === "function" && typeof buildCloudPayload === "function") {
+            window.__pushToCloudDb(buildCloudPayload());
+          }
+        } catch (_) {}
+      };
+
+      window.persistAllState = function fastPersistAllState(pushCloud = true) {
+        _dirtyAll = true;
+        if (typeof updateLedgerBadge === "function") updateLedgerBadge();
+        clearTimeout(_saveTimer);
+        _saveTimer = setTimeout(flushKvNow, 300);
+
+        // 历史撤回快照防抖 + 限制栈深上限 15 步，减少内存占用
+        clearTimeout(_histTimer);
+        _histTimer = setTimeout(() => {
+          _histTimer = 0;
+          try {
+            if (typeof recordHjfHistorySnapshot === "function") {
+              recordHjfHistorySnapshot(false);
+              if (typeof hjfHistoryStack !== "undefined" && Array.isArray(hjfHistoryStack) && hjfHistoryStack.length > 15) {
+                const cut = hjfHistoryStack.length - 15;
+                hjfHistoryStack.splice(0, cut);
+                if (typeof hjfHistoryIdx !== "undefined") hjfHistoryIdx = Math.max(0, hjfHistoryIdx - cut);
+              }
+            }
+          } catch (_) {}
+        }, 420);
+
+        if (pushCloud) {
+          _pendingCloud = true;
+          clearTimeout(_cloudTimer);
+          _cloudTimer = setTimeout(flushCloudNow, 550);
+        }
+      };
+
+      if (typeof window.addEventListener === "function") {
+        window.addEventListener("beforeunload", () => { flushKvNow(); flushCloudNow(); });
+      }
+      if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+        document.addEventListener("visibilitychange", () => {
+          if (document.visibilityState === "hidden") { flushKvNow(); flushCloudNow(); }
+        });
+      }
+    }
+
+    // 2) 底表极速分片渲染 + 隐藏页签延迟渲染 + 滚底自动续载 + 搜索防抖
+    if (typeof window.renderMasterTable === "function") {
+      const MASTER_CHUNK = 250;
+      let _renderedCount = 0;
+      let _masterDirty = false;
+      let _scrollBound = false;
+
+      const buildMasterRowHtml = (row, rIdx, keys) => {
+        const cls = row._isBlank ? "blank-sep-row" : "hover:bg-blue-50/40";
+        let tds = "";
+        for (let cIdx = 0; cIdx < keys.length; cIdx++) {
+          const k = keys[cIdx];
+          const extra = k === "date"
+            ? " text-blue-700 font-medium"
+            : ((k === "code" && row._pgHit) ? " pg-hit-badge" : ((k === "warehouse" && row._whCorrected) ? " wh-corrected-badge" : ""));
+          tds += `<td data-grid="master" data-r="${rIdx}" data-c="${cIdx}" class="px-2.5 py-1.5${extra}">${escapeHtml(row[k])}</td>`;
+        }
+        return `<tr class="${cls}"><td data-rowidx="${rIdx}" class="row-idx-cell px-2 py-1.5 text-center text-slate-400 select-none">${rIdx + 1}</td>${tds}</tr>`;
+      };
+
+      const removeMoreRow = (tbody) => {
+        const old = tbody && tbody.querySelector("tr[data-wb-more-row]");
+        if (old) old.remove();
+      };
+
+      const renderMoreRow = (tbody, total) => {
+        removeMoreRow(tbody);
+        if (_renderedCount >= total) return;
+        const tr = document.createElement("tr");
+        tr.setAttribute("data-wb-more-row", "1");
+        tr.innerHTML = `<td colspan="16" class="text-center py-2.5 bg-slate-50 border-t border-slate-200 text-xs text-slate-600">
+          已加载 <b>${_renderedCount}</b> / <b>${total}</b> 行
+          <button type="button" data-wb-more="chunk" class="ml-2 px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white font-semibold">+250 行</button>
+          <button type="button" data-wb-more="all" class="ml-1.5 px-2.5 py-1 rounded bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-semibold">全部展开</button>
+        </td>`;
+        tr.querySelector('[data-wb-more="chunk"]').onclick = () => appendMasterChunk(MASTER_CHUNK);
+        tr.querySelector('[data-wb-more="all"]').onclick = () => appendMasterChunk(total - _renderedCount);
+        tbody.appendChild(tr);
+      };
+
+      const appendMasterChunk = (count) => {
+        const tbody = document.getElementById("masterTbody");
+        if (!tbody || typeof masterViewRows === "undefined") return;
+        const total = masterViewRows.length;
+        if (_renderedCount >= total) return;
+        const keys = typeof getGridKeys === "function" ? getGridKeys("master") : ["date", ...COLS_14];
+        const end = Math.min(total, _renderedCount + Math.max(1, count));
+        removeMoreRow(tbody);
+        const parts = [];
+        for (let i = _renderedCount; i < end; i++) {
+          parts.push(buildMasterRowHtml(masterViewRows[i], i, keys));
+        }
+        tbody.insertAdjacentHTML("beforeend", parts.join(""));
+        _renderedCount = end;
+        renderMoreRow(tbody, total);
+      };
+
+      window.__wbEnsureMasterRow = (targetIdx) => {
+        if (typeof masterViewRows === "undefined") return;
+        if (targetIdx >= _renderedCount) {
+          appendMasterChunk(targetIdx - _renderedCount + 40);
+        }
+      };
+
+      const bindMasterAutoScroll = () => {
+        if (_scrollBound) return;
+        const tbody = document.getElementById("masterTbody");
+        const scroller = tbody && tbody.closest(".overflow-auto, .overflow-x-auto, .overflow-y-auto");
+        if (!scroller) return;
+        _scrollBound = true;
+        scroller.addEventListener("scroll", () => {
+          if (typeof masterViewRows === "undefined" || _renderedCount >= masterViewRows.length) return;
+          if (scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 260) {
+            appendMasterChunk(MASTER_CHUNK);
+          }
+        }, { passive: true });
+      };
+
+      window.renderMasterTable = function fastRenderMasterTable(forceNow = false) {
+        const pageMaster = document.getElementById("pageMaster");
+        if (!forceNow && pageMaster && pageMaster.classList.contains("hidden")) {
+          _masterDirty = true;
+          return;
+        }
+        _masterDirty = false;
+        if (typeof initMasterHeaderControls === "function") initMasterHeaderControls();
+        const tbody = document.getElementById("masterTbody");
+        if (!tbody) return;
+        const keys = typeof getGridKeys === "function" ? getGridKeys("master") : ["date", ...COLS_14];
+        const totalReal = masterRecords.filter(r => !r._isBlank).length;
+
+        let filtered;
+        if (typeof getMasterFilteredPool === "function") {
+          filtered = getMasterFilteredPool();
+          if (typeof masterTableUi !== "undefined" && masterTableUi.colFilters) {
+            Object.entries(masterTableUi.colFilters).forEach(([cStr, set]) => {
+              if (!set || !set.size) return;
+              const key = keys[Number(cStr)];
+              if (!key) return;
+              filtered = filtered.filter(r => set.has(getMasterCellValStr(r, key) || "__BLANK__"));
+            });
+          }
+          const hasCustomSort = typeof masterTableUi !== "undefined" && masterTableUi.sortCol >= 0 && masterTableUi.sortDir;
+          const hasColFilter = typeof masterTableUi !== "undefined" && Object.keys(masterTableUi.colFilters || {}).length > 0;
+          if (hasCustomSort) {
+            const sKey = keys[masterTableUi.sortCol];
+            const mul = masterTableUi.sortDir === "asc" ? 1 : -1;
+            masterViewRows = [...filtered].sort((a, b) => {
+              const va = getMasterCellValStr(a, sKey);
+              const vb = getMasterCellValStr(b, sKey);
+              if (!va && !vb) return 0;
+              if (!va) return 1;
+              if (!vb) return -1;
+              if (sKey === "qty") return ((parseQtyValue(va) || 0) - (parseQtyValue(vb) || 0)) * mul;
+              return va.localeCompare(vb, "zh-CN") * mul;
+            });
+          } else if ((typeof masterTableUi !== "undefined" && masterTableUi.hideBlank) || hasColFilter) {
+            masterViewRows = sortAndInsertBlankRows(filtered).filter(r => !r._isBlank);
+          } else {
+            masterViewRows = sortAndInsertBlankRows(filtered);
+          }
+          if (typeof syncMasterHeaderUi === "function") syncMasterHeaderUi();
+          if (typeof updateMasterStatusBar === "function") {
+            updateMasterStatusBar(masterViewRows.filter(r => !r._isBlank).length, totalReal);
+          }
+        } else {
+          // KPS 简化路径
+          const dateFilter = document.getElementById("masterDateFilter")?.value || "ALL";
+          const kw = kText(document.getElementById("masterSearchInput")?.value).toLowerCase();
+          filtered = masterRecords.filter(r => !r._isBlank);
+          if (dateFilter !== "ALL") filtered = filtered.filter(r => (r.date || "未标注日期") === dateFilter);
+          if (kw) {
+            filtered = filtered.filter(r =>
+              `${r.date} ${r.dept} ${r.person} ${r.warehouse} ${r.code} ${r.name} ${r.usage} ${r.remark}`.toLowerCase().includes(kw)
+            );
+          }
+          masterViewRows = sortAndInsertBlankRows(filtered);
+        }
+
+        if (masterViewRows.length === 0) {
+          _renderedCount = 0;
+          tbody.innerHTML = `<tr><td colspan="16" class="text-center py-8 text-slate-400">暂无数据</td></tr>`;
+          return;
+        }
+
+        const firstEnd = Math.min(masterViewRows.length, MASTER_CHUNK);
+        const parts = [];
+        for (let i = 0; i < firstEnd; i++) {
+          parts.push(buildMasterRowHtml(masterViewRows[i], i, keys));
+        }
+        tbody.innerHTML = parts.join("");
+        _renderedCount = firstEnd;
+        renderMoreRow(tbody, masterViewRows.length);
+        bindMasterAutoScroll();
+        if (typeof applySelectionStyles === "function") applySelectionStyles("master");
+      };
+
+      // 切到 master 页签时若存在未渲染脏数据立即刷新
+      if (typeof window.switchPage === "function") {
+        const origSwitchPage = window.switchPage;
+        window.switchPage = function fastSwitchPage(page) {
+          const ret = origSwitchPage.apply(this, arguments);
+          if (page === "master" && _masterDirty) {
+            window.renderMasterTable(true);
+          }
+          return ret;
+        };
+      }
+
+      // 底表搜索框 160ms 防抖，打字丝滑不掉帧
+      const searchEl = document.getElementById("masterSearchInput");
+      if (searchEl && typeof searchEl.addEventListener === "function") {
+        let _searchTimer = 0;
+        if (typeof searchEl.removeAttribute === "function") searchEl.removeAttribute("oninput");
+        searchEl.oninput = null;
+        searchEl.addEventListener("input", () => {
+          clearTimeout(_searchTimer);
+          _searchTimer = setTimeout(() => window.renderMasterTable(true), 160);
+        });
+      }
+    }
+
+    // 3) O(selected) 精准局部选区刷新（彻底告别拖动选格全表扫 50,000 个 td 的卡顿）
+    if (typeof window.applySelectionStyles === "function") {
+      const _prevSel = { work: [], today: [], master: [] };
+      const _prevHandle = { work: null, today: null, master: null };
+      const SEL_CLS = ["excel-cell-selected", "excel-cell-active", "sel-top", "sel-bottom", "sel-left", "sel-right"];
+
+      window.applySelectionStyles = function fastApplySelectionStyles(grid) {
+        const { tbody, bar, info } = getGridDom(grid);
+        if (!tbody) return;
+
+        const oldTds = _prevSel[grid] || [];
+        for (let i = 0; i < oldTds.length; i++) {
+          oldTds[i].classList.remove(...SEL_CLS);
+        }
+        _prevSel[grid] = [];
+        if (_prevHandle[grid]) {
+          try { _prevHandle[grid].remove(); } catch (_) {}
+          _prevHandle[grid] = null;
+        }
+
+        const b = getSelBounds(grid);
+        if (!b) {
+          if (bar) bar.classList.add("hidden");
+          if (grid === "master" && typeof updateMasterStatusBar === "function") {
+            updateMasterStatusBar(masterViewRows.filter(r => !r._isBlank).length, masterRecords.filter(r => !r._isBlank).length);
+          }
+          return;
+        }
+        const st = selState[grid];
+        const nextTds = [];
+        const domRowCap = tbody.children.length;
+        const rMaxDom = Math.min(b.rMax, domRowCap - 1);
+
+        for (let r = b.rMin; r <= rMaxDom; r++) {
+          const tr = tbody.children[r];
+          if (!tr || tr.hasAttribute("data-wb-more-row")) continue;
+          for (let c = b.cMin; c <= b.cMax; c++) {
+            const td = tr.children[c + 1];
+            if (!td) continue;
+            td.classList.add("excel-cell-selected");
+            if (r === b.rMin) td.classList.add("sel-top");
+            if (r === b.rMax) td.classList.add("sel-bottom");
+            if (c === b.cMin) td.classList.add("sel-left");
+            if (c === b.cMax) td.classList.add("sel-right");
+            if (r === st.r0 && c === st.c0) td.classList.add("excel-cell-active");
+            if (r === b.rMax && c === b.cMax) {
+              const handle = document.createElement("div");
+              handle.className = "excel-fill-handle";
+              td.appendChild(handle);
+              _prevHandle[grid] = handle;
+            }
+            nextTds.push(td);
+          }
+        }
+        _prevSel[grid] = nextTds;
+
+        const totalCells = (b.rMax - b.rMin + 1) * (b.cMax - b.cMin + 1);
+        if (bar && info) {
+          bar.classList.remove("hidden");
+          info.textContent = `已选中 ${b.rMax - b.rMin + 1} 行 × ${b.cMax - b.cMin + 1} 列（共 ${totalCells} 格）`;
+        }
+        if (grid === "master" && typeof updateMasterStatusBar === "function") {
+          updateMasterStatusBar(masterViewRows.filter(r => !r._isBlank).length, masterRecords.filter(r => !r._isBlank).length);
+        }
+      };
+    }
+
+    // 4) 工作台气体/不在帐联动防抖，避免连改格重复正则扫描
+    if (typeof window.refreshGasBorrowPanelFromWorktable === "function") {
+      const origGasRefresh = window.refreshGasBorrowPanelFromWorktable;
+      let _gasTimer = 0;
+      window.refreshGasBorrowPanelFromWorktable = function debouncedGasRefresh(silent = false) {
+        if (!silent) {
+          clearTimeout(_gasTimer);
+          _gasTimer = 0;
+          return origGasRefresh.call(this, false);
+        }
+        clearTimeout(_gasTimer);
+        _gasTimer = setTimeout(() => {
+          _gasTimer = 0;
+          try { origGasRefresh.call(this, true); } catch (_) {}
+        }, 160);
+      };
+    }
   }
 })();

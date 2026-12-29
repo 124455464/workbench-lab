@@ -934,24 +934,8 @@
   // =========================================================================
   // 5. 🗑️ 全站垃圾桶（30天自动保留 · 一键静默恢复 & 一键恢复并跳回查看）
   // =========================================================================
-  function syncTrashBadges(cnt) {
-    const n = Number(cnt != null ? cnt : (global.WB && global.WB.Trash ? global.WB.Trash.count() : 0)) || 0;
-    const b1 = document.getElementById('wb-trash-badge');
-    if (b1) {
-      b1.textContent = n > 99 ? '99+' : String(n);
-      b1.style.display = n > 0 ? 'inline-flex' : 'none';
-    }
-    const b2 = document.getElementById('wb-trash-edge-badge');
-    if (b2) {
-      b2.textContent = n > 99 ? '99+' : String(n);
-      b2.style.display = n > 0 ? 'inline-flex' : 'none';
-    }
-    const btn = document.getElementById('wb-trash-btn');
-    if (btn) {
-      btn.title = n > 0
-        ? `全站垃圾桶：当前有 ${n} 条近 30 天内可恢复的删除记录（点击查看或一键恢复）`
-        : '全站垃圾桶：负责所有删除记录（自动保留 30 天，支持静默恢复与恢复并跳回）';
-    }
+  function syncTrashBadges() {
+    // 遵循极简要求：垃圾桶图标与侧栏按钮不显示数量角标
   }
 
   function buildTrashDetailPreview(item) {

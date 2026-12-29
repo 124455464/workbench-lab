@@ -200,36 +200,30 @@
     }
     .wb-side-footer #wb-sync-pill { display: block; text-align: center; }
     .wb-trash-side-btn {
-      width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      width: 100%; display: flex; align-items: center; justify-content: center; gap: 6px;
       padding: 7px 11px; border-radius: 8px; cursor: pointer;
-      background: #fef2f2; border: 1px solid #fecaca; color: #991b1b;
+      background: #f8fafc; border: 1px solid #cbd5e1; color: #334155;
       font-size: 12.5px; font-weight: 700;
-      transition: background-color 150ms ease, border-color 150ms ease, transform 150ms ease;
+      transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
     }
-    .wb-trash-side-btn:hover { background: #fee2e2; border-color: #f87171; color: #7f1d1d; transform: translateY(-1px); }
-    .wb-trash-badge {
-      display: inline-flex; align-items: center; justify-content: center;
-      min-width: 20px; height: 18px; padding: 0 6px; border-radius: 999px;
-      background: #dc2626; color: #fff; font-size: 10.5px; font-weight: 800; line-height: 1;
-    }
+    .wb-trash-side-btn:hover { background: #fef2f2; border-color: #fca5a5; color: #b91c1c; }
     .wb-trash-edge-zone {
-      position: fixed; left: 0; bottom: 18px; z-index: 9790;
-      display: flex; align-items: center; cursor: pointer;
+      position: fixed; left: 0; bottom: 18px; z-index: 9920;
+      border: none; background: transparent; padding: 0; margin: 0;
+      display: flex; align-items: center; cursor: pointer; pointer-events: auto;
     }
     .wb-trash-edge-handle {
-      min-width: 30px; height: 38px; padding: 0 7px 0 6px; border-radius: 0 11px 11px 0;
-      background: rgba(255, 255, 255, .92); color: #991b1b;
-      backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
-      display: inline-flex; align-items: center; gap: 4px;
-      font-size: 14px; font-weight: 700; line-height: 1;
-      border: 1px solid rgba(248, 113, 113, .45); border-left: none;
+      width: 30px; height: 36px; border-radius: 0 10px 10px 0;
+      background: rgba(255, 255, 255, .92); color: #475569;
+      display: inline-flex; align-items: center; justify-content: center;
+      font-size: 15px; line-height: 1;
+      border: 1px solid rgba(148, 163, 184, .55); border-left: none;
       box-shadow: 2px 3px 10px rgba(15, 23, 42, .12);
-      transition: background-color 160ms ease, color 160ms ease, padding 160ms ease, opacity 160ms ease;
+      transition: background-color 150ms ease, color 150ms ease, width 150ms ease, opacity 150ms ease;
     }
     .wb-trash-edge-zone:hover .wb-trash-edge-handle {
-      background: #dc2626; color: #fff; border-color: #b91c1c; padding-right: 10px;
+      width: 34px; background: #dc2626; color: #fff; border-color: #b91c1c;
     }
-    .wb-trash-edge-zone:hover .wb-trash-badge { background: #fff; color: #b91c1c; }
     body.wb-side-open .wb-trash-edge-zone,
     body.wb-side-pinned .wb-trash-edge-zone { opacity: 0; pointer-events: none; }
     .wb-content-wrap { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -373,11 +367,11 @@
       transition: box-shadow 180ms ease, border-color 180ms ease;
     }
     body.has-wallpaper .panel {
-      background: rgba(255, 255, 255, 0.92) !important;
-      backdrop-filter: blur(18px) saturate(150%) !important;
-      -webkit-backdrop-filter: blur(18px) saturate(150%) !important;
+      background: rgba(255, 255, 255, 0.94) !important;
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
       border-color: rgba(226, 232, 240, 0.92) !important;
-      box-shadow: 0 8px 28px rgba(15, 23, 42, .12) !important;
+      box-shadow: 0 4px 16px rgba(15, 23, 42, .10) !important;
     }
     .panel-title {
       font-size: 15px; font-weight: 700; margin: 0 0 14px; display: flex;
@@ -762,10 +756,10 @@
     }
     body.has-wallpaper .panel,
     body.has-wallpaper .unrec-box {
-      background: rgba(255, 255, 255, 0.92) !important;
-      backdrop-filter: blur(18px) saturate(150%) !important; -webkit-backdrop-filter: blur(18px) saturate(150%) !important;
+      background: rgba(255, 255, 255, 0.94) !important;
+      backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
       border-color: rgba(226, 232, 240, 0.92) !important;
-      box-shadow: 0 8px 28px rgba(15, 23, 42, .12) !important;
+      box-shadow: 0 4px 16px rgba(15, 23, 42, .10) !important;
     }
     body.has-wallpaper .kpi-card,
     body.has-wallpaper .dropzone {
@@ -776,8 +770,8 @@
     body.has-wallpaper .table-wrap,
     body.has-wallpaper .unrec-item,
     body.has-wallpaper .photo-card {
-      background: rgba(255, 255, 255, 0.96);
-      backdrop-filter: blur(14px);
+      background: rgba(255, 255, 255, 0.97);
+      backdrop-filter: none;
     }
     body.has-wallpaper .data-table th {
       background: #f1f5f9;
@@ -1132,21 +1126,15 @@
     <div class="wb-side-edge-handle">›</div>
   </div>
   <!-- 左下角垃圾桶快捷入口（侧栏收起时贴左边框下方显示，展开/固定侧栏时自动隐去由侧栏底部承接） -->
-  <div id="wb-trash-edge-zone" class="wb-trash-edge-zone">
-    <div class="wb-trash-edge-handle">
-      <span>🗑️</span>
-      <span id="wb-trash-edge-badge" class="wb-trash-badge" style="display:none;">0</span>
-    </div>
-  </div>
+  <button type="button" id="wb-trash-edge-zone" class="wb-trash-edge-zone" aria-label="垃圾桶">
+    <span class="wb-trash-edge-handle">🗑️</span>
+  </button>
 
   <div class="wb-shell">
     <aside id="wb-sidebar" class="wb-sidebar">
       <div id="wb-side-groups"></div>
       <div class="wb-side-footer">
-        <button type="button" id="wb-trash-btn" class="wb-trash-side-btn">
-          <span>🗑️ 垃圾桶</span>
-          <span id="wb-trash-badge" class="wb-trash-badge" style="display:none;">0</span>
-        </button>
+        <button type="button" id="wb-trash-btn" class="wb-trash-side-btn">🗑️ 垃圾桶</button>
         <span id="wb-sync-pill" class="btn-sm" style="width:100%;justify-content:center;background:#ecfdf5;border-color:#6ee7b7;color:#047857;cursor:pointer;">☁️ 实时运输已就绪</span>
         <div style="display:flex;gap:6px;">
           <button type="button" id="wb-mem-btn" class="btn-sm" style="flex:1;justify-content:center;background:#f8fafc;border-color:#cbd5e1;color:#334155;">🧹 内存</button>
@@ -1166,12 +1154,12 @@
   <!-- Excel 样式保留导出引擎 (ExcelJS 本地托管) -->
   <script defer src="./vendor/exceljs.min.js"></script>
   <!-- 核心公共库 -->
-  <script src="./core_utils.js?v=20261229c"></script>
-  <script src="./wb_power_suite.js?v=20261229c"></script>
+  <script src="./core_utils.js?v=20261229d"></script>
+  <script src="./wb_power_suite.js?v=20261229d"></script>
   <!-- 8 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
-  <script src="./modules/mod_hjf_embed.js?v=20261229c"></script>
-  <script src="./modules/mod_kps_embed.js?v=20261229c"></script>
-  <script src="./modules/mod_ost_embed.js?v=20261229c"></script>
+  <script src="./modules/mod_hjf_embed.js?v=20261229d"></script>
+  <script src="./modules/mod_kps_embed.js?v=20261229d"></script>
+  <script src="./modules/mod_ost_embed.js?v=20261229d"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261229c"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261229c"></script>
   <script src="./modules/mod_photo_check.js?v=20261229c"></script>
@@ -4673,15 +4661,24 @@
 
         const mainEl = document.getElementById('main-container');
         if (mainEl && typeof MutationObserver !== 'undefined') {
+          let moTimer = 0;
           const mo = new MutationObserver(() => {
-            const activePane = mainEl.querySelector('.mod-pane.active');
-            if (!activePane) return;
-            mo.disconnect();
-            try {
-              decoratePanePanels(activePane);
-            } finally {
-              mo.observe(mainEl, { childList: true, subtree: true });
-            }
+            if (moTimer) return;
+            moTimer = setTimeout(() => {
+              moTimer = 0;
+              const activePane = mainEl.querySelector('.mod-pane.active');
+              if (!activePane) return;
+              // 非调整模式下仅在面板首次挂载或顶层子节点数变化时整理，避免表格高频渲染引发主线程卡顿
+              const childSig = `${activePane.dataset.modId}:${activePane.children.length}`;
+              if (!editMode && activePane._wbDecSig === childSig) return;
+              activePane._wbDecSig = childSig;
+              mo.disconnect();
+              try {
+                decoratePanePanels(activePane);
+              } finally {
+                mo.observe(mainEl, { childList: true, subtree: true });
+              }
+            }, 90);
           });
           mo.observe(mainEl, { childList: true, subtree: true });
         }
