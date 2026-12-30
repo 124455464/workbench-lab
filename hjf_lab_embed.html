@@ -3304,6 +3304,11 @@ window.__applyRemoteLedger = function(data) {
   if (Array.isArray(data.hjfStockBase) && data.hjfStockBase.length > 0) {
     hjfStockBase = data.hjfStockBase;
     if (typeof rebuildHjfStockMap === "function") rebuildHjfStockMap();
+    if (typeof reapplyStockLocGrouping === "function" && reapplyStockLocGrouping(true)) {
+      if (typeof renderWorkTable === "function") renderWorkTable();
+      if (typeof renderTodayTable === "function") renderTodayTable();
+      if (typeof renderMasterTable === "function") renderMasterTable();
+    }
     saveKv("hjf_stock_base_v1", hjfStockBase);
     if (typeof renderHjfStockBadge === "function") renderHjfStockBadge();
   }
@@ -3513,13 +3518,99 @@ function getWarehouseRank(wh) {
   return 80;
 }
 
+/** 统一货位判别：6104CD=钢材(20)，6105 或 GD1-YZ=油脂(30)，严格按现存量/货位判定，彻底去掉按字猜测 */
+function matchLocSteelOrOil(locRaw) {
+  const loc = String(locRaw || "").toUpperCase().trim();
+  if (!loc) return "";
+  if (loc.includes("6104CD")) return "steel";
+  if (loc.includes("GD1-YZ") || /(^|[\s\-_,/])6105/.test(loc)) return "oil";
+  return "";
+}
+
+function resolveStockLocTag(codeRaw, whRaw = "") {
+  const inlineHit = matchLocSteelOrOil(whRaw);
+  if (inlineHit) return inlineHit;
+  const c = typeof normalizeMaterialCode === "function"
+    ? normalizeMaterialCode(codeRaw || "")
+    : String(codeRaw || "").trim();
+  if (c && typeof hjfStockMap !== "undefined" && hjfStockMap && hjfStockMap.has(c)) {
+    const base = hjfStockMap.get(c);
+    if (base) {
+      const candidates = (Array.isArray(base.locList) && base.locList.length)
+        ? base.locList
+        : String(base.locs || "").split(/[\/|,;；]+/).map(s => s.trim()).filter(Boolean);
+      for (const lp of candidates) {
+        const hit = matchLocSteelOrOil(lp);
+        if (hit) return hit;
+      }
+    }
+  }
+  return "";
+}
+
+function syncSpecialStockLocTag(row) {
+  if (!row || typeof row !== "object" || row._isBlank) return false;
+  const locTag = resolveStockLocTag(row.code, row.warehouse);
+  const hasStock = typeof hjfStockMap !== "undefined" && hjfStockMap && hjfStockMap.size > 0;
+  const parts = String(row.special || "")
+    .split(/[；;]/)
+    .map(s => s.trim())
+    .filter(Boolean)
+    .filter(s => {
+      if (s === "大型钢材" || s === "油脂") return false;
+      if ((s === "钢材(6104CD)" || s === "油脂(6105)") && (locTag || hasStock)) return false;
+      return true;
+    });
+  if (locTag === "steel" && !parts.includes("钢材(6104CD)")) parts.push("钢材(6104CD)");
+  else if (locTag === "oil" && !parts.includes("油脂(6105)")) parts.push("油脂(6105)");
+  const next = parts.join("；");
+  if (next !== String(row.special || "")) {
+    row.special = next;
+    return true;
+  }
+  return false;
+}
+
+function reapplyStockLocGrouping(persistIfChanged = false) {
+  if (Array.isArray(masterRecords)) {
+    let masterDirty = false;
+    for (const r of masterRecords) {
+      if (syncSpecialStockLocTag(r)) masterDirty = true;
+    }
+    if (masterDirty && persistIfChanged && typeof saveKv === "function") {
+      saveKv(STORAGE_KEYS.MASTER, masterRecords);
+    }
+  }
+  if (Array.isArray(workRows) && workRows.length > 0 && typeof sortAndInsertBlankRows === "function") {
+    const prevSig = workRows.map(r => (r && r._isBlank) ? "__BLANK__" : `${r._id || r.code || ""}|${r.special || ""}`).join("\n");
+    const workReal = workRows.filter(r => r && !r._isBlank);
+    let workTagDirty = false;
+    for (const r of workReal) {
+      if (syncSpecialStockLocTag(r)) workTagDirty = true;
+    }
+    const nextRows = sortAndInsertBlankRows(workReal);
+    const nextSig = nextRows.map(r => (r && r._isBlank) ? "__BLANK__" : `${r._id || r.code || ""}|${r.special || ""}`).join("\n");
+    if (workTagDirty || prevSig !== nextSig) {
+      workRows = nextRows;
+      if (persistIfChanged && typeof saveKv === "function") {
+        saveKv(STORAGE_KEYS.WORK, workRows);
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
 function getGroupOrder(row) {
   const sp = String(row.special || "");
   const pk = String(row.pickup || "");
   if (pk.includes("已领取") || pk.includes("补单")) return 50;
   if (pk.includes("自取")) return 40;
-  if (sp.includes("油脂")) return 30;
-  if (sp.includes("大型钢材")) return 20;
+  const locTag = resolveStockLocTag(row.code, row.warehouse);
+  if (locTag === "oil") return 30;
+  if (locTag === "steel") return 20;
+  if (sp.includes("油脂(6105)") || sp.includes("6105") || sp.includes("GD1-YZ")) return 30;
+  if (sp.includes("钢材(6104CD)") || sp.includes("6104CD")) return 20;
   return 10;
 }
 
@@ -5065,7 +5156,8 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
   const fullNameLower = fullName.toLowerCase();
   const isLabor = LABOR_KW.some(k => fullName.includes(k)) && !LABOR_EXCLUDE.some(k => fullName.includes(k));
   const isOffice = !isLabor && OFFICE_KW.some(k => fullNameLower.includes(k.toLowerCase())) && !OFFICE_EXCLUDE.some(k => fullNameLower.includes(k.toLowerCase()));
-  const isOil = OIL_CODES.has(code) || (OIL_KW.some(k => allText.includes(k)) && !OIL_EXCLUDE.some(k => allText.includes(k)));
+  const stockLocTag = resolveStockLocTag(code, wh);
+  const isOil = stockLocTag === "oil";
   const isMedical = (code.startsWith("070000") && !/(垃圾袋|清洁剂|扫把|拖把|填缝剂|洁厕|洗衣|洗洁精|笔筒|胶水|扳手|锁)/.test(fullName))
     || MEDICAL_KW.some(k => allText.includes(k));
   const isLiving = LIVING_KW.some(k => allText.includes(k));
@@ -5157,10 +5249,10 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
   if (isOil) {
     if (deptCfg.type !== "maint") usage = "其他综合物资";
     if (deptCfg.type !== "admin" && deptCfg.type !== "canteen" && deptCfg.type !== "maint") subject = "510107";
-    if (!specials.includes("油脂")) specials.push("油脂");
+    if (!specials.includes("油脂(6105)")) specials.push("油脂(6105)");
   }
-  if (LARGE_STEEL_KW.some(k => fullName.includes(k))) {
-    if (!specials.includes("大型钢材")) specials.push("大型钢材");
+  if (stockLocTag === "steel") {
+    if (!specials.includes("钢材(6104CD)")) specials.push("钢材(6104CD)");
   }
 
   if (!wh && GAS_KW.some(k => fullName.includes(k)) && !isNonGasEquip) {
@@ -7984,6 +8076,7 @@ async function bootApp() {
   rebuildHjfStockMap();
   rebuildSteelWeightMap();
   rebuildPgMap();
+  reapplyStockLocGrouping(true);
   refreshMasterDateOptions();
   renderWorkTable();
   renderTodayTable();
@@ -8216,6 +8309,11 @@ async function handleHjfStockUpload(file) {
     }));
     try { localStorage.setItem("hjf_in_stock_filename_v1", file.name || ""); } catch (_) {}
     rebuildHjfStockMap();
+    if (reapplyStockLocGrouping(true)) {
+      renderWorkTable();
+      renderTodayTable();
+      renderMasterTable();
+    }
     await saveKv("hjf_stock_base_v1", hjfStockBase);
     if (typeof window.__pushToCloudDb === "function") {
       window.__pushToCloudDb(buildCloudPayload());
@@ -9279,14 +9377,16 @@ function renderProcApprovalTable() {
         const slips = new Map();
         for (const p of groupItems) {
           const r = p.row || {};
-          const sKey = `${String(r.dept || "").trim()}||${normWhForSlip(r.warehouse)}||${String(r.date || "").trim()}||${String(p.procDept || "").trim()}`;
+          const locCat = resolveStockLocTag(r.code, r.warehouse);
+          const sKey = `${String(r.dept || "").trim()}||${normWhForSlip(r.warehouse)}${locCat ? `:${locCat}` : ""}||${String(r.date || "").trim()}||${String(p.procDept || "").trim()}`;
           if (!slips.has(sKey)) slips.set(sKey, []);
           slips.get(sKey).push(p);
         }
 
         const slipCardsHtml = Array.from(slips.values()).map(slipItems => {
           const firstRow = slipItems[0].row || {};
-          const slipBaseWh = normWhForSlip(firstRow.warehouse) || "-";
+          const slipLocCat = resolveStockLocTag(firstRow.code, firstRow.warehouse);
+          const slipBaseWh = `${normWhForSlip(firstRow.warehouse) || "-"}${slipLocCat === "steel" ? "（钢材6104CD）" : (slipLocCat === "oil" ? "（油脂6105）" : "")}`;
           const slipIdsCsv = slipItems.map(x => x.id).join(",");
           const safeSlipCsv = slipIdsCsv.replace(/'/g, "\\'");
 

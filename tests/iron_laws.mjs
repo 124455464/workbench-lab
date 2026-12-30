@@ -570,4 +570,83 @@ function walkJs(dir) {
   console.log(`[Iron 8/8] UI zero-fluff guard PASSED (${uiFiles.length} UI files verified, 0 explanatory subtitles/tips)`);
 }
 
-console.log('ALL 8 IRON-LAW REGRESSION SUITES PASSED!');
+// 9. 三端（HJF/KPS/OST）纯货位判定钢材(6104CD) / 油脂(6105|GD1-YZ) 铁律：严禁按关键字猜测钢材/油脂
+{
+  const embeds = ['hjf_lab_embed.html', 'kps_lab_embed.html', 'ost_lab_embed.html'];
+  for (const file of embeds) {
+    const src = fs.readFileSync(file, 'utf8');
+    // 静态守卫：必备函数、禁止在行分类/getGroupOrder里用 LARGE_STEEL_KW / OIL_KW / OIL_CODES
+    assert.ok(src.includes('function matchLocSteelOrOil('), `${file}: missing matchLocSteelOrOil`);
+    assert.ok(src.includes('function resolveStockLocTag('), `${file}: missing resolveStockLocTag`);
+    assert.ok(src.includes('function syncSpecialStockLocTag('), `${file}: missing syncSpecialStockLocTag`);
+    assert.ok(src.includes('function reapplyStockLocGrouping('), `${file}: missing reapplyStockLocGrouping`);
+    assert.ok(!src.includes('const isOil = OIL_CODES.has('), `${file}: legacy keyword isOil must be removed`);
+    assert.ok(!src.includes('if (LARGE_STEEL_KW.some('), `${file}: legacy keyword LARGE_STEEL_KW tagging must be removed`);
+    assert.ok(src.includes('resolveStockLocTag(r.code, r.warehouse)'), `${file}: procurement slips must split by resolveStockLocTag`);
+    assert.ok(src.includes('locPosSet') && src.includes('locList:'), `${file}: must preserve positive-qty locList`);
+    assert.ok(src.includes('reapplyStockLocGrouping(true)'), `${file}: must reapply stock-location grouping on startup/upload/cloud sync`);
+
+    // 截取 helper 与 getGroupOrder 做 VM 白盒行为验证
+    const startIdx = src.indexOf('function matchLocSteelOrOil(');
+    const endMarker = 'function isPureNumericSpecialCode(';
+    const endIdx = src.indexOf(endMarker, startIdx);
+    assert.ok(startIdx > 0 && endIdx > startIdx, `${file}: cannot extract stock-location helper slice`);
+    const snippet = src.slice(startIdx, endIdx);
+    const sortStart = src.indexOf('function sortAndInsertBlankRows(');
+    const sortEnd = src.indexOf('// 10.', sortStart);
+    assert.ok(sortStart > 0 && sortEnd > sortStart, `${file}: cannot extract sortAndInsertBlankRows slice`);
+    const sortSnippet = src.slice(sortStart, sortEnd);
+
+    const ctx = vm.createContext({
+      String, Array, Map, Set, RegExp, Math, Boolean, Number, parseInt,
+      normalizeMaterialCode: (s) => String(s || '').trim(),
+      kText: (s) => String(s || '').trim(),
+      HJF_GAS_AUTO_MATCH: { '氧气': { code: '05000120340' } },
+      isFiveGasRow: () => false,
+      getWarehouseRank: (w) => String(w || '').includes('综合仓') ? 20 : 80,
+      hjfStockMap: new Map([
+        ['05000138685', { code: '05000138685', locs: '6104CD-A2', locList: ['6104CD-A2'] }],
+        ['05000044782', { code: '05000044782', locs: '6105-A1', locList: ['6105-A1'] }],
+        ['05000099999', { code: '05000099999', locs: 'GD1-YZ-03', locList: ['GD1-YZ-03'] }],
+        ['05000111111', { code: '05000111111', locs: '6102A-B1', locList: ['6102A-B1'] }]
+      ]),
+      masterRecords: [
+        { code: '05000138685', name: '镀锌网格板 3.2m×1m×60mm', warehouse: '综合仓', special: '' },
+        { code: '05000111111', name: '钢板 Q235 齿轮油', warehouse: '综合仓', special: '大型钢材；油脂' }
+      ],
+      workRows: [
+        { _id: '1', date: '2026-12-29', dept: '电炉一车间', person: '张三', warehouse: '综合仓', code: '05000111111', name: '普通螺栓', special: '大型钢材', _deptRank: 1, _origIdx: 1 },
+        { _id: '2', date: '2026-12-29', dept: '电炉一车间', person: '张三', warehouse: '综合仓', code: '05000138685', name: '镀锌网格板 3.2m×1m×60mm', special: '', _deptRank: 1, _origIdx: 2 },
+        { _id: '3', date: '2026-12-29', dept: '电炉一车间', person: '张三', warehouse: '综合仓', code: '05000044782', name: '油脂A', special: '', _deptRank: 1, _origIdx: 3 }
+      ],
+      STORAGE_KEYS: { MASTER: 'm', WORK: 'w' },
+      saveKv: () => {}
+    });
+    vm.runInContext(`${snippet}\n${sortSnippet}`, ctx);
+
+    // 镀锌网格板(6104CD)必须归为钢材(20)，油脂(6105/GD1-YZ)归为30，仅名称含关键词但货位不在6104CD/6105的必须归为普通综合仓(10)
+    assert.strictEqual(ctx.resolveStockLocTag('05000138685', '综合仓'), 'steel', `${file}: 05000138685 (6104CD) must be steel`);
+    assert.strictEqual(ctx.getGroupOrder({ code: '05000138685', warehouse: '综合仓', special: '' }), 20, `${file}: 6104CD groupOrder must be 20`);
+    assert.strictEqual(ctx.resolveStockLocTag('05000044782', '综合仓'), 'oil', `${file}: 6105 item must be oil`);
+    assert.strictEqual(ctx.getGroupOrder({ code: '05000044782', warehouse: '综合仓', special: '' }), 30, `${file}: 6105 groupOrder must be 30`);
+    assert.strictEqual(ctx.resolveStockLocTag('05000099999', '综合仓'), 'oil', `${file}: GD1-YZ item must be oil`);
+    assert.strictEqual(ctx.resolveStockLocTag('05000111111', '综合仓'), '', `${file}: 6102A item must NOT be steel/oil`);
+    assert.strictEqual(ctx.getGroupOrder({ code: '05000111111', warehouse: '综合仓', special: '大型钢材；油脂' }), 10, `${file}: legacy keyword special tags must NOT override stock location`);
+
+    // reapplyStockLocGrouping 必须清洗旧关键字标签、补齐6104CD/6105标签并在普通综合仓/钢材/油脂之间插入空行
+    const changed = ctx.reapplyStockLocGrouping(false);
+    assert.strictEqual(changed, true, `${file}: reapplyStockLocGrouping must detect change`);
+    assert.strictEqual(ctx.masterRecords[0].special, '钢材(6104CD)', `${file}: master steel tag missing`);
+    assert.strictEqual(ctx.masterRecords[1].special, '', `${file}: legacy keyword tags must be stripped from master`);
+    assert.strictEqual(ctx.workRows.length, 5, `${file}: 3 distinct groups (ordinary/6104CD/6105) must have 2 blank separator rows`);
+    assert.strictEqual(ctx.workRows[0].code, '05000111111');
+    assert.strictEqual(ctx.workRows[1]._isBlank, true);
+    assert.strictEqual(ctx.workRows[2].code, '05000138685');
+    assert.strictEqual(ctx.workRows[3]._isBlank, true);
+    assert.strictEqual(ctx.workRows[4].code, '05000044782');
+  }
+  console.log('[Iron 9/9] Pure stock-location steel(6104CD)/oil(6105|GD1-YZ) separation PASSED (HJF/KPS/OST)');
+}
+
+console.log('ALL 9 IRON-LAW REGRESSION SUITES PASSED!');
+
