@@ -3531,8 +3531,14 @@ const AUX_PROD_KW = ["绿泥", "电极糊", "脱模剂", "铸铁模", "镁质炮
 const AUX_LONG_ASSET_KW = ["吨包袋", "吹氧管", "地包浇注料", "浇注料", "钻头", "钻杆", "取样瓢", "取样杆", "石棉绳", "玻璃丝加强硅酸铝纤维布", "快速测温热电偶", "快换接头", "泡泥烘箱", "连接体"];
 const AUX_PROJECT_KW = ["地包锚固钩", "硅酸铝纤维毡", "锚固钉", "耐火纤维"];
 
-// 不在帐分层匹配词典：仅刚需型号类（蝶阀/螺母/轴承等）禁止模糊，其余全部物资均支持名称 + 用途(备注/使用位置)模糊对照
-const STRICT_SPEC_KW = ["扳手", "螺栓", "螺母", "垫片", "螺丝", "螺钉", "阀门", "球阀", "闸阀", "截止阀", "蝶阀", "止回阀", "减压阀", "电磁阀", "安全阀", "法兰", "弯头", "三通", "接头", "轴承", "油封", "密封圈", "钻头", "钢管", "角钢", "槽钢", "工字钢", "钢板", "圆钢", "电缆", "电线", "开关", "断路器", "接触器", "继电器", "变压器", "变频器", "传感器", "气缸", "液压缸", "电机", "马达", "齿轮", "联轴器", "丝杠", "皮带", "链条", "滤芯", "仪表", "压力表", "热电偶", "焊条", "焊丝", "切割片", "磨光片"];
+// 不在帐分层匹配词典：仅刚需型号类（各类阀/泵/软管/螺母/轴承等）禁止模糊，其余全部物资均支持名称 + 用途(备注/使用位置)模糊对照
+const STRICT_SPEC_KW = ["扳手", "螺栓", "螺母", "垫片", "螺丝", "螺钉", "阀门", "球阀", "闸阀", "截止阀", "蝶阀", "止回阀", "减压阀", "电磁阀", "安全阀", "气动阀", "电动阀", "调节阀", "控制阀", "单向阀", "换向阀", "节流阀", "角阀", "隔膜阀", "疏水阀", "底阀", "针阀", "法兰", "弯头", "三通", "接头", "软管", "胶管", "水管", "油管", "气管", "风管", "波纹管", "管件", "水泵", "油泵", "气泵", "真空泵", "减速机", "空压机", "轴承", "油封", "密封圈", "钻头", "钢管", "角钢", "槽钢", "工字钢", "钢板", "圆钢", "电缆", "电线", "开关", "断路器", "接触器", "继电器", "变压器", "变频器", "传感器", "气缸", "液压缸", "电机", "马达", "齿轮", "联轴器", "丝杠", "皮带", "链条", "滤芯", "仪表", "压力表", "热电偶", "焊条", "焊丝", "切割片", "磨光片"];
+function isStrictSpecItem(text) {
+  const s = String(text || "");
+  if (!s) return false;
+  if (STRICT_SPEC_KW.some(k => s.includes(k))) return true;
+  return /(?:阀|泵)(?![垫圈芯杆盖])/.test(s);
+}
 const FUZZY_GENERAL_KW = ["笔", "本", "纸", "胶带", "胶水", "固体胶", "双面胶", "文件夹", "档案", "夹", "订书", "手套", "口罩", "安全帽", "雨衣", "雨鞋", "扫把", "拖把", "垃圾袋", "抹布", "擦机布", "毛巾", "洗洁精", "洗衣", "香皂", "铁丝网", "编织袋", "扎带", "记号笔", "白板"];
 
 // 仓库排序（严格按 v2.9.2 ranking.json：通用→综合→配件→辅料→自制材料仓→GD1→P3→空白/不在账）
@@ -4274,9 +4280,9 @@ function findPgMatch(code, fullName, rawName, rawSpec, remarkText = "", usageTex
   const targetNameNorm = normMatchText(rawName || fullName);
   const targetSpecNorm = normMatchText(rawSpec || "");
   const targetFullNorm = normMatchText(fullName);
-  const isStrict = STRICT_SPEC_KW.some(k => fullName.includes(k) || String(rawName || "").includes(k));
+  const isStrict = isStrictSpecItem(fullName) || isStrictSpecItem(rawName);
 
-  // 1) 刚需型号类（蝶阀/球阀/螺母/螺栓/轴承等）：严禁模糊，必须名称 + 规格精确一致
+  // 1) 刚需型号类（各类阀/泵/软管/螺母/螺栓/轴承等）：严禁模糊，必须名称 + 规格精确一致
   if (isStrict) {
     for (const it of pgList) {
       if (!it.name) continue;
@@ -4290,8 +4296,10 @@ function findPgMatch(code, fullName, rawName, rawSpec, remarkText = "", usageTex
     return null;
   }
 
-  // 2) 非刚需型号类（全部其余物资，不再受限于极小的 28 词白名单）：支持 名称 + 用途(remark/usage) 模糊对照
-  const purposeTokens = extractOffStockPurposeTokens(`${remarkText || ""} ${usageText || ""}`);
+  // 2) 非刚需型号类：支持 名称 + 用途(remark/非泛用 usage) 模糊对照
+  const cleanUsage = /^(?:其他综合物资|劳保用品|办公用品|食堂物资|医疗物资|后勤生活物资.*|汽修|无)$/
+    .test(kText(usageText)) ? "" : kText(usageText);
+  const purposeTokens = extractOffStockPurposeTokens(`${remarkText || ""} ${cleanUsage}`);
   const nameBigrams = new Set();
   if (targetNameNorm.length >= 2) {
     for (let i = 0; i <= targetNameNorm.length - 2; i++) {
@@ -4307,9 +4315,8 @@ function findPgMatch(code, fullName, rawName, rawSpec, remarkText = "", usageTex
   for (const it of pgList) {
     if (!it.name) continue;
     const itSpecClean = it.spec === "/" ? "" : it.spec;
-    // 防误碰：非刚需物资绝不模糊命中刚需型号类库存（如不会因为备注写了“水池”误配蝶阀/螺母）
-    const itIsStrict = STRICT_SPEC_KW.some(k => `${it.name}${itSpecClean}`.includes(k));
-    if (itIsStrict) continue;
+    // 防误碰：非刚需物资绝不模糊命中刚需型号类库存（如不会因为备注误配气动阀/蝶阀/螺母/软管）
+    if (isStrictSpecItem(`${it.name}${itSpecClean}`)) continue;
 
     const itNameNorm = normMatchText(it.name);
     const itCatNorm = normMatchText(it.category || "");
@@ -4335,22 +4342,20 @@ function findPgMatch(code, fullName, rawName, rawSpec, remarkText = "", usageTex
     }
 
     let purposeScore = 0;
-    let purposeHits = 0;
+    let purposeNameCjkHits = 0;
     if (purposeTokens.length > 0) {
       const seenHit = new Set();
       for (const tok of purposeTokens) {
         if (tok.length < 2 || seenHit.has(tok)) continue;
         if (itNameNorm.includes(tok)) {
           purposeScore += 22;
-          purposeHits++;
+          if (/[\u4e00-\u9fa5]{2,}/.test(tok)) purposeNameCjkHits++;
           seenHit.add(tok);
         } else if (itCatNorm && itCatNorm.includes(tok)) {
           purposeScore += 18;
-          purposeHits++;
           seenHit.add(tok);
         } else if (itSpecNorm && itSpecNorm.includes(tok)) {
           purposeScore += 10;
-          purposeHits++;
           seenHit.add(tok);
         }
       }
@@ -4360,7 +4365,7 @@ function findPgMatch(code, fullName, rawName, rawSpec, remarkText = "", usageTex
     const qualified =
       nameScore >= 60 ||
       (nameScore >= 25 && purposeScore >= 18) ||
-      (purposeHits >= 2 && purposeScore >= 40);
+      (purposeNameCjkHits >= 2 && purposeScore >= 40);
     if (!qualified) continue;
 
     const total = nameScore + purposeScore;

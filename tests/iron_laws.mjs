@@ -695,5 +695,44 @@ function walkJs(dir) {
   console.log('[Iron 10/10] Office keyword boundary & welding-rod exclusion PASSED (HJF/KPS/OST/ost_rules_config)');
 }
 
-console.log('ALL 10 IRON-LAW REGRESSION SUITES PASSED!');
+// 11. 不在帐对照防串配铁律：PVC软管/其他综合物资绝不能误命中 气动阀(GD1:0667)，全部阀/泵/软管纳入刚需严格匹配
+{
+  for (const file of ['hjf_lab_embed.html', 'ost_lab_embed.html']) {
+    const src = fs.readFileSync(file, 'utf8');
+    const kwStart = src.indexOf('const STRICT_SPEC_KW = [');
+    const kwEnd = src.indexOf('const FUZZY_GENERAL_KW = [', kwStart);
+    const fnStart = src.indexOf('const OFF_PURPOSE_STOP_RE = ');
+    const fnEnd = src.indexOf('function isOffStockWorkbookMatrix(', fnStart);
+    assert.ok(kwStart > 0 && kwEnd > kwStart && fnStart > 0 && fnEnd > fnStart, `${file}: cannot extract findPgMatch slice`);
+    const ctx = vm.createContext({
+      String, Array, Set, Map, RegExp, Math, Boolean,
+      kText: (v) => String(v || '').trim(),
+      normalizeOffStockCode: (c) => String(c || '').trim(),
+      isPlaceholderOffCode: (c) => !c || /^GD1|^P\d$/i.test(String(c)),
+      pgMap: new Map(),
+      pgList: [
+        { name: '气动阀', code: '0667', wh: 'GD1', category: 'GD1集装箱Kontainer GD1', spec: 'AYK 644H-125', loc: 'GD1-183' },
+        { name: '白色抹布', code: '0999', wh: '不在帐', category: '清洁用品', spec: '/', loc: 'A1' }
+      ]
+    });
+    vm.runInContext(`${src.slice(kwStart, kwEnd)}\n${src.slice(fnStart, fnEnd)}`, ctx);
+    assert.strictEqual(ctx.isStrictSpecItem('气动阀'), true, `${file}: 气动阀 must be strict`);
+    assert.strictEqual(ctx.isStrictSpecItem('[停用]PVC软管\\承插/Φ12 2 1.0Mpa'), true, `${file}: PVC软管 must be strict`);
+    assert.strictEqual(
+      ctx.findPgMatch('05000044774', '[停用]PVC软管\\承插/Φ12 2 1.0Mpa', '[停用]PVC软管', '承插/Φ12', '气动阀 AYK 644H-125 集装箱', '其他综合物资'),
+      null,
+      `${file}: PVC软管 must NEVER match 气动阀 GD1:0667`
+    );
+    assert.strictEqual(
+      ctx.findPgMatch('05000123456', '塑料水桶', '塑料水桶', '', 'AYK 125 气动阀用', '其他综合物资'),
+      null,
+      `${file}: non-strict item with remark hitting 气动阀 spec must NEVER match 气动阀`
+    );
+    const okHit = ctx.findPgMatch('', '抹布', '抹布', '', '清洁用', '其他综合物资');
+    assert.ok(okHit && okHit.code === '0999', `${file}: genuine consumable match (抹布) must still work`);
+  }
+  console.log('[Iron 11/11] Off-book findPgMatch anti-collision (PVC软管 != 气动阀 GD1:0667) PASSED (HJF/OST)');
+}
+
+console.log('ALL 11 IRON-LAW REGRESSION SUITES PASSED!');
 
