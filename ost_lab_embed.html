@@ -989,6 +989,15 @@
         if (e.data && e.data.type === 'wb-wallpaper') applyParentWp(e.data.active, e.data.alpha);
         if (e.data && e.data.type === 'wb-layout') applyParentLayout(e.data.fontSize, e.data.zoom);
         if (e.data && e.data.type === 'wb-edit-mode') setHjfEditMode(!!e.data.on);
+        if (e.data && e.data.type === 'wb-dept-snap-reload') {
+          (async () => {
+            if (typeof loadKv !== 'function' || typeof STORAGE_KEYS === 'undefined') return;
+            const next = await loadKv(STORAGE_KEYS.DEPT_SNAPSHOTS, {});
+            deptFileSnapshots = (next && typeof next === 'object') ? next : {};
+            if (typeof pruneOldMonthSnapshots === 'function') pruneOldMonthSnapshots();
+            if (typeof renderDeptSnapshotStatus === 'function') renderDeptSnapshotStatus();
+          })();
+        }
         if (e.data && e.data.type === 'wb-edit-action') {
           if (e.data.action === 'unhide') {
             Object.keys(hjfPanelStyles).forEach(z => {
@@ -1511,51 +1520,14 @@
         <button onclick="addBlankMasterRow()" class="h-7 px-3 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg" title="底表新增一行">+ 新增</button>
         <button onclick="openSendSelectedToProcModal('master')" class="h-7 px-3 bg-amber-500 hover:bg-amber-600 text-white font-semibold rounded-lg" title="选中行转入请购审批">📨 请购</button>
         <button onclick="deleteSelectedMasterRows()" class="h-7 px-3 bg-rose-100 hover:bg-rose-200 text-rose-800 font-semibold rounded-lg" title="删除选中底表行">- 删除</button>
-        <button onclick="moveSelectedMasterRowsToIgnored()" class="h-7 px-3 bg-slate-700 hover:bg-slate-800 text-white font-semibold rounded-lg" title="移入隐藏表（不出库，不入总账不扣库存，后续重导自动跳过）">🙈 移入隐藏表</button>
         <button onclick="selectAllGrid('master')" class="h-7 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg" title="全选底表">全选</button>
         <button onclick="togglePanMode()" class="pan-mode-btn h-7 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 font-semibold rounded-lg" title="切换 Excel 选格 / 拖拽平移模式">🖱️ 选格</button>
         <button onclick="copyMasterTable()" class="h-7 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg" title="复制当前底表 (14列)">📋 复制</button>
         <button onclick="exportWorkbookWithLedger()" class="h-7 px-3 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg" title="导出底表总账 .xlsx">📥 导出</button>
         <span class="text-slate-300">|</span>
-        <button id="ignoredToggleBtn" onclick="toggleIgnoredPanel()" class="h-7 px-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 font-semibold rounded-lg" title="展开或收起隐藏表">🙈 隐藏表 (0)</button>
         <button onclick="clearMasterBySelectedDate()" class="h-7 px-2.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 font-semibold rounded-lg" title="清除当前筛选日期的数据">🗑️ 清空当日</button>
         <button onclick="pruneMasterKeepRecent7Days()" class="h-7 px-2.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 font-semibold rounded-lg" title="仅保留最近7天数据">🧹 保留7天</button>
         <button id="clearAllMasterBtn" onclick="clearAllMasterConfirm()" class="h-7 px-2.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 font-semibold rounded-lg" title="清空全部后台底表数据">⚠️ 清空全部</button>
-      </div>
-    </div>
-
-    <div id="ignoredPanel" class="hidden bg-slate-100 border border-slate-300 rounded-xl p-4 space-y-2.5 text-xs">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex items-center gap-2">
-          <span class="font-bold text-slate-800">🙈 不出库隐藏关联表</span>
-          <span id="ignoredCountBadge" class="px-2 py-0.5 rounded-full bg-slate-700 text-white font-bold text-[11px]">0</span>
-        </div>
-        <div class="flex flex-wrap items-center gap-2">
-          <input type="text" id="ignoredSearchInput" oninput="renderIgnoredTable()" placeholder="搜索日期 / 车间 / 编码 / 名称..." class="h-7 px-2.5 border border-slate-300 rounded-lg bg-white text-slate-800 w-52" />
-          <button onclick="clearAllIgnoredRecords()" class="h-7 px-2.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 font-semibold rounded-lg">清空</button>
-          <button onclick="toggleIgnoredPanel(false)" class="h-7 px-2.5 bg-white hover:bg-slate-200 text-slate-700 border border-slate-300 font-semibold rounded-lg">收起</button>
-        </div>
-      </div>
-      <div class="border border-slate-300 rounded-lg overflow-auto max-h-60 bg-white">
-        <table class="w-full text-xs border-collapse">
-          <thead class="bg-slate-700 text-white sticky top-0">
-            <tr>
-              <th class="px-2 py-1.5 text-left whitespace-nowrap">日期</th>
-              <th class="px-2 py-1.5 text-left whitespace-nowrap">车间</th>
-              <th class="px-2 py-1.5 text-left whitespace-nowrap">领料人</th>
-              <th class="px-2 py-1.5 text-left whitespace-nowrap">仓库</th>
-              <th class="px-2 py-1.5 text-left whitespace-nowrap">物料编码</th>
-              <th class="px-2 py-1.5 text-left whitespace-nowrap">物资名称</th>
-              <th class="px-2 py-1.5 text-right whitespace-nowrap">数量</th>
-              <th class="px-2 py-1.5 text-left whitespace-nowrap">单位</th>
-              <th class="px-2 py-1.5 text-left whitespace-nowrap">备注</th>
-              <th class="px-2 py-1.5 text-center whitespace-nowrap">操作</th>
-            </tr>
-          </thead>
-          <tbody id="ignoredTbody">
-            <tr><td colspan="10" class="text-center py-4 text-slate-400">暂无记录</td></tr>
-          </tbody>
-        </table>
       </div>
     </div>
 
@@ -1980,7 +1952,6 @@ const STORAGE_KEYS = {
   CUSTOM_MAP: "ost_vnext_custom_person_maps_v1",
   GIST_TOKEN: "ost_vnext_gist_token_v1",
   DEPT_SNAPSHOTS: "ost_vnext_dept_file_snapshots_v1",
-  IGNORED: "ost_vnext_ignored_records_v1",
   GIST_ID: "ost_vnext_gist_id_v1"
 };
 const GIST_FILENAME = "ost_vnext_ledger_db.json";
@@ -2004,7 +1975,6 @@ let pgMap = new Map();
 let pgList = [];
 let workRows = [];
 let masterRecords = [];
-let ignoredRecords = [];
 let masterViewRows = [];
 let todayViewRows = [];
 
@@ -2234,6 +2204,7 @@ function diffAndUpdateDeptSnapshot(deptStd, monthKey, fileName, sheetName, activ
   });
   const digest = buildDeptSnapDigest(sigCounts);
   const cleanSheet = String(sheetName || "").trim();
+  const sortedDates = Array.from(distinctDateSet).sort();
   const curSnap = {
     digest,
     fileName: String(fileName || ""),
@@ -2241,6 +2212,9 @@ function diffAndUpdateDeptSnapshot(deptStd, monthKey, fileName, sheetName, activ
     updatedAt: Date.now(),
     rowCount: activeItems.length,
     distinctDates: distinctDateSet.size,
+    dateMin: sortedDates[0] || "",
+    dateMax: sortedDates[sortedDates.length - 1] || "",
+    lastAdded: [],
     sigCounts
   };
 
@@ -2307,7 +2281,8 @@ function diffAndUpdateDeptSnapshot(deptStd, monthKey, fileName, sheetName, activ
 
   const track = slot.tracks[matchedTrackIdx];
   const sameFile = (track.current.digest === digest);
-  const baselineSnap = sameFile ? track.previous : track.current;
+  // 同文件重复运行/切日期/查看已开时，不再回退比对 previous，避免已入隐藏底表的行重复亮「新增」
+  const baselineSnap = sameFile ? null : track.current;
   const newlyAddedIndices = new Set();
 
   if (baselineSnap && baselineSnap.sigCounts) {
@@ -2321,6 +2296,21 @@ function diffAndUpdateDeptSnapshot(deptStd, monthKey, fileName, sheetName, activ
       }
     }
   }
+
+  const lastAddedList = [];
+  newlyAddedIndices.forEach(idx => {
+    if (lastAddedList.length >= 200) return;
+    const it = activeItems[idx];
+    if (!it) return;
+    lastAddedList.push({
+      date: String(it.rowDate || ""),
+      code: String(it.code || ""),
+      name: String(it.name || ""),
+      spec: String(it.spec || ""),
+      qty: String(it.qtyNorm || "")
+    });
+  });
+  curSnap.lastAdded = lastAddedList;
 
   let replaced = false;
   let mergedAdditive = false;
@@ -2337,6 +2327,7 @@ function diffAndUpdateDeptSnapshot(deptStd, monthKey, fileName, sheetName, activ
         addedCount++;
       });
       if (addedCount > 0) {
+        const allDates = [track.current.dateMin, track.current.dateMax, curSnap.dateMin, curSnap.dateMax].filter(Boolean).sort();
         slot.tracks[matchedTrackIdx] = {
           ...track,
           previous: track.current,
@@ -2345,6 +2336,9 @@ function diffAndUpdateDeptSnapshot(deptStd, monthKey, fileName, sheetName, activ
             digest: buildDeptSnapDigest(mergedSigCounts),
             updatedAt: Date.now(),
             rowCount: oldCnt + addedCount,
+            dateMin: allDates[0] || track.current.dateMin || "",
+            dateMax: allDates[allDates.length - 1] || track.current.dateMax || "",
+            lastAdded: lastAddedList,
             sigCounts: mergedSigCounts
           }
         };
@@ -2505,8 +2499,7 @@ function buildCloudPayload() {
     hjfStockBase: (typeof hjfStockBase !== "undefined" && Array.isArray(hjfStockBase)) ? hjfStockBase : [],
     procApprovals: (typeof procApprovals !== "undefined" && Array.isArray(procApprovals)) ? procApprovals : [],
     hjfSteelWeights: (typeof hjfSteelWeights !== "undefined" && Array.isArray(hjfSteelWeights)) ? hjfSteelWeights : [],
-    deptFileSnapshots: (typeof deptFileSnapshots !== "undefined" && deptFileSnapshots && typeof deptFileSnapshots === "object") ? deptFileSnapshots : {},
-    ignoredRecords: Array.isArray(ignoredRecords) ? ignoredRecords : []
+    deptFileSnapshots: (typeof deptFileSnapshots !== "undefined" && deptFileSnapshots && typeof deptFileSnapshots === "object") ? deptFileSnapshots : {}
   };
 }
 
@@ -3142,7 +3135,6 @@ function recordHjfHistorySnapshot(reset = false) {
     const snap = JSON.stringify({
       workRows: Array.isArray(workRows) ? workRows : [],
       masterRecords: Array.isArray(masterRecords) ? masterRecords : [],
-      ignoredRecords: Array.isArray(ignoredRecords) ? ignoredRecords : [],
       procApprovals: (typeof procApprovals !== "undefined" && Array.isArray(procApprovals)) ? procApprovals : [],
       customPersonMaps: Array.isArray(customPersonMaps) ? customPersonMaps : [],
       hjfSteelWeights: (typeof hjfSteelWeights !== "undefined" && Array.isArray(hjfSteelWeights)) ? hjfSteelWeights : []
@@ -3172,9 +3164,6 @@ function applyHjfHistoryAt(idx) {
     const parsed = JSON.parse(snap);
     workRows = Array.isArray(parsed.workRows) ? parsed.workRows : [];
     masterRecords = Array.isArray(parsed.masterRecords) ? parsed.masterRecords : [];
-    if (Array.isArray(parsed.ignoredRecords)) {
-      ignoredRecords = parsed.ignoredRecords;
-    }
     if (Array.isArray(parsed.procApprovals)) {
       procApprovals = parsed.procApprovals;
       saveKv("ost_vnext_proc_approvals_v1", procApprovals);
@@ -3193,7 +3182,6 @@ function applyHjfHistoryAt(idx) {
     refreshMasterDateOptions();
     renderWorkTable();
     renderMasterTable();
-    if (typeof renderIgnoredTable === "function") renderIgnoredTable();
     if (typeof renderHjfStockBadge === "function") renderHjfStockBadge();
     if (typeof renderProcApprovalTable === "function") renderProcApprovalTable();
   } finally {
@@ -3230,10 +3218,8 @@ function persistAllState(pushCloud = true) {
   saveKv(STORAGE_KEYS.GD1, gd1Items);
   saveKv(STORAGE_KEYS.CUSTOM_MAP, customPersonMaps);
   saveKv(STORAGE_KEYS.DEPT_SNAPSHOTS, deptFileSnapshots);
-  saveKv(STORAGE_KEYS.IGNORED, ignoredRecords);
   renderDeptSnapshotStatus();
   updateLedgerBadge();
-  if (typeof renderIgnoredTable === "function") renderIgnoredTable();
   if (pushCloud && typeof window.__pushToCloudDb === "function") {
     window.__pushToCloudDb(buildCloudPayload());
   }
@@ -3395,18 +3381,13 @@ window.__applyRemoteLedger = function(data) {
   if (data.deptFileSnapshots && typeof data.deptFileSnapshots === "object") {
     mergeDeptFileSnapshots(deptFileSnapshots, data.deptFileSnapshots);
   }
-  if (Array.isArray(data.ignoredRecords) && data.ignoredRecords.length > 0) {
-    ignoredRecords = dedupIgnoredRecords([...(ignoredRecords || []), ...data.ignoredRecords]);
-  }
   saveKv(STORAGE_KEYS.CUSTOM_MAP, customPersonMaps);
   saveKv(STORAGE_KEYS.DEPT_SNAPSHOTS, deptFileSnapshots);
-  saveKv(STORAGE_KEYS.IGNORED, ignoredRecords);
   renderDeptSnapshotStatus();
   refreshMasterDateOptions();
   renderWorkTable();
   renderTodayTable();
   renderMasterTable();
-  if (typeof renderIgnoredTable === "function") renderIgnoredTable();
   updateLedgerBadge();
 };
 
@@ -3419,189 +3400,6 @@ function updateLedgerBadge() {
   const dl = document.getElementById("todayDateLabel");
   if (dl) dl.textContent = `${minKeepDate} ~ ${todayStr}（近${TODAY_RETENTION_DAYS}天自动维护）`;
 }
-
-// =========================================================================
-// 隐藏关联表（不出库记录：不入总账、不扣现存量、不触发跨日新增预警）
-// =========================================================================
-function makeLedgerRowFp(r) {
-  if (!r || typeof r !== "object") return "";
-  const c = String(r.code || "").trim();
-  const nq = normalizeQtyKey(r.qty);
-  const rem = String(r.remark || "").trim();
-  return c
-    ? `${r.date || ""}|${r.dept || ""}|${c}|${nq}|${rem}`
-    : `${r.date || ""}|${r.dept || ""}|${dedupMergedName(r.name)}|${nq}|${rem}`;
-}
-
-function dedupIgnoredRecords(list) {
-  const out = [];
-  const seenFp = new Set();
-  for (const r of (Array.isArray(list) ? list : [])) {
-    if (!r || typeof r !== "object" || r._isBlank) continue;
-    const fp = makeLedgerRowFp(r);
-    if (!fp || seenFp.has(fp)) continue;
-    seenFp.add(fp);
-    const clean = { ...r };
-    delete clean._alreadyInMaster;
-    delete clean._ignoredNoOut;
-    delete clean._procStatus;
-    delete clean._crossDateAdded;
-    delete clean._actualRowDate;
-    if (!clean._id) clean._id = `ign_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    if (!clean._ignoredAt) clean._ignoredAt = getLocalTodayDateStr();
-    out.push(clean);
-  }
-  return out;
-}
-
-function buildIgnoredMatcher(list) {
-  const keys = new Set();
-  const filledCodes = new Set();
-  for (const r of (Array.isArray(list) ? list : [])) {
-    if (!r || typeof r !== "object" || r._isBlank) continue;
-    const fp = makeLedgerRowFp(r);
-    if (fp) keys.add(fp);
-    const c = String(r.code || "").trim();
-    const nq = normalizeQtyKey(r.qty);
-    if (c && nq) filledCodes.add(`${r.date || ""}|${r.dept || ""}|${c}`);
-  }
-  return { keys, filledCodes };
-}
-
-function addRecordsToIgnored(rows, fallbackDate = "") {
-  const toAdd = [];
-  for (const r of (rows || [])) {
-    if (!r || r._isBlank || (!r.name && !r.code)) continue;
-    const clean = { ...r };
-    if (!clean.date && fallbackDate) clean.date = fallbackDate;
-    delete clean._alreadyInMaster;
-    delete clean._ignoredNoOut;
-    delete clean._procStatus;
-    delete clean._crossDateAdded;
-    delete clean._actualRowDate;
-    clean._ignoredAt = getLocalTodayDateStr();
-    if (!clean._id) clean._id = `ign_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    toAdd.push(clean);
-  }
-  const before = (ignoredRecords || []).length;
-  ignoredRecords = dedupIgnoredRecords([...toAdd, ...(ignoredRecords || [])]);
-  return Math.max(0, ignoredRecords.length - before);
-}
-
-function toggleIgnoredPanel(forceOpen) {
-  const p = document.getElementById("ignoredPanel");
-  if (!p) return;
-  const open = typeof forceOpen === "boolean" ? forceOpen : p.classList.contains("hidden");
-  p.classList.toggle("hidden", !open);
-  if (open) renderIgnoredTable();
-}
-window.toggleIgnoredPanel = toggleIgnoredPanel;
-
-function renderIgnoredTable() {
-  const list = Array.isArray(ignoredRecords) ? ignoredRecords : [];
-  const cntBadge = document.getElementById("ignoredCountBadge");
-  if (cntBadge) cntBadge.textContent = String(list.length);
-  const toggleBtn = document.getElementById("ignoredToggleBtn");
-  if (toggleBtn) toggleBtn.textContent = `🙈 隐藏表 (${list.length})`;
-  const tbody = document.getElementById("ignoredTbody");
-  if (!tbody) return;
-  const kw = kText(document.getElementById("ignoredSearchInput")?.value).toLowerCase();
-  const filtered = kw
-    ? list.filter(r => `${r.date || ""} ${r.dept || ""} ${r.person || ""} ${r.warehouse || ""} ${r.code || ""} ${r.name || ""} ${r.remark || ""}`.toLowerCase().includes(kw))
-    : list;
-  if (!filtered.length) {
-    tbody.innerHTML = `<tr><td colspan="10" class="text-center py-4 text-slate-400">暂无记录</td></tr>`;
-    return;
-  }
-  tbody.innerHTML = filtered.map(r => {
-    const safeId = escapeHtml(r._id || "").replace(/'/g, "\\'");
-    return `<tr class="border-t border-slate-200 hover:bg-slate-50">
-      <td class="px-2 py-1.5 whitespace-nowrap font-mono text-slate-600">${escapeHtml(r.date || "")}</td>
-      <td class="px-2 py-1.5 whitespace-nowrap">${escapeHtml(r.dept || "")}</td>
-      <td class="px-2 py-1.5 whitespace-nowrap">${escapeHtml(r.person || "")}</td>
-      <td class="px-2 py-1.5 whitespace-nowrap">${escapeHtml(r.warehouse || "")}</td>
-      <td class="px-2 py-1.5 whitespace-nowrap font-mono">${escapeHtml(r.code || "")}</td>
-      <td class="px-2 py-1.5">${escapeHtml(r.name || "")}</td>
-      <td class="px-2 py-1.5 text-right whitespace-nowrap">${escapeHtml(r.qty || "")}</td>
-      <td class="px-2 py-1.5 whitespace-nowrap">${escapeHtml(r.unit || "")}</td>
-      <td class="px-2 py-1.5">${escapeHtml(r.remark || "")}</td>
-      <td class="px-2 py-1.5 text-center whitespace-nowrap">
-        <button type="button" onclick="restoreIgnoredRecord('${safeId}')" class="px-2 py-0.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-semibold mr-1">恢复</button>
-        <button type="button" onclick="deleteIgnoredRecord('${safeId}')" class="px-2 py-0.5 bg-rose-100 hover:bg-rose-200 text-rose-800 rounded font-semibold">删除</button>
-      </td>
-    </tr>`;
-  }).join("");
-}
-window.renderIgnoredTable = renderIgnoredTable;
-
-function restoreIgnoredRecord(id) {
-  const idx = (ignoredRecords || []).findIndex(r => r && r._id === id);
-  if (idx < 0) return;
-  const [item] = ignoredRecords.splice(idx, 1);
-  const restored = { ...item };
-  delete restored._ignoredAt;
-  masterRecords = mergeRecordsById(masterRecords, [restored]);
-  persistAllState(true);
-  refreshMasterDateOptions();
-  renderTodayTable();
-  renderMasterTable();
-  renderIgnoredTable();
-  if (typeof renderHjfStockBadge === "function") renderHjfStockBadge();
-  showToast(`↩ 已恢复「${restored.name || restored.code}」至历史底表`);
-}
-window.restoreIgnoredRecord = restoreIgnoredRecord;
-
-function deleteIgnoredRecord(id) {
-  const before = (ignoredRecords || []).length;
-  ignoredRecords = (ignoredRecords || []).filter(r => r && r._id !== id);
-  if (ignoredRecords.length === before) return;
-  persistAllState(true);
-  renderIgnoredTable();
-  showToast("已从隐藏表移出");
-}
-window.deleteIgnoredRecord = deleteIgnoredRecord;
-
-function clearAllIgnoredRecords() {
-  if (!Array.isArray(ignoredRecords) || !ignoredRecords.length) return showToast("隐藏表当前为空");
-  if (!confirm(`确定清空全部 ${ignoredRecords.length} 条隐藏表记录？`)) return;
-  ignoredRecords = [];
-  persistAllState(true);
-  renderIgnoredTable();
-  showToast("已清空隐藏表");
-}
-window.clearAllIgnoredRecords = clearAllIgnoredRecords;
-
-function moveSelectedMasterRowsToIgnored() {
-  const b = getSelBounds("master");
-  if (!b) return showToast("请先点击或框选要移入隐藏表的底表行");
-  const rows = [];
-  const ids = new Set();
-  const fps = new Set();
-  for (let r = b.rMin; r <= b.rMax; r++) {
-    const row = masterViewRows[r];
-    if (!row || row._isBlank) continue;
-    rows.push(row);
-    if (row._id) ids.add(row._id);
-    const fp = makeLedgerRowFp(row);
-    if (fp) fps.add(fp);
-  }
-  if (!rows.length) return showToast("选中的仅为空行，未移动记录");
-  addRecordsToIgnored(rows);
-  masterRecords = masterRecords.filter(m => !ids.has(m._id) && !fps.has(makeLedgerRowFp(m)));
-  if (Array.isArray(workRows) && workRows.length) {
-    workRows = workRows.filter(w => w._isBlank || (!ids.has(w._id) && !fps.has(makeLedgerRowFp(w))));
-  }
-  clearSelection("master");
-  persistAllState(true);
-  refreshMasterDateOptions();
-  renderWorkTable();
-  renderTodayTable();
-  renderMasterTable();
-  renderIgnoredTable();
-  if (typeof renderHjfStockBadge === "function") renderHjfStockBadge();
-  showToast(`🙈 已将 ${rows.length} 条移入隐藏表（已移出底表总账，不扣库存）`);
-}
-window.moveSelectedMasterRowsToIgnored = moveSelectedMasterRowsToIgnored;
 
 // =========================================================================
 // 4. 核心业务词典与规则配置（v2.9.2 + 公司部门表 + 广义办公/劳保词典）
@@ -6444,19 +6242,16 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
 
     const itemCode = String(item.code || "").trim();
     const itemNq = normalizeQtyKey(item.qty);
-    const fp = makeLedgerRowFp(item);
+    const fp = itemCode
+      ? `${item.date}|${item.dept}|${itemCode}|${itemNq}|${String(item.remark || "").trim()}`
+      : `${item.date}|${item.dept}|${item.name}|${itemNq}|${String(item.remark || "").trim()}`;
     const baseCodeKey = itemCode ? `${item.date}|${item.dept}|${itemCode}` : "";
-    if (state.ignoredKeys && (state.ignoredKeys.has(fp) || (baseCodeKey && !itemNq && state.ignoredFilledCodes && state.ignoredFilledCodes.has(baseCodeKey)))) {
-      item._ignoredNoOut = true;
-      item._crossDateAdded = false;
-      state.ignoredSkipped = (state.ignoredSkipped || 0) + 1;
-    } else if (existingKeys.has(fp) || (baseCodeKey && !itemNq && state.existingFilledCodes && state.existingFilledCodes.has(baseCodeKey))) {
+    if (existingKeys.has(fp) || (baseCodeKey && !itemNq && state.existingFilledCodes && state.existingFilledCodes.has(baseCodeKey))) {
       item._alreadyInMaster = true;
-      // 防矛盾：已入底表（已开）的行不再重复标「跨日新增」红标或弹预警
       item._crossDateAdded = false;
       state.dupSkipped++;
     }
-    if (item._crossDateAdded && !item._alreadyInMaster && !item._ignoredNoOut) {
+    if (item._crossDateAdded && !item._alreadyInMaster) {
       if (!state.crossDateAlerts) state.crossDateAlerts = [];
       state.crossDateAlerts.push({ dept: item.dept, date: item._actualRowDate, code: item.code, name: item.name, qty: item.qty, unit: item.unit, alreadyInMaster: false });
     }
@@ -6533,26 +6328,24 @@ const existingKeys = new Set();
   masterRecords.filter(r => !r._isBlank).forEach(r => {
     const c = String(r.code || "").trim();
     const nq = normalizeQtyKey(r.qty);
-    const fp = makeLedgerRowFp(r);
+    const fp = c
+      ? `${r.date}|${r.dept}|${c}|${nq}|${String(r.remark || "").trim()}`
+      : `${r.date}|${r.dept}|${dedupMergedName(r.name)}|${nq}|${String(r.remark || "").trim()}`;
     existingKeys.add(fp);
     if (c && nq) existingFilledCodes.add(`${r.date}|${r.dept}|${c}`);
   });
-  const ignoredMatcher = buildIgnoredMatcher(ignoredRecords);
 
   const state = {
     foundDates: new Set(),
     candidates: [],
     unknownPersons: new Map(),
     dupSkipped: 0,
-    ignoredSkipped: 0,
     excludedSkipped: 0,
     zeroQtySkipped: 0,
     anyHeaderless: false,
     filesProcessed: 0,
     qtyLockNotes: [],
     existingFilledCodes,
-    ignoredKeys: ignoredMatcher.keys,
-    ignoredFilledCodes: ignoredMatcher.filledCodes,
     dateCounts: {},
     noDateSkipped: 0,
     inheritedDateCount: 0,
@@ -6627,7 +6420,7 @@ const existingKeys = new Set();
     state.candidates = deduped;
   }
 
-  const { candidates, foundDates, unknownPersons, dupSkipped, ignoredSkipped, excludedSkipped } = state;
+  const { candidates, foundDates, unknownPersons, dupSkipped, excludedSkipped } = state;
 
   if (state.snapshotNotes && state.snapshotNotes.length > 0) {
     saveKv(STORAGE_KEYS.DEPT_SNAPSHOTS, deptFileSnapshots);
@@ -6650,23 +6443,20 @@ const existingKeys = new Set();
   candidates.forEach(it => {
     const st = (typeof getProcStatusForRow === "function") ? getProcStatusForRow(it) : "";
     it._procStatus = st;
-    if (st === "approved" && !it._ignoredNoOut) {
-      it._alreadyInMaster = true;
-      it._crossDateAdded = false;
-    }
-    if (dedupEnabled && !it._alreadyInMaster && !it._ignoredNoOut && st && st !== "rejected") procSkipped++;
+    if (st === "approved") it._alreadyInMaster = true;
+    if (dedupEnabled && !it._alreadyInMaster && st && st !== "rejected") procSkipped++;
   });
 
-  // 防重开启时：工作台展示本次新增待处理行 + 允许重开的「已拒」行（仅隐藏底表已开、隐藏表不出库、待审批、未开单）
+  // 防重开启时：工作台展示本次新增待处理行 + 允许重开的「已拒」行（仅隐藏底表已开、待审批、未开单）
   const displayCandidates = dedupEnabled
-    ? candidates.filter(it => !it._alreadyInMaster && !it._ignoredNoOut && (!it._procStatus || it._procStatus === "rejected"))
+    ? candidates.filter(it => !it._alreadyInMaster && (!it._procStatus || it._procStatus === "rejected"))
     : candidates;
 
   if (dedupEnabled && displayCandidates.length === 0) {
     workRows = [];
     renderWorkTable();
     const viewBtnHtml = `<button type="button" onclick="viewOpenedAndRerun()" class="ml-1.5 px-2 py-0.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-semibold cursor-pointer">👁️ 显示全部(${candidates.length}条并标注已开)</button>`;
-    return setStatusBox("warn", `🛡️ 自动防重已开启：本次识别到的 <b>${candidates.length}</b> 条领料行均已开单、在隐藏表不出库或在请购/未开单中，无新增行。${viewBtnHtml}${buildSnapshotNoteHtml(state)}`);
+    return setStatusBox("warn", `🛡️ 自动防重已开启：本次识别到的 <b>${candidates.length}</b> 条领料行均已开单或在请购/未开单中，无新增行。${viewBtnHtml}${buildSnapshotNoteHtml(state)}`);
   }
 
   workRows = sortAndInsertBlankRows(displayCandidates);
@@ -6675,13 +6465,12 @@ const existingKeys = new Set();
   const newRealRows = displayCandidates
     .filter(it => {
       if (typeof isBlockedByProcApproval === "function" && isBlockedByProcApproval(it)) return false;
-      if (it._alreadyInMaster || it._ignoredNoOut) return false;
+      if (it._alreadyInMaster) return false;
       return true;
     })
     .map(it => {
       const copy = { ...it, _intakeDate: it._intakeDate || intakeDay };
       delete copy._alreadyInMaster;
-      delete copy._ignoredNoOut;
       delete copy._procStatus;
       delete copy._crossDateAdded;
       delete copy._actualRowDate;
@@ -6712,16 +6501,15 @@ const existingKeys = new Set();
     : "";
   const hiddenParts = [];
   if (dupSkipped > 0) hiddenParts.push(`已隐藏底表已开 ${dupSkipped} 条`);
-  if (ignoredSkipped > 0) hiddenParts.push(`已跳过隐藏表不出库 ${ignoredSkipped} 条`);
   if (procSkipped > 0) hiddenParts.push(`已隐藏请购/未开单 ${procSkipped} 条`);
-  const viewOpenedBtn = (dedupEnabled && (dupSkipped > 0 || ignoredSkipped > 0))
-    ? ` <button type="button" onclick="viewOpenedAndRerun()" class="ml-1 px-2 py-0.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-semibold cursor-pointer">👁️ 显示全部(${dupSkipped + ignoredSkipped}条)</button>`
-    : ((!dedupEnabled && (dupSkipped > 0 || ignoredSkipped > 0))
-      ? ` <button type="button" onclick="restoreDedupAndRerun()" class="ml-1 px-2 py-0.5 bg-teal-600 hover:bg-teal-700 text-white rounded font-semibold cursor-pointer">🛡️ 重新隐藏已开/不出库</button>`
+  const viewOpenedBtn = (dedupEnabled && dupSkipped > 0)
+    ? ` <button type="button" onclick="viewOpenedAndRerun()" class="ml-1 px-2 py-0.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-semibold cursor-pointer">👁️ 显示已开(${dupSkipped}条)</button>`
+    : ((!dedupEnabled && dupSkipped > 0)
+      ? ` <button type="button" onclick="restoreDedupAndRerun()" class="ml-1 px-2 py-0.5 bg-teal-600 hover:bg-teal-700 text-white rounded font-semibold cursor-pointer">🛡️ 重新隐藏已开</button>`
       : "");
   const dedupSummary = dedupEnabled
     ? `工作台展示 <b>${displayCandidates.length}</b> 条新增行（新入底表 ${newRealRows.length} 条${hiddenParts.length ? `，${hiddenParts.join("，")}` : ""}）${viewOpenedBtn}`
-    : `工作台展示全部 <b>${displayCandidates.length}</b> 条（防重已关闭，已开/不出库行不会重复写入底表）${viewOpenedBtn}`;
+    : `工作台展示全部 <b>${displayCandidates.length}</b> 条（防重已关闭，已开行左侧已标「已开」且不会重复写入底表）${viewOpenedBtn}`;
   setStatusBox("ok", `✅ 核算完成${modeNote}！${dedupSummary}。${qtyLockHtml}${state.zeroQtySkipped > 0 ? ` 已过滤0数量 ${state.zeroQtySkipped} 条。` : ""}${excludedSkipped > 0 ? ` 已过滤非 OST/王雷 ${excludedSkipped} 条。` : ""}${pgHitCount > 0 ? ` 命中不在帐总现存量 ${pgHitCount} 条。` : ""}${buildCrossDateAlertHtml(state, targetDate)}${buildDateAuditHtml(state, targetDate)}${buildSnapshotNoteHtml(state)}${alertHtml}`);
   } catch (err) {
     console.error("runAudit failed:", err);
@@ -6938,33 +6726,28 @@ function renderWorkTable() {
     return;
   }
   const html = workRows.map((row, rIdx) => {
-    const isIgnored = !row._isBlank && Boolean(row._ignoredNoOut);
-    const isOpened = !row._isBlank && !isIgnored && (row._alreadyInMaster || row._procStatus === "approved");
-    const isCrossDate = !row._isBlank && !isOpened && !isIgnored && Boolean(row._crossDateAdded);
-    const isPending = !row._isBlank && !isIgnored && row._procStatus === "pending";
-    const isUnopened = !row._isBlank && !isIgnored && row._procStatus === "unopened";
-    const isRejected = !row._isBlank && !isIgnored && row._procStatus === "rejected";
+    const isOpened = !row._isBlank && (row._alreadyInMaster || row._procStatus === "approved");
+    const isCrossDate = !row._isBlank && !isOpened && Boolean(row._crossDateAdded);
+    const isPending = !row._isBlank && row._procStatus === "pending";
+    const isUnopened = !row._isBlank && row._procStatus === "unopened";
+    const isRejected = !row._isBlank && row._procStatus === "rejected";
     const cls = row._isBlank
       ? "blank-sep-row"
-      : (isIgnored
-        ? "bg-slate-100/80 text-slate-500"
-        : (isCrossDate
-          ? "bg-rose-50 hover:bg-rose-100/90 text-rose-950 font-medium"
-          : (isOpened ? "bg-emerald-50/70 hover:bg-emerald-100/60" : (isPending ? "bg-amber-50/60" : (isUnopened ? "bg-indigo-50/60" : "hover:bg-blue-50/40")))));
+      : (isCrossDate
+        ? "bg-rose-50 hover:bg-rose-100/90 text-rose-950 font-medium"
+        : (isOpened ? "bg-emerald-50/70 hover:bg-emerald-100/60" : (isPending ? "bg-amber-50/60" : (isUnopened ? "bg-indigo-50/60" : "hover:bg-blue-50/40"))));
     const rowStyle = isCrossDate ? ' style="box-shadow:inset 4px 0 0 #e11d48;"' : "";
     const crossDateLabel = String(row._actualRowDate || row.date || "");
     const crossBadge = isCrossDate
       ? `<span class="ml-1 px-1.5 py-0.2 rounded bg-rose-600 text-white text-[10px] font-bold" title="跨日新增预警：该行日期为 ${escapeHtml(crossDateLabel)}，相对该部门月度缓存为额外新增物资">🔴 ${escapeHtml(crossDateLabel.length >= 10 ? crossDateLabel.slice(5) : crossDateLabel)}新增</span>`
       : "";
-    const statusBadge = isIgnored
-      ? `<span class="ml-1 px-1 py-0.2 rounded bg-slate-600 text-white text-[10px] font-bold">不出库</span>`
-      : (isOpened
-        ? `<span class="ml-1 px-1 py-0.2 rounded bg-emerald-600 text-white text-[10px] font-bold">已开</span>`
-        : (isPending
-          ? `<span class="ml-1 px-1 py-0.2 rounded bg-amber-500 text-white text-[10px] font-bold">待审</span>`
-          : (isUnopened
-            ? `<span class="ml-1 px-1 py-0.2 rounded bg-indigo-600 text-white text-[10px] font-bold">未开单</span>`
-            : (isRejected ? `<span class="ml-1 px-1 py-0.2 rounded bg-rose-600 text-white text-[10px] font-bold">已拒</span>` : ""))));
+    const statusBadge = isOpened
+      ? `<span class="ml-1 px-1 py-0.2 rounded bg-emerald-600 text-white text-[10px] font-bold">已开</span>`
+      : (isPending
+        ? `<span class="ml-1 px-1 py-0.2 rounded bg-amber-500 text-white text-[10px] font-bold">待审</span>`
+        : (isUnopened
+          ? `<span class="ml-1 px-1 py-0.2 rounded bg-indigo-600 text-white text-[10px] font-bold">未开单</span>`
+          : (isRejected ? `<span class="ml-1 px-1 py-0.2 rounded bg-rose-600 text-white text-[10px] font-bold">已拒</span>` : "")));
     const tds = COLS_14.map((k, cIdx) => {
       const extra = (k === "code" && row._pgHit) ? " pg-hit-badge" : "";
       return `<td data-grid="work" data-r="${rIdx}" data-c="${cIdx}" class="px-2.5 py-1.5${extra}">${escapeHtml(row[k])}</td>`;
@@ -7605,7 +7388,6 @@ async function cancelSelectedWorkRows() {
   const removedIds = new Set(removed.filter(r => r && r._id).map(r => r._id));
   const removedSigs = new Set(realRows.map(r => makeProcSignature({ ...r, date: r.date || fallbackDate })));
 
-  addRecordsToIgnored(realRows, fallbackDate);
   masterRecords = masterRecords.filter(m => !removedIds.has(m._id) && !removedSigs.has(makeProcSignature(m)));
   procApprovals = procApprovals.filter(p => !removedSigs.has(p.sig));
 
@@ -7615,10 +7397,8 @@ async function cancelSelectedWorkRows() {
   renderTodayTable();
   refreshMasterDateOptions();
   renderMasterTable();
-  renderIgnoredTable();
-  if (typeof renderHjfStockBadge === "function") renderHjfStockBadge();
   await persistProcApprovals();
-  showToast(`🚫 已移入隐藏表 ${realRows.length} 项（不出库：不入总账不扣库存，后续重导自动跳过）`);
+  showToast(`🚫 已去掉 ${realRows.length} 项（不开单：不记录历史出库底表，不扣减现存量）`);
 }
 window.cancelSelectedWorkRows = cancelSelectedWorkRows;
 
@@ -8390,7 +8170,6 @@ async function bootApp() {
   p3Items = await loadKv(STORAGE_KEYS.P3, []);
   gd1Items = await loadKv(STORAGE_KEYS.GD1, []);
   customPersonMaps = await loadKv(STORAGE_KEYS.CUSTOM_MAP, []);
-  ignoredRecords = dedupIgnoredRecords(await loadKv(STORAGE_KEYS.IGNORED, []));
   deptFileSnapshots = await loadKv(STORAGE_KEYS.DEPT_SNAPSHOTS, {});
   if (!deptFileSnapshots || typeof deptFileSnapshots !== "object") deptFileSnapshots = {};
   if (pruneOldMonthSnapshots() > 0) saveKv(STORAGE_KEYS.DEPT_SNAPSHOTS, deptFileSnapshots);
@@ -8422,7 +8201,6 @@ async function bootApp() {
   renderWorkTable();
   renderTodayTable();
   renderMasterTable();
-  renderIgnoredTable();
   renderHjfStockBadge();
   renderProcApprovalTable();
   renderSteelDictBadge();

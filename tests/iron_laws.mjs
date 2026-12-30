@@ -734,44 +734,85 @@ function walkJs(dir) {
   console.log('[Iron 11/11] Off-book findPgMatch anti-collision (PVC软管 != 气动阀 GD1:0667) PASSED (HJF/OST)');
 }
 
-// 12. 跨日新增与已开互斥 + 默认隐藏关联表（不出库）铁律（HJF/KPS/OST 全三端）
+// 12. 隐藏底表（原始部门 Excel 快照）与出库防重解耦 + 左侧边栏入口铁律（HJF/KPS/OST 全三端）
 {
   for (const file of ['hjf_lab_embed.html', 'kps_lab_embed.html', 'ost_lab_embed.html']) {
     const src = fs.readFileSync(file, 'utf8');
-    assert.ok(src.includes('id="ignoredPanel" class="hidden '), `${file}: #ignoredPanel must be hidden by default`);
-    assert.ok(src.includes('IGNORED:') && src.includes('let ignoredRecords = [];'), `${file}: must persist ignoredRecords separately`);
-    assert.ok(src.includes('addRecordsToIgnored(realRows, fallbackDate);'), `${file}: 🚫 不开 must save rows to hidden ignored table`);
-    assert.ok(src.includes('function moveSelectedMasterRowsToIgnored('), `${file}: master table must allow moving rows to hidden ignored table`);
-    assert.ok(src.includes('function restoreIgnoredRecord('), `${file}: hidden ignored table must support restoring rows`);
-    assert.ok(src.includes('item._alreadyInMaster = true;\n      // 防矛盾：已入底表（已开）的行不再重复标「跨日新增」红标或弹预警\n      item._crossDateAdded = false;'), `${file}: already-opened row must clear _crossDateAdded`);
-    assert.ok(src.includes('item._ignoredNoOut = true;\n      item._crossDateAdded = false;'), `${file}: ignored row must clear _crossDateAdded`);
-    assert.ok(src.includes('const isCrossDate = !row._isBlank && !isOpened && !isIgnored && Boolean(row._crossDateAdded);'), `${file}: renderWorkTable must enforce mutual exclusivity`);
-    assert.ok(src.includes('if (it._alreadyInMaster || it._ignoredNoOut) return false;'), `${file}: ignored row must never be written to masterRecords`);
-    assert.ok(src.includes('ignoredRecords: Array.isArray(ignoredRecords) ? ignoredRecords : []'), `${file}: ignoredRecords must sync in cloud payload`);
+    // 已彻底移除工作界面手动「移入隐藏表 / ignoredRecords / #ignoredPanel」
+    assert.ok(!src.includes('id="ignoredPanel"'), `${file}: manual #ignoredPanel must be removed from work interface`);
+    assert.ok(!src.includes('moveSelectedMasterRowsToIgnored'), `${file}: manual moveSelectedMasterRowsToIgnored must be removed`);
+    assert.ok(!src.includes('let ignoredRecords = [];'), `${file}: ignoredRecords state must be removed`);
+    // 隐藏底表（deptFileSnapshots）与出库防重（masterRecords）严格解耦，绝不双标冲突
+    assert.ok(src.includes('const baselineSnap = sameFile ? null : track.current;'), `${file}: re-running same file must never compare against track.previous`);
+    assert.ok(src.includes("e.data.type === 'wb-dept-snap-reload'"), `${file}: must reload deptFileSnapshots on sidebar modal edit`);
+    assert.ok(src.includes('item._alreadyInMaster = true;\n      item._crossDateAdded = false;'), `${file}: already-opened row must clear _crossDateAdded`);
+    assert.ok(src.includes('if (item._crossDateAdded && !item._alreadyInMaster)'), `${file}: crossDateAlerts must exclude already-opened rows`);
+    assert.ok(src.includes('const isCrossDate = !row._isBlank && !isOpened && Boolean(row._crossDateAdded);'), `${file}: renderWorkTable must enforce mutual exclusivity`);
 
-    const helperStart = src.indexOf('function makeLedgerRowFp(');
-    const helperEnd = src.indexOf('function toggleIgnoredPanel(', helperStart);
-    assert.ok(helperStart > 0 && helperEnd > helperStart, `${file}: cannot extract ignored helpers`);
+    // 行为回归：v1 -> v2(含未出库行+新增12-25行) -> 同文件重跑v2 -> v3(新增12-18错填日期行)
+    const snapStart = src.indexOf('function hashSnapshotDual(');
+    const snapEnd = src.indexOf('function renderDeptSnapshotStatus(', snapStart);
+    assert.ok(snapStart > 0 && snapEnd > snapStart, `${file}: cannot extract dept snapshot helpers`);
     const ctx = vm.createContext({
-      String, Array, Set, Map, Math, Date, Object,
-      normalizeQtyKey: (q) => String(q ?? '').replace(/\.0+$/, '').trim(),
-      dedupMergedName: (n) => String(n || '').trim(),
-      getLocalTodayDateStr: () => '2026-12-30',
-      ignoredRecords: []
+      String, Array, Set, Map, Math, Date, Object, Number, Boolean,
+      normalizeMaterialCode: (c) => String(c || '').trim(),
+      deptFileSnapshots: {},
+      DEPT_SNAP_MAX_MONTHS: 2,
+      DEPT_SNAP_MAX_TRACKS: 3
     });
-    vm.runInContext(src.slice(helperStart, helperEnd), ctx);
-    const added = ctx.addRecordsToIgnored([
-      { date: '2026-12-25', dept: '电炉一车间', code: '05000123456', name: '不锈角钢 40x40', qty: '50', remark: '不开', _alreadyInMaster: true, _crossDateAdded: true },
-      { date: '2026-12-25', dept: '电炉一车间', code: '05000123456', name: '不锈角钢 40x40', qty: '50.0', remark: '不开' }
+    vm.runInContext(src.slice(snapStart, snapEnd), ctx);
+
+    const v1 = [
+      { rowDate: '2026-12-20', code: '05000010001', name: '不锈角钢', spec: '40x40', qtyNorm: '5' },
+      { rowDate: '2026-12-22', code: '05000010002', name: '手套', spec: '', qtyNorm: '10' }
+    ];
+    const r1 = ctx.diffAndUpdateDeptSnapshot('电炉一车间', '2026-12', '电炉12月.xlsx', 'Sheet1', v1);
+    assert.strictEqual(r1.isBaseline, true, `${file}: v1 must create baseline`);
+    assert.strictEqual(r1.newlyAddedIndices.size, 0, `${file}: v1 baseline must flag 0 added rows`);
+
+    const v2 = v1.concat([
+      { rowDate: '2026-12-25', code: '05000010003', name: '焊条', spec: 'A402', qtyNorm: '20' }
     ]);
-    assert.strictEqual(added, 1, `${file}: duplicate ignored rows must dedup by normalized qty`);
-    assert.strictEqual(ctx.ignoredRecords[0]._crossDateAdded, undefined, `${file}: transient flags must be stripped from ignoredRecords`);
-    assert.strictEqual(ctx.ignoredRecords[0]._alreadyInMaster, undefined, `${file}: transient flags must be stripped from ignoredRecords`);
-    const matcher = ctx.buildIgnoredMatcher(ctx.ignoredRecords);
-    const fp = ctx.makeLedgerRowFp({ date: '2026-12-25', dept: '电炉一车间', code: '05000123456', qty: '50', remark: '不开' });
-    assert.ok(matcher.keys.has(fp), `${file}: matcher must hit saved ignored row`);
+    const r2 = ctx.diffAndUpdateDeptSnapshot('电炉一车间', '2026-12', '电炉12月_v2.xlsx', 'Sheet1', v2);
+    assert.strictEqual(r2.replaced, true, `${file}: v2 must replace baseline`);
+    assert.deepStrictEqual(Array.from(r2.newlyAddedIndices), [2], `${file}: v2 must flag only the newly added 12-25 row`);
+    assert.strictEqual(ctx.deptFileSnapshots['电炉一车间::2026-12'].tracks[0].current.lastAdded.length, 1, `${file}: lastAdded must persist 1 item`);
+    assert.strictEqual(ctx.deptFileSnapshots['电炉一车间::2026-12'].tracks[0].current.dateMin, '2026-12-20', `${file}: dateMin must be recorded`);
+    assert.strictEqual(ctx.deptFileSnapshots['电炉一车间::2026-12'].tracks[0].current.dateMax, '2026-12-25', `${file}: dateMax must be recorded`);
+
+    const r2Repeat = ctx.diffAndUpdateDeptSnapshot('电炉一车间', '2026-12', '电炉12月_v2.xlsx', 'Sheet1', v2);
+    assert.strictEqual(r2Repeat.sameFile, true, `${file}: repeating v2 must detect sameFile`);
+    assert.strictEqual(r2Repeat.newlyAddedIndices.size, 0, `${file}: repeating v2 must NEVER re-flag 12-25 row`);
+
+    const v3 = v2.concat([
+      { rowDate: '2026-12-18', code: '05000010004', name: '螺栓', spec: 'M12', qtyNorm: '30' }
+    ]);
+    const r3 = ctx.diffAndUpdateDeptSnapshot('电炉一车间', '2026-12', '电炉12月_v3.xlsx', 'Sheet1', v3);
+    assert.deepStrictEqual(Array.from(r3.newlyAddedIndices), [3], `${file}: v3 must flag only newly added 12-18 row`);
+    assert.strictEqual(ctx.deptFileSnapshots['电炉一车间::2026-12'].tracks[0].current.lastAdded[0].date, '2026-12-18', `${file}: lastAdded must reflect 12-18`);
   }
-  console.log('[Iron 12/12] 新增/已开 mutual exclusivity + default-hidden ignored table PASSED (HJF/KPS/OST)');
+  const indexHtml = fs.readFileSync('index.html', 'utf8');
+  const powerSuite = fs.readFileSync('wb_power_suite.js', 'utf8');
+  assert.ok(indexHtml.includes('id="wb-raw-base-btn"') && indexHtml.includes("['wb-raw-base-btn', 'openRawBaseModal']"), 'index.html must mount 📂 隐藏底表 in left sidebar footer');
+  assert.ok(powerSuite.includes('function openRawBaseModal(') && powerSuite.includes('openRawBaseModal,'), 'wb_power_suite.js must implement and export openRawBaseModal');
+  assert.ok(powerSuite.includes("const { overlay, body, hdrActions } = createModalShell('wb-raw-base-modal'"), 'openRawBaseModal must destructure hdrActions from createModalShell');
+  assert.ok(!/\bhdr\.insertBefore/.test(powerSuite), 'wb_power_suite.js must not reference undefined hdr');
+
+  // 校验 wb_power_suite.js 与 HJF 嵌入端的签名哈希完全一致（确保手动更换/导入与自动录入无缝衔接）
+  const hjfSrc = fs.readFileSync('hjf_lab_embed.html', 'utf8');
+  const hjfSnapCtx = vm.createContext({ String, Array, Object, Math, normalizeMaterialCode: (c) => /^[1-9]\d{9}$/.test(String(c||'').trim()) ? '0'+String(c).trim() : String(c||'').trim() });
+  vm.runInContext(hjfSrc.slice(hjfSrc.indexOf('function hashSnapshotDual('), hjfSrc.indexOf('function normalizeSnapSlot(')), hjfSnapCtx);
+  const psStart = powerSuite.indexOf('function rawHashDual(');
+  const psEnd = powerSuite.indexOf('function rawNormalizeSlot(');
+  const psCtx = vm.createContext({ String, Array, Object, Math, Number, global: {} });
+  vm.runInContext(powerSuite.slice(psStart, psEnd), psCtx);
+  const normQtyB = psCtx.rawNormalizeNum('20.00');
+  assert.strictEqual(normQtyB, '20', 'rawNormalizeNum must normalize 20.00 -> 20');
+  assert.strictEqual(psCtx.rawNormalizeNum('1,200.50'), '1200.5', 'rawNormalizeNum must normalize comma thousands');
+  const sigA = hjfSnapCtx.makeDeptSnapRowSig('2026-12-25', '05000010003', '焊条', 'A402', '20');
+  const sigB = psCtx.rawRowSig('2026-12-25', '5000010003', '焊条', 'A402', normQtyB);
+  assert.strictEqual(sigA, sigB, 'wb_power_suite.js rawRowSig must match HJF makeDeptSnapRowSig identically (incl. leading-0 & qty normalization)');
+  console.log('[Iron 12/12] Decoupled raw-file snapshot + sidebar hidden base PASSED (HJF/KPS/OST)');
 }
 
 // 13. 油脂(6105)防覆盖铁律：调度中心/汽修厂「维修车辆」油脂行必须保留 汽修/51010606，绝不能被 isOil 覆盖回 其他综合物资/510107

@@ -1134,7 +1134,10 @@
     <aside id="wb-sidebar" class="wb-sidebar">
       <div id="wb-side-groups"></div>
       <div class="wb-side-footer">
-        <button type="button" id="wb-trash-btn" class="wb-trash-side-btn">🗑️ 垃圾桶</button>
+        <div style="display:flex;gap:6px;">
+          <button type="button" id="wb-raw-base-btn" class="btn-sm" style="flex:1;justify-content:center;background:#f8fafc;border-color:#cbd5e1;color:#334155;">📂 隐藏底表</button>
+          <button type="button" id="wb-trash-btn" class="wb-trash-side-btn" style="flex:1;justify-content:center;">🗑️ 垃圾桶</button>
+        </div>
         <span id="wb-sync-pill" class="btn-sm" style="width:100%;justify-content:center;background:#ecfdf5;border-color:#6ee7b7;color:#047857;cursor:pointer;">☁️ 实时运输已就绪</span>
         <div style="display:flex;gap:6px;">
           <button type="button" id="wb-mem-btn" class="btn-sm" style="flex:1;justify-content:center;background:#f8fafc;border-color:#cbd5e1;color:#334155;">🧹 内存</button>
@@ -1155,11 +1158,11 @@
   <script defer src="./vendor/exceljs.min.js"></script>
   <!-- 核心公共库 -->
   <script src="./core_utils.js?v=20261229d"></script>
-  <script src="./wb_power_suite.js?v=20261229d"></script>
+  <script src="./wb_power_suite.js?v=20261230c"></script>
   <!-- 8 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
-  <script src="./modules/mod_hjf_embed.js?v=20261230b"></script>
-  <script src="./modules/mod_kps_embed.js?v=20261230a"></script>
-  <script src="./modules/mod_ost_embed.js?v=20261230b"></script>
+  <script src="./modules/mod_hjf_embed.js?v=20261230c"></script>
+  <script src="./modules/mod_kps_embed.js?v=20261230c"></script>
+  <script src="./modules/mod_ost_embed.js?v=20261230c"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261229e"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261229d"></script>
   <script src="./modules/mod_photo_check.js?v=20261229c"></script>
@@ -2787,6 +2790,7 @@
       });
 
       [
+        ['wb-raw-base-btn', 'openRawBaseModal'],
         ['wb-trash-btn', 'openTrashBinModal'],
         ['wb-trash-edge-zone', 'openTrashBinModal']
       ].forEach(([btnId, fnName]) => {
@@ -2803,7 +2807,7 @@
       // 全局 Ctrl+V 粘贴纯截图 → 默认走顶部 AI 智能识别并自动分流（输入框/弹窗打开时自动避让绝不误触）
       document.addEventListener('paste', e => {
         if (!WB.ScreenshotOcr || typeof WB.ScreenshotOcr.extractPureClipboardImages !== 'function') return;
-        if (document.querySelector('.modal-overlay[style*="flex"], #wb-route-modal, #wb-ai-hist-modal, #wb-mem-brain-modal, #wb-snap-modal, #wb-radar-modal, #wb-mobile-inbox-modal, #wb-trash-modal')) return;
+        if (document.querySelector('.modal-overlay[style*="flex"], #wb-route-modal, #wb-ai-hist-modal, #wb-mem-brain-modal, #wb-snap-modal, #wb-radar-modal, #wb-mobile-inbox-modal, #wb-trash-modal, #wb-raw-base-modal')) return;
         const imgs = WB.ScreenshotOcr.extractPureClipboardImages(e);
         if (!imgs.length) return;
         e.preventDefault();

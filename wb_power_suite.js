@@ -1200,6 +1200,640 @@
     });
   }
 
+  // ==================== 5. 📂 隐藏底表（原始部门 Excel 快照中心：独立于出库防重） ====================
+  const RAW_BASE_COMPANIES = [
+    { id: 'hjf', label: 'HJF', db: 'HJF_Ledger_DB_v292', key: 'hjf_dept_file_snapshots_v1', d1: 'hjf_ledger_db', iframeId: 'wb-hjf-iframe' },
+    { id: 'kps', label: 'KPS', db: 'KPS_Ledger_DB_v1', key: 'kps_dept_file_snapshots_v1', d1: 'kps_ledger_db', iframeId: 'wb-kps-iframe' },
+    { id: 'ost', label: 'OST', db: 'OST_Ledger_DB_v1', key: 'ost_vnext_dept_file_snapshots_v1', d1: 'ost_vnext_ledger_db', iframeId: 'wb-ost-embed-iframe' }
+  ];
+
+  function rawHashDual(str) {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x811c9dc5 ^ 0x9e3779b9;
+    const s = String(str || '');
+    for (let i = 0; i < s.length; i++) {
+      const ch = s.charCodeAt(i);
+      h1 ^= ch;
+      h1 = Math.imul(h1, 0x01000193);
+      h2 ^= (ch + (i & 0xff));
+      h2 = Math.imul(h2, 0x01000193);
+    }
+    return ((h1 >>> 0).toString(36)) + '_' + ((h2 >>> 0).toString(36));
+  }
+
+  function rawNormalizeCode(v) {
+    const s = String(v == null ? '' : v).trim();
+    if (!s) return '';
+    if (/^[1-9]\d{9}$/.test(s)) return '0' + s;
+    return s;
+  }
+
+  function rawNormalizeNum(v) {
+    let s = String(v == null ? '' : v).replace(/\u00a0/g, ' ').replace(/\s+/g, '').trim();
+    if (!s) return '';
+    if (typeof global.WB?.Utils?.parseNumber === 'function') {
+      const pn = global.WB.Utils.parseNumber(s);
+      if (pn !== null && Number.isFinite(pn)) return String(Number(pn.toFixed(6)));
+    }
+    if (/^-?\d{1,3}(,\d{3})+(\.\d+)?$/.test(s)) s = s.replace(/,/g, '');
+    else if (/^-?\d+,\d+$/.test(s)) s = s.replace(',', '.');
+    const n = Number(s);
+    if (!Number.isNaN(n) && Number.isFinite(n)) return String(Number(n.toFixed(6)));
+    return s;
+  }
+
+  function rawRowSig(rowDate, code, name, spec, qtyNorm) {
+    const c = rawNormalizeCode(code);
+    const n = String(name || '').replace(/\s+/g, ' ').trim().toUpperCase();
+    const sp = String(spec || '').replace(/\s+/g, ' ').trim().toUpperCase();
+    const q = String(qtyNorm || '').trim();
+    return rawHashDual(c ? `${rowDate}|C:${c}|Q:${q}` : `${rowDate}|N:${n}|S:${sp}|Q:${q}`);
+  }
+
+  function rawBuildDigest(sigCounts) {
+    const keys = Object.keys(sigCounts || {}).sort();
+    return rawHashDual(keys.map(k => `${k}=${sigCounts[k]}`).join(';'));
+  }
+
+  function rawNormalizeSlot(slot, fallbackKey = '') {
+    if (!slot || typeof slot !== 'object') return null;
+    const dept = String(slot.dept || fallbackKey.split('::')[0] || '').trim();
+    const month = String(slot.month || fallbackKey.split('::')[1] || '').trim();
+    if (Array.isArray(slot.tracks)) {
+      const valid = slot.tracks.filter(t => t && t.current && t.current.sigCounts);
+      if (!valid.length) return null;
+      return { dept, month, tracks: valid.slice(0, 3) };
+    }
+    if (slot.current && slot.current.sigCounts) {
+      return {
+        dept,
+        month,
+        tracks: [{
+          id: 't0',
+          sheetName: String(slot.current.sheetName || ''),
+          current: slot.current,
+          previous: slot.previous || null
+        }]
+      };
+    }
+    return null;
+  }
+
+  function rawSlotUpdatedAt(slot) {
+    const norm = rawNormalizeSlot(slot);
+    if (!norm) return 0;
+    return Math.max(...norm.tracks.map(t => Number(t.current && t.current.updatedAt || 0)), 0);
+  }
+
+  function rawMergeSnaps(localMap, remoteMap) {
+    const out = {};
+    const apply = (src) => {
+      if (!src || typeof src !== 'object') return;
+      for (const [k, raw] of Object.entries(src)) {
+        const s = rawNormalizeSlot(raw, k);
+        if (!s) continue;
+        if (!out[k] || rawSlotUpdatedAt(s) > rawSlotUpdatedAt(out[k])) out[k] = s;
+      }
+    };
+    apply(localMap);
+    apply(remoteMap);
+    return out;
+  }
+
+  function rawOpenKv(dbName) {
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open(dbName, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('IDB打开失败'));
+    });
+  }
+
+  async function rawReadIdb(cfg) {
+    try {
+      const db = await rawOpenKv(cfg.db);
+      return await new Promise(resolve => {
+        const tx = db.transaction('kv', 'readonly');
+        const rq = tx.objectStore('kv').get(cfg.key);
+        rq.onsuccess = () => resolve(rq.result && typeof rq.result === 'object' ? rq.result : {});
+        rq.onerror = () => resolve({});
+      });
+    } catch (_) {
+      return {};
+    }
+  }
+
+  async function rawWriteIdb(cfg, snaps) {
+    const db = await rawOpenKv(cfg.db);
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('kv', 'readwrite');
+      tx.objectStore('kv').put(snaps || {}, cfg.key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('IDB写入失败'));
+    });
+  }
+
+  async function rawPullD1(cfg) {
+    try {
+      const r = await fetch(`/api/data/${cfg.d1}`, { credentials: 'same-origin' });
+      if (!r.ok) return null;
+      const j = await r.json();
+      if (j && j.ok && j.exists && j.data && j.data.deptFileSnapshots && typeof j.data.deptFileSnapshots === 'object') {
+        return j.data.deptFileSnapshots;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  async function rawPushD1(cfg, snaps) {
+    try {
+      const r = await fetch(`/api/data/${cfg.d1}`, { credentials: 'same-origin' });
+      if (!r.ok) return false;
+      const j = await r.json();
+      if (!j || !j.ok || !j.exists || !j.data || typeof j.data !== 'object') return false;
+      const next = { ...j.data, deptFileSnapshots: snaps || {}, updatedAt: new Date().toISOString() };
+      const pr = await fetch(`/api/data/${cfg.d1}`, {
+        method: 'PUT',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(next)
+      });
+      return pr.ok;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function rawNotifyIframe(cfg) {
+    try {
+      const el = document.getElementById(cfg.iframeId);
+      if (el && el.contentWindow) el.contentWindow.postMessage({ type: 'wb-dept-snap-reload' }, '*');
+    } catch (_) {}
+  }
+
+  async function rawEnsureXlsx() {
+    if (global.XLSX && typeof global.XLSX.read === 'function') return global.XLSX;
+    await new Promise((resolve, reject) => {
+      const existing = document.querySelector('script[src*="xlsx.bundle.js"]');
+      if (existing) {
+        existing.addEventListener('load', () => resolve(), { once: true });
+        existing.addEventListener('error', () => reject(new Error('XLSX加载失败')), { once: true });
+        setTimeout(() => (global.XLSX ? resolve() : reject(new Error('XLSX加载超时'))), 5000);
+        return;
+      }
+      const s = document.createElement('script');
+      s.src = './vendor/xlsx.bundle.js';
+      s.onload = () => resolve();
+      s.onerror = () => reject(new Error('XLSX加载失败'));
+      document.head.appendChild(s);
+    });
+    return global.XLSX;
+  }
+
+  function rawParseDateCell(val) {
+    if (val == null || val === '') return '';
+    if (val instanceof Date && !Number.isNaN(val.getTime())) {
+      const y = val.getFullYear();
+      const m = String(val.getMonth() + 1).padStart(2, '0');
+      const d = String(val.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+    if (typeof val === 'number' && val > 30000 && val < 80000) {
+      const dt = new Date(Math.round((val - 25569) * 86400 * 1000));
+      if (!Number.isNaN(dt.getTime())) {
+        const y = dt.getUTCFullYear();
+        const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+        const d = String(dt.getUTCDate()).padStart(2, '0');
+        return `${y}-${m}-${d}`;
+      }
+    }
+    const s = String(val).replace(/\s+/g, ' ').trim();
+    let m = s.match(/\b(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})/);
+    if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+    m = s.match(/^(\d{1,2})\/(\d{1,2})\/(20\d{2})$/);
+    if (m) {
+      const a = Number(m[1]), b = Number(m[2]);
+      const mm = a > 12 ? b : a;
+      const dd = a > 12 ? a : b;
+      return `${m[3]}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+    }
+    m = s.match(/^(20\d{2})(\d{2})(\d{2})$/);
+    if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+    return '';
+  }
+
+  function rawDetectCols(rows) {
+    let bestRow = -1, bestScore = -1, cols = null;
+    const limit = Math.min(rows.length, 25);
+    for (let r = 0; r < limit; r++) {
+      const row = rows[r] || [];
+      const cur = { date: -1, code: -1, name: -1, spec: -1, qty: -1 };
+      let score = 0;
+      for (let c = 0; c < row.length; c++) {
+        const h = String(row[c] == null ? '' : row[c]).replace(/\s+/g, '').toLowerCase();
+        if (!h) continue;
+        if (cur.date < 0 && /(领用日期|申领日期|申请日期|出库日期|日期|tanggal|tgl|date)/.test(h) && !/(更新|创建|打印|修改)/.test(h)) { cur.date = c; score += 3; }
+        else if (cur.code < 0 && /(物料编码|物资编码|编码|货号|kode|code)/.test(h) && !/(部门|车间|项目|员工|工号)/.test(h)) { cur.code = c; score += 3; }
+        else if (cur.name < 0 && /(物资名称|物料名称|名称|品名|物料|nama|name)/.test(h) && !/(部门|车间|人员|领料|签字|dept|project|warehouse|仓库|用途)/.test(h)) { cur.name = c; score += 3; }
+        else if (cur.spec < 0 && /(规格型号|规格|型号|ukuran|spec|model)/.test(h)) { cur.spec = c; score += 1; }
+        else if (cur.qty < 0 && /(领用数量|申请数量|申领数量|实发数量|数量|jumlah|jml|qty)/.test(h)) { cur.qty = c; score += 2; }
+      }
+      if (score > bestScore && (cur.name >= 0 || cur.code >= 0) && cur.date >= 0) {
+        bestScore = score;
+        bestRow = r;
+        cols = cur;
+      }
+    }
+    return bestRow >= 0 ? { headerRow: bestRow, cols } : null;
+  }
+
+  async function parseExcelToRawSnap(file) {
+    const XLSX = await rawEnsureXlsx();
+    const buf = await file.arrayBuffer();
+    let wb;
+    if (/\.csv$/i.test(file.name || '')) {
+      let text = new TextDecoder('utf-8').decode(buf);
+      if (text.includes('\uFFFD')) {
+        try { text = new TextDecoder('gbk').decode(buf); } catch (_) {}
+      }
+      wb = XLSX.read(text, { type: 'string', raw: true });
+    } else {
+      wb = XLSX.read(buf, { type: 'array', cellDates: true });
+    }
+    let best = null;
+    for (const sName of wb.SheetNames || []) {
+      const ws = wb.Sheets[sName];
+      if (!ws) continue;
+      const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
+      const det = rawDetectCols(rows);
+      if (!det) continue;
+      const { headerRow, cols } = det;
+      const items = [];
+      let lastDate = '';
+      for (let r = headerRow + 1; r < rows.length; r++) {
+        const row = rows[r] || [];
+        const dRaw = rawParseDateCell(row[cols.date]);
+        const code = cols.code >= 0 ? rawNormalizeCode(row[cols.code]) : '';
+        const name = cols.name >= 0 ? String(row[cols.name] == null ? '' : row[cols.name]).trim() : '';
+        const spec = cols.spec >= 0 ? String(row[cols.spec] == null ? '' : row[cols.spec]).trim() : '';
+        if (!code && !name) continue;
+        const rowDate = dRaw || lastDate;
+        if (dRaw) lastDate = dRaw;
+        if (!/^20\d{2}-\d{2}-\d{2}$/.test(rowDate || '')) continue;
+        let qtyNorm = '';
+        if (cols.qty >= 0) {
+          const qn = rawNormalizeNum(row[cols.qty]);
+          const qf = Number(qn);
+          if (!qn || Number.isNaN(qf) || qf <= 0) continue;
+          qtyNorm = qn;
+        }
+        items.push({ rowDate, code, name, spec, qtyNorm });
+      }
+      if (!best || items.length > best.items.length) {
+        best = { sheetName: sName, items };
+      }
+    }
+    if (!best || !best.items.length) {
+      throw new Error('未识别到有效明细行（需含日期、编码/名称、正数量）');
+    }
+    const sigCounts = {};
+    const dateSet = new Set();
+    const monthCounts = {};
+    const itemSigs = best.items.map(it => {
+      dateSet.add(it.rowDate);
+      const m = it.rowDate.slice(0, 7);
+      monthCounts[m] = (monthCounts[m] || 0) + 1;
+      const sig = rawRowSig(it.rowDate, it.code, it.name, it.spec, it.qtyNorm);
+      sigCounts[sig] = (sigCounts[sig] || 0) + 1;
+      return sig;
+    });
+    const dates = Array.from(dateSet).sort();
+    const month = Object.entries(monthCounts).sort((a, b) => (b[1] - a[1]) || b[0].localeCompare(a[0]))[0][0];
+    return {
+      month,
+      sheetName: best.sheetName,
+      items: best.items,
+      itemSigs,
+      snap: {
+        digest: rawBuildDigest(sigCounts),
+        fileName: String(file.name || ''),
+        sheetName: best.sheetName,
+        updatedAt: Date.now(),
+        rowCount: best.items.length,
+        distinctDates: dateSet.size,
+        dateMin: dates[0] || '',
+        dateMax: dates[dates.length - 1] || '',
+        lastAdded: [],
+        sigCounts
+      }
+    };
+  }
+
+  function rawComputeLastAdded(prevSnap, parsed) {
+    const out = [];
+    if (!prevSnap || !prevSnap.sigCounts) return out;
+    const rem = { ...prevSnap.sigCounts };
+    for (let i = 0; i < parsed.itemSigs.length; i++) {
+      const s = parsed.itemSigs[i];
+      if ((rem[s] || 0) > 0) rem[s]--;
+      else if (out.length < 200) {
+        const it = parsed.items[i];
+        out.push({ date: it.rowDate, code: it.code, name: it.name, spec: it.spec, qty: it.qtyNorm });
+      }
+    }
+    return out;
+  }
+
+  function rawFormatDateRange(cur) {
+    if (!cur) return '-';
+    if (cur.dateMin && cur.dateMax) return cur.dateMin === cur.dateMax ? cur.dateMin.slice(5) : `${cur.dateMin.slice(5)}~${cur.dateMax.slice(5)}`;
+    return cur.distinctDates ? `${cur.distinctDates}天` : '-';
+  }
+
+  function openRawBaseModal() {
+    const { overlay, body, hdrActions } = createModalShell('wb-raw-base-modal', '📂 隐藏底表', '', 1020);
+    const btnRefresh = document.createElement('button');
+    btnRefresh.type = 'button';
+    btnRefresh.className = 'btn-sm';
+    btnRefresh.textContent = '🔄 刷新';
+    hdrActions.insertBefore(btnRefresh, hdrActions.firstChild);
+
+    const fileInput = document.createElement('input');
+    fileInput.type = 'file';
+    fileInput.accept = '.xlsx,.xls,.csv';
+    fileInput.style.display = 'none';
+    overlay.appendChild(fileInput);
+
+    let activeCo = 'hjf';
+    let q = '';
+    let expandedKey = '';
+    let pendingTarget = null; // { snapKey, trackId } | { importNew: true }
+    const cache = { hjf: {}, kps: {}, ost: {} };
+
+    const getCfg = (id = activeCo) => RAW_BASE_COMPANIES.find(c => c.id === id) || RAW_BASE_COMPANIES[0];
+
+    const countTracks = (map) => Object.entries(map || {}).reduce((acc, [k, v]) => {
+      const s = rawNormalizeSlot(v, k);
+      return acc + (s ? s.tracks.length : 0);
+    }, 0);
+
+    const render = () => {
+      const cfg = getCfg();
+      const map = cache[cfg.id] || {};
+      const rows = [];
+      for (const [k, raw] of Object.entries(map)) {
+        const slot = rawNormalizeSlot(raw, k);
+        if (!slot) continue;
+        slot.tracks.forEach(tr => {
+          const cur = tr.current || {};
+          const hay = `${slot.dept} ${slot.month} ${tr.sheetName || cur.sheetName || ''} ${cur.fileName || ''}`.toLowerCase();
+          if (q && !hay.includes(q.toLowerCase())) return;
+          rows.push({ snapKey: k, dept: slot.dept, month: slot.month, track: tr, cur });
+        });
+      }
+      rows.sort((a, b) => (Number(b.cur.updatedAt || 0) - Number(a.cur.updatedAt || 0)) || a.dept.localeCompare(b.dept));
+
+      body.innerHTML = `
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <div style="display:flex;gap:4px;">
+            ${RAW_BASE_COMPANIES.map(c => `
+              <button type="button" class="btn-sm wbp-rb-tab" data-co="${c.id}" style="${c.id === activeCo ? 'background:#0f172a;color:#fff;border-color:#0f172a;' : ''}">
+                ${c.label} (${countTracks(cache[c.id])})
+              </button>
+            `).join('')}
+          </div>
+          <input type="text" class="wbp-rb-search" value="${esc(q)}" placeholder="筛选车间 / 文件名 / 工作表" style="flex:1;min-width:160px;height:30px;padding:0 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:12px;">
+          <button type="button" class="btn-sm wbp-rb-import" style="background:#0f766e;color:#fff;border-color:#0f766e;">➕ 导入部门表</button>
+          <button type="button" class="btn-sm wbp-rb-clear" style="color:#b91c1c;border-color:#fca5a5;">🧹 清空</button>
+        </div>
+        ${rows.length ? `
+          <div style="border:1px solid #e2e8f0;border-radius:8px;overflow:auto;">
+            <table style="width:100%;border-collapse:collapse;font-size:12px;">
+              <thead>
+                <tr style="background:#f8fafc;color:#475569;text-align:left;">
+                  <th style="padding:7px 8px;border-bottom:1px solid #e2e8f0;">车间</th>
+                  <th style="padding:7px 8px;border-bottom:1px solid #e2e8f0;">月份</th>
+                  <th style="padding:7px 8px;border-bottom:1px solid #e2e8f0;">工作表</th>
+                  <th style="padding:7px 8px;border-bottom:1px solid #e2e8f0;">文件名</th>
+                  <th style="padding:7px 8px;border-bottom:1px solid #e2e8f0;">行数 / 日期</th>
+                  <th style="padding:7px 8px;border-bottom:1px solid #e2e8f0;">更新时间</th>
+                  <th style="padding:7px 8px;border-bottom:1px solid #e2e8f0;">新增</th>
+                  <th style="padding:7px 8px;border-bottom:1px solid #e2e8f0;text-align:right;">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${rows.map(r => {
+                  const rowKey = `${r.snapKey}::${r.track.id}`;
+                  const added = Array.isArray(r.cur.lastAdded) ? r.cur.lastAdded : [];
+                  const isExp = expandedKey === rowKey;
+                  return `
+                    <tr style="border-bottom:1px solid #f1f5f9;">
+                      <td style="padding:7px 8px;font-weight:700;color:#0f172a;white-space:nowrap;">${esc(r.dept)}</td>
+                      <td style="padding:7px 8px;color:#475569;white-space:nowrap;">${esc(r.month)}</td>
+                      <td style="padding:7px 8px;color:#334155;">${esc(r.track.sheetName || r.cur.sheetName || '-')}</td>
+                      <td style="padding:7px 8px;color:#0f172a;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(r.cur.fileName || '')}">${esc(r.cur.fileName || '-')}</td>
+                      <td style="padding:7px 8px;color:#334155;white-space:nowrap;">${Number(r.cur.rowCount || 0)}行 · ${esc(rawFormatDateRange(r.cur))}</td>
+                      <td style="padding:7px 8px;color:#64748b;white-space:nowrap;">${fmtTime(r.cur.updatedAt)}</td>
+                      <td style="padding:7px 8px;white-space:nowrap;">
+                        ${added.length
+                          ? `<button type="button" class="btn-sm wbp-rb-exp" data-key="${esc(rowKey)}" style="padding:2px 7px;background:#fff1f2;border-color:#fda4af;color:#be123c;font-weight:700;">+${added.length}</button>`
+                          : `<span style="color:#94a3b8;">0</span>`}
+                      </td>
+                      <td style="padding:7px 8px;text-align:right;white-space:nowrap;">
+                        <button type="button" class="btn-sm wbp-rb-replace" data-snap="${esc(r.snapKey)}" data-track="${esc(r.track.id)}" style="padding:2px 8px;">🔄 更换</button>
+                        <button type="button" class="btn-sm wbp-rb-del" data-snap="${esc(r.snapKey)}" data-track="${esc(r.track.id)}" style="padding:2px 8px;color:#b91c1c;border-color:#fecaca;">🗑️</button>
+                      </td>
+                    </tr>
+                    ${isExp && added.length ? `
+                      <tr>
+                        <td colspan="8" style="background:#fff1f2;padding:8px 12px;border-bottom:1px solid #fecdd3;">
+                          <div style="max-height:180px;overflow:auto;">
+                            <table style="width:100%;border-collapse:collapse;font-size:11.5px;">
+                              <thead>
+                                <tr style="color:#9f1239;text-align:left;">
+                                  <th style="padding:3px 6px;">日期</th>
+                                  <th style="padding:3px 6px;">编码</th>
+                                  <th style="padding:3px 6px;">名称</th>
+                                  <th style="padding:3px 6px;">规格</th>
+                                  <th style="padding:3px 6px;">数量</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                ${added.map(it => `
+                                  <tr>
+                                    <td style="padding:2px 6px;white-space:nowrap;font-weight:700;">${esc(it.date || '')}</td>
+                                    <td style="padding:2px 6px;font-family:monospace;">${esc(it.code || '')}</td>
+                                    <td style="padding:2px 6px;">${esc(it.name || '')}</td>
+                                    <td style="padding:2px 6px;color:#64748b;">${esc(it.spec || '')}</td>
+                                    <td style="padding:2px 6px;font-weight:600;">${esc(it.qty || '')}</td>
+                                  </tr>
+                                `).join('')}
+                              </tbody>
+                            </table>
+                          </div>
+                        </td>
+                      </tr>
+                    ` : ''}
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+        ` : `<div style="padding:28px;text-align:center;color:#94a3b8;font-size:13px;">暂无记录</div>`}
+      `;
+
+      body.querySelectorAll('.wbp-rb-tab').forEach(btn => {
+        btn.onclick = () => { activeCo = btn.dataset.co; expandedKey = ''; render(); };
+      });
+      const searchEl = body.querySelector('.wbp-rb-search');
+      if (searchEl) {
+        searchEl.oninput = e => {
+          q = e.target.value;
+          const pos = e.target.selectionStart;
+          render();
+          const next = body.querySelector('.wbp-rb-search');
+          if (next) { next.focus(); try { next.setSelectionRange(pos, pos); } catch (_) {} }
+        };
+      }
+      body.querySelector('.wbp-rb-import').onclick = () => {
+        pendingTarget = { importNew: true };
+        fileInput.value = '';
+        fileInput.click();
+      };
+      body.querySelector('.wbp-rb-clear').onclick = async () => {
+        const cnt = countTracks(cache[cfg.id]);
+        if (!cnt) return toast('暂无记录', 'info');
+        if (!confirm(`确认清空 ${cfg.label} 全部 ${cnt} 张隐藏底表？`)) return;
+        cache[cfg.id] = {};
+        await rawWriteIdb(cfg, {});
+        rawNotifyIframe(cfg);
+        rawPushD1(cfg, {});
+        render();
+        toast(`已清空 ${cfg.label} 隐藏底表`, 'success');
+      };
+      body.querySelectorAll('.wbp-rb-exp').forEach(btn => {
+        btn.onclick = () => {
+          expandedKey = expandedKey === btn.dataset.key ? '' : btn.dataset.key;
+          render();
+        };
+      });
+      body.querySelectorAll('.wbp-rb-replace').forEach(btn => {
+        btn.onclick = () => {
+          pendingTarget = { snapKey: btn.dataset.snap, trackId: btn.dataset.track };
+          fileInput.value = '';
+          fileInput.click();
+        };
+      });
+      body.querySelectorAll('.wbp-rb-del').forEach(btn => {
+        btn.onclick = async () => {
+          const snapKey = btn.dataset.snap;
+          const trackId = btn.dataset.track;
+          const nextMap = { ...(cache[cfg.id] || {}) };
+          const slot = rawNormalizeSlot(nextMap[snapKey], snapKey);
+          if (!slot) return;
+          const left = slot.tracks.filter(t => t.id !== trackId);
+          if (!left.length) delete nextMap[snapKey];
+          else nextMap[snapKey] = { ...slot, tracks: left };
+          cache[cfg.id] = nextMap;
+          await rawWriteIdb(cfg, nextMap);
+          rawNotifyIframe(cfg);
+          rawPushD1(cfg, nextMap);
+          render();
+          toast('已删除记录', 'success');
+        };
+      });
+    };
+
+    fileInput.onchange = async () => {
+      const file = fileInput.files && fileInput.files[0];
+      if (!file || !pendingTarget) return;
+      const target = pendingTarget;
+      pendingTarget = null;
+      const cfg = getCfg();
+      try {
+        const parsed = await parseExcelToRawSnap(file);
+        const nextMap = { ...(cache[cfg.id] || {}) };
+        if (target.importNew) {
+          const guessDept = String(file.name || '').replace(/\.(xlsx|xls|csv)$/i, '').replace(/[_-]?\d{6,8}.*$/, '').trim();
+          const dept = String(prompt('输入车间名称：', guessDept) || '').trim();
+          if (!dept) return;
+          const snapKey = `${dept}::${parsed.month}`;
+          const existing = rawNormalizeSlot(nextMap[snapKey], snapKey);
+          if (!existing) {
+            nextMap[snapKey] = { dept, month: parsed.month, tracks: [{ id: 't0', sheetName: parsed.sheetName, current: parsed.snap, previous: null }] };
+            toast(`已录入 ${dept}（${parsed.snap.rowCount}行）`, 'success');
+          } else {
+            let tIdx = existing.tracks.findIndex(t => t.sheetName && t.sheetName === parsed.sheetName);
+            if (tIdx < 0 && existing.tracks.length < 3) {
+              existing.tracks.push({ id: `t${existing.tracks.length}`, sheetName: parsed.sheetName, current: parsed.snap, previous: null });
+              nextMap[snapKey] = existing;
+              toast(`已新增 ${dept} 分表 ${parsed.sheetName}（${parsed.snap.rowCount}行）`, 'success');
+            } else {
+              if (tIdx < 0) tIdx = 0;
+              const prev = existing.tracks[tIdx].current;
+              const added = prev.digest === parsed.snap.digest ? [] : rawComputeLastAdded(prev, parsed);
+              parsed.snap.lastAdded = added;
+              existing.tracks[tIdx] = { ...existing.tracks[tIdx], sheetName: parsed.sheetName, previous: prev, current: parsed.snap };
+              nextMap[snapKey] = existing;
+              expandedKey = added.length ? `${snapKey}::${existing.tracks[tIdx].id}` : '';
+              toast(`已更新 ${dept}（${parsed.snap.rowCount}行，新增${added.length}项）`, 'success');
+            }
+          }
+        } else {
+          const slot = rawNormalizeSlot(nextMap[target.snapKey], target.snapKey);
+          if (!slot) return;
+          const tIdx = slot.tracks.findIndex(t => t.id === target.trackId);
+          if (tIdx < 0) return;
+          const prev = slot.tracks[tIdx].current;
+          const added = prev.digest === parsed.snap.digest ? [] : rawComputeLastAdded(prev, parsed);
+          parsed.snap.lastAdded = added;
+          slot.tracks[tIdx] = { ...slot.tracks[tIdx], sheetName: parsed.sheetName || slot.tracks[tIdx].sheetName, previous: prev, current: parsed.snap };
+          nextMap[target.snapKey] = slot;
+          expandedKey = added.length ? `${target.snapKey}::${target.trackId}` : '';
+          toast(`已更换 ${slot.dept}（${parsed.snap.rowCount}行，新增${added.length}项）`, 'success');
+        }
+        cache[cfg.id] = nextMap;
+        await rawWriteIdb(cfg, nextMap);
+        rawNotifyIframe(cfg);
+        rawPushD1(cfg, nextMap);
+        render();
+      } catch (err) {
+        toast(String(err && err.message || err), 'error');
+      }
+    };
+
+    const loadAll = async (pullCloud) => {
+      await Promise.all(RAW_BASE_COMPANIES.map(async c => {
+        const local = await rawReadIdb(c);
+        cache[c.id] = local || {};
+        if (pullCloud || countTracks(local) === 0) {
+          const remote = await rawPullD1(c);
+          if (remote) {
+            const merged = rawMergeSnaps(cache[c.id], remote);
+            cache[c.id] = merged;
+            await rawWriteIdb(c, merged).catch(() => {});
+          }
+        }
+      }));
+      if (document.getElementById('wb-raw-base-modal')) render();
+    };
+
+    btnRefresh.onclick = async () => {
+      btnRefresh.disabled = true;
+      btnRefresh.textContent = '⏳ 刷新中';
+      await loadAll(true);
+      btnRefresh.disabled = false;
+      btnRefresh.textContent = '🔄 刷新';
+      toast('已同步最新隐藏底表', 'success');
+    };
+
+    render();
+    loadAll(false);
+  }
+
   // 被动按钮点击热区采集 + 手机收件箱轻轮询 + 垃圾桶角标同步
   if (typeof document !== 'undefined' && !global.__wbPowerSuiteBound) {
     global.__wbPowerSuiteBound = true;
@@ -1240,6 +1874,7 @@
     openDailyHealthRadarModal,
     openMobileInboxModal,
     openTrashBinModal,
+    openRawBaseModal,
     syncTrashBadges,
     pollMobileInbox
   };
