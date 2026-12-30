@@ -408,13 +408,23 @@ function walkJs(dir) {
   console.log('[Iron 5/8] AI two-tier failover + top smart router + D1 history/quota hooks PASSED');
 }
 
-// 6. 删除线文本保留（不吞字）守卫
+// 6. 删除线原样保留铁律（严禁在复制/粘贴/导出时剥离删除线）
 {
   const coreSrc = fs.readFileSync('core_utils.js', 'utf8');
-  const engSrc = fs.readFileSync('shared_ledger_engine.js', 'utf8');
-  const combined = coreSrc + '\n' + engSrc + '\n' + fs.readFileSync('hjf_lab_embed.html', 'utf8');
-  assert.ok(/line-through|<del|<s\b/i.test(combined), 'Paste sanitizer must strip strikethrough formatting while preserving text');
-  console.log('[Iron 6/8] Strikethrough text-preservation guard PASSED');
+  assert.ok(!coreSrc.includes('text-decoration:none'), 'core_utils.js must NOT force text-decoration:none on copied HTML');
+  assert.ok(!coreSrc.includes('strike: false'), 'core_utils.js must NOT override ExcelJS font.strike to false');
+  assert.ok(!coreSrc.includes('stripStrikethroughText') && !coreSrc.includes('stripStrikethroughHtml'), 'core_utils.js must NOT strip strikethrough');
+  assert.ok(coreSrc.includes('strikeMatrix = null') && coreSrc.includes('<s>${Utils.escHtml(s)}</s>'), 'copyAsTSV must emit <s> and line-through when strikeMatrix marks cells');
+  assert.ok(coreSrc.includes("rows, '_strikeMap'"), 'readSpreadsheet must extract SheetJS font.strike flags');
+  for (const emb of ['hjf_lab_embed.html', 'kps_lab_embed.html', 'ost_lab_embed.html']) {
+    const s = fs.readFileSync(emb, 'utf8');
+    assert.ok(!s.includes('"text-decoration:none"'), `${emb}: buildHjfCopyPayload must NOT inject text-decoration:none`);
+    assert.ok(!s.includes('[\\u0334-\\u0338'), `${emb}: must NOT strip Unicode combining strikethrough`);
+  }
+  const ysSrc = fs.readFileSync('modules/mod_yellow_slip.js', 'utf8');
+  assert.ok(!ysSrc.includes('cleanStrikeHtml') && !ysSrc.includes('cleanStrike('), 'mod_yellow_slip.js must NOT strip strikethrough on paste');
+  assert.ok(ysSrc.includes('strikeClasses') && ysSrc.includes('attachExcelJsStrikeMap') && ysSrc.includes('strikeHjf: state.strikeHjf'), 'mod_yellow_slip.js must capture, persist, render, and copy strikethrough');
+  console.log('[Iron 6/8] Strikethrough preservation guard PASSED (core_utils/HJF/KPS/OST/yellow_slip)');
 }
 
 // 7. 严格 5 次重复记忆铁律 + 热区追踪 + 四大中枢（wb_power_suite / m.html / snapshots / mobile-inbox）校验

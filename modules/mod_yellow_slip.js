@@ -248,17 +248,20 @@
     // ① HJF 台账（16列原序锁死）
     rows: [],
     origRecHjf: [],
+    strikeHjf: [],
     hasHeaderInSource: false,
     sourceName: '',
     // ② OST 台账（16列原序锁死）
     ostRows: [],
     origRecOst: [],
+    strikeOst: [],
     ostHasHeader: false,
     ostSourceName: '',
     // ③ 不在帐台账（100%保留原表全部列与原行序，自动定位单号/编码/日期/回收列并回填「是」）
     offTableHeaders: [],
     offTableRows: [],
     origRecOff: [],
+    strikeOff: [],
     offTableMeta: { docCol: -1, codeCol: -1, dateCol: -1, deptCol: -1, nameCol: -1, delivCol: -1, recCol: -1, hasHeader: true },
     offTableSourceName: '',
     offManualRecRows: {}, // { rowIdx: true }
@@ -396,15 +399,18 @@
   function resetStateForCompanySwitch() {
     state.rows = [];
     state.origRecHjf = [];
+    state.strikeHjf = [];
     state.hasHeaderInSource = false;
     state.sourceName = '';
     state.ostRows = [];
     state.origRecOst = [];
+    state.strikeOst = [];
     state.ostHasHeader = false;
     state.ostSourceName = '';
     state.offTableHeaders = [];
     state.offTableRows = [];
     state.origRecOff = [];
+    state.strikeOff = [];
     state.offTableMeta = { docCol: -1, codeCol: -1, dateCol: -1, deptCol: -1, nameCol: -1, delivCol: -1, recCol: -1, hasHeader: true };
     state.offTableSourceName = '';
     state.offManualRecRows = {};
@@ -431,15 +437,18 @@
     WB.Store.save(getYellowStoreKey(), {
       rows: state.rows,
       origRecHjf: state.origRecHjf,
+      strikeHjf: state.strikeHjf,
       hasHeaderInSource: state.hasHeaderInSource,
       sourceName: state.sourceName,
       ostRows: state.ostRows,
       origRecOst: state.origRecOst,
+      strikeOst: state.strikeOst,
       ostHasHeader: state.ostHasHeader,
       ostSourceName: state.ostSourceName,
       offTableHeaders: state.offTableHeaders,
       offTableRows: state.offTableRows,
       origRecOff: state.origRecOff,
+      strikeOff: state.strikeOff,
       offTableMeta: state.offTableMeta,
       offTableSourceName: state.offTableSourceName,
       offManualRecRows: state.offManualRecRows,
@@ -466,15 +475,18 @@
     if (saved && !state.scanning) {
       state.rows = saved.rows || [];
       state.origRecHjf = saved.origRecHjf || state.rows.map(r => U.cleanStr(r[13]));
+      state.strikeHjf = Array.isArray(saved.strikeHjf) ? saved.strikeHjf : [];
       state.hasHeaderInSource = !!saved.hasHeaderInSource;
       state.sourceName = saved.sourceName || '';
       state.ostRows = saved.ostRows || [];
       state.origRecOst = saved.origRecOst || state.ostRows.map(r => U.cleanStr(r[13]));
+      state.strikeOst = Array.isArray(saved.strikeOst) ? saved.strikeOst : [];
       state.ostHasHeader = !!saved.ostHasHeader;
       state.ostSourceName = saved.ostSourceName || '';
       state.offTableHeaders = saved.offTableHeaders || [];
       state.offTableRows = saved.offTableRows || [];
       state.origRecOff = saved.origRecOff || [];
+      state.strikeOff = Array.isArray(saved.strikeOff) ? saved.strikeOff : [];
       state.offTableMeta = saved.offTableMeta || { docCol: -1, codeCol: -1, dateCol: -1, deptCol: -1, nameCol: -1, delivCol: -1, recCol: -1, hasHeader: true };
       state.offTableSourceName = saved.offTableSourceName || '';
       state.offManualRecRows = saved.offManualRecRows || {};
@@ -561,16 +573,26 @@
         break;
       }
     }
+    const rawStrikeMap = (aoa && Array.isArray(aoa._strikeMap)) ? aoa._strikeMap : null;
     let dataRows = hdrIdx >= 0 ? aoa.slice(hdrIdx + 1) : aoa.slice(0);
+    let dataStrikes = rawStrikeMap ? (hdrIdx >= 0 ? rawStrikeMap.slice(hdrIdx + 1) : rawStrikeMap.slice(0)) : null;
     while (dataRows.length > 0) {
       const last = dataRows[dataRows.length - 1];
       const firstCell = U.cleanStr(last[0]);
       if (firstCell === '合计' || firstCell === '总计' || last.every(v => !U.cleanStr(v))) {
         dataRows.pop();
+        if (dataStrikes) dataStrikes.pop();
       } else break;
     }
 
+    const packStrikeRow = (sRow, mapIndices) => {
+      if (!sRow) return null;
+      const out = mapIndices.map(srcIdx => (srcIdx >= 0 ? !!sRow[srcIdx] : false));
+      return out.some(Boolean) ? out : null;
+    };
+
     const rows16 = [];
+    const strikeRows16 = [];
     const origRowIndices = [];
     let origRecCol = 14;
     const baseExcelRow = hdrIdx >= 0 ? hdrIdx + 2 : 1; // 1-indexed first data row in Excel
@@ -599,6 +621,7 @@
         const r = dataRows[ri];
         if (r.every(v => !U.cleanStr(v))) continue;
         origRowIndices.push(baseExcelRow + ri);
+        strikeRows16.push(dataStrikes ? packStrikeRow(dataStrikes[ri], idxMap) : null);
         rows16.push([
           idxMap[0] >= 0 ? U.cleanStr(r[idxMap[0]]) : '',
           idxMap[1] >= 0 ? U.cleanStr(r[idxMap[1]]) : '',
@@ -629,6 +652,9 @@
       }
       const isKps14NoHdr = cckpAtCol0 > 0 || (companyMode === 'kps' && docAtCol0 > docAtCol1);
       const is13ColNoOrg = !isKps14NoHdr && docAtCol0 > docAtCol1;
+      const kpsIdx = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 9, 10, 11, -1, 13];
+      const ostIdx = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, -1, -1];
+      const defIdx = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
       if (isKps14NoHdr) origRecCol = 12;
       else if (is13ColNoOrg) origRecCol = 13;
       for (let ri = 0; ri < dataRows.length; ri++) {
@@ -636,6 +662,7 @@
         if (r.every(v => !U.cleanStr(v))) continue;
         origRowIndices.push(baseExcelRow + ri);
         if (isKps14NoHdr) {
+          strikeRows16.push(dataStrikes ? packStrikeRow(dataStrikes[ri], kpsIdx) : null);
           rows16.push([
             'PT. KARUNIA PERMAI SENTOSA', U.cleanStr(r[0]), U.formatDate(r[1]), U.cleanStr(r[2]),
             U.cleanStr(r[3]), U.cleanStr(r[4]), U.formatCode(String(r[5] ?? '').replace(/^'+/, '')), U.cleanStr(r[6]),
@@ -643,6 +670,7 @@
             U.cleanStr(r[10]), U.cleanStr(r[11]), '', U.cleanStr(r[13])
           ]);
         } else if (is13ColNoOrg) {
+          strikeRows16.push(dataStrikes ? packStrikeRow(dataStrikes[ri], ostIdx) : null);
           rows16.push([
             '', U.cleanStr(r[0]), U.formatDate(r[1]), U.cleanStr(r[2]),
             U.cleanStr(r[3]), U.cleanStr(r[4]), U.formatCode(String(r[5] ?? '').replace(/^'+/, '')), U.cleanStr(r[6]),
@@ -650,6 +678,7 @@
             U.cleanStr(r[11]), U.cleanStr(r[12]), '', ''
           ]);
         } else {
+          strikeRows16.push(dataStrikes ? packStrikeRow(dataStrikes[ri], defIdx) : null);
           rows16.push([
             U.cleanStr(r[0]), U.cleanStr(r[1]), U.formatDate(r[2]), U.cleanStr(r[3]),
             U.cleanStr(r[4]), U.cleanStr(r[5]), U.formatCode(String(r[6] ?? '').replace(/^'+/, '')), U.cleanStr(r[7]),
@@ -659,7 +688,7 @@
         }
       }
     }
-    return { rows16, hasHeader: hdrIdx >= 0, origRowIndices, origRecCol, hdrRow1: hdrIdx >= 0 ? hdrIdx + 1 : 0 };
+    return { rows16, strikeRows16, hasHeader: hdrIdx >= 0, origRowIndices, origRecCol, hdrRow1: hdrIdx >= 0 ? hdrIdx + 1 : 0 };
   }
 
   function detectTableSystem(aoa, fileName) {
@@ -810,19 +839,25 @@
       }
     }
 
+    const rawStrikeMap = (aoa && Array.isArray(aoa._strikeMap)) ? aoa._strikeMap : null;
     const rawSlice = hdrIdx >= 0 ? aoa.slice(hdrIdx + 1) : aoa.slice(0);
+    const rawStrikeSlice = rawStrikeMap ? (hdrIdx >= 0 ? rawStrikeMap.slice(hdrIdx + 1) : rawStrikeMap.slice(0)) : null;
     const baseExcelRow = hdrIdx >= 0 ? hdrIdx + 2 : 1;
     while (rawSlice.length > 0) {
       const last = rawSlice[rawSlice.length - 1];
       const firstCell = U.cleanStr(last[0]);
-      if (firstCell === '合计' || firstCell === '总计' || last.every(v => !U.cleanStr(v))) rawSlice.pop();
-      else break;
+      if (firstCell === '合计' || firstCell === '总计' || last.every(v => !U.cleanStr(v))) {
+        rawSlice.pop();
+        if (rawStrikeSlice) rawStrikeSlice.pop();
+      } else break;
     }
     const dataRows = [];
+    const dataStrikes = [];
     const offOrigRowIndices = [];
     for (let ri = 0; ri < rawSlice.length; ri++) {
       if (rawSlice[ri].every(v => !U.cleanStr(v))) continue;
       dataRows.push(rawSlice[ri]);
+      dataStrikes.push(rawStrikeSlice && rawStrikeSlice[ri] ? rawStrikeSlice[ri] : null);
       offOrigRowIndices.push(baseExcelRow + ri);
     }
 
@@ -861,6 +896,11 @@
       });
       return arr;
     });
+    const normStrikes = dataStrikes.map(sr => {
+      if (!sr) return null;
+      const arr = Array.from({ length: headers.length }, (_, i) => !!sr[i]);
+      return arr.some(Boolean) ? arr : null;
+    });
 
     if (file && /\.xlsx$/i.test(file.name)) {
       try {
@@ -881,6 +921,7 @@
     state.offTableHeaders = headers;
     state.offTableRows = normRows;
     state.origRecOff = normRows.map(r => U.cleanStr(r[recCol]));
+    state.strikeOff = normStrikes;
     state.offTableMeta = { docCol, codeCol, dateCol, deptCol, nameCol, qtyCol, unitCol, delivCol, recCol, hasHeader: hdrIdx >= 0 };
     state.offTableSourceName = file.name;
     state.offManualRecRows = {};
@@ -897,12 +938,41 @@
     U.toast(`不在帐表载入成功：${normRows.length} 行（${infoParts}）`, 'success');
   }
 
+  /** 若 SheetJS 未返回删除线样式，使用 ExcelJS 从原 .xlsx 读取 cell.font.strike 挂到 aoa._strikeMap */
+  async function attachExcelJsStrikeMap(file, sheetName, aoa) {
+    if (!file || !/\.xlsx$/i.test(file.name || '') || !aoa || Array.isArray(aoa._strikeMap) || !window.ExcelJS) return;
+    try {
+      const buf = await file.arrayBuffer();
+      const wb = new window.ExcelJS.Workbook();
+      await wb.xlsx.load(buf);
+      const ws = (sheetName && wb.getWorksheet(sheetName)) || wb.worksheets[0];
+      if (!ws) return;
+      const sMap = [];
+      let anyStrike = false;
+      ws.eachRow({ includeEmpty: false }, (row, rNum) => {
+        const rr = rNum - 1;
+        if (rr < 0 || rr >= aoa.length) return;
+        row.eachCell({ includeEmpty: false }, (cell, cNum) => {
+          if (cell && cell.font && cell.font.strike) {
+            if (!sMap[rr]) sMap[rr] = [];
+            sMap[rr][cNum - 1] = true;
+            anyStrike = true;
+          }
+        });
+      });
+      if (anyStrike) {
+        try { Object.defineProperty(aoa, '_strikeMap', { value: sMap, enumerable: false, configurable: true }); } catch (_) { aoa._strikeMap = sMap; }
+      }
+    } catch (_) {}
+  }
+
   /** 支持分别或自动路由导入 HJF / OST / 不在帐三份黄单追踪表 */
   async function loadYellowTable(file, forcedTarget = 'auto') {
     const parsed = await U.readSpreadsheet(file);
     const sn = parsed.sheetNames[0];
     const aoa = parsed.sheets[sn] || [];
     if (aoa.length === 0) throw new Error('黄单追踪表为空');
+    await attachExcelJsStrikeMap(file, sn, aoa);
 
     const target = forcedTarget === 'auto' ? detectTableSystem(aoa, file.name) : forcedTarget;
     if (target === 'off') {
@@ -910,7 +980,7 @@
       return;
     }
 
-    const { rows16, hasHeader, origRowIndices, origRecCol, hdrRow1 } = parseRows16FromAoa(aoa);
+    const { rows16, strikeRows16, hasHeader, origRowIndices, origRecCol, hdrRow1 } = parseRows16FromAoa(aoa);
     let rawMeta = null;
     if (file && /\.xlsx$/i.test(file.name)) {
       try {
@@ -929,6 +999,7 @@
       rawXlsxMeta.ost = rawMeta;
       state.ostRows = rows16;
       state.origRecOst = rows16.map(r => U.cleanStr(r[13]));
+      state.strikeOst = strikeRows16 || [];
       state.ostHasHeader = hasHeader;
       state.ostSourceName = file.name;
       state.activeTab = 'ost';
@@ -936,6 +1007,7 @@
       rawXlsxMeta.hjf = rawMeta;
       state.rows = rows16;
       state.origRecHjf = rows16.map(r => U.cleanStr(r[13]));
+      state.strikeHjf = strikeRows16 || [];
       state.hasHeaderInSource = hasHeader;
       state.sourceName = file.name;
       state.activeTab = 'hjf';
@@ -947,43 +1019,96 @@
     U.toast(`${label} 载入成功：共 ${rows16.length} 行（${hasHeader ? '带表头' : '无表头直读，零吞行'}）`, 'success');
   }
 
-  /** 解析从 WPS 金山文档 / Excel 复制的 HTML 表格或 TSV 文本为二维数组（保留前导0，支持单元格内换行） */
+  /** 解析从 WPS 金山文档 / Excel 复制的 HTML 表格或 TSV 文本为二维数组（保留前导0、多行单元格及删除线标记 _strikeMap） */
   function parseClipboardTableToAoa(plainText, htmlText = '') {
-    const cleanStrike = s => (U.stripStrikethroughText ? U.stripStrikethroughText(s) : String(s ?? '').replace(/[\u0334-\u0338\u20d2\u20d3\u20eb]/g, ''));
-    const cleanStrikeHtml = h => (U.stripStrikethroughHtml ? U.stripStrikethroughHtml(h) : String(h ?? '').replace(/<\/?(?:s|del|strike)\b[^>]*>/gi, '').replace(/text-decoration(?:-line)?\s*:\s*[^;"']*line-through[^;"']*/gi, 'text-decoration:none;text-decoration-line:none').replace(/[\u0334-\u0338\u20d2\u20d3\u20eb]/g, ''));
     if (htmlText && /<table[\s>]/i.test(htmlText)) {
       try {
-        const doc = new DOMParser().parseFromString(cleanStrikeHtml(htmlText), 'text/html');
+        const doc = new DOMParser().parseFromString(htmlText, 'text/html');
+        // 解析 Excel/WPS <style> 中带 line-through 的类名（如 .xl65 { text-decoration: line-through; }）
+        const strikeClasses = new Set();
+        doc.querySelectorAll('style').forEach(st => {
+          const css = st.textContent || '';
+          const ruleRe = /([^{}]+)\{([^{}]*)\}/g;
+          let m;
+          while ((m = ruleRe.exec(css))) {
+            const decl = m[2] || '';
+            if (!/text-decoration(?:-line)?\s*:[^;]*line-through/i.test(decl)) continue;
+            (m[1] || '').split(',').forEach(sel => {
+              const clsMatches = sel.match(/\.([A-Za-z0-9_-]+)/g) || [];
+              clsMatches.forEach(cm => strikeClasses.add(cm.slice(1)));
+            });
+          }
+        });
+        const hasElStrike = (el, fallback = false) => {
+          if (!el) return fallback;
+          const stAttr = (el.getAttribute && el.getAttribute('style')) || '';
+          if (/text-decoration(?:-line)?\s*:[^;]*line-through/i.test(stAttr)) return true;
+          if (/text-decoration(?:-line)?\s*:\s*none/i.test(stAttr)) return false;
+          if (el.classList) {
+            for (const cls of el.classList) {
+              if (strikeClasses.has(cls)) return true;
+            }
+          }
+          return fallback;
+        };
         const trs = Array.from(doc.querySelectorAll('tr'));
         if (trs.length > 0) {
           const grid = [];
+          const strikeGrid = [];
+          let anyStrike = false;
           for (let r = 0; r < trs.length; r++) {
             if (!grid[r]) grid[r] = [];
+            if (!strikeGrid[r]) strikeGrid[r] = [];
+            const trStrike = hasElStrike(trs[r], false);
             let c = 0;
             const tds = Array.from(trs[r].querySelectorAll('td,th'));
             for (const td of tds) {
               while (grid[r][c] !== undefined) c++;
               const rs = Math.max(1, Math.min(200, parseInt(td.getAttribute('rowspan') || '1', 10) || 1));
               const cs = Math.max(1, Math.min(30, parseInt(td.getAttribute('colspan') || '1', 10) || 1));
-              const txt = cleanStrike(td.textContent || '').replace(/\u00a0/g, ' ').trim();
+              const txt = (td.textContent || '').replace(/\u00a0/g, ' ').trim();
+              let isStruck = hasElStrike(td, trStrike);
+              if (!isStruck && /[\u0334-\u0338\u20d2\u20d3\u20eb]/.test(txt)) isStruck = true;
+              if (!isStruck && td.querySelector('s, del, strike, [style*="line-through"]')) isStruck = true;
+              if (!isStruck && strikeClasses.size) {
+                const desc = td.querySelectorAll('[class]');
+                for (const d of desc) {
+                  if (hasElStrike(d, false)) { isStruck = true; break; }
+                }
+              }
+              if (isStruck) anyStrike = true;
               for (let dr = 0; dr < rs; dr++) {
                 const rr = r + dr;
                 if (!grid[rr]) grid[rr] = [];
+                if (!strikeGrid[rr]) strikeGrid[rr] = [];
                 for (let dc = 0; dc < cs; dc++) {
-                  if (grid[rr][c + dc] === undefined) grid[rr][c + dc] = txt;
+                  if (grid[rr][c + dc] === undefined) {
+                    grid[rr][c + dc] = txt;
+                    strikeGrid[rr][c + dc] = isStruck;
+                  }
                 }
               }
               c += cs;
             }
           }
-          const aoa = grid
-            .map(row => Array.from({ length: row.length }, (_, idx) => (row[idx] === undefined ? '' : row[idx])))
-            .filter(cells => cells.some(v => v !== ''));
-          if (aoa.length > 0) return aoa;
+          const aoa = [];
+          const outStrike = [];
+          for (let r = 0; r < grid.length; r++) {
+            const cells = Array.from({ length: grid[r].length }, (_, idx) => (grid[r][idx] === undefined ? '' : grid[r][idx]));
+            if (!cells.some(v => v !== '')) continue;
+            aoa.push(cells);
+            outStrike.push(Array.from({ length: cells.length }, (_, idx) => !!(strikeGrid[r] && strikeGrid[r][idx])));
+          }
+          if (aoa.length > 0) {
+            if (anyStrike) {
+              try { Object.defineProperty(aoa, '_strikeMap', { value: outStrike, enumerable: false, configurable: true }); } catch (_) { aoa._strikeMap = outStrike; }
+            }
+            return aoa;
+          }
         }
       } catch (_) {}
     }
-    const text = cleanStrike(plainText).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    const text = String(plainText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
     if (!text.trim()) return [];
     // 标准 TSV 解析器（兼容带双引号包裹的多行单元格）
     const rows = [];
@@ -1028,13 +1153,15 @@
       await loadOffLedgerTable(fakeFile, { sheetNames: ['Sheet1'], sheets: { Sheet1: aoa } });
       return;
     }
-    const { rows16, hasHeader } = parseRows16FromAoa(aoa);
+    const { rows16, strikeRows16, hasHeader } = parseRows16FromAoa(aoa);
     if (!rows16.length) throw new Error('未解析到有效数据行');
     const stamp = new Date().toTimeString().slice(0, 5);
     const labelName = `${sourceName} (${stamp})`;
     const isOst = target === 'ost';
     const existingRows = isOst ? state.ostRows : state.rows;
     const existingOrig = isOst ? state.origRecOst : state.origRecHjf;
+    const existingStrike = isOst ? (state.strikeOst || []) : (state.strikeHjf || []);
+    const incomingStrike = Array.isArray(strikeRows16) ? strikeRows16 : [];
 
     // 智能判断：如果用户只复制了少量新增行（且大部分单号不在旧表里），自动增量追加并防重；整表复制则直接覆盖更新
     let useAppend = mode === 'append';
@@ -1054,7 +1181,9 @@
       const incomingSeen = new Map();
       const toAdd = [];
       const toAddOrig = [];
-      for (const r of rows16) {
+      const toAddStrike = [];
+      for (let i = 0; i < rows16.length; i++) {
+        const r = rows16[i];
         const k = rowKey(r);
         const seen = (incomingSeen.get(k) || 0) + 1;
         incomingSeen.set(k, seen);
@@ -1064,28 +1193,34 @@
         }
         toAdd.push(r);
         toAddOrig.push(U.cleanStr(r[13]));
+        toAddStrike.push(incomingStrike[i] || null);
       }
       addedCnt = toAdd.length;
+      const paddedExistingStrike = Array.from({ length: existingRows.length }, (_, idx) => existingStrike[idx] || null);
       if (isOst) {
         state.ostRows = [...existingRows, ...toAdd];
         state.origRecOst = [...existingOrig, ...toAddOrig];
+        state.strikeOst = [...paddedExistingStrike, ...toAddStrike];
         state.ostSourceName = labelName;
         state.activeTab = 'ost';
       } else {
         state.rows = [...existingRows, ...toAdd];
         state.origRecHjf = [...existingOrig, ...toAddOrig];
+        state.strikeHjf = [...paddedExistingStrike, ...toAddStrike];
         state.sourceName = labelName;
         state.activeTab = 'hjf';
       }
     } else if (isOst) {
       state.ostRows = rows16;
       state.origRecOst = rows16.map(r => U.cleanStr(r[13]));
+      state.strikeOst = incomingStrike;
       state.ostHasHeader = hasHeader;
       state.ostSourceName = labelName;
       state.activeTab = 'ost';
     } else {
       state.rows = rows16;
       state.origRecHjf = rows16.map(r => U.cleanStr(r[13]));
+      state.strikeHjf = incomingStrike;
       state.hasHeaderInSource = hasHeader;
       state.sourceName = labelName;
       state.activeTab = 'hjf';
@@ -1457,12 +1592,13 @@
         state.sourceName || `共 ${state.rows.length} 行出库黄单记录`,
         state.rows.length,
         'ys_hjf_table',
-        { rows: state.rows, origRecHjf: state.origRecHjf, sourceName: state.sourceName, hasHeaderInSource: state.hasHeaderInSource }
+        { rows: state.rows, origRecHjf: state.origRecHjf, strikeHjf: state.strikeHjf, sourceName: state.sourceName, hasHeaderInSource: state.hasHeaderInSource }
       );
     }
     rawXlsxMeta.hjf = null;
     state.rows = [];
     state.origRecHjf = [];
+    state.strikeHjf = [];
     state.sourceName = '';
     state.hasHeaderInSource = false;
     state.page = 1;
@@ -1477,12 +1613,13 @@
         state.ostSourceName || `共 ${state.ostRows.length} 行`,
         state.ostRows.length,
         'ys_ost_table',
-        { ostRows: state.ostRows, origRecOst: state.origRecOst, ostSourceName: state.ostSourceName, ostHasHeader: state.ostHasHeader }
+        { ostRows: state.ostRows, origRecOst: state.origRecOst, strikeOst: state.strikeOst, ostSourceName: state.ostSourceName, ostHasHeader: state.ostHasHeader }
       );
     }
     rawXlsxMeta.ost = null;
     state.ostRows = [];
     state.origRecOst = [];
+    state.strikeOst = [];
     state.ostSourceName = '';
     state.ostHasHeader = false;
     state.page = 1;
@@ -1497,13 +1634,14 @@
         state.offTableSourceName || `共 ${state.offTableRows.length} 行`,
         state.offTableRows.length,
         'ys_off_table',
-        { offTableHeaders: state.offTableHeaders, offTableRows: state.offTableRows, origRecOff: state.origRecOff, offTableSourceName: state.offTableSourceName, offManualRecRows: state.offManualRecRows, offReasons: state.offReasons }
+        { offTableHeaders: state.offTableHeaders, offTableRows: state.offTableRows, origRecOff: state.origRecOff, strikeOff: state.strikeOff, offTableSourceName: state.offTableSourceName, offManualRecRows: state.offManualRecRows, offReasons: state.offReasons }
       );
     }
     rawXlsxMeta.off = null;
     state.offTableHeaders = [];
     state.offTableRows = [];
     state.origRecOff = [];
+    state.strikeOff = [];
     state.offTableSourceName = '';
     state.offManualRecRows = {};
     state.offReasons = {};
@@ -1558,9 +1696,9 @@
         totalCnt,
         'ys_all',
         {
-          rows: state.rows, origRecHjf: state.origRecHjf, sourceName: state.sourceName, hasHeaderInSource: state.hasHeaderInSource,
-          ostRows: state.ostRows, origRecOst: state.origRecOst, ostSourceName: state.ostSourceName, ostHasHeader: state.ostHasHeader,
-          offTableHeaders: state.offTableHeaders, offTableRows: state.offTableRows, origRecOff: state.origRecOff, offTableSourceName: state.offTableSourceName,
+          rows: state.rows, origRecHjf: state.origRecHjf, strikeHjf: state.strikeHjf, sourceName: state.sourceName, hasHeaderInSource: state.hasHeaderInSource,
+          ostRows: state.ostRows, origRecOst: state.origRecOst, strikeOst: state.strikeOst, ostSourceName: state.ostSourceName, ostHasHeader: state.ostHasHeader,
+          offTableHeaders: state.offTableHeaders, offTableRows: state.offTableRows, origRecOff: state.origRecOff, strikeOff: state.strikeOff, offTableSourceName: state.offTableSourceName,
           offManualRecRows: state.offManualRecRows, offReasons: state.offReasons,
           scannedPdfNames: state.scannedPdfNames, recoveredArr: Array.from(state.recoveredSet),
           ostRecoveredList: state.ostRecoveredList, offLedgerList: state.offLedgerList,
@@ -1569,9 +1707,9 @@
       );
     }
     rawXlsxMeta.hjf = null; rawXlsxMeta.ost = null; rawXlsxMeta.off = null;
-    state.rows = []; state.origRecHjf = []; state.sourceName = '';
-    state.ostRows = []; state.origRecOst = []; state.ostSourceName = '';
-    state.offTableHeaders = []; state.offTableRows = []; state.origRecOff = []; state.offTableSourceName = '';
+    state.rows = []; state.origRecHjf = []; state.strikeHjf = []; state.sourceName = '';
+    state.ostRows = []; state.origRecOst = []; state.strikeOst = []; state.ostSourceName = '';
+    state.offTableHeaders = []; state.offTableRows = []; state.origRecOff = []; state.strikeOff = []; state.offTableSourceName = '';
     state.offManualRecRows = {}; state.offReasons = {};
     state.scannedPdfNames = [];
     state.recoveredSet = new Set();
@@ -5700,14 +5838,17 @@
     const isOst13Layout = rows => rows.length > 0 && rows.every(r => !U.cleanStr(r[0]) && !U.cleanStr(r[14]) && !U.cleanStr(r[15]));
     const useKps14Main = companyMode === 'kps' && state.activeTab === 'hjf';
 
+    const mapStrikeRowKps14 = sr => sr ? [sr[1], sr[2], sr[3], sr[4], sr[5], sr[6], sr[7], sr[8], sr[9], sr[11], sr[12], sr[13], sr[10], sr[15]] : null;
     const btnCopyCol = root.querySelector('#y-copy-col');
     if (btnCopyCol) {
       btnCopyCol.onclick = async () => {
         const isOstTab = state.activeTab === 'ost';
         const activeRows = isOstTab ? state.ostRows : state.rows;
+        const activeStrike = isOstTab ? (state.strikeOst || []) : (state.strikeHjf || []);
         const colIdx = useKps14Main ? 11 : ((isOstTab && isOst13Layout(activeRows)) ? 12 : 13);
         const singleColRows = activeRows.map(r => [String(r[13] ?? '').replace(/[\t\r\n]+/g, ' ')]);
-        const ok = await U.copyAsTSV(null, singleColRows, false, colIdx, getSubFmtKey(state.activeTab));
+        const singleStrike = activeStrike.some(Boolean) ? activeRows.map((_, i) => [!!(activeStrike[i] && activeStrike[i][13])]) : null;
+        const ok = await U.copyAsTSV(null, singleColRows, false, colIdx, getSubFmtKey(state.activeTab), singleStrike);
         const fInfo = getSubFmtInfo(state.activeTab);
         U.toast(ok ? `✅ 已复制回收列（共 ${singleColRows.length} 行${fInfo.fmt ? ` · ${fInfo.label}` : ''}，1:1 对齐原行序）` : '复制失败', ok ? 'success' : 'error');
       };
@@ -5718,17 +5859,21 @@
       btnCopyAll.onclick = async () => {
         const isOstTab = state.activeTab === 'ost';
         const activeRows = isOstTab ? state.ostRows : state.rows;
+        const activeStrike = isOstTab ? (state.strikeOst || []) : (state.strikeHjf || []);
+        const hasStrike = activeStrike.some(Boolean);
         const fKey = getSubFmtKey(state.activeTab);
         if (useKps14Main) {
           const rows14 = activeRows.map(row16ToKps14);
-          const ok = await U.copyAsTSV(KPS_HEADERS_14, rows14, false, 0, fKey);
+          const s14 = hasStrike ? activeRows.map((_, i) => mapStrikeRowKps14(activeStrike[i])) : null;
+          const ok = await U.copyAsTSV(KPS_HEADERS_14, rows14, false, 0, fKey, s14);
           U.toast(ok ? `✅ 已按 KPS 14 列顺序复制 ${rows14.length} 行` : '复制失败', ok ? 'success' : 'error');
         } else if (isOstTab && isOst13Layout(activeRows)) {
           const rows13 = activeRows.map(r => r.slice(1, 14));
-          const ok = await U.copyAsTSV(OST_HEADERS_13, rows13, false, 0, fKey);
+          const s13 = hasStrike ? activeRows.map((_, i) => activeStrike[i] ? activeStrike[i].slice(1, 14) : null) : null;
+          const ok = await U.copyAsTSV(OST_HEADERS_13, rows13, false, 0, fKey, s13);
           U.toast(ok ? `✅ 已按 OST 原表 13 列（A~M）复制 ${rows13.length} 行，粘贴回原表零错位` : '复制失败', ok ? 'success' : 'error');
         } else {
-          const ok = await U.copyAsTSV(HEADERS_16, activeRows, false, 0, fKey);
+          const ok = await U.copyAsTSV(HEADERS_16, activeRows, false, 0, fKey, hasStrike ? activeStrike : null);
           U.toast(ok ? `✅ 已复制 ${activeRows.length} 行原序数据` : '复制失败', ok ? 'success' : 'error');
         }
       };
@@ -5738,7 +5883,9 @@
       btnCopyOffCol.onclick = async () => {
         const rc = state.offTableMeta.recCol;
         const singleColRows = state.offTableRows.map(r => [String(r[rc] ?? '').replace(/[\t\r\n]+/g, ' ')]);
-        const ok = await U.copyAsTSV(null, singleColRows, false, Math.max(0, rc), getSubFmtKey('off'));
+        const offS = state.strikeOff || [];
+        const singleStrike = offS.some(Boolean) ? state.offTableRows.map((_, i) => [!!(offS[i] && offS[i][rc])]) : null;
+        const ok = await U.copyAsTSV(null, singleColRows, false, Math.max(0, rc), getSubFmtKey('off'), singleStrike);
         const fInfo = getSubFmtInfo('off');
         U.toast(ok ? `✅ 已复制不在帐回收列（共 ${singleColRows.length} 行${fInfo.fmt ? ` · ${fInfo.label}` : ''}，1:1 对齐原行序）` : '复制失败', ok ? 'success' : 'error');
       };
@@ -5746,7 +5893,8 @@
     const btnCopyOffAll = root.querySelector('#y-copy-off-all');
     if (btnCopyOffAll) {
       btnCopyOffAll.onclick = async () => {
-        const ok = await U.copyAsTSV(state.offTableHeaders, state.offTableRows, state.offTableMeta.hasHeader, 0, getSubFmtKey('off'));
+        const offS = state.strikeOff || [];
+        const ok = await U.copyAsTSV(state.offTableHeaders, state.offTableRows, state.offTableMeta.hasHeader, 0, getSubFmtKey('off'), offS.some(Boolean) ? offS : null);
         U.toast(ok ? `✅ 已复制不在帐整表（${state.offTableRows.length} 行）` : '复制失败', ok ? 'success' : 'error');
       };
     }
@@ -5876,16 +6024,30 @@
       if (state.activeTab === 'hjf' || state.activeTab === 'ost') {
         const isOstTab = state.activeTab === 'ost';
         const activeRows = isOstTab ? state.ostRows : state.rows;
+        const activeStrike = isOstTab ? (state.strikeOst || []) : (state.strikeHjf || []);
         const useOst13 = isOstTab && isOst13Layout(activeRows);
-        let displayRows = activeRows.filter(r => isRowInViewDateRange(r[2]));
-        if (state.filterMode === 'delivery') displayRows = displayRows.filter(r => r[12] === '是');
-        else if (state.filterMode === 'rec') displayRows = displayRows.filter(r => isRecYesVal(r[13]));
-        else if (state.filterMode === 'unrec') displayRows = displayRows.filter(r => !isRecYesVal(r[13]));
+        const displayIndices = [];
+        for (let i = 0; i < activeRows.length; i++) {
+          const r = activeRows[i];
+          if (!isRowInViewDateRange(r[2])) continue;
+          if (state.filterMode === 'delivery' && r[12] !== '是') continue;
+          if (state.filterMode === 'rec' && !isRecYesVal(r[13])) continue;
+          if (state.filterMode === 'unrec' && isRecYesVal(r[13])) continue;
+          displayIndices.push(i);
+        }
+        const displayRows = displayIndices.map(i => activeRows[i]);
 
         const recColIdx = useKps14Main ? 11 : (useOst13 ? 12 : 13);
         const delivColIdx = useKps14Main ? 10 : (useOst13 ? 11 : 12);
         const renderHeaders = useKps14Main ? KPS_HEADERS_14 : (useOst13 ? OST_HEADERS_13 : HEADERS_16);
         const renderRows = useKps14Main ? displayRows.map(row16ToKps14) : (useOst13 ? displayRows.map(r => r.slice(1, 14)) : displayRows);
+        const renderStrikes = displayIndices.map(i => {
+          const sr = activeStrike[i];
+          if (!sr) return null;
+          if (useKps14Main) return mapStrikeRowKps14(sr);
+          if (useOst13) return sr.slice(1, 14);
+          return sr;
+        });
         U.renderPagedTable(tblBox, {
           headers: renderHeaders,
           rows: renderRows,
@@ -5893,10 +6055,12 @@
           pageSize: 100,
           rowClassFn: row => (isRecYesVal(row[recColIdx]) ? 'row-ok' : (!U.cleanStr(row[recColIdx]) ? 'row-warn' : '')),
           cellRenderFn: (val, row, absIdx, cIdx) => {
-            if (cIdx === recColIdx && isRecYesVal(val)) return `<span class="pill pill-green">是</span>`;
-            if (cIdx === recColIdx && val) return `<span class="pill pill-orange">${U.escHtml(val)}</span>`;
-            if (cIdx === recColIdx && !val) return `<span style="color:#dc2626;font-weight:600;">待回收${row[delivColIdx] === '是' ? '' : '(自取)'}</span>`;
-            return U.escHtml(val);
+            let html;
+            if (cIdx === recColIdx && isRecYesVal(val)) html = `<span class="pill pill-green">是</span>`;
+            else if (cIdx === recColIdx && val) html = `<span class="pill pill-orange">${U.escHtml(val)}</span>`;
+            else if (cIdx === recColIdx && !val) html = `<span style="color:#dc2626;font-weight:600;">待回收${row[delivColIdx] === '是' ? '' : '(自取)'}</span>`;
+            else html = U.escHtml(val);
+            return (renderStrikes[absIdx] && renderStrikes[absIdx][cIdx]) ? `<s>${html}</s>` : html;
           },
           onPageChange: pg => { state.page = pg; renderModule(root); }
         });
@@ -5905,9 +6069,16 @@
         const rc = state.offTableMeta.recCol;
         const dc = state.offTableMeta.delivCol;
         const offDc = state.offTableMeta && state.offTableMeta.dateCol >= 0 ? state.offTableMeta.dateCol : 0;
-        let displayRows = state.offTableRows.filter(r => isRowInViewDateRange(r[offDc]));
-        if (rc >= 0 && state.filterMode === 'rec') displayRows = displayRows.filter(r => isRecYesVal(r[rc]));
-        else if (rc >= 0 && state.filterMode === 'unrec') displayRows = displayRows.filter(r => !isRecYesVal(r[rc]));
+        const offS = state.strikeOff || [];
+        const displayIndices = [];
+        for (let i = 0; i < state.offTableRows.length; i++) {
+          const r = state.offTableRows[i];
+          if (!isRowInViewDateRange(r[offDc])) continue;
+          if (rc >= 0 && state.filterMode === 'rec' && !isRecYesVal(r[rc])) continue;
+          if (rc >= 0 && state.filterMode === 'unrec' && isRecYesVal(r[rc])) continue;
+          displayIndices.push(i);
+        }
+        const displayRows = displayIndices.map(i => state.offTableRows[i]);
 
         U.renderPagedTable(tblBox, {
           headers: state.offTableHeaders.length ? state.offTableHeaders : OFF_HEADERS_10,
@@ -5916,10 +6087,13 @@
           pageSize: 100,
           rowClassFn: row => (rc >= 0 && isRecYesVal(row[rc]) ? 'row-ok' : (rc >= 0 && !U.cleanStr(row[rc]) ? 'row-warn' : '')),
           cellRenderFn: (val, row, absIdx, cIdx) => {
-            if (cIdx === rc && isRecYesVal(val)) return `<span class="pill pill-green">是</span>`;
-            if (cIdx === rc && val) return `<span class="pill pill-orange">${U.escHtml(val)}</span>`;
-            if (cIdx === rc && !val && state.offTableRows.length) return `<span style="color:#dc2626;font-weight:600;">待回收${dc >= 0 && U.cleanStr(row[dc]) === '是' ? '' : '(自取)'}</span>`;
-            return U.escHtml(val);
+            let html;
+            if (cIdx === rc && isRecYesVal(val)) html = `<span class="pill pill-green">是</span>`;
+            else if (cIdx === rc && val) html = `<span class="pill pill-orange">${U.escHtml(val)}</span>`;
+            else if (cIdx === rc && !val && state.offTableRows.length) html = `<span style="color:#dc2626;font-weight:600;">待回收${dc >= 0 && U.cleanStr(row[dc]) === '是' ? '' : '(自取)'}</span>`;
+            else html = U.escHtml(val);
+            const origIdx = displayIndices[absIdx];
+            return (state.offTableRows.length && offS[origIdx] && offS[origIdx][cIdx]) ? `<s>${html}</s>` : html;
           },
           onPageChange: pg => { state.page = pg; renderModule(root); }
         });
@@ -6005,12 +6179,14 @@
       if (act === 'ys_hjf_table' || act === 'ys_all') {
         state.rows = Array.isArray(p.rows) ? p.rows : [];
         state.origRecHjf = Array.isArray(p.origRecHjf) ? p.origRecHjf : [];
+        state.strikeHjf = Array.isArray(p.strikeHjf) ? p.strikeHjf : [];
         state.sourceName = p.sourceName || '';
         state.hasHeaderInSource = !!p.hasHeaderInSource;
       }
       if (act === 'ys_ost_table' || act === 'ys_all') {
         state.ostRows = Array.isArray(p.ostRows) ? p.ostRows : [];
         state.origRecOst = Array.isArray(p.origRecOst) ? p.origRecOst : [];
+        state.strikeOst = Array.isArray(p.strikeOst) ? p.strikeOst : [];
         state.ostSourceName = p.ostSourceName || '';
         state.ostHasHeader = !!p.ostHasHeader;
       }
@@ -6018,6 +6194,7 @@
         state.offTableHeaders = Array.isArray(p.offTableHeaders) ? p.offTableHeaders : [];
         state.offTableRows = Array.isArray(p.offTableRows) ? p.offTableRows : [];
         state.origRecOff = Array.isArray(p.origRecOff) ? p.origRecOff : [];
+        state.strikeOff = Array.isArray(p.strikeOff) ? p.strikeOff : [];
         state.offTableSourceName = p.offTableSourceName || '';
         state.offManualRecRows = p.offManualRecRows || {};
         state.offReasons = p.offReasons || {};
