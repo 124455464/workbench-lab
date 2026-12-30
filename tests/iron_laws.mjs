@@ -734,5 +734,45 @@ function walkJs(dir) {
   console.log('[Iron 11/11] Off-book findPgMatch anti-collision (PVC软管 != 气动阀 GD1:0667) PASSED (HJF/OST)');
 }
 
-console.log('ALL 11 IRON-LAW REGRESSION SUITES PASSED!');
+// 12. 跨日新增与已开互斥 + 默认隐藏关联表（不出库）铁律（HJF/KPS/OST 全三端）
+{
+  for (const file of ['hjf_lab_embed.html', 'kps_lab_embed.html', 'ost_lab_embed.html']) {
+    const src = fs.readFileSync(file, 'utf8');
+    assert.ok(src.includes('id="ignoredPanel" class="hidden '), `${file}: #ignoredPanel must be hidden by default`);
+    assert.ok(src.includes('IGNORED:') && src.includes('let ignoredRecords = [];'), `${file}: must persist ignoredRecords separately`);
+    assert.ok(src.includes('addRecordsToIgnored(realRows, fallbackDate);'), `${file}: 🚫 不开 must save rows to hidden ignored table`);
+    assert.ok(src.includes('function moveSelectedMasterRowsToIgnored('), `${file}: master table must allow moving rows to hidden ignored table`);
+    assert.ok(src.includes('function restoreIgnoredRecord('), `${file}: hidden ignored table must support restoring rows`);
+    assert.ok(src.includes('item._alreadyInMaster = true;\n      // 防矛盾：已入底表（已开）的行不再重复标「跨日新增」红标或弹预警\n      item._crossDateAdded = false;'), `${file}: already-opened row must clear _crossDateAdded`);
+    assert.ok(src.includes('item._ignoredNoOut = true;\n      item._crossDateAdded = false;'), `${file}: ignored row must clear _crossDateAdded`);
+    assert.ok(src.includes('const isCrossDate = !row._isBlank && !isOpened && !isIgnored && Boolean(row._crossDateAdded);'), `${file}: renderWorkTable must enforce mutual exclusivity`);
+    assert.ok(src.includes('if (it._alreadyInMaster || it._ignoredNoOut) return false;'), `${file}: ignored row must never be written to masterRecords`);
+    assert.ok(src.includes('ignoredRecords: Array.isArray(ignoredRecords) ? ignoredRecords : []'), `${file}: ignoredRecords must sync in cloud payload`);
+
+    const helperStart = src.indexOf('function makeLedgerRowFp(');
+    const helperEnd = src.indexOf('function toggleIgnoredPanel(', helperStart);
+    assert.ok(helperStart > 0 && helperEnd > helperStart, `${file}: cannot extract ignored helpers`);
+    const ctx = vm.createContext({
+      String, Array, Set, Map, Math, Date, Object,
+      normalizeQtyKey: (q) => String(q ?? '').replace(/\.0+$/, '').trim(),
+      dedupMergedName: (n) => String(n || '').trim(),
+      getLocalTodayDateStr: () => '2026-12-30',
+      ignoredRecords: []
+    });
+    vm.runInContext(src.slice(helperStart, helperEnd), ctx);
+    const added = ctx.addRecordsToIgnored([
+      { date: '2026-12-25', dept: '电炉一车间', code: '05000123456', name: '不锈角钢 40x40', qty: '50', remark: '不开', _alreadyInMaster: true, _crossDateAdded: true },
+      { date: '2026-12-25', dept: '电炉一车间', code: '05000123456', name: '不锈角钢 40x40', qty: '50.0', remark: '不开' }
+    ]);
+    assert.strictEqual(added, 1, `${file}: duplicate ignored rows must dedup by normalized qty`);
+    assert.strictEqual(ctx.ignoredRecords[0]._crossDateAdded, undefined, `${file}: transient flags must be stripped from ignoredRecords`);
+    assert.strictEqual(ctx.ignoredRecords[0]._alreadyInMaster, undefined, `${file}: transient flags must be stripped from ignoredRecords`);
+    const matcher = ctx.buildIgnoredMatcher(ctx.ignoredRecords);
+    const fp = ctx.makeLedgerRowFp({ date: '2026-12-25', dept: '电炉一车间', code: '05000123456', qty: '50', remark: '不开' });
+    assert.ok(matcher.keys.has(fp), `${file}: matcher must hit saved ignored row`);
+  }
+  console.log('[Iron 12/12] 新增/已开 mutual exclusivity + default-hidden ignored table PASSED (HJF/KPS/OST)');
+}
+
+console.log('ALL 12 IRON-LAW REGRESSION SUITES PASSED!');
 
