@@ -998,6 +998,23 @@
             if (typeof renderDeptSnapshotStatus === 'function') renderDeptSnapshotStatus();
           })();
         }
+        if (e.data && e.data.type === 'wb-proc-reload') {
+          (async () => {
+            if (typeof loadKv !== 'function') return;
+            const nextP = await loadKv("ost_vnext_proc_approvals_v1", []);
+            procApprovals = Array.isArray(nextP) ? nextP : [];
+            if (typeof renderProcApprovalTable === 'function') renderProcApprovalTable();
+            if (typeof renderWorkTable === 'function') renderWorkTable();
+            if (typeof STORAGE_KEYS !== 'undefined') {
+              const nextM = await loadKv(STORAGE_KEYS.MASTER, null);
+              if (Array.isArray(nextM)) {
+                masterRecords = nextM;
+                if (typeof renderMasterTable === 'function') renderMasterTable();
+                if (typeof renderTodayTable === 'function') renderTodayTable();
+              }
+            }
+          })();
+        }
         if (e.data && e.data.type === 'wb-edit-action') {
           if (e.data.action === 'unhide') {
             Object.keys(hjfPanelStyles).forEach(z => {
@@ -9024,6 +9041,7 @@ window.renderHjfStockModalTable = renderHjfStockModalTable;
 async function persistProcApprovals() {
   recordHjfHistorySnapshot(false);
   await saveKv("ost_vnext_proc_approvals_v1", procApprovals);
+  try { window.parent && window.parent !== window && window.parent.postMessage({ type: "wb-pr-updated", src: "ost_vnext" }, "*"); } catch {}
   if (typeof window.__pushToCloudDb === "function") {
     window.__pushToCloudDb(buildCloudPayload());
   }
@@ -9134,6 +9152,7 @@ async function commitProcItemsToApproved(items, tipLabel = "") {
     p.status = "approved";
     p.preApproved = false;
     p.updatedAt = nowStr;
+    p.resolvedDate = intakeDay;
     toAdd.push({ ...p.row, _intakeDate: intakeDay });
   });
   masterRecords = mergeRecordsById(masterRecords, toAdd);
@@ -9299,6 +9318,7 @@ async function rejectProcItem(id) {
   item.status = "rejected";
   item.preApproved = false;
   item.updatedAt = new Date().toLocaleString("zh-CN", { hour12: false });
+  item.resolvedDate = getLocalTodayDateStr();
   // 拒绝后确保不在历史出库底表，也不扣减现存量
   removeMatchingFromMaster(item.row);
   await persistProcApprovals();

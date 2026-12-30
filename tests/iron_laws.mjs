@@ -921,5 +921,203 @@ function walkJs(dir) {
   console.log('[Iron 14/14] Steel conversion anti-duplicate (snapshot + prefix + legacy kg fallback) PASSED (HJF/KPS/OST)');
 }
 
-console.log('ALL 14 IRON-LAW REGRESSION SUITES PASSED!');
+// 15. 请购与配送跨日联动铁律（HJF/OST(新)/KPS 三端一致 + 部门防误绑 + 当天同意复原 + 跨日+1补送即使无前日底表 + 拒绝整单/混单剔除）
+{
+  for (const file of ['hjf_lab_embed.html', 'kps_lab_embed.html', 'ost_lab_embed.html']) {
+    const src = fs.readFileSync(file, 'utf8');
+    assert.ok(src.includes('p.resolvedDate = intakeDay;'), `${file}: commitProcItemsToApproved must stamp resolvedDate`);
+    assert.ok(src.includes('item.resolvedDate = getLocalTodayDateStr();'), `${file}: rejectProcItem must stamp resolvedDate`);
+    assert.ok(src.includes('wb-pr-updated'), `${file}: persistProcApprovals must post wb-pr-updated`);
+    assert.ok(src.includes('wb-proc-reload'), `${file}: must handle wb-proc-reload from delivery desk`);
+  }
+
+  const m16 = fs.readFileSync('modules/mod_16col_yellow.js', 'utf8');
+  for (const token of [
+    'hjf_deliv_pr_hold_v1', 'kps_deliv_pr_hold_v1',
+    'function reconcilePrHolds', 'function quickResolvePrItem',
+    'function bindPrManual', 'function unbindPrManual',
+    'id="d-sync-pr"', 'wb-pr-updated', '请购暂存（当天不配送）'
+  ]) {
+    assert.ok(m16.includes(token), `mod_16col_yellow.js missing PR-delivery token: ${token}`);
+  }
+
+  const grabFn = (name) => {
+    const start = m16.indexOf(`  function ${name}(`);
+    assert.ok(start >= 0, `cannot find function ${name}`);
+    let depth = 0, end = -1;
+    for (let i = m16.indexOf('{', start); i < m16.length; i++) {
+      if (m16[i] === '{') depth++;
+      else if (m16[i] === '}') {
+        depth--;
+        if (depth === 0) { end = i + 1; break; }
+      }
+    }
+    assert.ok(end > start, `cannot find end of function ${name}`);
+    return m16.slice(start, end);
+  };
+
+  const vmCode = [
+    `const DELIV_CATS = [
+      { id: 'aux', label: '辅料仓' },
+      { id: 'parts', label: '配件仓' },
+      { id: 'gen_1', label: 'P3' },
+      { id: 'gen_2', label: 'P7' },
+      { id: 'gen_3', label: 'P2' },
+      { id: 'off_other', label: '不在帐其他' }
+    ];`,
+    `const CAT_LABEL_MAP = Object.fromEntries(DELIV_CATS.map(c => [c.id, c.label]));`,
+    `const PR_SRC_CFG = [
+      { src: 'hjf', label: 'HJF', desk: 'hjf_ost' },
+      { src: 'ost_vnext', label: 'OST(新)', desk: 'hjf_ost' },
+      { src: 'kps', label: 'KPS', desk: 'kps_bjl_ckm' }
+    ];`,
+    grabFn('getLocalTodayIso'),
+    grabFn('normPrMatCode'),
+    grabFn('normPrDeptCore'),
+    grabFn('normPrMatName'),
+    grabFn('getPrKey'),
+    grabFn('getPrResolvedDate'),
+    grabFn('daysBetweenIso'),
+    grabFn('doesPrMatchItem'),
+    grabFn('buildPrLookup'),
+    grabFn('resolvePrBinding'),
+    grabFn('reconcilePrHolds'),
+    grabFn('bindPrManual'),
+    grabFn('computeDeliverySummary'),
+    grabFn('fmtRegPlusCarryText'),
+    grabFn('buildDeliveryReportText'),
+    `this.api = { reconcilePrHolds, bindPrManual, computeDeliverySummary, buildDeliveryReportText };`
+  ].join('\n');
+
+  const mkHarness = (docsByDate, prList) => {
+    const prState = {
+      items: { hjf: prList, ost_vnext: [], kps: [] },
+      loaded: { hjf: true, ost_vnext: true, kps: true },
+      byDesk: {
+        hjf_ost: { manualBinds: {}, manualUnbinds: {}, heldDocs: {} },
+        kps_bjl_ckm: { manualBinds: {}, manualUnbinds: {}, heldDocs: {} }
+      }
+    };
+    const rawState = { docs: docsByDate };
+    const ctx = vm.createContext({
+      Set, Map, Array, Object, String, Number, Boolean, RegExp, Date, Math,
+      prState,
+      rawState,
+      normIsoDateAny: (v) => String(v || '').trim(),
+      persistPrHoldDesk: () => {},
+      U: { toast: () => {} },
+      collectRawDeliveryDocs: () => {
+        const allDocMap = new Map();
+        const availDatesSet = new Set();
+        rawState.docs.forEach(d => {
+          availDatesSet.add(d.date);
+          allDocMap.set(`${d.src}|${d.docNo}`, {
+            src: d.src,
+            docNo: d.docNo,
+            date: d.date,
+            dept: d.dept,
+            cats: new Set(d.items.map(it => it.catId)),
+            items: d.items.map(it => ({ ...it }))
+          });
+        });
+        return { allDocMap, availDatesSet, offSelfByDate: new Map(), stockHitByDate: new Map() };
+      }
+    });
+    vm.runInContext(vmCode, ctx);
+    return { ctx, prState, rawState, api: ctx.api };
+  };
+
+  // 场景 1 & 1b：pending 暂存扣减 + 同编码不同部门绝不误绑
+  const doc1 = {
+    src: 'hjf', docNo: 'CK-001', date: '2026-12-30', dept: '原料一车间',
+    items: [{ catId: 'gen_1', catLabel: 'P3', dept: '原料一车间', wh: '综合仓', code: '05000012345', name: '钢板', qty: 2, unit: '张', loc: '6104CD-A1', rem: '' }]
+  };
+  const docOtherDept = {
+    src: 'hjf', docNo: 'CK-002', date: '2026-12-30', dept: '电炉一车间',
+    items: [{ catId: 'gen_1', catLabel: 'P3', dept: '电炉一车间', wh: '综合仓', code: '05000012345', name: '钢板', qty: 1, unit: '张', loc: '6104CD-A1', rem: '' }]
+  };
+  const pr1 = { id: 'p1', sig: 's1', status: 'pending', row: { date: '2026-12-30', dept: '原料一车间', code: '05000012345', name: '钢板', qty: 2, unit: '张' } };
+  const h1 = mkHarness([doc1, docOtherDept], [pr1]);
+  h1.api.reconcilePrHolds('hjf_ost');
+  const s1 = h1.api.computeDeliverySummary('2026-12-30', 'hjf_ost');
+  assert.strictEqual(s1.heldDocs.length, 1, 'pending PR must hold only matching dept slip');
+  assert.strictEqual(s1.heldDocs[0].docNo, 'CK-001', 'must hold CK-001 only');
+  assert.strictEqual(s1.heldDocs[0].catId, 'gen_1', 'held slip must keep stock-location category P3');
+  assert.strictEqual(s1.totals.total, 1, 'CK-002 (different dept) must remain delivering');
+  assert.ok(h1.api.buildDeliveryReportText(s1, '2026-12-30').includes('请购暂存（不配送）：1 单（P3 1）'), 'report must list held summary');
+
+  // 场景 2：当天同意 → 恢复当天正常计数（无 +1）
+  pr1.status = 'approved';
+  pr1.resolvedDate = '2026-12-30';
+  const s2 = h1.api.computeDeliverySummary('2026-12-30', 'hjf_ost');
+  assert.strictEqual(s2.heldDocs.length, 0, 'same-day approved must leave heldDocs');
+  assert.strictEqual(s2.totals.total, 2, 'same-day approved must restore count');
+  assert.strictEqual(s2.totals.carryover, 0, 'same-day approved must NOT carry over');
+
+  // 场景 3：次日同意，且第二天出库单完全不含前一天记录 → 原日仍扣减，次日自动 +1 补送
+  const pr3 = { id: 'p3', sig: 's3', status: 'pending', row: { date: '2026-12-30', dept: '原料一车间', code: '05000012345', name: '钢板', qty: 2, unit: '张' } };
+  const h3 = mkHarness([doc1], [pr3]);
+  h3.api.reconcilePrHolds('hjf_ost');
+  // 模拟次日导入新表：不含 Day 1 任何单据
+  h3.rawState.docs = [];
+  pr3.status = 'approved';
+  pr3.resolvedDate = '2026-12-31';
+  const s3d1 = h3.api.computeDeliverySummary('2026-12-30', 'hjf_ost');
+  const s3d2 = h3.api.computeDeliverySummary('2026-12-31', 'hjf_ost');
+  assert.strictEqual(s3d1.totals.total, 0, 'next-day approved must stay deducted on origDate');
+  assert.strictEqual(s3d2.totals.total, 1, 'next-day approved must appear on resolvedDate even w/o Day 1 rows');
+  assert.strictEqual(s3d2.totals.carryover, 1, 'next-day approved must count as +1 carryover');
+  assert.strictEqual(s3d2.stats.gen_1.carryover, 1, 'carryover must stay under original P3 category');
+  assert.strictEqual(s3d2.validDocs[0].isCarryover, true, 'doc must flag isCarryover');
+  assert.strictEqual(s3d2.validDocs[0].carryFromDate, '2026-12-30', 'doc must keep carryFromDate');
+  const rep3 = h3.api.buildDeliveryReportText(s3d2, '2026-12-31');
+  assert.ok(rep3.includes('含+1补送:12-30') && rep3.includes('HJF 0+1'), `unexpected carryover report: ${rep3}`);
+
+  // 场景 4：仅含请购物资的单据被拒绝 → 整单彻底去掉
+  const pr4 = { id: 'p4', sig: 's4', status: 'pending', row: { date: '2026-12-30', dept: '原料一车间', code: '05000012345', name: '钢板', qty: 2, unit: '张' } };
+  const h4 = mkHarness([doc1], [pr4]);
+  h4.api.reconcilePrHolds('hjf_ost');
+  pr4.status = 'rejected';
+  pr4.resolvedDate = '2026-12-31';
+  const s4d1 = h4.api.computeDeliverySummary('2026-12-30', 'hjf_ost');
+  const s4d2 = h4.api.computeDeliverySummary('2026-12-31', 'hjf_ost');
+  assert.strictEqual(s4d1.validDocs.length, 0, 'rejected PR-only slip must drop on origDate');
+  assert.strictEqual(s4d1.rejectedDropped.length, 1, 'rejected PR-only slip must appear in rejectedDropped');
+  assert.strictEqual(s4d2.validDocs.length, 0, 'rejected PR-only slip must NOT carry over');
+
+  // 场景 5：混单（1 请购物资 + 1 正常物资）次日拒绝请购物资 → 剔除拒绝项，正常项 +1 补送
+  const docMix = {
+    src: 'hjf', docNo: 'CK-MIX', date: '2026-12-30', dept: '原料一车间',
+    items: [
+      { catId: 'gen_1', catLabel: 'P3', dept: '原料一车间', wh: '综合仓', code: '05000012345', name: '钢板', qty: 2, unit: '张', loc: '6104CD-A1', rem: '' },
+      { catId: 'gen_1', catLabel: 'P3', dept: '原料一车间', wh: '综合仓', code: '05000099999', name: '槽钢', qty: 1, unit: '根', loc: '6104CD-A2', rem: '' }
+    ]
+  };
+  const pr5 = { id: 'p5', sig: 's5', status: 'pending', row: { date: '2026-12-30', dept: '原料一车间', code: '05000012345', name: '钢板', qty: 2, unit: '张' } };
+  const h5 = mkHarness([docMix], [pr5]);
+  h5.api.reconcilePrHolds('hjf_ost');
+  pr5.status = 'rejected';
+  pr5.resolvedDate = '2026-12-31';
+  const s5 = h5.api.computeDeliverySummary('2026-12-31', 'hjf_ost');
+  assert.strictEqual(s5.validDocs.length, 1, 'mixed slip must keep remaining normal item');
+  assert.strictEqual(s5.validDocs[0].isCarryover, true, 'mixed slip resolved next day must carry over as +1');
+  assert.strictEqual(s5.validDocs[0].items.length, 1, 'rejected item must be stripped');
+  assert.strictEqual(s5.validDocs[0].items[0].code, '05000099999', 'remaining item must be the normal item');
+  assert.strictEqual(s5.validDocs[0].rejectedItems.length, 1, 'must record stripped rejected item');
+
+  // 场景 6：跨部门简称手动绑定后拒绝 → ignoreDept 仍正确剔除该请购物资
+  const pr6 = { id: 'p6', sig: 's6', status: 'pending', row: { date: '2026-12-30', dept: '一车间', code: '05000012345', name: '钢板', qty: 2, unit: '张' } };
+  const h6 = mkHarness([docMix], [pr6]);
+  h6.api.bindPrManual('hjf_ost', 'hjf|p6', 'hjf|CK-MIX');
+  pr6.status = 'rejected';
+  pr6.resolvedDate = '2026-12-30';
+  const s6 = h6.api.computeDeliverySummary('2026-12-30', 'hjf_ost');
+  assert.strictEqual(s6.validDocs.length, 1, 'manually bound mixed slip must retain normal item');
+  assert.strictEqual(s6.validDocs[0].items.length, 1, 'manually bound rejected item must still be stripped');
+  assert.strictEqual(s6.validDocs[0].items[0].code, '05000099999', 'remaining item after manual-bind rejection must be 05000099999');
+
+  console.log('[Iron 15/15] PR-delivery hold, cross-day +1 carryover & rejection stripping PASSED (HJF/KPS/OST)');
+}
+
+console.log('ALL 15 IRON-LAW REGRESSION SUITES PASSED!');
 
