@@ -774,5 +774,37 @@ function walkJs(dir) {
   console.log('[Iron 12/12] 新增/已开 mutual exclusivity + default-hidden ignored table PASSED (HJF/KPS/OST)');
 }
 
-console.log('ALL 12 IRON-LAW REGRESSION SUITES PASSED!');
+// 13. 油脂(6105)防覆盖铁律：调度中心/汽修厂「维修车辆」油脂行必须保留 汽修/51010606，绝不能被 isOil 覆盖回 其他综合物资/510107
+{
+  for (const file of ['hjf_lab_embed.html', 'ost_lab_embed.html']) {
+    const src = fs.readFileSync(file, 'utf8');
+    assert.ok(
+      src.includes('const keepAutoRepair = (usage === "汽修" && subject === "51010606");') &&
+      src.includes('if (deptCfg.type !== "maint" && !keepAutoRepair) usage = "其他综合物资";') &&
+      src.includes('if (deptCfg.type !== "admin" && deptCfg.type !== "canteen" && deptCfg.type !== "maint" && !keepAutoRepair) subject = "510107";'),
+      `${file}: isOil must preserve 汽修/51010606`
+    );
+    const fnStart = src.indexOf('function fixDuplicateUsageSubject(');
+    const fnEnd = src.indexOf('// 5.', fnStart);
+    assert.ok(fnStart > 0 && fnEnd > fnStart, `${file}: cannot extract fixDuplicateUsageSubject`);
+    const healCtx = vm.createContext({
+      kText: (v) => String(v || '').trim(),
+      isPureNumericSpecialCode: () => false,
+      resolveDeptConfig: (dept) => dept === '调度中心' ? { type: 'auto' } : { type: 'prod' }
+    });
+    vm.runInContext(src.slice(fnStart, fnEnd), healCtx);
+    const healed = healCtx.fixDuplicateUsageSubject({
+      dept: '调度中心', person: 'DISPATCH 沈志聪', name: 'Shell\\46# 液压油', remark: '维修车辆使用', usage: '其他综合物资', subject: '510107'
+    });
+    assert.strictEqual(healed.usage, '汽修', `${file}: cached auto-repair oil row must heal usage to 汽修`);
+    assert.strictEqual(healed.subject, '51010606', `${file}: cached auto-repair oil row must heal subject to 51010606`);
+    const nonAuto = healCtx.fixDuplicateUsageSubject({
+      dept: '电炉一车间', person: '张三', name: 'Shell\\46# 液压油', remark: '维修车辆使用', usage: '其他综合物资', subject: '510107'
+    });
+    assert.strictEqual(nonAuto.subject, '510107', `${file}: non-auto dept must NOT heal to 51010606`);
+  }
+  console.log('[Iron 13/13] Auto-repair oil (汽修/51010606) preservation & cache heal PASSED (HJF/OST)');
+}
+
+console.log('ALL 13 IRON-LAW REGRESSION SUITES PASSED!');
 

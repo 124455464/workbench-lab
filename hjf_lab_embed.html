@@ -3886,6 +3886,13 @@ function fixDuplicateUsageSubject(rec) {
     else if (dCfg && dCfg.type === "canteen") fixedSubj = "660246";
     return { ...rec, usage: (dCfg && dCfg.type === "canteen") ? "食堂物资" : "其他综合物资", subject: fixedSubj };
   }
+  // 防错自愈：历史缓存中调度中心/汽修厂「维修车辆」油脂行曾被 isOil 覆盖回 其他综合物资/510107，自动纠正回 汽修/51010606
+  if (u === "其他综合物资" && s === "510107" && !/灭火器|消防/.test(kText(rec.name)) && /维修车辆/.test(kText(rec.remark))) {
+    const dCfg = typeof resolveDeptConfig === "function" ? resolveDeptConfig(rec.dept, rec.person) : null;
+    if (dCfg && dCfg.type === "auto") {
+      return { ...rec, usage: "汽修", subject: "51010606" };
+    }
+  }
   return rec;
 }
 
@@ -5500,8 +5507,9 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
   }
 
   if (isOil) {
-    if (deptCfg.type !== "maint") usage = "其他综合物资";
-    if (deptCfg.type !== "admin" && deptCfg.type !== "canteen" && deptCfg.type !== "maint") subject = "510107";
+    const keepAutoRepair = (usage === "汽修" && subject === "51010606");
+    if (deptCfg.type !== "maint" && !keepAutoRepair) usage = "其他综合物资";
+    if (deptCfg.type !== "admin" && deptCfg.type !== "canteen" && deptCfg.type !== "maint" && !keepAutoRepair) subject = "510107";
     if (!specials.includes("油脂(6105)")) specials.push("油脂(6105)");
   }
   if (stockLocTag === "steel") {
