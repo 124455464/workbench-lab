@@ -1164,7 +1164,7 @@
   <script src="./modules/mod_kps_embed.js?v=20261230c"></script>
   <script src="./modules/mod_ost_embed.js?v=20261230c"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261229e"></script>
-  <script src="./modules/mod_yellow_slip.js?v=20261229d"></script>
+  <script src="./modules/mod_yellow_slip.js?v=20261230d"></script>
   <script src="./modules/mod_photo_check.js?v=20261229c"></script>
   <script src="./modules/mod_stagnant.js?v=20261229h"></script>
   <script src="./modules/ost_ledger_v41.js?v=20261229c"></script>
@@ -2807,7 +2807,7 @@
       // 全局 Ctrl+V 粘贴纯截图 → 默认走顶部 AI 智能识别并自动分流（输入框/弹窗打开时自动避让绝不误触）
       document.addEventListener('paste', e => {
         if (!WB.ScreenshotOcr || typeof WB.ScreenshotOcr.extractPureClipboardImages !== 'function') return;
-        if (document.querySelector('.modal-overlay[style*="flex"], #wb-route-modal, #wb-ai-hist-modal, #wb-mem-brain-modal, #wb-snap-modal, #wb-radar-modal, #wb-mobile-inbox-modal, #wb-trash-modal, #wb-raw-base-modal')) return;
+        if (document.querySelector('.modal-overlay[style*="flex"], #wb-route-modal, #wb-ai-hist-modal, #wb-mem-brain-modal, #wb-snap-modal, #wb-radar-modal, #wb-mobile-inbox-modal, #wb-trash-modal, #wb-raw-base-modal, #y-unrec-assign-modal')) return;
         const imgs = WB.ScreenshotOcr.extractPureClipboardImages(e);
         if (!imgs.length) return;
         e.preventDefault();

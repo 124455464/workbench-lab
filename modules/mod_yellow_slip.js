@@ -3983,6 +3983,322 @@
     document.body.appendChild(wrap);
   }
 
+  // 未识别页看图补录工作台（替代原生 prompt 弹窗，边放大看原图边录单号/尾号实时联想）
+  function openUnrecAssignModal(startId, root) {
+    const old = document.getElementById('y-unrec-assign-modal');
+    if (old) old.remove();
+    if (!state.unrecognizedPages.length) return;
+    let idx = Math.max(0, state.unrecognizedPages.findIndex(u => u.id === startId));
+    let scale = 1;
+    let tx = 0;
+    let ty = 0;
+    let rot = 0;
+    let dragging = false;
+    let dragX = 0;
+    let dragY = 0;
+    let dragTx = 0;
+    let dragTy = 0;
+
+    const wrap = document.createElement('div');
+    wrap.id = 'y-unrec-assign-modal';
+    wrap.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.86);z-index:10050;display:flex;align-items:center;justify-content:center;padding:12px;';
+    wrap.innerHTML = `
+      <div style="background:#0f172a;border:1px solid #334155;border-radius:12px;width:96vw;height:92vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,.55);">
+        <div style="padding:8px 12px;background:#0f172a;color:#fff;border-bottom:1px solid #334155;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <b id="y-ua-title" style="font-size:13px;color:#f8fafc;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></b>
+          <span id="y-ua-counter" style="font-size:12px;color:#94a3b8;white-space:nowrap;"></span>
+          <input id="y-ua-inp" type="text" autocomplete="off" spellcheck="false" placeholder="单号 / 后5位" style="flex:1;min-width:170px;max-width:300px;height:32px;padding:0 10px;border-radius:6px;border:1px solid #60a5fa;background:#1e293b;color:#fff;font-size:13px;font-family:monospace;" />
+          <button type="button" id="y-ua-submit" class="btn-sm" style="height:32px;background:#16a34a;color:#fff;border-color:#15803d;font-weight:700;">✔ 录入</button>
+          <button type="button" id="y-ua-off" class="btn-sm" style="height:32px;background:#6d28d9;color:#fff;border-color:#5b21b6;font-weight:700;">📦 归不在帐</button>
+          <div style="display:flex;gap:4px;align-items:center;margin-left:auto;">
+            <button type="button" id="y-ua-zoom-out" class="btn-sm" style="background:#1e293b;color:#fff;border-color:#475569;min-width:30px;">－</button>
+            <span id="y-ua-zoom-lbl" style="font-size:12px;color:#cbd5e1;min-width:42px;text-align:center;">100%</span>
+            <button type="button" id="y-ua-zoom-in" class="btn-sm" style="background:#1e293b;color:#fff;border-color:#475569;min-width:30px;">＋</button>
+            <button type="button" id="y-ua-zoom-reset" class="btn-sm" style="background:#1e293b;color:#fff;border-color:#475569;">适应</button>
+            <button type="button" id="y-ua-rotate" class="btn-sm" style="background:#1e293b;color:#fff;border-color:#475569;">↻</button>
+            <button type="button" id="y-ua-prev" class="btn-sm" style="background:#1e293b;color:#fff;border-color:#475569;">⬅</button>
+            <button type="button" id="y-ua-next" class="btn-sm" style="background:#1e293b;color:#fff;border-color:#475569;">➡</button>
+            <button type="button" id="y-ua-close" class="btn-sm" style="background:#334155;color:#fff;border-color:#475569;">✕ ESC</button>
+          </div>
+        </div>
+        <div id="y-ua-cands" style="display:none;padding:6px 12px;background:#1e293b;border-bottom:1px solid #334155;gap:6px;flex-wrap:wrap;align-items:center;"></div>
+        <div id="y-ua-stage" style="flex:1;position:relative;overflow:hidden;background:#020617;display:flex;align-items:center;justify-content:center;cursor:grab;user-select:none;touch-action:none;">
+          <img id="y-ua-img" src="" draggable="false" style="max-width:100%;max-height:100%;object-fit:contain;transform-origin:center center;transition:transform 0.06s linear;border-radius:4px;background:#fff;" />
+          <div id="y-ua-noimg" style="display:none;max-width:560px;padding:18px 22px;border-radius:10px;background:#1e293b;color:#cbd5e1;font-size:13px;line-height:1.7;user-select:text;"></div>
+        </div>
+        <div id="y-ua-snip" style="display:none;padding:5px 12px;background:#0f172a;border-top:1px solid #1e293b;color:#94a3b8;font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;user-select:text;"></div>
+      </div>
+    `;
+
+    const titleEl = wrap.querySelector('#y-ua-title');
+    const ctrEl = wrap.querySelector('#y-ua-counter');
+    const inp = wrap.querySelector('#y-ua-inp');
+    const candsEl = wrap.querySelector('#y-ua-cands');
+    const stageEl = wrap.querySelector('#y-ua-stage');
+    const imgEl = wrap.querySelector('#y-ua-img');
+    const noImgEl = wrap.querySelector('#y-ua-noimg');
+    const snipEl = wrap.querySelector('#y-ua-snip');
+    const zoomLbl = wrap.querySelector('#y-ua-zoom-lbl');
+    const prevBtn = wrap.querySelector('#y-ua-prev');
+    const nextBtn = wrap.querySelector('#y-ua-next');
+
+    const applyTransform = () => {
+      imgEl.style.transform = `translate(${tx}px, ${ty}px) scale(${scale}) rotate(${rot}deg)`;
+      zoomLbl.textContent = `${Math.round(scale * 100)}%`;
+      stageEl.style.cursor = dragging ? 'grabbing' : (scale > 1.01 ? 'grab' : 'zoom-in');
+    };
+
+    const resetView = () => {
+      scale = 1;
+      tx = 0;
+      ty = 0;
+      rot = 0;
+      applyTransform();
+    };
+
+    const findCandidates = (raw) => {
+      const kw = String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+      if (!kw || kw.length < 3) return [];
+      const out = [];
+      const seen = new Set();
+      const scan = (rowList, tag) => {
+        const docMap = new Map();
+        (rowList || []).forEach(r => {
+          const doc = normalizeDocKey(r[1]);
+          if (!doc || !doc.includes(kw)) return;
+          if (!docMap.has(doc)) {
+            docMap.set(doc, {
+              tag,
+              doc,
+              date: U.cleanStr(r[2]),
+              dept: U.cleanStr(r[5]),
+              isRec: state.recoveredSet.has(doc) || isRecYesVal(r[13]),
+              items: []
+            });
+          }
+          const rec = docMap.get(doc);
+          if (rec.items.length < 2 && r[7]) rec.items.push(U.cleanStr(r[7]));
+        });
+        docMap.forEach(v => {
+          if (seen.has(v.doc)) return;
+          seen.add(v.doc);
+          out.push(v);
+        });
+      };
+      scan(state.rows, 'HJF');
+      scan(state.ostRows, 'OST');
+      // 尾号精确命中优先排在前面
+      out.sort((a, b) => Number(b.doc.endsWith(kw)) - Number(a.doc.endsWith(kw)));
+      return out.slice(0, 8);
+    };
+
+    const getCur = () => state.unrecognizedPages[idx] || null;
+
+    const close = () => {
+      document.removeEventListener('keydown', onKey);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      wrap.remove();
+    };
+
+    const commitItem = (item, fulls, borrows) => {
+      const prevImg = getUnrecPreview(item.id, item.pageLabel);
+      const imgEntry = prevImg ? { thumbUrl: prevImg.thumbUrl, fullUrl: prevImg.fullUrl || prevImg.thumbUrl, pageLabel: item.pageLabel } : null;
+      fulls.forEach(d => {
+        state.recoveredSet.add(d);
+        if (/^CK\d{10,22}$/.test(d)) recordOstSlip({ doc: d, date: item.dateHint, pageLabel: item.pageLabel });
+        if (imgEntry) setDocPreview(d, imgEntry);
+      });
+      borrows.forEach(b => {
+        recordOffLedgerSlip({ doc: b, date: item.dateHint, pageLabel: item.pageLabel, source: 'manual' });
+        if (imgEntry) setDocPreview(b, imgEntry);
+      });
+      if (imgEntry && item.pageLabel) setDocPreview(item.pageLabel, imgEntry);
+      state.unrecognizedPages = state.unrecognizedPages.filter(u => u.id !== item.id);
+      unrecPreviewCache.delete(item.id);
+      deleteImgCacheFromIdb('unrec', item.id);
+      applyYellowAndReasons();
+      persistState();
+      renderModule(root);
+      const labels = [...fulls, ...borrows].join('、');
+      U.toast(`✅ 已录入 ${labels}`, 'success');
+      if (!state.unrecognizedPages.length) {
+        close();
+        return;
+      }
+      if (idx >= state.unrecognizedPages.length) idx = state.unrecognizedPages.length - 1;
+      renderCur();
+    };
+
+    const renderCands = () => {
+      const hits = findCandidates(inp.value);
+      if (!hits.length) {
+        candsEl.style.display = 'none';
+        candsEl.innerHTML = '';
+        return;
+      }
+      candsEl.style.display = 'flex';
+      candsEl.innerHTML = hits.map(h => `
+        <button type="button" class="btn-sm y-ua-cand" data-doc="${U.escHtml(h.doc)}" style="background:${h.isRec ? '#14532d' : '#0f172a'};color:#f8fafc;border-color:${h.isRec ? '#22c55e' : '#60a5fa'};font-family:monospace;font-size:11.5px;padding:3px 8px;">
+          [${U.escHtml(h.tag)}] ${U.escHtml(h.doc)} · ${U.escHtml(h.dept || '-')}${h.date ? ` · ${U.escHtml(h.date.slice(5))}` : ''}${h.items.length ? ` · ${U.escHtml(h.items.join('/'))}` : ''}${h.isRec ? ' ✓' : ''}
+        </button>
+      `).join('');
+      candsEl.querySelectorAll('.y-ua-cand').forEach(btn => {
+        btn.onclick = () => {
+          const item = getCur();
+          if (!item) return;
+          commitItem(item, [btn.dataset.doc], []);
+        };
+      });
+    };
+
+    const renderCur = () => {
+      const item = getCur();
+      if (!item) return close();
+      titleEl.textContent = item.pageLabel || '未识别页';
+      titleEl.title = item.pageLabel || '';
+      ctrEl.textContent = `${idx + 1} / ${state.unrecognizedPages.length}`;
+      prevBtn.disabled = idx <= 0;
+      nextBtn.disabled = idx >= state.unrecognizedPages.length - 1;
+      const cache = getUnrecPreview(item.id, item.pageLabel);
+      const url = cache ? (cache.fullUrl || cache.thumbUrl) : '';
+      if (url) {
+        imgEl.src = url;
+        imgEl.style.display = 'block';
+        noImgEl.style.display = 'none';
+      } else {
+        imgEl.src = '';
+        imgEl.style.display = 'none';
+        noImgEl.style.display = 'block';
+        noImgEl.textContent = item.snippet || '无缓存图片';
+      }
+      if (item.snippet) {
+        snipEl.style.display = 'block';
+        snipEl.textContent = item.snippet;
+      } else {
+        snipEl.style.display = 'none';
+      }
+      inp.value = '';
+      candsEl.style.display = 'none';
+      candsEl.innerHTML = '';
+      resetView();
+      setTimeout(() => { try { inp.focus(); } catch (_) {} }, 20);
+    };
+
+    const submitInput = () => {
+      const item = getCur();
+      if (!item) return;
+      const clean = String(inp.value || '').trim().toUpperCase();
+      if (!clean) return inp.focus();
+      const fulls = extractFullDocsFromText(clean);
+      const borrows = extractCkBorrowDocs(clean);
+      if (fulls.length || borrows.length) {
+        commitItem(item, fulls, borrows);
+        return;
+      }
+      const hits = findCandidates(clean);
+      if (hits.length === 1) {
+        commitItem(item, [hits[0].doc], []);
+        return;
+      }
+      if (hits.length > 1) {
+        renderCands();
+        U.toast(`匹配到 ${hits.length} 张单据，请点击上方对应单号`, 'warn');
+        return;
+      }
+      state.tailSearch = clean;
+      close();
+      renderModule(root);
+      U.toast(`未找到 "${clean}"，已转入尾号搜索`, 'warn');
+    };
+
+    const moveToOff = () => {
+      const item = getCur();
+      if (!item) return;
+      const prevImg = getUnrecPreview(item.id, item.pageLabel);
+      if (prevImg && item.pageLabel) {
+        setDocPreview(item.pageLabel, { thumbUrl: prevImg.thumbUrl, fullUrl: prevImg.fullUrl || prevImg.thumbUrl, pageLabel: item.pageLabel });
+      }
+      recordOffLedgerSlip({ doc: '', date: item.dateHint || state.pdfDateInfo?.start || '', dept: '不在帐(人工归类)', codes: [], pageLabel: item.pageLabel, note: item.snippet?.slice(0, 40) || '', source: 'manual' });
+      state.unrecognizedPages = state.unrecognizedPages.filter(u => u.id !== item.id);
+      unrecPreviewCache.delete(item.id);
+      deleteImgCacheFromIdb('unrec', item.id);
+      applyYellowAndReasons();
+      persistState();
+      renderModule(root);
+      U.toast('已归入不在帐', 'success');
+      if (!state.unrecognizedPages.length) {
+        close();
+        return;
+      }
+      if (idx >= state.unrecognizedPages.length) idx = state.unrecognizedPages.length - 1;
+      renderCur();
+    };
+
+    const onPointerMove = e => {
+      if (!dragging) return;
+      tx = dragTx + (e.clientX - dragX);
+      ty = dragTy + (e.clientY - dragY);
+      applyTransform();
+    };
+    const onPointerUp = () => {
+      if (!dragging) return;
+      dragging = false;
+      applyTransform();
+    };
+    stageEl.addEventListener('pointerdown', e => {
+      if (e.target !== imgEl && e.target !== stageEl) return;
+      dragging = true;
+      dragX = e.clientX;
+      dragY = e.clientY;
+      dragTx = tx;
+      dragTy = ty;
+      applyTransform();
+    });
+    stageEl.addEventListener('wheel', e => {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 0.25 : -0.25;
+      scale = Math.max(0.5, Math.min(5, Number((scale + delta).toFixed(2))));
+      if (scale <= 1) { tx = 0; ty = 0; }
+      applyTransform();
+    }, { passive: false });
+    imgEl.addEventListener('dblclick', () => {
+      if (scale > 1.2) { scale = 1; tx = 0; ty = 0; }
+      else { scale = 2.2; }
+      applyTransform();
+    });
+
+    wrap.querySelector('#y-ua-zoom-in').onclick = () => { scale = Math.min(5, Number((scale + 0.35).toFixed(2))); applyTransform(); };
+    wrap.querySelector('#y-ua-zoom-out').onclick = () => { scale = Math.max(0.5, Number((scale - 0.35).toFixed(2))); if (scale <= 1) { tx = 0; ty = 0; } applyTransform(); };
+    wrap.querySelector('#y-ua-zoom-reset').onclick = resetView;
+    wrap.querySelector('#y-ua-rotate').onclick = () => { rot = (rot + 90) % 360; applyTransform(); };
+    wrap.querySelector('#y-ua-submit').onclick = submitInput;
+    wrap.querySelector('#y-ua-off').onclick = moveToOff;
+    wrap.querySelector('#y-ua-close').onclick = close;
+    prevBtn.onclick = () => { if (idx > 0) { idx--; renderCur(); } };
+    nextBtn.onclick = () => { if (idx < state.unrecognizedPages.length - 1) { idx++; renderCur(); } };
+
+    inp.addEventListener('input', renderCands);
+    inp.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); submitInput(); }
+      else if (e.key === 'ArrowLeft' && e.altKey && idx > 0) { e.preventDefault(); idx--; renderCur(); }
+      else if (e.key === 'ArrowRight' && e.altKey && idx < state.unrecognizedPages.length - 1) { e.preventDefault(); idx++; renderCur(); }
+    });
+    const onKey = e => {
+      if (e.key === 'Escape') close();
+      else if (document.activeElement === inp && inp.value) return;
+      else if (e.key === 'ArrowLeft' && idx > 0) { idx--; renderCur(); }
+      else if (e.key === 'ArrowRight' && idx < state.unrecognizedPages.length - 1) { idx++; renderCur(); }
+    };
+    wrap.onclick = e => { if (e.target === wrap) close(); };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    document.addEventListener('keydown', onKey);
+    document.body.appendChild(wrap);
+    renderCur();
+  }
+
   function renderUnrecBoxHtml(titleLabel, unrecGroups, activeRows) {
     const blankGroups = unrecGroups.filter(g => !g.isFilled);
     const filledCount = unrecGroups.length - blankGroups.length;
@@ -5299,7 +5615,7 @@
       btn.onclick = () => { state.unrecognizedPages = state.unrecognizedPages.filter(u => u.id !== btn.dataset.id); unrecPreviewCache.delete(btn.dataset.id); deleteImgCacheFromIdb('unrec', btn.dataset.id); persistState(); renderModule(root); };
     });
     root.querySelectorAll('.y-unrec-thumb').forEach(img => {
-      img.onclick = () => { const c = getUnrecPreview(img.dataset.id, img.dataset.page); if (c) showImageModal(img.dataset.title || '原图', c.fullUrl || c.thumbUrl); };
+      img.onclick = () => openUnrecAssignModal(img.dataset.id, root);
     });
     root.querySelectorAll('.y-doc-thumb').forEach(el => {
       el.onclick = () => { const c = getDocPreview(el.dataset.key, el.dataset.fallback); if (c) showImageModal(el.dataset.title || '照片原图', c.fullUrl || c.thumbUrl); };
@@ -5320,35 +5636,7 @@
       };
     });
     root.querySelectorAll('.y-unrec-to-doc').forEach(btn => {
-      btn.onclick = () => {
-        const item = state.unrecognizedPages.find(u => u.id === btn.dataset.id);
-        if (!item) return;
-        const val = prompt(`请输入 ${item.pageLabel} 的单号（CCHF.../CK.../借用单号）或后5位：`);
-        if (!val || !val.trim()) return;
-        const clean = val.trim().toUpperCase();
-        const fulls = extractFullDocsFromText(clean);
-        const borrows = extractCkBorrowDocs(clean);
-        if (fulls.length || borrows.length) {
-          const prevImg = getUnrecPreview(item.id, item.pageLabel);
-          const imgEntry = prevImg ? { thumbUrl: prevImg.thumbUrl, fullUrl: prevImg.fullUrl || prevImg.thumbUrl, pageLabel: item.pageLabel } : null;
-          fulls.forEach(d => {
-            state.recoveredSet.add(d);
-            if (/^CK\d{10,22}$/.test(d)) recordOstSlip({ doc: d, date: item.dateHint, pageLabel: item.pageLabel });
-            if (imgEntry) setDocPreview(d, imgEntry);
-          });
-          borrows.forEach(b => {
-            recordOffLedgerSlip({ doc: b, date: item.dateHint, pageLabel: item.pageLabel, source: 'manual' });
-            if (imgEntry) setDocPreview(b, imgEntry);
-          });
-          if (imgEntry && item.pageLabel) setDocPreview(item.pageLabel, imgEntry);
-          state.unrecognizedPages = state.unrecognizedPages.filter(u => u.id !== btn.dataset.id);
-          unrecPreviewCache.delete(btn.dataset.id);
-          deleteImgCacheFromIdb('unrec', btn.dataset.id);
-          applyYellowAndReasons(); persistState(); renderModule(root);
-        } else {
-          state.tailSearch = clean; renderModule(root);
-        }
-      };
+      btn.onclick = () => openUnrecAssignModal(btn.dataset.id, root);
     });
 
     // 切换显示/隐藏已有文字
