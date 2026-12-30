@@ -648,5 +648,52 @@ function walkJs(dir) {
   console.log('[Iron 9/9] Pure stock-location steel(6104CD)/oil(6105|GD1-YZ) separation PASSED (HJF/KPS/OST)');
 }
 
-console.log('ALL 9 IRON-LAW REGRESSION SUITES PASSED!');
+// 10. 办公用品判定防误伤铁律：严禁裸 "A4"/"A3"/"F4" 子串匹配把 A402 焊条/A4-80 螺栓误判为办公用品
+{
+  const embeds = ['hjf_lab_embed.html', 'kps_lab_embed.html', 'ost_lab_embed.html'];
+  for (const file of embeds) {
+    const src = fs.readFileSync(file, 'utf8');
+    const kwStart = src.indexOf('const OFFICE_KW = [');
+    const kwEnd = src.indexOf('const LABOR_KW = [', kwStart);
+    assert.ok(kwStart > 0 && kwEnd > kwStart, `${file}: cannot extract OFFICE_KW block`);
+    const kwBlock = src.slice(kwStart, kwEnd);
+    assert.ok(!/,\s*"(?:A4|A3|F4)"\s*,/.test(kwBlock), `${file}: bare "A4"/"A3"/"F4" must not exist in OFFICE_KW`);
+    assert.ok(kwBlock.includes('"焊条"') && kwBlock.includes('"焊丝"'), `${file}: OFFICE_EXCLUDE must exclude welding consumables`);
+
+    const ctx = vm.createContext({ String, RegExp, Array, Boolean });
+    vm.runInContext(`${kwBlock}\nfunction testIsOffice(fullName) {
+      const fullNameLower = String(fullName || '').toLowerCase();
+      const isOfficePaperSize = OFFICE_PAPER_SIZE_RE.test(fullNameLower) && !OFFICE_NON_PAPER_MODEL_RE.test(fullNameLower);
+      return (OFFICE_KW.some(k => fullNameLower.includes(k.toLowerCase())) || isOfficePaperSize) && !OFFICE_EXCLUDE.some(k => fullNameLower.includes(k.toLowerCase()));
+    }`, ctx);
+    assert.strictEqual(ctx.testIsOffice('[停用]不锈钢焊条 A402 直径4.2mm'), false, `${file}: A402 welding rod must NOT be office supply`);
+    assert.strictEqual(ctx.testIsOffice('不锈钢焊条 A302 3.2mm'), false, `${file}: A302 welding rod must NOT be office supply`);
+    assert.strictEqual(ctx.testIsOffice('不锈钢外六角螺栓 A4-80 M12'), false, `${file}: A4-80 bolt must NOT be office supply`);
+    assert.strictEqual(ctx.testIsOffice('A4复印纸 70g'), true, `${file}: A4 paper must remain office supply`);
+    assert.strictEqual(ctx.testIsOffice('Kertas A4'), true, `${file}: Kertas A4 must remain office supply`);
+    assert.strictEqual(ctx.testIsOffice('A3 打印纸'), true, `${file}: A3 paper must remain office supply`);
+    assert.strictEqual(ctx.testIsOffice('A4'), true, `${file}: standalone A4 must remain office supply`);
+
+    if (file !== 'kps_lab_embed.html') {
+      const fnStart = src.indexOf('function fixDuplicateUsageSubject(');
+      const fnEnd = src.indexOf('// 5.', fnStart);
+      assert.ok(fnStart > 0 && fnEnd > fnStart, `${file}: cannot extract fixDuplicateUsageSubject`);
+      const healCtx = vm.createContext({
+        kText: (v) => String(v || '').trim(),
+        isPureNumericSpecialCode: () => false,
+        resolveDeptConfig: () => ({ type: 'prod' })
+      });
+      vm.runInContext(src.slice(fnStart, fnEnd), healCtx);
+      const healed = healCtx.fixDuplicateUsageSubject({ name: '[停用]不锈钢焊条 A402 直径4.2mm', usage: '办公用品', subject: '51010301', dept: '机修车间' });
+      assert.strictEqual(healed.usage, '其他综合物资', `${file}: cached A402 welding rod must auto-heal usage`);
+      assert.strictEqual(healed.subject, '510107', `${file}: cached A402 welding rod must auto-heal subject`);
+    }
+  }
+  const ostCfg = fs.readFileSync('ost_vnext/ost_rules_config.js', 'utf8');
+  assert.ok(!/'(?:A4|A3|F4)'/.test(ostCfg.slice(ostCfg.indexOf('office: ['), ostCfg.indexOf('officeExclude: ['))), 'ost_rules_config.js: bare A4/A3/F4 must not exist in office array');
+  assert.ok(ostCfg.includes("'焊条'") && ostCfg.includes("'焊丝'"), 'ost_rules_config.js: officeExclude must exclude welding consumables');
+  console.log('[Iron 10/10] Office keyword boundary & welding-rod exclusion PASSED (HJF/KPS/OST/ost_rules_config)');
+}
+
+console.log('ALL 10 IRON-LAW REGRESSION SUITES PASSED!');
 

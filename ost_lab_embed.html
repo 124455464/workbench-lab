@@ -3460,7 +3460,7 @@ const OFFICE_KW = [
   // 书写工具
   "记号笔", "油性笔", "大头笔", "圆珠笔", "中性笔", "签字笔", "白板笔", "荧光笔", "铅笔", "自动铅笔", "钢笔", "水彩笔", "粉笔", "笔芯", "替换芯", "笔袋", "笔盒", "笔筒", "文具盒",
   // 纸品本册
-  "纸张", "A4纸", "A3纸", "A5纸", "F4纸", "B5纸", "A4", "A3", "F4", "复印纸", "打印纸", "相片纸", "热敏纸", "收银纸", "复写纸", "标签纸", "不干胶纸", "彩色纸", "彩纸", "卡纸", "牛皮纸", "铜版纸", "书写纸", "白纸", "kertas", "便签", "便利贴", "笔记本", "记录本", "台账本", "交接班本", "登记本", "账本", "作业本", "草稿纸", "信封", "稿纸", "考勤表", "报销单", "入库单", "出库单",
+  "纸张", "A4纸", "A3纸", "A5纸", "F4纸", "B5纸", "复印纸", "打印纸", "相片纸", "热敏纸", "收银纸", "复写纸", "标签纸", "不干胶纸", "彩色纸", "彩纸", "卡纸", "牛皮纸", "铜版纸", "书写纸", "白纸", "kertas", "便签", "便利贴", "笔记本", "记录本", "台账本", "交接班本", "登记本", "账本", "作业本", "草稿纸", "信封", "稿纸", "考勤表", "报销单", "入库单", "出库单",
   // 桌面文具与粘合修正
   "透明胶带", "封箱胶带", "透明胶", "文具胶带", "双面胶", "美纹纸胶带", "胶水", "胶棒", "固体胶", "液体胶", "白乳胶", "修正带", "修正液", "涂改液", "橡皮", "削笔器", "卷笔刀", "直尺", "三角尺", "量角器", "圆规", "美工刀", "裁纸刀", "办公剪刀", "剪刀", "切割垫", "垫板", "书写板", "写字板", "板夹",
   // 文件归档与装订
@@ -3472,8 +3472,11 @@ const OFFICE_KW = [
 const OFFICE_EXCLUDE = [
   "电工胶带", "绝缘胶带", "高压胶带", "生料带", "四氟带", "玻璃胶", "结构胶", "PVC胶", "AB胶", "耐高温胶带", "警示胶带", "防滑胶带", "铝箔胶带", "修补胶", "螺纹锁固胶", "厌氧胶", "502",
   "卷尺", "游标卡尺", "千分尺", "水平尺", "塞尺", "深度尺", "角度尺", "铁皮剪", "钢筋剪", "管子剪", "电缆剪", "工业插座", "航空插头", "防爆插座",
+  "焊条", "焊丝", "焊剂", "焊锡",
   "砂纸", "试纸", "滤纸", "卫生纸", "卷纸", "抽纸", "擦手纸", "纸巾", "餐巾纸", "壁纸"
 ];
+const OFFICE_PAPER_SIZE_RE = /(?:^|[^a-z0-9])(a3|a4|a5|f4|b5)(?:$|[^a-z0-9])/i;
+const OFFICE_NON_PAPER_MODEL_RE = /(?:焊条|焊丝|焊剂|焊锡|螺栓|螺母|螺钉|螺丝|垫圈|垫片|不锈钢|a[24]-?\d{2}|阀门|球阀|闸阀|蝶阀|法兰|轴承|油封|密封|钢管|钢板|角钢|槽钢|工字钢|电机|电缆|皮带|链条)/i;
 
 // 广义劳保用品（劳保商店常见个人防护 PPE 全品类）
 const LABOR_KW = [
@@ -3675,6 +3678,15 @@ function fixDuplicateUsageSubject(rec) {
     else if (dCfg && (dCfg.type === "admin" || dCfg.type === "canteen")) fixedSubj = "660206";
     else if (dCfg && dCfg.type !== "maint") fixedSubj = "510107";
     return { ...rec, usage: u, subject: fixedSubj };
+  }
+  // 防错自愈：历史缓存中误因 A402/A302 等命中 "A4"/"A3" 而判为「办公用品」的焊材，自动纠正回「其他综合物资」
+  if (u === "办公用品" && /(?:焊条|焊丝|焊剂|焊锡)/.test(kText(rec.name))) {
+    const dCfg = typeof resolveDeptConfig === "function" ? resolveDeptConfig(rec.dept, rec.person) : null;
+    let fixedSubj = "510107";
+    if (dCfg && dCfg.type === "maint") fixedSubj = "51010605";
+    else if (dCfg && dCfg.type === "admin") fixedSubj = "660206";
+    else if (dCfg && dCfg.type === "canteen") fixedSubj = "660246";
+    return { ...rec, usage: (dCfg && dCfg.type === "canteen") ? "食堂物资" : "其他综合物资", subject: fixedSubj };
   }
   return rec;
 }
@@ -5198,7 +5210,8 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
   // 广义劳保用品与办公用品判定（以物资名称为主，兼顾备注）
   const fullNameLower = fullName.toLowerCase();
   const isLabor = LABOR_KW.some(k => fullName.includes(k)) && !LABOR_EXCLUDE.some(k => fullName.includes(k));
-  const isOffice = !isLabor && OFFICE_KW.some(k => fullNameLower.includes(k.toLowerCase())) && !OFFICE_EXCLUDE.some(k => fullNameLower.includes(k.toLowerCase()));
+  const isOfficePaperSize = OFFICE_PAPER_SIZE_RE.test(fullNameLower) && !OFFICE_NON_PAPER_MODEL_RE.test(fullNameLower);
+  const isOffice = !isLabor && (OFFICE_KW.some(k => fullNameLower.includes(k.toLowerCase())) || isOfficePaperSize) && !OFFICE_EXCLUDE.some(k => fullNameLower.includes(k.toLowerCase()));
   const stockLocTag = resolveStockLocTag(code, wh);
   const isOil = stockLocTag === "oil";
   const isMedical = (code.startsWith("070000") && !/(垃圾袋|清洁剂|扫把|拖把|填缝剂|洁厕|洗衣|洗洁精|笔筒|胶水|扳手|锁)/.test(fullName))
