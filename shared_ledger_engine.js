@@ -344,6 +344,12 @@ function getSteelRemarkUnitEn(materialName, origUnit) {
 }
 
 function writeSteelCalcBackToRow(target, calc, syncUnit, appendPcs) {
+  // 首次钢材换算前快照原始申报数量/单位/备注，防止换算改数后重导领料单漏判「已开/重复」
+  if (target._origQty === undefined) target._origQty = String(target.qty ?? "");
+  if (target._origUnit === undefined) target._origUnit = String(target.unit ?? "");
+  if (target._origRemark === undefined) target._origRemark = String(target.remark ?? "");
+  target._steelConverted = true;
+  if (calc.pieces !== null && !target._origPieces) target._origPieces = formatSteelNum(calc.pieces);
   const origUnit = target.unit;
   target.qty = formatSteelNum(calc.outVal);
   if (syncUnit) target.unit = calc.outUnit; // kg / 个 / m

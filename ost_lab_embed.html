@@ -3262,13 +3262,21 @@ function mergeRecordsById(localArr, remoteArr) {
       : `${r.date || ""}|${r.dept || ""}|${cleanedName}|${nq}|${String(r.remark || "").trim()}`;
     const baseKey = code ? `${r.date || ""}|${r.dept || ""}|${code}` : "";
 
+    const keepOrigMeta = (p, rObj) => ({
+      ...(p._origQty !== undefined || rObj._origQty !== undefined ? { _origQty: p._origQty !== undefined ? p._origQty : rObj._origQty } : {}),
+      ...(p._origUnit !== undefined || rObj._origUnit !== undefined ? { _origUnit: p._origUnit !== undefined ? p._origUnit : rObj._origUnit } : {}),
+      ...(p._origRemark !== undefined || rObj._origRemark !== undefined ? { _origRemark: p._origRemark !== undefined ? p._origRemark : rObj._origRemark } : {}),
+      ...(p._origPieces || rObj._origPieces ? { _origPieces: p._origPieces || rObj._origPieces } : {}),
+      ...(p._steelConverted || rObj._steelConverted ? { _steelConverted: true } : {})
+    });
+
     // 1) 同 _id 直接合并（保留已有 _intakeDate，不让空数量覆盖已有实发数）
     if (byId.has(id)) {
       const idx = byId.get(id);
       const prev = list[idx];
       if (normalizeQtyKey(prev.qty) && !nq) return;
       const bestName = (prev.name && prev.name.length > rec.name.length && prev.name.includes(rec.name.replace(/^[\[【]停用[\]】]/, ""))) ? prev.name : rec.name;
-      list[idx] = { ...prev, ...rec, name: bestName, _intakeDate: prev._intakeDate || rec._intakeDate };
+      list[idx] = { ...prev, ...rec, ...keepOrigMeta(prev, rec), name: bestName, _intakeDate: prev._intakeDate || rec._intakeDate };
       return;
     }
 
@@ -3278,7 +3286,7 @@ function mergeRecordsById(localArr, remoteArr) {
       const prev = list[idx];
       if (normalizeQtyKey(prev.qty) && !nq) return;
       const bestName = (prev.name && prev.name.length > rec.name.length && prev.name.includes(rec.name.replace(/^[\[【]停用[\]】]/, ""))) ? prev.name : rec.name;
-      list[idx] = { ...prev, ...rec, name: bestName, _id: prev._id, _intakeDate: prev._intakeDate || rec._intakeDate };
+      list[idx] = { ...prev, ...rec, ...keepOrigMeta(prev, rec), name: bestName, _id: prev._id, _intakeDate: prev._intakeDate || rec._intakeDate };
       byId.set(id, idx);
       return;
     }
@@ -3290,7 +3298,7 @@ function mergeRecordsById(localArr, remoteArr) {
       const prevQ = normalizeQtyKey(prev.qty);
       if (!prevQ && nq) {
         const bestName = (prev.name && prev.name.length > rec.name.length && prev.name.includes(rec.name.replace(/^[\[【]停用[\]】]/, ""))) ? prev.name : rec.name;
-        list[prevIdx] = { ...prev, ...rec, name: bestName, _intakeDate: prev._intakeDate || rec._intakeDate };
+        list[prevIdx] = { ...prev, ...rec, ...keepOrigMeta(prev, rec), name: bestName, _intakeDate: prev._intakeDate || rec._intakeDate };
         byId.set(id, prevIdx);
         byExact.set(exactKey, prevIdx);
         return;
@@ -6242,11 +6250,20 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
 
     const itemCode = String(item.code || "").trim();
     const itemNq = normalizeQtyKey(item.qty);
-    const fp = itemCode
-      ? `${item.date}|${item.dept}|${itemCode}|${itemNq}|${String(item.remark || "").trim()}`
-      : `${item.date}|${item.dept}|${item.name}|${itemNq}|${String(item.remark || "").trim()}`;
+    const itemIdKey = itemCode || item.name;
+    const itemRem = String(item.remark || "").trim();
+    const fp = `${item.date}|${item.dept}|${itemIdKey}|${itemNq}|${itemRem}`;
     const baseCodeKey = itemCode ? `${item.date}|${item.dept}|${itemCode}` : "";
-    if (existingKeys.has(fp) || (baseCodeKey && !itemNq && state.existingFilledCodes && state.existingFilledCodes.has(baseCodeKey))) {
+    const itemUnitTrim = String(item.unit || "").trim();
+    const isIncomingSteelPieceOrBlank = !itemUnitTrim || /^(?:张|根|支|片|块|板|卷|条|pcs|batang|roll)$/i.test(itemUnitTrim);
+    const itemSteelBaseRem = itemRem
+      .replace(/^\s*\d+(?:\.\d+)?\s*(?:batang|pcs|roll)\s*/i, "")
+      .replace(/\s*[（(]\s*\d+(?:\.\d+)?\s*(?:根|张|片|块|板|卷)\s*[）)]/g, "")
+      .trim();
+    const steelWeightAltKey = `${item.date}|${item.dept}|${itemIdKey}|${itemSteelBaseRem}`;
+    if (existingKeys.has(fp)
+      || (baseCodeKey && !itemNq && state.existingFilledCodes && state.existingFilledCodes.has(baseCodeKey))
+      || (isIncomingSteelPieceOrBlank && state.existingSteelWeightKeys && state.existingSteelWeightKeys.has(steelWeightAltKey))) {
       item._alreadyInMaster = true;
       item._crossDateAdded = false;
       state.dupSkipped++;
@@ -6325,14 +6342,42 @@ function runAudit() {
   try {         
 const existingKeys = new Set();
   const existingFilledCodes = new Set();
+  const existingSteelWeightKeys = new Set();
+  const stripSteelRemPrefix = s => String(s || "")
+    .replace(/^\s*\d+(?:\.\d+)?\s*(?:batang|pcs|roll)\s*/i, "")
+    .replace(/\s*[（(]\s*\d+(?:\.\d+)?\s*(?:根|张|片|块|板|卷)\s*[）)]/g, "")
+    .trim();
   masterRecords.filter(r => !r._isBlank).forEach(r => {
     const c = String(r.code || "").trim();
+    const idKey = c || dedupMergedName(r.name);
     const nq = normalizeQtyKey(r.qty);
-    const fp = c
-      ? `${r.date}|${r.dept}|${c}|${nq}|${String(r.remark || "").trim()}`
-      : `${r.date}|${r.dept}|${dedupMergedName(r.name)}|${nq}|${String(r.remark || "").trim()}`;
-    existingKeys.add(fp);
+    const rem = String(r.remark || "").trim();
+    existingKeys.add(`${r.date}|${r.dept}|${idKey}|${nq}|${rem}`);
     if (c && nq) existingFilledCodes.add(`${r.date}|${r.dept}|${c}`);
+    // 钢材换算防漏判 1：按换算前快照的原始数量/备注精准建键
+    const hasOrigSnap = (r._origQty !== undefined || r._origRemark !== undefined);
+    if (hasOrigSnap) {
+      const oNq = normalizeQtyKey(r._origQty !== undefined ? r._origQty : r.qty);
+      const oRem = String(r._origRemark !== undefined ? r._origRemark : r.remark).trim();
+      existingKeys.add(`${r.date}|${r.dept}|${idKey}|${oNq}|${oRem}`);
+      if (r._origPieces) {
+        existingKeys.add(`${r.date}|${r.dept}|${idKey}|${normalizeQtyKey(r._origPieces)}|${oRem}`);
+      }
+    }
+    // 钢材换算防漏判 2：历史已换算行逆向提取备注前置数量（如 2PCS维修用 / 2batang / 2roll）
+    const pcsM = rem.match(/^\s*(\d+(?:\.\d+)?)\s*(?:batang|pcs|roll)\s*(.*)$/i);
+    if (pcsM) {
+      existingKeys.add(`${r.date}|${r.dept}|${idKey}|${normalizeQtyKey(pcsM[1])}|${stripSteelRemPrefix(pcsM[2])}`);
+    } else if (!hasOrigSnap && /^(?:kg|千克|公斤)$/i.test(String(r.unit || "").trim())) {
+      // 钢材换算防漏判 3：历史无快照且未挂备注前缀、但底表已是重量单位的钢材行，兼容领料单张/根/空单位比对
+      const isSteelLike = Boolean(r._steelConverted)
+        || /6104CD/i.test(String(r.warehouse || ""))
+        || (typeof steelWeightMap !== "undefined" && steelWeightMap instanceof Map && c && steelWeightMap.has(c))
+        || /(?:钢板|钢管|方管|角钢|槽钢|工字钢|圆钢|螺纹钢|扁钢|花纹板|钢卷|铁板|板材|管材|不锈钢板|耐磨板|耐候板|冷轧板|热轧板|中厚板)/.test(String(r.name || ""));
+      if (isSteelLike) {
+        existingSteelWeightKeys.add(`${r.date}|${r.dept}|${idKey}|${stripSteelRemPrefix(rem)}`);
+      }
+    }
   });
 
   const state = {
@@ -6346,6 +6391,7 @@ const existingKeys = new Set();
     filesProcessed: 0,
     qtyLockNotes: [],
     existingFilledCodes,
+    existingSteelWeightKeys,
     dateCounts: {},
     noDateSkipped: 0,
     inheritedDateCount: 0,
@@ -10483,6 +10529,6 @@ window.autoLoadSteelAndGasFromWorktable = autoLoadSteelAndGasFromWorktable;
 
 window.__LEDGER_CFG__ = { module: "ost_vnext", label: "OST", steelWeightsKey: "ost_vnext_steel_weights_v1" };
 </script>
-<script src="./shared_ledger_engine.js?v=20261229d"></script>
+<script src="./shared_ledger_engine.js?v=20261230f"></script>
 </body>
 </html>

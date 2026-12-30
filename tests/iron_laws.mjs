@@ -857,5 +857,69 @@ function walkJs(dir) {
   console.log('[Iron 13/13] Auto-repair oil (汽修/51010606) preservation & cache heal PASSED (HJF/OST)');
 }
 
-console.log('ALL 13 IRON-LAW REGRESSION SUITES PASSED!');
+// 14. 钢材换算防漏判重复铁律（HJF/KPS/OST 全三端 + shared_ledger_engine.js）
+{
+  const sleSrc = fs.readFileSync('shared_ledger_engine.js', 'utf8');
+  const fnStart = sleSrc.indexOf('function getSteelRemarkUnitEn(');
+  const fnEnd = sleSrc.indexOf('function applySingleSteelRowToWorktable(', fnStart);
+  assert.ok(fnStart > 0 && fnEnd > fnStart, 'Cannot extract writeSteelCalcBackToRow');
+  const synced = [];
+  const ctx = vm.createContext({
+    String, Number, Math,
+    formatSteelNum: (n) => String(Number(Number(n).toFixed(2))),
+    syncMasterRowEdit: (row) => synced.push({ ...row })
+  });
+  vm.runInContext(sleSrc.slice(fnStart, fnEnd), ctx);
+  const target = { _id: 'r1', date: '2026-12-29', dept: '原料一车间', code: '05000063197', name: '[停用]钢板\\δ=3×1500×6000mm Q235B', qty: '2', unit: '张', remark: '维修用' };
+  ctx.writeSteelCalcBackToRow(target, { outVal: 423.9, outUnit: '千克', pieces: 2 }, true, true);
+  assert.strictEqual(target.qty, '423.9');
+  assert.strictEqual(target._origQty, '2', 'must snapshot original qty before first steel conversion');
+  assert.strictEqual(target._origUnit, '张', 'must snapshot original unit');
+  assert.strictEqual(target._origRemark, '维修用', 'must snapshot original remark');
+  assert.strictEqual(target._steelConverted, true);
+  // 再次换算不得覆盖原始申报数量
+  ctx.writeSteelCalcBackToRow(target, { outVal: 635.85, outUnit: '千克', pieces: 3 }, true, true);
+  assert.strictEqual(target._origQty, '2', 're-converting must preserve earliest _origQty');
+
+  for (const file of ['hjf_lab_embed.html', 'kps_lab_embed.html', 'ost_lab_embed.html']) {
+    const src = fs.readFileSync(file, 'utf8');
+    assert.ok(src.includes('shared_ledger_engine.js?v=20261230f'), `${file}: must reference shared_ledger_engine.js?v=20261230f`);
+    assert.ok(src.includes('existingSteelWeightKeys') && src.includes('keepOrigMeta'), `${file}: must support steel conversion dedup & merge metadata preservation`);
+
+    // 模拟 runAudit 建键 + auditSingleSheet 判重
+    const buildStart = src.indexOf('const existingKeys = new Set();');
+    const buildEnd = src.indexOf('const state = {', buildStart);
+    assert.ok(buildStart > 0 && buildEnd > buildStart, `${file}: cannot extract existingKeys builder`);
+    const dedupCtx = vm.createContext({
+      Set, Map, String, Boolean, RegExp,
+      normalizeQtyKey: (q) => String(q ?? '').replace(/\.0+$/, '').trim(),
+      dedupMergedName: (n) => String(n || '').trim(),
+      steelWeightMap: new Map([['05000063197', 211.95]]),
+      masterRecords: [
+        // 场景1：新换算（含 _origQty/_origRemark）
+        { date: '2026-12-29', dept: '原料一车间', code: '05000063197', name: '[停用]钢板\\δ=3×1500×6000mm Q235B', qty: '423.9', unit: '千克', remark: '2PCS维修用', _origQty: '2', _origRemark: '维修用', _origPieces: '2', _steelConverted: true },
+        // 场景2：旧数据（无 _origQty，有 2batang 前缀）
+        { date: '2026-12-28', dept: '电炉一车间', code: '05000088888', name: '方管', qty: '120', unit: 'kg', remark: '2batang护栏用' },
+        // 场景3：旧数据（无 _origQty、无前缀，仅 kg 单位钢材）
+        { date: '2026-12-27', dept: '机修车间', code: '05000063197', name: '[停用]钢板\\δ=3×1500×6000mm Q235B', qty: '423.9', unit: '千克', remark: '补板' }
+      ]
+    });
+    vm.runInContext(src.slice(buildStart, buildEnd) + '\nthis.ek = existingKeys; this.sw = existingSteelWeightKeys;', dedupCtx);
+    const hitCheck = (item) => {
+      const rem = String(item.remark || '').trim();
+      const baseRem = rem.replace(/^\s*\d+(?:\.\d+)?\s*(?:batang|pcs|roll)\s*/i, '').replace(/\s*[（(]\s*\d+(?:\.\d+)?\s*(?:根|张|片|块|板|卷)\s*[）)]/g, '').trim();
+      const fp = `${item.date}|${item.dept}|${item.code}|${dedupCtx.normalizeQtyKey(item.qty)}|${rem}`;
+      const isPiece = !item.unit || /^(?:张|根|支|片|块|板|卷|条|pcs|batang|roll)$/i.test(item.unit);
+      return dedupCtx.ek.has(fp) || (isPiece && dedupCtx.sw.has(`${item.date}|${item.dept}|${item.code}|${baseRem}`));
+    };
+    assert.strictEqual(hitCheck({ date: '2026-12-29', dept: '原料一车间', code: '05000063197', qty: '2', unit: '张', remark: '维修用' }), true, `${file}: scenario 1 (_origQty) must match as duplicate`);
+    assert.strictEqual(hitCheck({ date: '2026-12-29', dept: '原料一车间', code: '05000063197', qty: '1', unit: '张', remark: '维修用' }), false, `${file}: brand-new 1张 with _origQty=2 must NOT false-positive`);
+    assert.strictEqual(hitCheck({ date: '2026-12-28', dept: '电炉一车间', code: '05000088888', qty: '2', unit: '根', remark: '护栏用' }), true, `${file}: scenario 2 (batang prefix) must match as duplicate`);
+    assert.strictEqual(hitCheck({ date: '2026-12-28', dept: '电炉一车间', code: '05000088888', qty: '3', unit: '根', remark: '护栏用' }), false, `${file}: brand-new 3根 with 2batang must NOT false-positive`);
+    assert.strictEqual(hitCheck({ date: '2026-12-27', dept: '机修车间', code: '05000063197', qty: '2', unit: '张', remark: '补板' }), true, `${file}: scenario 3 (legacy kg steel w/o prefix) must match as duplicate`);
+  }
+  console.log('[Iron 14/14] Steel conversion anti-duplicate (snapshot + prefix + legacy kg fallback) PASSED (HJF/KPS/OST)');
+}
+
+console.log('ALL 14 IRON-LAW REGRESSION SUITES PASSED!');
 
