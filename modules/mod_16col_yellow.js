@@ -141,6 +141,8 @@
     dateFilter: { dates: [], start: '', end: '' },
     activeCat: 'ALL',
     activeSrc: 'ALL',
+    selfSrc: 'ALL',
+    selfPage: 1,
     searchQ: '',
     page: 1
   };
@@ -1073,6 +1075,28 @@
       d.items.push({ catId, catLabel: CAT_LABEL_MAP[catId] || catId, catSource, matchedLoc, dept, wh, code, name, qty, unit, loc, rem });
     };
 
+    const selfItems = [];
+    const feedHjf16Self = (srcKey) => {
+      (buckets[srcKey]?.selfRows || []).forEach(r => {
+        const dt = normIsoDateAny(r[2]);
+        const qty = r[9];
+        const name = String(r[7] || '').trim();
+        const code = String(r[6] || '').trim();
+        if (parseQty(qty) < 0 || isFiveGasItem(name, code)) return;
+        if (dt) availDatesSet.add(dt);
+        selfItems.push({
+          src: srcKey, subComp: srcKey, date: dt,
+          docNo: String(r[1] || '').trim(),
+          wh: String(r[3] || '').trim(),
+          dept: String(r[5] || '').trim(),
+          code, name, qty,
+          unit: String(r[8] || '').trim(),
+          loc: String(r[15] || '').trim(),
+          rem: `${r[10] || ''} ${r[11] || ''}`.trim()
+        });
+      });
+    };
+
     const feedHjf16Bucket = (srcKey) => {
       (buckets[srcKey]?.mainRows || []).forEach(r => {
         const docNo = String(r[1] || '').trim();
@@ -1097,6 +1121,8 @@
     if (!isDeskB) {
       feedHjf16Bucket('hjf');
       feedHjf16Bucket('ost_vnext');
+      feedHjf16Self('hjf');
+      feedHjf16Self('ost_vnext');
       (buckets.ost.mainRows || []).forEach(rawRow => {
         const r = (Array.isArray(rawRow) && rawRow.length === 17) ? rawRow.slice(1) : rawRow;
         const docNo = String(r[0] || '').trim();
@@ -1115,6 +1141,25 @@
         if (/自取|补单/.test(rem)) return;
         if (isFiveGasItem(name, code)) return;
         pushItem('ost', docNo, dt, dept, wh, code, name, qty, unit, loc, rem, resolveInbookCategory('ost', r));
+      });
+      (buckets.ost.selfRows || []).forEach(rawRow => {
+        const r = (Array.isArray(rawRow) && rawRow.length === 17) ? rawRow.slice(1) : rawRow;
+        const dt = normIsoDateAny(r[1]);
+        const qty = r[8];
+        const name = String(r[6] || '').trim();
+        const code = String(r[5] || '').trim();
+        if (parseQty(qty) < 0 || isFiveGasItem(name, code)) return;
+        if (dt) availDatesSet.add(dt);
+        selfItems.push({
+          src: 'ost', subComp: 'ost', date: dt,
+          docNo: String(r[0] || '').trim(),
+          wh: String(r[2] || '').trim(),
+          dept: String(r[4] || '').trim(),
+          code, name, qty,
+          unit: String(r[7] || '').trim(),
+          loc: String(r[15] || '').trim(),
+          rem: `${r[9] || ''} ${r[10] || ''}`.trim()
+        });
       });
     } else {
       (buckets.kps.mainRows || []).forEach(r => {
@@ -1135,8 +1180,28 @@
         if (isFiveGasItem(name, code)) return;
         pushItem('kps', docNo, dt, dept, wh, code, name, qty, unit, loc, rem, resolveInbookCategory('kps', r));
       });
+      (buckets.kps.selfRows || []).forEach(r => {
+        const dt = normIsoDateAny(r[1]);
+        const qty = r[8];
+        const name = String(r[6] || '').trim();
+        const code = String(r[5] || '').trim();
+        if (parseQty(qty) < 0 || isFiveGasItem(name, code)) return;
+        if (dt) availDatesSet.add(dt);
+        selfItems.push({
+          src: 'kps', subComp: 'kps', date: dt,
+          docNo: String(r[0] || '').trim(),
+          wh: String(r[2] || '').trim(),
+          dept: String(r[4] || '').trim(),
+          code, name, qty,
+          unit: String(r[7] || '').trim(),
+          loc: String(r[13] || '').trim(),
+          rem: `${r[9] || ''} ${r[12] || ''}`.trim()
+        });
+      });
       feedHjf16Bucket('bjl');
       feedHjf16Bucket('ckm');
+      feedHjf16Self('bjl');
+      feedHjf16Self('ckm');
     }
 
     const targetOffGroup = isDeskB ? 'kps_bjl_ckm' : 'hjf_ost';
@@ -1146,18 +1211,27 @@
       if (it.qty !== '' && it.qty != null && parseQty(it.qty) < 0) return;
       if (isFiveGasItem(it.name, it.code)) return;
       const isSelf = Boolean(it.isSelfPickup) || isOffbookSelfPickup([it.remark, it.model, it.extra1, it.extra2, it.deptPerson, it.loc, it.name], '');
+      const subComp = inferOffbookSubComp(it, isDeskB);
       if (isSelf || !it.isDelivery) {
-        if (isSelf) offSelfByDate.set(it.isoDate || '', (offSelfByDate.get(it.isoDate || '') || 0) + 1);
+        if (isSelf) {
+          offSelfByDate.set(it.isoDate || '', (offSelfByDate.get(it.isoDate || '') || 0) + 1);
+          selfItems.push({
+            src: 'offbook', subComp, date: it.isoDate || '',
+            docNo: '-', wh: '不在帐',
+            dept: normalizeOffbookDeptKey(it.deptPerson),
+            code: it.code || '', name: it.name || '', qty: it.qty ?? '',
+            unit: it.unit || '', loc: it.loc || '', rem: it.remark || '自取'
+          });
+        }
         return;
       }
       const res = resolveOffbookCategory(it);
-      const subComp = inferOffbookSubComp(it, isDeskB);
       const deptKey = normalizeOffbookDeptKey(it.deptPerson);
       const groupDocKey = `${it.isoDate}|${subComp}|${deptKey}|${res.catId}`;
       pushItem('offbook', groupDocKey, it.isoDate, deptKey, '不在帐', it.code, it.name, it.qty, it.unit, it.loc, it.remark, res, subComp);
     });
 
-    return { allDocMap, availDatesSet, offSelfByDate, stockHitByDate };
+    return { allDocMap, availDatesSet, offSelfByDate, stockHitByDate, selfItems };
   }
 
   function reconcilePrHolds(deskGroup) {
@@ -2124,7 +2198,7 @@
    */
   function computeDeliverySummary(dateFilter = 'ALL', deskGroup = 'hjf_ost') {
     const store = prState.byDesk[deskGroup] || { manualBinds: {}, manualUnbinds: {}, heldDocs: {} };
-    const { allDocMap, availDatesSet, offSelfByDate, stockHitByDate } = collectRawDeliveryDocs(deskGroup);
+    const { allDocMap, availDatesSet, offSelfByDate, stockHitByDate, selfItems: rawSelfItems = [] } = collectRawDeliveryDocs(deskGroup);
     const lookup = buildPrLookup(deskGroup);
 
     const handledDocKeys = new Set();
@@ -2345,6 +2419,9 @@
       unmatchedPendingPrs,
       offSelfCount,
       stockHitCount,
+      selfItems: rawSelfItems
+        .filter(x => isAllDates || matchesDateFilter(x.date, dateFilter))
+        .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) || String(a.src || '').localeCompare(String(b.src || ''))),
       dateDocCounts,
       availDates: Array.from(availDatesSet).filter(Boolean).sort().reverse()
     };
@@ -2390,7 +2467,14 @@
       });
       lines.push(`请购暂存（不配送）：${sum.heldDocs.length} 单（${Object.entries(byCat).map(([k, v]) => `${k} ${v}`).join(' / ')}）`);
     }
-    if (sum.offSelfCount > 0) {
+    if (sum.selfItems && sum.selfItems.length > 0) {
+      const byLbl = {};
+      sum.selfItems.forEach(x => {
+        const lbl = formatDocSourceLabel(x);
+        byLbl[lbl] = (byLbl[lbl] || 0) + 1;
+      });
+      lines.push(`自取：${sum.selfItems.length} 行（${Object.entries(byLbl).map(([k, v]) => `${k} ${v}`).join(' / ')}）`);
+    } else if (sum.offSelfCount > 0) {
       lines.push(`不在帐自取：${sum.offSelfCount} 行（已排除）`);
     }
     if (sum.conflicts.length) {
@@ -2454,6 +2538,10 @@
       h.items.length
     ]);
 
+    const selfDetailRows = (sum.selfItems || []).map(x => [
+      x.date, formatDocSourceLabel(x), x.docNo, x.wh, x.dept, x.code, x.name, x.qty, x.unit, x.loc, x.rem
+    ]);
+
     const tag = formatDateFilterFileTag(dateFilter);
     const outName = isDeskB
       ? `配送单据统计（KPS+BJL+CKM+不在帐）_${tag}.xlsx`
@@ -2465,6 +2553,13 @@
       { name: '配送汇总', headers: sumHeaders, rows: sumRows, numCols: isDeskB ? [1, 2, 3, 4, 5, 6, 7, 8] : [1, 2, 3, 4, 5, 6, 7], colWidths: isDeskB ? [22, 9, 9, 9, 12, 12, 12, 10, 10] : [22, 9, 9, 11, 12, 12, 10, 10] },
       { name: '配送明细', headers: ['日期', '来源', '分类', '类型', '单据号', '部门/领料人', '货位', '行数', '物资摘要'], rows: detailRows, textCols: [0, 4], numCols: [7], colWidths: [12, 13, 14, 16, 22, 20, 18, 8, 42] }
     ];
+    if (selfDetailRows.length) {
+      sheets.push({
+        name: '自取明细',
+        headers: ['日期', '来源', '单据号', '仓库', '部门/领料人', '编码', '物资名称', '数量', '单位', '货位', '备注'],
+        rows: selfDetailRows, textCols: [0, 2, 5], numCols: [7], colWidths: [12, 12, 20, 12, 18, 14, 24, 9, 7, 14, 26]
+      });
+    }
     if (heldRows.length) {
       sheets.push({
         name: '请购暂存(不配送)',
@@ -2492,6 +2587,8 @@
       delivState.deskGroup = targetGroup;
       delivState.activeCat = 'ALL';
       delivState.activeSrc = 'ALL';
+      delivState.selfSrc = 'ALL';
+      delivState.selfPage = 1;
       delivState.page = 1;
       try { localStorage.setItem(DELIV_DESK_LS_KEY, targetGroup); } catch {}
       if (offState.activeGroup === 'hjf_ost' || offState.activeGroup === 'kps_bjl_ckm') {
@@ -2641,6 +2738,16 @@
         d.items.length,
         d.items.map(x => `${x.name || x.code}×${x.qty}${x.unit || ''}`).join('；')
       ]);
+      const selfItemsBase = Array.isArray(sum.selfItems) ? sum.selfItems : [];
+      const selfFiltered = selfItemsBase
+        .filter(x => docMatchesSrc(x, delivState.selfSrc))
+        .filter(x => {
+          if (!qLower) return true;
+          return `${formatDocSourceLabel(x)} ${x.docNo} ${x.wh} ${x.dept} ${x.code} ${x.name} ${x.loc} ${x.rem}`.toLowerCase().includes(qLower);
+        });
+      const selfRowsDisp = selfFiltered.map(x => [
+        x.date, formatDocSourceLabel(x), x.docNo, x.wh, x.dept, x.code, x.name, x.qty, x.unit, x.loc, x.rem
+      ]);
       const showPrPanel = sum.heldDocs.length || sum.unmatchedPendingPrs.length || sum.rejectedDropped.length || sum.otherHeldCount;
       const cellActStyle = (catId, sKey) => (delivState.activeCat === catId && delivState.activeSrc === sKey)
         ? 'background:#dbeafe;font-weight:800;box-shadow:inset 0 0 0 1.5px #2563eb;'
@@ -2682,7 +2789,7 @@
             <div class="kpi-card blue" data-dkpi-src="ALL" style="cursor:pointer;"><div class="kpi-label">${isDeskB ? 'B岗总配送单数' : 'A岗总配送单数'}</div><div class="kpi-val">${fmtRegPlusCarryHtml(sum.totals.total, sum.totals.carryover)}${sum.heldDocs.length ? `<span style="font-size:12px;color:#b45309;font-weight:700;margin-left:6px;">暂存 ${sum.heldDocs.length}</span>` : ''}</div></div>
             <div class="kpi-card" data-dkpi-src="${isDeskB ? 'kps_all' : 'hjf_all'}" style="cursor:pointer;${(delivState.activeSrc === (isDeskB ? 'kps_all' : 'hjf_all')) ? 'box-shadow:inset 0 0 0 2px #2563eb;' : ''}"><div class="kpi-label">${isDeskB ? 'KPS (在账 / 不在帐)' : 'HJF (在账 / 不在帐)'}</div><div class="kpi-val">${isDeskB ? `${fmtRegPlusCarryHtml(sum.totals.kps || 0, sum.totals.carryBySrc.kps || 0)} / ${toc.kps || 0}` : `${fmtRegPlusCarryHtml(sum.totals.hjf, sum.totals.carryBySrc.hjf || 0)} / ${toc.hjf || 0}`}</div></div>
             <div class="kpi-card green" data-dkpi-src="${isDeskB ? 'bjl_all' : 'ost_all'}" style="cursor:pointer;${(delivState.activeSrc === (isDeskB ? 'bjl_all' : 'ost_all')) ? 'box-shadow:inset 0 0 0 2px #16a34a;' : ''}"><div class="kpi-label">${isDeskB ? 'BJL / CKM (在账 / 不在帐)' : 'OST (在账 / 新 / 不在帐)'}</div><div class="kpi-val">${isDeskB ? `${(sum.totals.bjl || 0) + (sum.totals.ckm || 0)} / ${(toc.bjl || 0) + (toc.ckm || 0)}` : `${fmtRegPlusCarryHtml(sum.totals.ost, sum.totals.carryBySrc.ost || 0)} / ${fmtRegPlusCarryHtml(sum.totals.ost_vnext || 0, sum.totals.carryBySrc.ost_vnext || 0)} / ${toc.ost || 0}`}</div></div>
-            <div class="kpi-card ${sum.conflicts.length ? 'red' : ''}" data-dkpi-src="offbook" style="cursor:pointer;${delivState.activeSrc === 'offbook' ? 'box-shadow:inset 0 0 0 2px #d97706;' : ''}"><div class="kpi-label">不在帐单 / 自取</div><div class="kpi-val">${sum.totals.offbook} / ${sum.offSelfCount || 0}${sum.conflicts.length ? ` ⚠️${sum.conflicts.length}` : ''}</div></div>
+            <div class="kpi-card ${sum.conflicts.length ? 'red' : ''}" data-dkpi-src="offbook" style="cursor:pointer;${delivState.activeSrc === 'offbook' ? 'box-shadow:inset 0 0 0 2px #d97706;' : ''}"><div class="kpi-label">不在帐单 / 自取</div><div class="kpi-val">${sum.totals.offbook} / <span id="d-jump-self" style="color:#0f766e;text-decoration:underline;cursor:pointer;">${(sum.selfItems || []).length}</span>${sum.conflicts.length ? ` ⚠️${sum.conflicts.length}` : ''}</div></div>
           </div>
 
           <div style="overflow-x:auto;">
@@ -2873,6 +2980,22 @@
           </div>
           <div id="d-table-box"></div>
         </div>
+
+        <div class="panel" id="d-self-panel">
+          <div class="toolbar" style="justify-content:space-between;flex-wrap:wrap;gap:6px;">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span style="font-weight:700;font-size:13px;">自取明细 (${selfRowsDisp.length})</span>
+              <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
+                ${srcPillDefs.map(sp => {
+                  const cnt = selfItemsBase.filter(x => docMatchesSrc(x, sp.k)).length;
+                  const act = delivState.selfSrc === sp.k;
+                  return `<button type="button" class="btn ${act ? 'btn-primary' : ''}" data-dself-src="${sp.k}" style="height:24px;padding:0 7px;font-size:11.5px;">${U.escHtml(sp.lbl)} ${cnt}</button>`;
+                }).join('')}
+              </div>
+            </div>
+          </div>
+          <div id="d-self-table-box"></div>
+        </div>
       `;
 
       renderNavTabs(root);
@@ -2993,6 +3116,24 @@
           return U.escHtml(val);
         },
         onPageChange: pg => { delivState.page = pg; renderModule(root); }
+      });
+      const dJumpSelf = root.querySelector('#d-jump-self');
+      if (dJumpSelf) {
+        dJumpSelf.onclick = ev => {
+          ev.stopPropagation();
+          const pnl = root.querySelector('#d-self-panel');
+          if (pnl) pnl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        };
+      }
+      root.querySelectorAll('[data-dself-src]').forEach(btn => {
+        btn.onclick = () => { delivState.selfSrc = btn.dataset.dselfSrc; delivState.selfPage = 1; renderModule(root); };
+      });
+      U.renderPagedTable(root.querySelector('#d-self-table-box'), {
+        headers: ['日期', '来源', '单据号', '仓库', '部门/领料人', '编码', '物资名称', '数量', '单位', '货位', '备注'],
+        rows: selfRowsDisp,
+        page: delivState.selfPage || 1,
+        pageSize: 100,
+        onPageChange: pg => { delivState.selfPage = pg; renderModule(root); }
       });
       return;
     }

@@ -1220,10 +1220,14 @@ function walkJs(dir) {
         { src: 'offbook', subComp: 'ost', docNo: '2026-12-30|ost|HSE|off_other', date: '2026-12-30', dept: 'HSE', cats: new Set(['off_other']), items: [{ catId: 'off_other', catLabel: '不在帐其他', dept: 'HSE', code: 'OST-1', name: '警示带', qty: 2, unit: '卷', loc: 'B1', rem: '' }] },
         { src: 'ost', subComp: 'ost', docNo: 'CK-OST-1', date: '2026-12-31', dept: '电炉一车间', cats: new Set(['gen_3']), items: [{ catId: 'gen_3', catLabel: 'P2', dept: '电炉一车间', code: '0500001', name: '螺栓', qty: 5, unit: '套', loc: 'P2', rem: '' }] }
       ];
+      const selfItems = [
+        { src: 'hjf', subComp: 'hjf', date: '2026-12-29', docNo: 'CK-SELF-1', wh: '综合仓', dept: '施工管理部', code: 'S1', name: '手套', qty: 2, unit: '副', loc: 'A1', rem: '自取' },
+        { src: 'offbook', subComp: 'ost', date: '2026-12-30', docNo: '-', wh: '不在帐', dept: 'HSE', code: '', name: '胶带', qty: 1, unit: '卷', loc: '', rem: '自取' }
+      ];
       const allDocMap = new Map();
       const availDatesSet = new Set();
       docs.forEach(d => { availDatesSet.add(d.date); allDocMap.set(`${d.src}|${d.docNo}`, d); });
-      return { allDocMap, availDatesSet, offSelfByDate: new Map(), stockHitByDate: new Map() };
+      return { allDocMap, availDatesSet, offSelfByDate: new Map([['2026-12-30', 1]]), stockHitByDate: new Map(), selfItems };
     }
   });
   vm.runInContext([
@@ -1254,6 +1258,9 @@ function walkJs(dir) {
     `this.api = { inferOffbookSubComp, formatDocSourceLabel, computeDeliverySummary, buildDeliveryReportText };`
   ].join('\n'), ctx17);
 
+  for (const tok of ['id="d-self-panel"', 'id="d-self-table-box"', 'data-dself-src=', "name: '自取明细'"]) {
+    assert.ok(m16.includes(tok), `mod_16col_yellow.js missing self-pickup token: ${tok}`);
+  }
   assert.strictEqual(ctx17.api.inferOffbookSubComp({ company: 'OST' }, false), 'ost');
   assert.strictEqual(ctx17.api.inferOffbookSubComp({ deptPerson: 'HSE (SAFETY) 张三' }, false), 'ost');
   assert.strictEqual(ctx17.api.inferOffbookSubComp({ company: 'HJF', deptPerson: '原料一车间' }, false), 'hjf');
@@ -1263,19 +1270,23 @@ function walkJs(dir) {
   const sAll = ctx17.api.computeDeliverySummary({ dates: [], start: '', end: '' }, 'hjf_ost');
   assert.strictEqual(sAll.totals.offByComp.hjf, 1, 'must count 1 offbook HJF slip');
   assert.strictEqual(sAll.totals.offByComp.ost, 1, 'must count 1 offbook OST slip');
+  assert.strictEqual(sAll.selfItems.length, 2, 'must include both in-book and off-book self-pickup rows');
   const repAll = ctx17.api.buildDeliveryReportText(sAll, { dates: [], start: '', end: '' });
   assert.ok(repAll.includes('不在帐 2[HJF 1/OST 1]'), `report must show offbook HJF/OST breakdown: ${repAll}`);
+  assert.ok(repAll.includes('自取：2 行（'), `report must summarize self-pickup breakdown: ${repAll}`);
 
   const sMulti = ctx17.api.computeDeliverySummary({ dates: ['2026-12-29', '2026-12-31'], start: '', end: '' }, 'hjf_ost');
   assert.strictEqual(sMulti.totals.total, 2, 'multi-day checkbox filter must include 12-29 & 12-31 only');
   assert.strictEqual(sMulti.totals.offByComp.hjf, 1);
   assert.strictEqual(sMulti.totals.offByComp.ost, 0);
+  assert.strictEqual(sMulti.selfItems.length, 1, 'multi-day filter must filter selfItems too');
 
   const sRange = ctx17.api.computeDeliverySummary({ dates: [], start: '2026-12-29', end: '2026-12-30' }, 'hjf_ost');
   assert.strictEqual(sRange.totals.total, 2, 'date range filter must include 12-29 & 12-30 only');
   assert.strictEqual(sRange.totals.ost, 0);
+  assert.strictEqual(sRange.selfItems.length, 2);
 
-  console.log('[Iron 17/17] Delivery HJF/OST offbook breakdown & multi-day date picker PASSED');
+  console.log('[Iron 17/17] Delivery HJF/OST breakdown, multi-day picker & 自取明细 PASSED');
 }
 
 console.log('ALL 17 IRON-LAW REGRESSION SUITES PASSED!');
