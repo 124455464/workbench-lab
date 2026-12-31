@@ -1479,5 +1479,217 @@ function walkJs(dir) {
   console.log('[Iron 18/18] Desk A excluded locs (6-07/6-08/6K13/9) strictly isolated in mod_16col_yellow PASSED');
 }
 
-console.log('ALL 18 IRON-LAW REGRESSION SUITES PASSED!');
+// 19. 辅料仓出库独立子模块（1. 日常开单，HJF/KPS 21 项周期配额、均衡拆 4 炉、大宗物资出库、收支项目留空、总账实时核扣与回滚）
+{
+  const idxHtml = fs.readFileSync('index.html', 'utf8');
+  const hjfEmb = fs.readFileSync('modules/mod_hjf_embed.js', 'utf8');
+  const kpsEmb = fs.readFileSync('modules/mod_kps_embed.js', 'utf8');
+  const hjfHtml = fs.readFileSync('hjf_lab_embed.html', 'utf8');
+  const kpsHtml = fs.readFileSync('kps_lab_embed.html', 'utf8');
+  const auxSrc = fs.readFileSync('modules/mod_aux_outbound.js', 'utf8');
+
+  assert.ok(idxHtml.includes('mod_aux_outbound.js?v='), 'index.html must load mod_aux_outbound.js with ?v=');
+  assert.ok(/const DEFAULT_ORDER = \[[^\]]*'mod_aux_outbound'/.test(idxHtml), 'DEFAULT_ORDER must include mod_aux_outbound');
+  assert.ok(/g_daily_billing[\s\S]*?'mod_aux_outbound'/.test(idxHtml), 'BILLING_GROUPS g_daily_billing must include mod_aux_outbound');
+  assert.ok(hjfHtml.includes("e.data.type === 'wb-aux-ledger-reload'"), 'hjf_lab_embed.html must handle wb-aux-ledger-reload');
+  assert.ok(kpsHtml.includes("e.data.type === 'wb-aux-ledger-reload'"), 'kps_lab_embed.html must handle wb-aux-ledger-reload');
+  assert.ok(hjfEmb.includes('hjf_lab_embed.html?v=20261231a'), 'mod_hjf_embed.js must bump hjf_lab_embed.html version');
+  assert.ok(kpsEmb.includes('kps_lab_embed.html?v=20261231a'), 'mod_kps_embed.js must bump kps_lab_embed.html version');
+  assert.ok(auxSrc.includes("WB.Undo.register('mod_aux_outbound'"), 'mod_aux_outbound must use verified WB.Undo.register API');
+  assert.ok(auxSrc.includes("U.wireToolsTrigger(root, '#aux-btn-more', '#aux-tools-vault'"), 'mod_aux_outbound must use verified 5-arg wireToolsTrigger');
+
+  const auxCtx = {
+    console, Math, Date, Set, Map, Array, Object, String, Number, Boolean, RegExp, JSON,
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    document: { getElementById: () => null, querySelector: () => null },
+    window: {},
+    WB: {
+      Utils: {
+        cleanStr: s => String(s == null ? '' : s).trim(),
+        parseNum: v => {
+          const s = String(v ?? '').trim();
+          if (/^[+-]?\d+,\d{1,2}$/.test(s)) return parseFloat(s.replace(',', '.'));
+          const n = parseFloat(s.replace(/,/g, ''));
+          return Number.isFinite(n) ? n : 0;
+        },
+        localTodayStr: () => '2026-12-31',
+        escHtml: s => String(s ?? ''),
+        toast() {}
+      },
+      Store: { load: async () => null, save: async () => {} },
+      Trash: { registerRestorer() {}, push() {} },
+      Undo: { register() {}, seed() {}, record() {} },
+      register() {}
+    }
+  };
+  auxCtx.window = auxCtx;
+  vm.createContext(auxCtx);
+  const inst = auxSrc.replace(
+    'WB.register({',
+    'window.__AUX_TEST__ = { DEFAULT_CATALOG, COMPANY_CFG, splitIntoFour, buildDraftRows, buildItemRemark, normCode, cloneDefaultCatalog }; WB.register({'
+  );
+  vm.runInContext(inst, auxCtx, { filename: 'modules/mod_aux_outbound.js' });
+  const A = auxCtx.window.__AUX_TEST__;
+
+  assert.strictEqual(A.DEFAULT_CATALOG.length, 21, 'catalog must contain all 21 items from image 1');
+  assert.strictEqual(A.DEFAULT_CATALOG.filter(x => x.cycle === 'weekly').length, 4, 'must have 4 weekly yellow items');
+  assert.strictEqual(A.DEFAULT_CATALOG.filter(x => x.cycle === 'monthly').length, 17, 'must have 17 monthly blue items');
+  assert.strictEqual(A.DEFAULT_CATALOG.filter(x => x.cat === 'prod').length, 7, 'must have 7 prod split-4 items');
+  assert.strictEqual(A.DEFAULT_CATALOG.filter(x => x.cat === 'long').length, 11, 'must have 11 long-asset items');
+  assert.strictEqual(A.DEFAULT_CATALOG.filter(x => x.cat === 'normal').length, 3, 'must have 3 normal aux items');
+  assert.strictEqual(A.normCode('5000013201'), '05000013201', '黄沙 10-digit code must pad leading 0 to 11 digits');
+  const dmj = A.DEFAULT_CATALOG.find(x => x.code === '03000003121');
+  assert.strictEqual(dmj.factor.hjf, 1.2, '脱模剂 HJF must be 1.2 ton/bag');
+  assert.strictEqual(dmj.factor.kps, 1.3, '脱模剂 KPS must be 1.3 ton/bag');
+
+  // 均衡整数自动拆分校验
+  assert.strictEqual(Array.from(A.splitIntoFour(84)).join(','), '21,21,21,21');
+  assert.strictEqual(Array.from(A.splitIntoFour(75)).join(','), '19,19,19,18');
+  assert.strictEqual(Array.from(A.splitIntoFour(50)).join(','), '13,13,12,12');
+  assert.strictEqual(Array.from(A.splitIntoFour(30)).join(','), '8,8,7,7');
+  assert.strictEqual(Array.from(A.splitIntoFour(27)).join(','), '7,7,7,6');
+  assert.strictEqual(Array.from(A.splitIntoFour(25)).join(','), '7,6,6,6');
+  assert.strictEqual(Array.from(A.splitIntoFour(90)).join(','), '23,23,22,22');
+  assert.strictEqual(Array.from(A.splitIntoFour(1)).join(','), '1,0,0,0');
+  const dec = Array.from(A.splitIntoFour(181.3));
+  assert.strictEqual(Math.round(dec.reduce((s, x) => s + x, 0) * 1000) / 1000, 181.3, 'decimal split sum must stay exact');
+
+  // HJF 电炉二车间（5~8号炉）：电极糊 84包/周 + 铸铁模 100个/月 + 铁口钻头Φ36 100个/月 + 吹氧管Φ16 2捆/月
+  const hjfF2Rows = A.buildDraftRows({
+    compId: 'hjf',
+    ws: A.COMPANY_CFG.hjf.workshops[1],
+    date: '2026-12-31',
+    personName: '葛继伟',
+    catalog: A.cloneDefaultCatalog(),
+    selections: { '03000003120': true, '03000003126': true, '05000013586': true, '05000123242': true },
+    qtyMap: {},
+    allocOverrides: {}
+  });
+  const pasteRows = Array.from(hjfF2Rows).filter(r => r.code === '03000003120');
+  assert.strictEqual(pasteRows.length, 4, '电极糊 must split into 4 furnace rows');
+  assert.strictEqual(pasteRows.map(r => r.line).join(','), '冶炼5号炉,冶炼6号炉,冶炼7号炉,冶炼8号炉');
+  assert.ok(pasteRows.every(r => r.warehouse === '辅料仓生产领用' && r.usage === '大宗物资出库' && r.subject === '' && r.project === 'HF999999999NT9999' && r.qty === '21'));
+  assert.strictEqual(pasteRows[0].remark, '5号炉生产使用 21包 共84包 周用量 2026-12-31');
+  assert.strictEqual(pasteRows[0].special, 'P8');
+
+  const moldRows = Array.from(hjfF2Rows).filter(r => r.code === '03000003126');
+  assert.strictEqual(moldRows.length, 4, '铸铁模 must split into 4 furnace rows');
+  assert.ok(moldRows.every(r => r.qty === '25' && !r.remark.includes('包')), 'unit 个 must NOT write 包 in remark');
+  assert.strictEqual(moldRows[0].remark, '5号炉生产使用 月用量 2026-12-31');
+
+  const drillRows = Array.from(hjfF2Rows).filter(r => r.code === '05000013586');
+  assert.strictEqual(drillRows.length, 1, '铁口钻头Φ36 must be 1 long-asset row');
+  assert.strictEqual(drillRows[0].warehouse, '辅料仓长期资产领用');
+  assert.strictEqual(drillRows[0].subject, '');
+  assert.strictEqual(drillRows[0].remark, '5.6.7.8号炉生产使用 月用量 2026-12-31');
+
+  const pipeRows = Array.from(hjfF2Rows).filter(r => r.code === '05000123242');
+  assert.strictEqual(pipeRows.length, 1);
+  assert.strictEqual(pipeRows[0].qty, '5040', '2 bundles * 2520m = 5040m');
+  assert.strictEqual(pipeRows[0].remark, '5.6.7.8号炉生产使用 2捆 月用量 2026-12-31');
+
+  // KPS 电炉三车间（9~12号炉）：脱模剂 50包/周 -> 13/13/12/12 * 1.3吨/包
+  const kpsF3Rows = A.buildDraftRows({
+    compId: 'kps',
+    ws: A.COMPANY_CFG.kps.workshops[0],
+    date: '2026-12-31',
+    personName: '徐开通',
+    catalog: A.cloneDefaultCatalog(),
+    selections: { '03000003121': true },
+    qtyMap: { '03000003121': 50 },
+    allocOverrides: {}
+  });
+  assert.strictEqual(kpsF3Rows.length, 4);
+  assert.strictEqual(Array.from(kpsF3Rows, r => r.line).join(','), '冶炼9号炉,冶炼10号炉,冶炼11号炉,冶炼12号炉');
+  assert.strictEqual(Array.from(kpsF3Rows, r => r.qty).join(','), '16.9,16.9,15.6,15.6');
+  assert.ok(Array.from(kpsF3Rows).every(r => r.project === 'KP999999999NT9999' && r.usage === '大宗物资出库' && r.subject === ''));
+  assert.strictEqual(kpsF3Rows[0].remark, '9号炉生产使用 13包 共50包 周用量 2026-12-31');
+
+  // 端到端异步回归：入总账核扣 -> 防重复双击 -> 撤回回滚库存 -> 垃圾桶恢复 -> HJF/KPS 总账物理隔离
+  const dbStore = {
+    HJF_Ledger_DB_v292: { hjf_stock_base_v1: [{ code: '03000003120', baseQty: 100, name: '电极糊', unit: '吨' }], hjf_master_records_v292: [] },
+    KPS_Ledger_DB_v1: { kps_stock_base_v1: [{ code: '03000003121', baseQty: 200, name: '脱模剂', unit: '吨' }], kps_master_records_v1: [] }
+  };
+  const trashed = [];
+  const toasts = [];
+  const e2eCtx = {
+    console, Math, Date, Set, Map, Array, Object, String, Number, Boolean, RegExp, JSON, Promise,
+    fetch: async () => ({ ok: false }),
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    document: { getElementById: () => null, querySelector: () => null },
+    indexedDB: {
+      open(name) {
+        const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+        queueMicrotask(() => {
+          req.result = {
+            objectStoreNames: { contains: () => true },
+            close() {},
+            transaction(_store, _mode) {
+              const tx = { oncomplete: null, onerror: null };
+              tx.objectStore = () => ({
+                get(k) {
+                  const rq = { result: undefined, onsuccess: null, onerror: null };
+                  queueMicrotask(() => { rq.result = dbStore[name]?.[k]; if (rq.onsuccess) rq.onsuccess(); });
+                  return rq;
+                },
+                put(v, k) {
+                  if (!dbStore[name]) dbStore[name] = {};
+                  dbStore[name][k] = JSON.parse(JSON.stringify(v));
+                  queueMicrotask(() => { if (tx.oncomplete) tx.oncomplete(); });
+                }
+              });
+              return tx;
+            }
+          };
+          if (req.onsuccess) req.onsuccess();
+        });
+        return req;
+      }
+    },
+    window: {},
+    WB: {
+      Utils: {
+        cleanStr: s => String(s == null ? '' : s).trim(),
+        parseNum: v => Number(v) || 0,
+        localTodayStr: () => '2026-12-31',
+        escHtml: s => String(s ?? ''),
+        toast: (m) => toasts.push(m)
+      },
+      Store: { load: async () => null, save: async () => {} },
+      Trash: { registerRestorer() {}, push: (it) => trashed.push(it) },
+      Undo: { register() {}, seed() {}, record() {} },
+      register() {}
+    }
+  };
+  e2eCtx.window = e2eCtx;
+  vm.createContext(e2eCtx);
+  const instE2E = auxSrc.replace(
+    'WB.register({',
+    'window.__AUX_E2E__ = { state, commitCurrentDraft, rollbackBatch, restoreBatchFromTrash, refreshLiveStock }; WB.register({'
+  );
+  vm.runInContext(instE2E, e2eCtx, { filename: 'modules/mod_aux_outbound.js' });
+  const E = e2eCtx.window.__AUX_E2E__;
+  E.state.compId = 'hjf';
+  E.state.wsByComp.hjf = 'f2';
+  E.state.date = '2026-12-31';
+  E.state.selectedByWs['hjf:f2'] = { '03000003120': true };
+  await E.commitCurrentDraft();
+  assert.strictEqual(dbStore.HJF_Ledger_DB_v292.hjf_master_records_v292.length, 4, 'HJF commit must write 4 split rows');
+  assert.strictEqual(dbStore.KPS_Ledger_DB_v1.kps_master_records_v1.length, 0, 'HJF commit must NOT touch KPS ledger');
+  assert.strictEqual(E.state.stockCache.hjf.map.get('03000003120').liveQty, 16, '100 - 84 = 16 live stock after commit');
+  await E.commitCurrentDraft();
+  assert.strictEqual(dbStore.HJF_Ledger_DB_v292.hjf_master_records_v292.length, 4, 'duplicate commit must be blocked');
+  const bId = E.state.batches[0].id;
+  await E.rollbackBatch(bId, true);
+  assert.strictEqual(dbStore.HJF_Ledger_DB_v292.hjf_master_records_v292.length, 0, 'rollback must remove committed rows');
+  assert.strictEqual(E.state.stockCache.hjf.map.get('03000003120').liveQty, 100, 'rollback must restore live stock to 100');
+  assert.strictEqual(trashed.length, 1, 'rollback must push batch to WB.Trash');
+  await E.restoreBatchFromTrash(trashed[0], { jump: false });
+  assert.strictEqual(dbStore.HJF_Ledger_DB_v292.hjf_master_records_v292.length, 4, 'trash restore must re-add rows');
+  assert.strictEqual(E.state.stockCache.hjf.map.get('03000003120').liveQty, 16, 'trash restore must re-deduct stock');
+
+  console.log('[Iron 19/19] Auxiliary warehouse outbound (HJF/KPS 21 items, 4-furnace split, blank subject, ledger sync & rollback) PASSED');
+}
+
+console.log('ALL 19 IRON-LAW REGRESSION SUITES PASSED!');
 

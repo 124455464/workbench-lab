@@ -1160,8 +1160,8 @@
   <script src="./core_utils.js?v=20261230e"></script>
   <script src="./wb_power_suite.js?v=20261230c"></script>
   <!-- 8 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
-  <script src="./modules/mod_hjf_embed.js?v=20261230h"></script>
-  <script src="./modules/mod_kps_embed.js?v=20261230h"></script>
+  <script src="./modules/mod_hjf_embed.js?v=20261231a"></script>
+  <script src="./modules/mod_kps_embed.js?v=20261231a"></script>
   <script src="./modules/mod_ost_embed.js?v=20261230h"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261231d"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261230e"></script>
@@ -1172,6 +1172,7 @@
   <script src="./modules/mod_laobao.js?v=20261229c"></script>
   <script src="./vendor/hjf_logo_b64.js?v=20261222b"></script>
   <script src="./modules/mod_gas_borrow.js?v=20261230h"></script>
+  <script src="./modules/mod_aux_outbound.js?v=20261231a"></script>
 
   <script>
     window.addEventListener('error', function (ev) {
@@ -1193,7 +1194,7 @@
         pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
       }
 
-      const DEFAULT_ORDER = ['mod_hjf_embed', 'mod_kps_embed', 'mod_ost_embed', 'mod_ost', 'mod_gas_borrow', 'mod_16col_yellow', 'mod_yellow_slip', 'mod_photo_check', 'mod_stagnant', 'mod_laobao'];
+      const DEFAULT_ORDER = ['mod_hjf_embed', 'mod_kps_embed', 'mod_ost_embed', 'mod_aux_outbound', 'mod_ost', 'mod_gas_borrow', 'mod_16col_yellow', 'mod_yellow_slip', 'mod_photo_check', 'mod_stagnant', 'mod_laobao'];
       const TAB_ORDER_KEY = 'wb_lab_tab_order_v1';
       let tabOrder = [...DEFAULT_ORDER];
       try {
@@ -1369,7 +1370,7 @@
         });
 
         const BILLING_GROUPS = [
-          { id: 'g_daily_billing', icon: '📝', title: '1. 日常开单', ids: ['mod_hjf_embed', 'mod_kps_embed', 'mod_ost_embed', 'mod_ost', 'mod_gas_borrow'] },
+          { id: 'g_daily_billing', icon: '📝', title: '1. 日常开单', ids: ['mod_hjf_embed', 'mod_kps_embed', 'mod_ost_embed', 'mod_aux_outbound', 'mod_ost', 'mod_gas_borrow'] },
           { id: 'g_sheet_prep',    icon: '📊', title: '2. 制表整理', ids: ['mod_16col_yellow'] },
           { id: 'g_doc_verify',    icon: '✅', title: '3. 单据核销', ids: ['mod_yellow_slip', 'mod_photo_check'] },
           { id: 'g_special_ledg',  icon: '📁', title: '4. 专项台账', ids: ['mod_stagnant', 'mod_laobao'] }
@@ -1749,6 +1750,7 @@
             { id: 'mod_hjf_embed', desc: 'HJF 14列出库核算 / 现存量 / 请购' },
             { id: 'mod_kps_embed', desc: 'KPS 14列领料核算 / 现存量 / P10钢材' },
             { id: 'mod_ost_embed', desc: 'OST 新体系 14列物资出库核算 / 现存量 / 请购' },
+            { id: 'mod_aux_outbound', desc: 'HJF/KPS 辅料仓周期配额 / 拆4炉 / 总账核扣' },
             { id: 'mod_ost', desc: 'OST 每日筛选与 P9 核对' },
             { id: 'mod_gas_borrow', desc: '氧气/二氧化碳自动换算(瓶) + 不在帐领用单打印/导出' }
           ]},
