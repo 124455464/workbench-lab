@@ -1910,5 +1910,17 @@ function walkJs(dir) {
   console.log('[Iron 22/22] Excel 1899/1900 M.D serial date recovery & audit chip guard PASSED');
 }
 
-console.log('ALL 22 IRON-LAW REGRESSION SUITES PASSED!');
+// 23. 呆滞品全表纯黑字体守卫（含综合仓/通用仓已有旧列、richText、列默认字体及回退导出）
+{
+  const stagSrc = fs.readFileSync('modules/mod_stagnant.js', 'utf8');
+  const coreSrc = fs.readFileSync('core_utils.js', 'utf8');
+  assert.ok(stagSrc.includes('Array.isArray(cell.value.richText)'), 'mod_stagnant must strip blue color from richText runs');
+  assert.ok(stagSrc.includes('ws.eachRow({ includeEmpty: false }, (rObj, rn) => {'), 'mod_stagnant must force black font across ALL sheets including existing warehouse columns');
+  assert.ok(stagSrc.includes('(ws.columns || []).forEach(col =>'), 'mod_stagnant must reset column-level font colors to FF000000');
+  assert.ok(stagSrc.includes('forceBlackFont: true'), 'mod_stagnant fallback export must pass forceBlackFont: true');
+  assert.ok(coreSrc.includes('if (cfg.forceBlackFont)'), 'core_utils exportWorkbook must honor cfg.forceBlackFont');
+  console.log('[Iron 23/23] Stagnant all-sheet pure black font guard PASSED');
+}
+
+console.log('ALL 23 IRON-LAW REGRESSION SUITES PASSED!');
 

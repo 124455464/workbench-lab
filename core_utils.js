@@ -1258,6 +1258,9 @@
                   cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEEF2FF' } };
                   cell.border = thinBorder;
                 }
+                if (cfg.forceBlackFont) {
+                  cell.font = { ...(cell.font && typeof cell.font === 'object' ? cell.font : { name: '宋体', size: 11, bold: true }), color: { argb: 'FF000000' } };
+                }
               }
 
               // 写入数据行
@@ -1323,6 +1326,9 @@
                     cell.font = { name: '宋体', size: 11 };
                     cell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: false };
                     cell.border = thinBorder;
+                  }
+                  if (cfg.forceBlackFont) {
+                    cell.font = { ...(cell.font && typeof cell.font === 'object' ? cell.font : { name: '宋体', size: 11 }), color: { argb: 'FF000000' } };
                   }
                   const sVal = String(rawRow[c] ?? '').trim();
                   if (textCols.has(c) || /^0\d+$/.test(sVal)) {

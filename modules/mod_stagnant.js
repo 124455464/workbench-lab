@@ -1989,11 +1989,19 @@
       let exportedInPlace = false;
       let nextRawBuf = null;
 
-      // 优先原表 100% 无损回填：直接加载原呆滞品底表 .xlsx，仅顺延追加本轮新列（含金额列）与新消耗行（末尾带金额列），所有字体统一强制为黑色（FF000000），杜绝从上一行继承蓝色字体
+      // 优先原表 100% 无损回填：直接加载原呆滞品底表 .xlsx，仅顺延追加本轮新列（含金额列）与新消耗行（末尾带金额列），所有字体（含两仓已有旧列、richText、列样式）统一强制为纯黑色（FF000000）
       const forceBlackFont = cell => {
         const baseFont = (cell.font && typeof cell.font === 'object') ? { ...cell.font } : {};
         baseFont.color = { argb: 'FF000000' };
         cell.font = baseFont;
+        if (cell.value && typeof cell.value === 'object' && Array.isArray(cell.value.richText)) {
+          cell.value = {
+            richText: cell.value.richText.map(rt => ({
+              ...rt,
+              font: { ...(rt.font && typeof rt.font === 'object' ? rt.font : {}), color: { argb: 'FF000000' } }
+            }))
+          };
+        }
       };
       if (window.ExcelJS && rawBaseXlsxBuf && state.sheetNames.length) {
         try {
@@ -2045,14 +2053,6 @@
                   forceBlackFont(cell);
                 }
               }
-              // 统一将消耗统计表内已有数据行（含原本被标蓝的行）全部改为纯黑色字体
-              const totalRows = Math.min(Math.max(ws.rowCount, sh.rows.length + 1), sh.rows.length + 5);
-              for (let rn = 2; rn <= totalRows; rn++) {
-                const rObj = ws.getRow(rn);
-                for (let cIdx = 0; cIdx < sh.headers.length; cIdx++) {
-                  forceBlackFont(rObj.getCell(cIdx + 1));
-                }
-              }
             } else {
               const origCols = rawBaseColCounts[sn] || sh.headers.length;
               for (let cIdx = origCols; cIdx < sh.headers.length; cIdx++) {
@@ -2086,6 +2086,16 @@
                 }
               }
             }
+            // 统一将本表全部列默认字体与全部已有/新增数据行（含两仓旧列 A..origCols、richText）强制改为纯黑色
+            (ws.columns || []).forEach(col => {
+              if (col && col.font && col.font.color) {
+                col.font = { ...col.font, color: { argb: 'FF000000' } };
+              }
+            });
+            ws.eachRow({ includeEmpty: false }, (rObj, rn) => {
+              if (rn < 2) return;
+              rObj.eachCell({ includeEmpty: false }, cell => forceBlackFont(cell));
+            });
           }
           if (state.consumeLog.length) {
             const oldTmp = wb.getWorksheet('本期消耗量统计');
@@ -2136,11 +2146,11 @@
           const sh = state.baseSheets[sn];
           if (sn.includes('消耗') || sn.includes('统计')) {
             const amtIdx = sh.headers.findIndex(h => h.includes('金额'));
-            return { name: sn, headers: sh.headers, rows: sh.rows, textCols: [1, 4], numCols: amtIdx >= 0 ? [0, 7, amtIdx] : [0, 7] };
+            return { name: sn, headers: sh.headers, rows: sh.rows, textCols: [1, 4], numCols: amtIdx >= 0 ? [0, 7, amtIdx] : [0, 7], forceBlackFont: true };
           }
           const { codeCol } = detectCols(sh.headers);
           const amtCols = sh.headers.map((h, i) => (h.includes('金额') ? i : -1)).filter(i => i >= 0);
-          return { name: sn, headers: sh.headers, rows: sh.rows, textCols: [codeCol], numCols: amtCols };
+          return { name: sn, headers: sh.headers, rows: sh.rows, textCols: [codeCol], numCols: amtCols, forceBlackFont: true };
         });
         if (state.consumeLog.length) {
           cfgs.push({
@@ -2149,7 +2159,8 @@
             rows: state.consumeLog,
             textCols: [1, 4],
             numCols: [0, 7, 9],
-            colWidths: [8, 12, 10, 8, 15, 28, 8, 12, 16, 15]
+            colWidths: [8, 12, 10, 8, 15, 28, 8, 12, 16, 15],
+            forceBlackFont: true
           });
         }
         U.exportWorkbook(cfgs, outName);
