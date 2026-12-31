@@ -11,6 +11,16 @@
 3. **保护线上服务器数据**：严禁删除或破坏性修改 `functions/api/*` 既有接口字段及 Cloudflare D1 表结构；任何新功能必须向后兼容现有云端数据。
 
 ## 2. 核心业务与界面铁律
+- **【最高优先级】改规则前跨模块影响必查与先提醒/询问**：HJF 及各模块已高度成型且多处联动，今后**每次收到新增或变更业务规则的需求时**，动手改代码前必须先从多角度排查以下关联面；只要存在**跨模块联动、跨岗位/跨公司影响、新旧数据口径冲突或作用域不够明确**，**必须先用精简清单向用户提醒潜在连锁影响并询问确认作用域，确认后再改**：
+  1. **作用域与岗位隔离**：只改当前单模块/单页签/A岗（`HJF/OST/OST(新)`），还是同步 B岗（`KPS/BJL/CKM`）或共享底座（`shared_ledger_engine.js` / `core_utils.js` / `wb_power_suite.js`）？
+  2. **既有联动链路排查**：
+     - `HJF/KPS/OST` 嵌页 ↔ `shared_ledger_engine.js`（钢材换算防重、五气/40L、办公/焊条/油脂 `汽修/51010606`、删除线保留、车间→领料人、隐藏底表快照 `deptFileSnapshots`）；
+     - `HJF/KPS/OST` 请购审批（`pending/approved/rejected`、`resolvedDate`、`wb-pr-updated`）↔ `mod_16col_yellow.js`（配送暂存与跨日 `+1` 补送）；
+     - `HJF` 现存量（`6104CD/6105`）↔ `mod_16col_yellow.js`（配送/自取分类）& `HJF_Ledger_DB_v292` ↔ `mod_photo_check.js`（出库 PDF 核对）；
+     - `mod_gas_borrow.js`（气体/不在帐总账）↔ `mod_16col_yellow.js`（不在帐 12 列 / 配送 / 自取 `不在帐-HJF/OST/KPS/BJL/CKM`）；
+     - `mod_16col_yellow.js` 内部：单据整理 ↔ 配送明细 ↔ 自取明细 ↔ 复制/导出（如 `6-07/6-08/6K13/9` 仅限 A岗本模块隔离）；
+     - **保持独立禁止误联动**：`mod_stagnant.js`（呆滞品纯手动导入、原金额）、`mod_yellow_slip.js`（黄单回收独立台账）。
+  3. **多角度边界与缓存兼容**：是否影响既有 IndexedDB/D1 历史缓存记录（是否需回溯自愈或只作用于新导入）、负数量/回冲、跨日、防重判重、部门简称误绑、货位精确匹配 vs 子串误伤。
 - **日期零误差**：严禁使用 `new Date().toISOString().slice(0, 10)` 作为本地业务日期（统一用 `WB.Utils.localTodayStr()` / `getLocalTodayDateStr()`）；Excel 日期必须兼容中国/印尼时区 SheetJS LMT 偏移与中文全角逗号/顿号/句号/空格等手敲分隔符；有日期列时只认本行自身日期，严禁无日期行或未识别日期静默混入。
 - **数字解析**：严禁裸 `.replace(/,/g, "")`，统一使用 `WB.Utils.parseNum` / `parseQtyValue` 兼容印尼小数逗号（`4,00 → 4`）。
 - **单次复制单反馈**：一次复制只允许一个提示，严禁重复绑定全局 `copy` 弹提示；点击表格单元格必须释放旧输入框焦点并拉回焦点，确保 `Ctrl+C` 始终可用。
