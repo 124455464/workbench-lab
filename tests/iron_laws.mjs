@@ -925,8 +925,10 @@ function walkJs(dir) {
 {
   for (const file of ['hjf_lab_embed.html', 'kps_lab_embed.html', 'ost_lab_embed.html']) {
     const src = fs.readFileSync(file, 'utf8');
-    assert.ok(src.includes('p.resolvedDate = intakeDay;'), `${file}: commitProcItemsToApproved must stamp resolvedDate`);
+    assert.ok(src.includes('overrideResolvedDate'), `${file}: commitProcItemsToApproved/approveProcItem must accept overrideResolvedDate`);
+    assert.ok(src.includes('p.resolvedDate = useResolved;'), `${file}: commitProcItemsToApproved must stamp resolvedDate from useResolved`);
     assert.ok(src.includes('item.resolvedDate = getLocalTodayDateStr();'), `${file}: rejectProcItem must stamp resolvedDate`);
+    assert.ok(src.includes('✅ 算${origDate.slice(5)}'), `${file}: cross-day pending items must show 算MM-DD button`);
     assert.ok(src.includes('wb-pr-updated'), `${file}: persistProcApprovals must post wb-pr-updated`);
     assert.ok(src.includes('wb-proc-reload'), `${file}: must handle wb-proc-reload from delivery desk`);
   }
@@ -936,7 +938,8 @@ function walkJs(dir) {
     'hjf_deliv_pr_hold_v1', 'kps_deliv_pr_hold_v1',
     'function reconcilePrHolds', 'function quickResolvePrItem',
     'function bindPrManual', 'function unbindPrManual',
-    'id="d-sync-pr"', 'wb-pr-updated', '请购暂存（当天不配送）'
+    'id="d-sync-pr"', 'wb-pr-updated', '请购暂存（当天不配送）',
+    'await syncProcApprovals(true, false);', 'data-rdate='
   ]) {
     assert.ok(m16.includes(token), `mod_16col_yellow.js missing PR-delivery token: ${token}`);
   }
@@ -1116,8 +1119,43 @@ function walkJs(dir) {
   assert.strictEqual(s6.validDocs[0].items.length, 1, 'manually bound rejected item must still be stripped');
   assert.strictEqual(s6.validDocs[0].items[0].code, '05000099999', 'remaining item after manual-bind rejection must be 05000099999');
 
-  console.log('[Iron 15/15] PR-delivery hold, cross-day +1 carryover & rejection stripping PASSED (HJF/KPS/OST)');
+  // 场景 7：次日（2026-12-31）视图下，前日（2026-12-30）未回复的 pending 暂存单必须同屏直显，不藏进 otherHeldCount
+  const pr7 = { id: 'p7', sig: 's7', status: 'pending', row: { date: '2026-12-30', dept: '原料一车间', code: '05000012345', name: '钢板', qty: 2, unit: '张' } };
+  const h7 = mkHarness([doc1], [pr7]);
+  h7.api.reconcilePrHolds('hjf_ost');
+  const s7 = h7.api.computeDeliverySummary('2026-12-31', 'hjf_ost');
+  assert.strictEqual(s7.heldDocs.length, 1, 'earlier pending held slip must appear inline on later date view');
+  assert.strictEqual(s7.otherHeldCount, 0, 'earlier pending held slip must not be hidden in otherHeldCount');
+
+  console.log('[Iron 15/15] PR-delivery hold, cross-day +1 carryover, 算MM-DD override & inline pending PASSED (HJF/KPS/OST)');
 }
 
-console.log('ALL 15 IRON-LAW REGRESSION SUITES PASSED!');
+// 16. 气体/不在帐总账与待打行内可编辑 + 待打直入总账 + 删除无刷新不重置滚动条/拖拽位置
+{
+  const gb = fs.readFileSync('modules/mod_gas_borrow.js', 'utf8');
+  assert.ok(gb.includes('min-width:132px;width:132px;">日期</th>'), 'ledger date column must be wide enough for full YYYY年MM月DD日');
+  assert.ok(gb.includes('.gb-ltbl th.gb-sticky-r'), 'ledger/queue action column must stay sticky right');
+  assert.ok(gb.includes('id="gb-ledger-batch"') && gb.includes('data-act-to-ledger='), 'queue must support both batch and per-row push-to-ledger');
+  assert.ok(gb.includes('class="gb-qcell') && gb.includes('data-qfield="remark"'), 'queue rows must be inline editable');
+  assert.ok(gb.includes('exportGeneralLedgerExcel(buildSortedLedgerRows(true))'), 'ledger export must read live rows');
+  assert.ok(gb.includes('copyGeneralLedgerTsv(buildSortedLedgerRows(true), ev)'), 'ledger copy must read live rows');
+  assert.ok(gb.includes('removeRecRowsInPlace('), 'deletes and queue-to-ledger moves must update DOM in-place');
+
+  const delBlockStart = gb.indexOf("root.querySelectorAll('[data-act-del]')");
+  const delBlockEnd = gb.indexOf('  let _gbMountedRoot = null;', delBlockStart);
+  assert.ok(delBlockStart > 0 && delBlockEnd > delBlockStart, 'cannot locate [data-act-del] block');
+  assert.ok(!gb.slice(delBlockStart, delBlockEnd).includes('renderModule(root)'), '[data-act-del] must not call renderModule(root)');
+
+  const offDelStart = gb.indexOf("root.querySelectorAll('[data-off-idx]')");
+  const offDelEnd = gb.indexOf("} else if (state.activeTab === 'auto')", offDelStart);
+  assert.ok(gb.slice(offDelStart, offDelEnd).includes('Number(inp.dataset.offIdx)'), 'offbook input handlers must read dataset.offIdx dynamically');
+
+  const autoDelStart = gb.indexOf("root.querySelectorAll('[data-auto-idx]')");
+  const autoDelEnd = gb.indexOf("} else if (state.activeTab === 'ledger')", autoDelStart);
+  assert.ok(gb.slice(autoDelStart, autoDelEnd).includes('Number(inp.dataset.autoIdx)'), 'auto-board input handlers must read dataset.autoIdx dynamically');
+
+  console.log('[Iron 16/16] mod_gas_borrow ledger/queue inline edit, direct push-to-ledger & no-refresh delete PASSED');
+}
+
+console.log('ALL 16 IRON-LAW REGRESSION SUITES PASSED!');
 

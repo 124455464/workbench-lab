@@ -1986,6 +1986,14 @@
         .gb-ltbl td.gb-nc { background:#fff7db; font-weight:600; color:#0f172a; }
         .gb-ltbl td.gb-l { text-align:left; }
         .gb-ltbl tr:hover { background:#f8fafc; }
+        .gb-ltbl th.gb-sticky-r, .gb-ltbl td.gb-sticky-r { position:sticky; right:0; background:#fff; z-index:3; box-shadow:-3px 0 6px rgba(15,23,42,.06); }
+        .gb-ltbl th.gb-sticky-r { background:#f8fafc; z-index:4; }
+        .gb-ltbl tr:hover td.gb-sticky-r { background:#f8fafc; }
+        .gb-qcell { width:100%; min-width:48px; height:28px; border:1px solid transparent; border-radius:4px; outline:none; padding:0 5px; font-size:12px; background:transparent; color:#0f172a; text-align:center; }
+        .gb-qcell.gb-qc-left { text-align:left; }
+        .gb-qcell.gb-qc-bold { font-weight:700; }
+        .gb-qcell:hover { border-color:#cbd5e1; background:#fff; }
+        .gb-qcell:focus { border-color:#2563eb; background:#eff6ff; box-shadow:0 0 0 1px rgba(37,99,235,.25); }
         .gb-qbtn { height:28px; padding:0 8px; font-size:12px; border:1px solid #cbd5e1; background:#fff; color:#334155; border-radius:6px; cursor:pointer; font-weight:600; }
         .gb-qbtn:hover { background:#f1f5f9; }
         .gb-kind-pill { border:none; border-radius:999px; padding:2px 7px; font-size:11px; font-weight:700; cursor:pointer; white-space:nowrap; }
@@ -2035,6 +2043,7 @@
             <button class="gb-btn-main" id="gb-auto-print" ${autoValidRows.length ? '' : 'disabled'}>🖨️ 打印</button>
             <button class="gb-btn-sub" id="gb-auto-clear" style="color:#e11d48;">清空</button>
           ` : state.activeTab === 'queue' ? `
+            <button class="gb-btn-sub" id="gb-ledger-batch" ${checkedSet.size ? '' : 'disabled'}>📒 入总账 (${checkedSet.size})</button>
             <button class="gb-btn-main" id="gb-print-batch" ${checkedSet.size ? '' : 'disabled'}>🖨️ 打印 (${checkedSet.size})</button>
             <button class="gb-btn-sub" id="gb-exp-batch" ${checkedSet.size ? '' : 'disabled'}>📥 导出 (${checkedSet.size})</button>
             <button class="gb-btn-sub" id="gb-del-checked" ${checkedSet.size ? '' : 'disabled'} style="color:#e11d48;">🗑️ 删除</button>
@@ -2236,10 +2245,11 @@
         <div class="panel gb-scope" data-panel-key="gb_ledger" style="padding:12px;">
           <style>
             .gb-ltbl td.gb-ec { padding:0; }
-            .gb-lcell { width:100%; min-width:44px; height:30px; border:none; outline:none; padding:0 6px; font-size:12px; background:transparent; color:#0f172a; text-align:center; }
+            .gb-lcell { width:100%; min-width:44px; height:30px; border:1px solid transparent; outline:none; padding:0 6px; font-size:12px; background:transparent; color:#0f172a; text-align:center; }
             .gb-lcell.gb-lc-left { text-align:left; }
             .gb-lcell.gb-lc-bold { font-weight:700; }
-            .gb-lcell:focus { background:#eff6ff; box-shadow:inset 0 0 0 1.5px #2563eb; }
+            .gb-lcell:hover { border-color:#cbd5e1; background:#fff; }
+            .gb-lcell:focus { background:#eff6ff; border-color:#2563eb; box-shadow:inset 0 0 0 1px #2563eb; }
           </style>
           <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
             <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
@@ -2267,31 +2277,31 @@
               <button class="gb-qbtn" id="gb-q-all">全部</button>
             </div>
             <div style="display:flex;gap:8px;align-items:center;">
-              <span style="font-size:12px;color:#475569;">共 <b>${ledgerRows.length}</b> 行 · 气体 <b>${filteredGasBottles}</b> 瓶</span>
+              <span id="gb-ledger-stat" style="font-size:12px;color:#475569;">共 <b>${ledgerRows.length}</b> 行 · 气体 <b>${filteredGasBottles}</b> 瓶</span>
               <input id="gb-filter-q" value="${esc(state.filterQuery)}" placeholder="搜索..." style="height:28px;width:160px;border:1px solid #cbd5e1;border-radius:6px;padding:0 8px;font-size:12px;"/>
             </div>
           </div>
-          <div style="max-height:66vh;overflow:auto;border:1px solid #cbd5e1;border-radius:8px;resize:vertical;">
-            <table class="gb-ltbl" style="min-width:1060px;">
+          <div id="gb-ledger-scroll" style="max-height:66vh;overflow:auto;border:1px solid #cbd5e1;border-radius:8px;resize:vertical;">
+            <table class="gb-ltbl" style="min-width:1120px;">
               <thead>
                 <tr>
                   <th style="width:34px;">#</th>
-                  <th style="width:112px;">日期</th><th style="width:82px;">编码</th><th style="background:#fff2cc;min-width:105px;">名称</th>
-                  <th style="width:80px;">印尼语</th><th style="width:100px;">型号</th><th style="width:52px;">单位</th><th style="width:62px;">数量</th>
-                  <th style="min-width:140px;">领料人</th><th style="width:100px;">货位</th><th style="width:76px;"></th><th style="width:92px;"></th>
-                  <th style="min-width:140px;">备注</th><th style="width:96px;">操作</th>
+                  <th style="min-width:132px;width:132px;">日期</th><th style="width:92px;">编码</th><th style="background:#fff2cc;min-width:110px;">名称</th>
+                  <th style="width:86px;">印尼语</th><th style="width:104px;">型号</th><th style="width:54px;">单位</th><th style="width:64px;">数量</th>
+                  <th style="min-width:150px;">领料人</th><th style="width:104px;">货位</th><th style="width:76px;"></th><th style="width:92px;"></th>
+                  <th style="min-width:150px;">备注</th><th class="gb-sticky-r" style="width:96px;">操作</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody id="gb-ledger-tbody">
                 ${ledgerRows.length === 0 ? `
                   <tr><td colspan="14" style="color:#94a3b8;padding:28px;">暂无记录</td></tr>
                 ` : ledgerRows.map((rowObj, idx) => `
-                  <tr>
-                    <td style="color:#94a3b8;">${idx + 1}</td>
+                  <tr data-rec-id="${rowObj.recId}" data-kind="${rowObj.kind}">
+                    <td class="gb-rn" style="color:#94a3b8;">${idx + 1}</td>
                     ${rowObj.cols.map((val, cIdx) => `
                       <td class="gb-ec${cIdx === 2 ? ' gb-nc' : ''}"><input class="gb-lcell${cIdx === 11 ? ' gb-lc-left' : ''}${cIdx === 2 || cIdx === 6 ? ' gb-lc-bold' : ''}" data-lrec="${rowObj.recId}" data-litem="${rowObj.itemIdx}" data-lcol="${cIdx}" value="${esc(val)}"/></td>
                     `).join('')}
-                    <td>
+                    <td class="gb-sticky-r">
                       <button class="btn-sm" data-act-clone="${rowObj.recId}" title="复制重开" style="padding:1px 5px;">📋</button>
                       <button class="btn-sm" data-act-print="${rowObj.recId}" title="补打" style="padding:1px 5px;">🖨️</button>
                       <button class="btn-sm" data-act-del="${rowObj.recId}" title="删除" style="padding:1px 5px;color:#e11d48;">🗑️</button>
@@ -2304,38 +2314,40 @@
         </div>
       ` : `
         <div class="panel" data-panel-key="gb_queue" style="padding:12px;">
-          <div style="max-height:66vh;overflow:auto;border:1px solid #cbd5e1;border-radius:8px;">
-            <table class="gb-ltbl">
+          <div id="gb-queue-scroll" style="max-height:66vh;overflow:auto;border:1px solid #cbd5e1;border-radius:8px;resize:vertical;">
+            <table class="gb-ltbl" style="min-width:980px;">
               <thead>
                 <tr>
                   <th style="width:32px;"><input type="checkbox" id="gb-chk-all" ${queueRecords.length && queueRecords.every(r => checkedSet.has(r.id)) ? 'checked' : ''}/></th>
-                  <th>类型</th><th>日期</th><th>部门</th><th>物资与数量</th><th>货位</th><th>领料人</th><th>备注</th><th style="width:128px;">操作</th>
+                  <th style="width:82px;">类型</th><th style="min-width:118px;">日期</th><th style="min-width:115px;">部门</th><th style="background:#fff2cc;min-width:140px;">物资</th><th style="width:74px;">数量</th><th style="width:105px;">货位</th><th style="width:105px;">领料人</th><th style="min-width:140px;">备注</th><th class="gb-sticky-r" style="width:154px;">操作</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody id="gb-queue-tbody">
                 ${queueRecords.length === 0 ? `
-                  <tr><td colspan="9" style="color:#94a3b8;padding:28px;">暂无待打单据</td></tr>
+                  <tr><td colspan="10" style="color:#94a3b8;padding:28px;">暂无待打单据</td></tr>
                 ` : queueRecords.map(r => {
-                  const first = (r.items && r.items[0]) || {};
+                  const firstIdx = Math.max(0, (r.items || []).findIndex(x => x && !x._isPersonRow && !x._isCcRow));
+                  const first = (r.items && r.items[firstIdx]) || {};
                   const validCnt = (r.items || []).filter(x => x && !x._isPersonRow && !x._isCcRow && (x.name || x.code)).length;
-                  const summary = r.kind === 'gas'
-                    ? `${r.gasType || first.name} × ${r.bottles || first.qty} 瓶`
-                    : `${first.name || first.code || ''}${validCnt > 1 ? ` 等${validCnt}项` : (first.qty ? ` × ${first.qty}${first.unit || ''}` : '')}`;
+                  const matVal = r.kind === 'gas' ? (r.gasType || first.name || '氧气') : (first.name || first.code || '');
+                  const qtyVal = r.kind === 'gas' ? (r.bottles ?? first.qty ?? '') : (first.qty ?? '');
                   return `
-                    <tr>
+                    <tr data-rec-id="${r.id}">
                       <td><input type="checkbox" class="gb-rec-chk" data-chk-id="${r.id}" ${checkedSet.has(r.id) ? 'checked' : ''}/></td>
                       <td>${r.kind === 'gas' ? '⛽ 气体' : (r.addCC === false ? '📘 在账' : '📋 不在帐')}</td>
-                      <td>${esc(fmtCnDate(r.date))}</td>
-                      <td><b>${esc(r.dept || '-')}</b></td>
-                      <td class="gb-nc">${esc(summary)}</td>
-                      <td>${esc(r.loc || first.loc || '-')}</td>
-                      <td>${esc(r.person || '-')}</td>
-                      <td class="gb-l">${esc(r.remark || '')}</td>
-                      <td>
-                        <button class="btn-sm" data-act-clone="${r.id}" title="复制修改" style="padding:1px 6px;">📋</button>
-                        <button class="btn-sm btn-primary" data-act-print="${r.id}" style="padding:1px 6px;">🖨️</button>
-                        <button class="btn-sm" data-act-exp="${r.id}" style="padding:1px 6px;">📥</button>
-                        <button class="btn-sm" data-act-del="${r.id}" style="padding:1px 6px;color:#e11d48;">🗑️</button>
+                      <td style="padding:0;"><input type="date" class="gb-qcell" data-qrec="${r.id}" data-qfield="date" value="${esc(normIsoDate(r.date))}"/></td>
+                      <td style="padding:0;"><input class="gb-qcell gb-qc-bold" data-qrec="${r.id}" data-qfield="dept" value="${esc(r.dept || '')}"/></td>
+                      <td class="gb-nc" style="padding:0;"><div style="display:flex;align-items:center;"><input class="gb-qcell gb-qc-bold" data-qrec="${r.id}" data-qidx="${firstIdx}" data-qfield="name" value="${esc(matVal)}"/>${r.kind === 'offbook' && validCnt > 1 ? `<span style="font-size:10.5px;color:#92400e;padding-right:5px;white-space:nowrap;">+${validCnt - 1}项</span>` : ''}</div></td>
+                      <td style="padding:0;"><input class="gb-qcell gb-qc-bold" data-qrec="${r.id}" data-qidx="${firstIdx}" data-qfield="qty" value="${esc(qtyVal)}"/></td>
+                      <td style="padding:0;"><input class="gb-qcell" data-qrec="${r.id}" data-qidx="${firstIdx}" data-qfield="loc" value="${esc(r.loc || first.loc || '')}"/></td>
+                      <td style="padding:0;"><input class="gb-qcell" data-qrec="${r.id}" data-qfield="person" value="${esc(r.person || '')}"/></td>
+                      <td style="padding:0;"><input class="gb-qcell gb-qc-left" data-qrec="${r.id}" data-qidx="${firstIdx}" data-qfield="remark" value="${esc(r.remark || first.remark || '')}"/></td>
+                      <td class="gb-sticky-r">
+                        <button class="btn-sm" data-act-to-ledger="${r.id}" title="直接入总账" style="padding:1px 5px;color:#0f766e;">📒</button>
+                        <button class="btn-sm" data-act-clone="${r.id}" title="打开表单" style="padding:1px 5px;">📋</button>
+                        <button class="btn-sm btn-primary" data-act-print="${r.id}" title="打印" style="padding:1px 5px;">🖨️</button>
+                        <button class="btn-sm" data-act-exp="${r.id}" title="导出" style="padding:1px 5px;">📥</button>
+                        <button class="btn-sm" data-act-del="${r.id}" title="删除" style="padding:1px 5px;color:#e11d48;">🗑️</button>
                       </td>
                     </tr>
                   `;
@@ -2457,14 +2469,96 @@
     if (btnPrintCur) btnPrintCur.onclick = () => printRecordsAndRecordLedger([getActivePreviewRecord()]);
     const btnExpCur = root.querySelector('#gb-exp-cur');
     if (btnExpCur) btnExpCur.onclick = () => exportRecordsExcel([getActivePreviewRecord()]);
+    const updateGbCountsInPlace = () => {
+      const ledgerCnt = state.records.filter(r => r && r.inLedger).length;
+      const qRecs = getQueueRecords();
+      const qIdSet = new Set(qRecs.map(r => r.id));
+      state.checkedIds = state.checkedIds.filter(id => qIdSet.has(id));
+      const cCnt = state.checkedIds.length;
+      const tabL = root.querySelector('[data-tab="ledger"]');
+      if (tabL) tabL.textContent = `📒 总账 (${ledgerCnt})`;
+      const tabQ = root.querySelector('[data-tab="queue"]');
+      if (tabQ) tabQ.textContent = `⏳ 待打 (${qRecs.length})`;
+      const autoTab = root.querySelector('[data-tab="auto"]');
+      if (autoTab) {
+        const av = getValidAutoRows().length;
+        autoTab.textContent = `📥 自动识别${av ? ` (${av})` : ''}`;
+        ['#gb-auto-to-off', '#gb-auto-to-ledger', '#gb-auto-print'].forEach(sel => {
+          const b = root.querySelector(sel);
+          if (b) b.disabled = !av;
+        });
+      }
+      const statEl = root.querySelector('#gb-ledger-stat');
+      if (statEl) {
+        const rows = buildSortedLedgerRows(true);
+        const bottles = rows.filter(r => r.kind === 'gas').reduce((s, r) => s + parseQty(r.cols[6]), 0);
+        statEl.innerHTML = `共 <b>${rows.length}</b> 行 · 气体 <b>${bottles}</b> 瓶`;
+      }
+      const bLed = root.querySelector('#gb-ledger-batch');
+      if (bLed) { bLed.textContent = `📒 入总账 (${cCnt})`; bLed.disabled = !cCnt; }
+      const bPrt = root.querySelector('#gb-print-batch');
+      if (bPrt) { bPrt.textContent = `🖨️ 打印 (${cCnt})`; bPrt.disabled = !cCnt; }
+      const bExp = root.querySelector('#gb-exp-batch');
+      if (bExp) { bExp.textContent = `📥 导出 (${cCnt})`; bExp.disabled = !cCnt; }
+      const bDel = root.querySelector('#gb-del-checked');
+      if (bDel) bDel.disabled = !cCnt;
+      const chkAll = root.querySelector('#gb-chk-all');
+      if (chkAll) chkAll.checked = qRecs.length > 0 && qRecs.every(r => state.checkedIds.includes(r.id));
+    };
+    const removeRecRowsInPlace = (idList, emptyColspan, emptyText) => {
+      const tb = root.querySelector(state.activeTab === 'ledger' ? '#gb-ledger-tbody' : '#gb-queue-tbody');
+      if (!tb) return;
+      idList.forEach(id => {
+        tb.querySelectorAll(`tr[data-rec-id="${id}"]`).forEach(tr => tr.remove());
+      });
+      if (state.activeTab === 'ledger') {
+        tb.querySelectorAll('tr[data-rec-id]').forEach((tr, i) => {
+          const rn = tr.querySelector('.gb-rn');
+          if (rn) rn.textContent = String(i + 1);
+        });
+      }
+      if (!tb.querySelector('tr[data-rec-id]')) {
+        tb.innerHTML = `<tr><td colspan="${emptyColspan}" style="color:#94a3b8;padding:28px;">${emptyText}</td></tr>`;
+      }
+      updateGbCountsInPlace();
+    };
+    const pushQueueRecordsToLedgerInPlace = (ids) => {
+      const nowTs = Date.now();
+      const moved = [];
+      ids.forEach((id, idx) => {
+        const rec = state.records.find(r => r && r.id === id && !r.inLedger);
+        if (!rec) return;
+        if (!rec.slipNo) rec.slipNo = allocateSlipNo(rec.kind, rec.date);
+        rec.inLedger = true;
+        rec.ledgerSeq = nowTs + idx;
+        moved.push(rec.id);
+      });
+      if (!moved.length) return;
+      state.checkedIds = state.checkedIds.filter(x => !moved.includes(x));
+      persistState();
+      removeRecRowsInPlace(moved, 10, '暂无待打单据');
+      U.toast(`已入总账 ${moved.length} 单`, 'success');
+    };
+
+    const btnLedgerBatch = root.querySelector('#gb-ledger-batch');
+    if (btnLedgerBatch) btnLedgerBatch.onclick = () => {
+      const selSet = new Set(state.checkedIds);
+      pushQueueRecordsToLedgerInPlace(getQueueRecords().filter(r => selSet.has(r.id)).map(r => r.id));
+    };
     const btnPrintBatch = root.querySelector('#gb-print-batch');
-    if (btnPrintBatch) btnPrintBatch.onclick = () => printRecordsAndRecordLedger(queueRecords.filter(r => checkedSet.has(r.id)));
+    if (btnPrintBatch) btnPrintBatch.onclick = () => {
+      const selSet = new Set(state.checkedIds);
+      printRecordsAndRecordLedger(getQueueRecords().filter(r => selSet.has(r.id)));
+    };
     const btnExpBatch = root.querySelector('#gb-exp-batch');
-    if (btnExpBatch) btnExpBatch.onclick = () => exportRecordsExcel(queueRecords.filter(r => checkedSet.has(r.id)));
+    if (btnExpBatch) btnExpBatch.onclick = () => {
+      const selSet = new Set(state.checkedIds);
+      exportRecordsExcel(getQueueRecords().filter(r => selSet.has(r.id)));
+    };
     const btnExpLedger = root.querySelector('#gb-exp-ledger');
-    if (btnExpLedger) btnExpLedger.onclick = () => exportGeneralLedgerExcel(ledgerRows);
+    if (btnExpLedger) btnExpLedger.onclick = () => exportGeneralLedgerExcel(buildSortedLedgerRows(true));
     const btnCopyLedger = root.querySelector('#gb-copy-ledger');
-    if (btnCopyLedger) btnCopyLedger.onclick = (ev) => copyGeneralLedgerTsv(ledgerRows, ev);
+    if (btnCopyLedger) btnCopyLedger.onclick = (ev) => copyGeneralLedgerTsv(buildSortedLedgerRows(true), ev);
 
     const bindDeptAutoFill = (compSel, deptInp, personInp, personListEl, formObj, syncFn) => {
       const refreshPersonsList = (autoFillPerson) => {
@@ -2603,10 +2697,15 @@
         renderModule(root);
       };
       root.querySelectorAll('[data-off-idx]').forEach(inp => {
-        const rIdx = Number(inp.dataset.offIdx), cIdx = Number(inp.dataset.offCol), k = inp.dataset.offK;
-        inp.oninput = () => { if (state.offForm.items[rIdx]) state.offForm.items[rIdx][k] = inp.value; syncPreview(); };
-        inp.addEventListener('paste', ev => handleOffExcelPaste(ev, rIdx, cIdx, root));
+        const cIdx = Number(inp.dataset.offCol), k = inp.dataset.offK;
+        inp.oninput = () => {
+          const rIdx = Number(inp.dataset.offIdx);
+          if (state.offForm.items[rIdx]) state.offForm.items[rIdx][k] = inp.value;
+          syncPreview();
+        };
+        inp.addEventListener('paste', ev => handleOffExcelPaste(ev, Number(inp.dataset.offIdx), cIdx, root));
         inp.addEventListener('keydown', ev => {
+          const rIdx = Number(inp.dataset.offIdx);
           if (ev.key === 'Enter' || ev.key === 'ArrowDown') {
             ev.preventDefault();
             if (rIdx + 1 >= state.offForm.items.length) { state.offForm.items.push(makeBlankOffRow()); renderModule(root); }
@@ -2621,7 +2720,8 @@
       });
       root.querySelectorAll('[data-off-del]').forEach(btn => {
         btn.onclick = () => {
-          const [removed] = state.offForm.items.splice(Number(btn.dataset.offDel), 1);
+          const idx = Number(btn.dataset.offDel);
+          const [removed] = state.offForm.items.splice(idx, 1);
           if (removed && (removed.name || removed.code || removed.model || removed.qty) && WB.Trash) {
             WB.Trash.push({
               modId: MOD_ID, modLabel: '气体/不在帐', company: state.offForm.company || 'HJF',
@@ -2634,8 +2734,28 @@
               payload: { items: [removed] }
             });
           }
-          if (!state.offForm.items.length) state.offForm.items.push(makeBlankOffRow());
-          renderModule(root);
+          if (!state.offForm.items.length) {
+            state.offForm.items.push(makeBlankOffRow());
+            renderModule(root);
+            return;
+          }
+          const tr = btn.closest('tr');
+          const tbody = tr && tr.parentElement;
+          if (tr) tr.remove();
+          if (tbody) {
+            tbody.querySelectorAll('tr').forEach((rowEl, rNew) => {
+              const rn = rowEl.querySelector('.gb-rn');
+              if (rn) rn.textContent = String(rNew + 1);
+              rowEl.querySelectorAll('[data-off-idx]').forEach(el => { el.dataset.offIdx = String(rNew); });
+              const dBtn = rowEl.querySelector('[data-off-del]');
+              if (dBtn) dBtn.dataset.offDel = String(rNew);
+            });
+          }
+          const sheetEl = root.querySelector('.gb-sheet');
+          if (sheetEl) {
+            const rec = getActivePreviewRecord();
+            sheetEl.innerHTML = renderSingleSlipHtml(rec) + renderSingleSlipHtml(rec) + renderPageCornerCodeHtml(rec);
+          }
         };
       });
     } else if (state.activeTab === 'auto') {
@@ -2690,9 +2810,10 @@
       };
 
       root.querySelectorAll('[data-auto-idx]').forEach(inp => {
-        const rIdx = Number(inp.dataset.autoIdx), cIdx = Number(inp.dataset.autoCol), k = inp.dataset.autoK;
-        inp.addEventListener('paste', ev => handleAutoBoardPaste(ev, rIdx, cIdx, root));
+        const cIdx = Number(inp.dataset.autoCol), k = inp.dataset.autoK;
+        inp.addEventListener('paste', ev => handleAutoBoardPaste(ev, Number(inp.dataset.autoIdx), cIdx, root));
         inp.oninput = () => {
+          const rIdx = Number(inp.dataset.autoIdx);
           while (state.autoRows.length <= rIdx) state.autoRows.push(makeBlankAutoRow());
           state.autoRows[rIdx][k] = inp.value;
           if (k === 'name') state.autoRows[rIdx].kind = detectGasType(inp.value) ? 'gas' : 'offbook';
@@ -2700,11 +2821,13 @@
             state.autoRows[rIdx].company = (/^OST-/i.test(state.autoRows[rIdx].code || '') || /HSE\s*\(?\s*SAFETY\s*\)?/i.test(state.autoRows[rIdx].deptPerson || '')) ? 'OST' : 'HJF';
           }
           persistState();
+          updateGbCountsInPlace();
         };
         inp.addEventListener('keydown', ev => {
+          const rIdx = Number(inp.dataset.autoIdx);
           if (ev.key === 'Enter' || ev.key === 'ArrowDown') {
             ev.preventDefault();
-            if (rIdx + 1 >= autoDisplayRows.length) {
+            if (rIdx + 1 >= (state.autoRows.length || autoDisplayRows.length)) {
               if (!state.autoRows.length) state.autoRows = autoDisplayRows.map(x => ({ ...x }));
               state.autoRows.push(makeBlankAutoRow());
               renderModule(root);
@@ -2745,7 +2868,25 @@
             });
           }
           persistState();
-          renderModule(root);
+          if (!state.autoRows.length) {
+            renderModule(root);
+            return;
+          }
+          const tr = btn.closest('tr');
+          const tbody = tr && tr.parentElement;
+          if (tr) tr.remove();
+          if (tbody) {
+            tbody.querySelectorAll('tr').forEach((rowEl, rNew) => {
+              const rn = rowEl.querySelector('.gb-rn');
+              if (rn) rn.textContent = String(rNew + 1);
+              rowEl.querySelectorAll('[data-auto-idx]').forEach(el => { el.dataset.autoIdx = String(rNew); });
+              const kBtn = rowEl.querySelector('[data-auto-kind]');
+              if (kBtn) kBtn.dataset.autoKind = String(rNew);
+              const dBtn = rowEl.querySelector('[data-auto-del]');
+              if (dBtn) dBtn.dataset.autoDel = String(rNew);
+            });
+          }
+          updateGbCountsInPlace();
         };
       });
     } else if (state.activeTab === 'ledger') {
@@ -2760,18 +2901,30 @@
       root.querySelector('#gb-q-all').onclick = () => { state.filterDateStart = ''; state.filterDateEnd = ''; renderModule(root); };
       root.querySelector('#gb-filter-q').oninput = e => { state.filterQuery = e.target.value; renderModule(root); };
       root.querySelectorAll('.gb-lcell').forEach(inp => {
-        inp.onchange = () => {
+        const col = Number(inp.dataset.lcol);
+        const applyLedgerEdit = (isBlur) => {
           const rec = state.records.find(r => r.id === inp.dataset.lrec);
           if (!rec) return;
           const iIdx = Number(inp.dataset.litem) || 0;
-          const col = Number(inp.dataset.lcol);
-          const val = inp.value.trim();
-          if (!Array.isArray(rec.items) || !rec.items[iIdx]) return;
+          const val = isBlur ? inp.value.trim() : inp.value;
+          if (!Array.isArray(rec.items)) rec.items = [makeBlankOffRow()];
+          if (!rec.items[iIdx]) rec.items[iIdx] = makeBlankOffRow();
           const it = rec.items[iIdx];
           if (col === 0) {
+            if (!isBlur) return;
+            const prevWrap = root.querySelector('#gb-ledger-scroll');
+            const st = prevWrap ? prevWrap.scrollTop : 0;
+            const sl = prevWrap ? prevWrap.scrollLeft : 0;
+            const sh = prevWrap ? prevWrap.style.height : '';
             rec.date = normIsoDate(val);
             persistState();
             renderModule(root);
+            const nextWrap = root.querySelector('#gb-ledger-scroll');
+            if (nextWrap) {
+              if (sh) nextWrap.style.height = sh;
+              nextWrap.scrollTop = st;
+              nextWrap.scrollLeft = sl;
+            }
             return;
           } else if (col === 1) it.code = val;
           else if (col === 2) { it.name = val; if (rec.kind === 'gas') rec.gasType = val; }
@@ -2782,6 +2935,7 @@
             const num = parseQty(val);
             it.qty = val === '' ? '' : (Number.isFinite(num) ? num : val);
             if (rec.kind === 'gas') rec.bottles = Number.isFinite(num) ? num : 0;
+            updateGbCountsInPlace();
           } else if (col === 7) {
             rec.deptPersonOverride = val;
           } else if (col === 8) {
@@ -2798,28 +2952,73 @@
           }
           persistState();
         };
+        if (col !== 0) inp.oninput = () => applyLedgerEdit(false);
+        inp.onchange = () => applyLedgerEdit(true);
       });
     } else if (state.activeTab === 'queue') {
+      root.querySelectorAll('.gb-qcell').forEach(inp => {
+        const field = inp.dataset.qfield;
+        const applyQueueEdit = (isBlur) => {
+          const rec = state.records.find(r => r && r.id === inp.dataset.qrec);
+          if (!rec) return;
+          const iIdx = Number(inp.dataset.qidx) || 0;
+          const val = isBlur ? inp.value.trim() : inp.value;
+          if (!Array.isArray(rec.items)) rec.items = [rec.kind === 'gas' ? {} : makeBlankOffRow()];
+          if (!rec.items[iIdx]) rec.items[iIdx] = rec.kind === 'gas' ? {} : makeBlankOffRow();
+          const it = rec.items[iIdx];
+          if (field === 'date') {
+            if (!isBlur) return;
+            rec.date = normIsoDate(val);
+          } else if (field === 'dept') {
+            rec.dept = val;
+            rec.deptPersonOverride = null;
+          } else if (field === 'name') {
+            it.name = val;
+            if (rec.kind === 'gas') rec.gasType = val;
+          } else if (field === 'qty') {
+            const num = parseQty(val);
+            it.qty = val === '' ? '' : (Number.isFinite(num) ? num : val);
+            if (rec.kind === 'gas') rec.bottles = Number.isFinite(num) ? num : 0;
+          } else if (field === 'loc') {
+            it.loc = val;
+            rec.loc = val;
+          } else if (field === 'person') {
+            rec.person = val;
+            rec.deptPersonOverride = null;
+          } else if (field === 'remark') {
+            it.remark = val;
+            rec.remark = val;
+            if (rec.kind === 'gas' && rec.items[1] && rec.items[1]._isGasNoteRow) rec.items[1].model = val;
+          }
+          persistState();
+        };
+        if (field !== 'date') inp.oninput = () => applyQueueEdit(false);
+        inp.onchange = () => applyQueueEdit(true);
+      });
       const chkAll = root.querySelector('#gb-chk-all');
       if (chkAll) {
         chkAll.onchange = () => {
-          state.checkedIds = chkAll.checked ? queueRecords.map(r => r.id) : [];
-          renderModule(root);
+          const cbs = Array.from(root.querySelectorAll('.gb-rec-chk'));
+          cbs.forEach(cb => { cb.checked = chkAll.checked; });
+          state.checkedIds = chkAll.checked ? cbs.map(cb => cb.dataset.chkId) : [];
+          updateGbCountsInPlace();
         };
       }
       root.querySelectorAll('.gb-rec-chk').forEach(cb => {
         cb.onchange = () => {
           const id = cb.dataset.chkId;
           state.checkedIds = cb.checked ? Array.from(new Set([...state.checkedIds, id])) : state.checkedIds.filter(x => x !== id);
-          renderModule(root);
+          updateGbCountsInPlace();
         };
       });
       const delCheckedBtn = root.querySelector('#gb-del-checked');
       if (delCheckedBtn) {
         delCheckedBtn.onclick = () => {
-          if (!checkedSet.size) return;
-          const removed = state.records.filter(r => checkedSet.has(r.id));
-          if (removed.length && WB.Trash) {
+          const selSet = new Set(state.checkedIds);
+          if (!selSet.size) return;
+          const removed = state.records.filter(r => selSet.has(r.id));
+          if (!removed.length) return;
+          if (WB.Trash) {
             WB.Trash.push({
               modId: MOD_ID, modLabel: '气体/不在帐', company: removed[0]?.company || 'HJF',
               category: 'gb_records',
@@ -2831,10 +3030,11 @@
               payload: { records: removed }
             });
           }
-          state.records = state.records.filter(r => !checkedSet.has(r.id));
+          const rmIds = removed.map(r => r.id);
+          state.records = state.records.filter(r => !selSet.has(r.id));
           state.checkedIds = [];
           persistState();
-          renderModule(root);
+          removeRecRowsInPlace(rmIds, 10, '暂无待打单据');
         };
       }
     }
@@ -2852,6 +3052,9 @@
       }
     }
 
+    root.querySelectorAll('[data-act-to-ledger]').forEach(btn => {
+      btn.onclick = () => pushQueueRecordsToLedgerInPlace([btn.dataset.actToLedger]);
+    });
     root.querySelectorAll('[data-act-clone]').forEach(btn => {
       btn.onclick = () => cloneRecordToForm(btn.dataset.actClone, root);
     });
@@ -2887,7 +3090,7 @@
         state.checkedIds = state.checkedIds.filter(x => x !== id);
         if (state.selectedRecordId === id) state.selectedRecordId = '';
         persistState();
-        renderModule(root);
+        removeRecRowsInPlace([id], state.activeTab === 'ledger' ? 14 : 10, state.activeTab === 'ledger' ? '暂无记录' : '暂无待打单据');
       };
     });
   }

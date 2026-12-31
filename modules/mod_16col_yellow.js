@@ -1090,10 +1090,13 @@
     }
   }
 
-  async function quickResolvePrItem(src, prKey, newStatus) {
+  async function quickResolvePrItem(src, prKey, newStatus, opts = {}) {
     const cfg = PR_SRC_CFG.find(c => c.src === src);
     if (!cfg) return;
     const todayIso = getLocalTodayIso();
+    const resolvedIso = (opts && opts.resolvedDate && /^20\d{2}-\d{2}-\d{2}$/.test(String(opts.resolvedDate).trim()))
+      ? String(opts.resolvedDate).trim()
+      : todayIso;
     const nowStr = new Date().toLocaleString('zh-CN', { hour12: false });
     const rawId = prKey.slice(src.length + 1);
     const localList = (await readPrApprovalsFromIdb(cfg)) || prState.items[src] || [];
@@ -1105,7 +1108,7 @@
     target.status = newStatus;
     target.preApproved = false;
     target.updatedAt = nowStr;
-    target.resolvedDate = todayIso;
+    target.resolvedDate = resolvedIso;
 
     // 写回对应公司 IndexedDB（若同意，同步补入历史底表；拒绝则确保移出）
     let nextMaster = null;
@@ -1120,7 +1123,7 @@
       nextMaster = curMaster.slice();
       if (newStatus === 'approved' && target.row) {
         const dup = nextMaster.some(m => m && (m._id && target.row._id ? m._id === target.row._id : (m.date === target.row.date && m.dept === target.row.dept && String(m.code || '').trim() === String(target.row.code || '').trim() && String(m.qty || '').trim() === String(target.row.qty || '').trim())));
-        if (!dup) nextMaster.push({ ...target.row, _intakeDate: todayIso });
+        if (!dup) nextMaster.push({ ...target.row, _intakeDate: resolvedIso });
       } else if (newStatus === 'rejected' && target.row) {
         nextMaster = nextMaster.filter(m => !(m && m.date === target.row.date && m.dept === target.row.dept && String(m.code || '').trim() === String(target.row.code || '').trim() && String(m.qty || '').trim() === String(target.row.qty || '').trim()));
       }
@@ -1764,6 +1767,7 @@
     st.lastSkippedCount = skipped;
     st.page = 1;
     persistState(mode);
+    await syncProcApprovals(true, false);
     reconcilePrHolds((mode === 'kps' || mode === 'bjl' || mode === 'ckm') ? 'kps_bjl_ckm' : 'hjf_ost');
 
     const syncNotes = await sync16ColDownstream(mode, allParsedMain, file.name, false);
@@ -2104,8 +2108,8 @@
       ? Array.from(stockHitByDate.values()).reduce((s, n) => s + n, 0)
       : (stockHitByDate.get(dateFilter) || 0);
 
-    // 过滤当前日期视图的暂存与拒绝移除清单
-    const heldDocs = dateFilter === 'ALL' ? heldDocsAll : heldDocsAll.filter(h => h.origDate === dateFilter);
+    // 过滤当前日期视图的暂存与拒绝移除清单（早先仍未回复的暂存单直接同屏显示，避免来回切日期）
+    const heldDocs = dateFilter === 'ALL' ? heldDocsAll : heldDocsAll.filter(h => !h.origDate || h.origDate <= dateFilter);
     const otherHeldCount = heldDocsAll.length - heldDocs.length;
     const rejectedDropped = dateFilter === 'ALL' ? rejectedDroppedAll : rejectedDroppedAll.filter(h => h.origDate === dateFilter);
 
@@ -2498,6 +2502,7 @@
                   <tbody>
                     ${sum.heldDocs.map(h => {
                       const pendings = h.bindings.filter(b => b.status === 'pending');
+                      const isCrossDay = /^\d{4}-\d{2}-\d{2}$/.test(h.origDate || '') && h.origDate < getLocalTodayIso();
                       return `<tr>
                         <td style="text-align:center;">${U.escHtml(h.origDate)}</td>
                         <td style="text-align:center;">${U.escHtml(h.src.toUpperCase())}</td>
@@ -2510,6 +2515,7 @@
                             return `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:2px 0;">
                               <span style="font-weight:600;">${U.escHtml(meta.code || '')} ${U.escHtml(meta.name || '')}</span>
                               ${meta.qty ? `<span style="color:#64748b;">×${U.escHtml(meta.qty)}${U.escHtml(meta.unit || '')}</span>` : ''}
+                              ${isCrossDay ? `<button class="btn d-pr-approve" data-src="${U.escHtml(b.binding.src)}" data-prkey="${U.escHtml(b.binding.prKey)}" data-rdate="${U.escHtml(h.origDate)}" style="font-size:11px;padding:1px 7px;background:#d97706;color:#fff;border-color:#d97706;">✔ 算${U.escHtml(h.origDate.slice(5))}</button>` : ''}
                               <button class="btn btn-success d-pr-approve" data-src="${U.escHtml(b.binding.src)}" data-prkey="${U.escHtml(b.binding.prKey)}" style="font-size:11px;padding:1px 7px;">✔ 同意</button>
                               <button class="btn btn-danger d-pr-reject" data-src="${U.escHtml(b.binding.src)}" data-prkey="${U.escHtml(b.binding.prKey)}" style="font-size:11px;padding:1px 7px;">✕ 拒绝</button>
                               <button class="btn d-pr-unbind" data-dockey="${U.escHtml(h.docKey)}" data-prkey="${U.escHtml(b.binding.prKey)}" style="font-size:11px;padding:1px 7px;">解绑</button>
@@ -2535,11 +2541,13 @@
                         <th style="width:110px;">编码</th>
                         <th style="text-align:left;">物资名称</th>
                         <th style="width:320px;text-align:left;">候选单据</th>
-                        <th style="width:190px;">操作</th>
+                        <th style="width:230px;">操作</th>
                       </tr>
                     </thead>
                     <tbody>
-                      ${sum.unmatchedPendingPrs.map(({ pr, candidates }) => `<tr>
+                      ${sum.unmatchedPendingPrs.map(({ pr, candidates }) => {
+                        const isPrCross = /^\d{4}-\d{2}-\d{2}$/.test(pr.prDate || '') && pr.prDate < getLocalTodayIso();
+                        return `<tr>
                         <td style="text-align:center;">${U.escHtml(pr.prDate || '-')}</td>
                         <td style="text-align:center;">${U.escHtml(pr.src.toUpperCase())}</td>
                         <td>${U.escHtml(pr.dept)}</td>
@@ -2552,10 +2560,11 @@
                         </td>
                         <td style="white-space:nowrap;">
                           ${candidates.length ? `<button class="btn btn-primary d-pr-bind" data-prkey="${U.escHtml(pr.prKey)}" style="font-size:11px;padding:1px 7px;">🔗 绑定</button>` : ''}
+                          ${isPrCross ? `<button class="btn d-pr-approve" data-src="${U.escHtml(pr.src)}" data-prkey="${U.escHtml(pr.prKey)}" data-rdate="${U.escHtml(pr.prDate)}" style="font-size:11px;padding:1px 7px;background:#d97706;color:#fff;border-color:#d97706;">✔ 算${U.escHtml(pr.prDate.slice(5))}</button>` : ''}
                           <button class="btn btn-success d-pr-approve" data-src="${U.escHtml(pr.src)}" data-prkey="${U.escHtml(pr.prKey)}" style="font-size:11px;padding:1px 7px;">✔ 同意</button>
                           <button class="btn btn-danger d-pr-reject" data-src="${U.escHtml(pr.src)}" data-prkey="${U.escHtml(pr.prKey)}" style="font-size:11px;padding:1px 7px;">✕ 拒绝</button>
                         </td>
-                      </tr>`).join('')}
+                      </tr>`; }).join('')}
                     </tbody>
                   </table>
                 </div>
@@ -2622,7 +2631,8 @@
       root.querySelectorAll('.d-pr-approve').forEach(btn => {
         btn.onclick = async () => {
           btn.disabled = true;
-          await quickResolvePrItem(btn.dataset.src, btn.dataset.prkey, 'approved');
+          const opts = btn.dataset.rdate ? { resolvedDate: btn.dataset.rdate } : undefined;
+          await quickResolvePrItem(btn.dataset.src, btn.dataset.prkey, 'approved', opts);
           renderModule(root);
         };
       });

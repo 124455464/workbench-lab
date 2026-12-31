@@ -9143,17 +9143,20 @@ async function updateProcSlipDept(idsCsv, val) {
 }
 window.updateProcSlipDept = updateProcSlipDept;
 
-async function commitProcItemsToApproved(items, tipLabel = "") {
+async function commitProcItemsToApproved(items, tipLabel = "", overrideResolvedDate = "") {
   if (!items || !items.length) return;
   const nowStr = new Date().toLocaleString("zh-CN", { hour12: false });
   const intakeDay = getLocalTodayDateStr();
+  const useResolved = /^\d{4}-\d{2}-\d{2}$/.test(String(overrideResolvedDate || "").trim())
+    ? String(overrideResolvedDate).trim()
+    : intakeDay;
   const toAdd = [];
   items.forEach(p => {
     p.status = "approved";
     p.preApproved = false;
     p.updatedAt = nowStr;
-    p.resolvedDate = intakeDay;
-    toAdd.push({ ...p.row, _intakeDate: intakeDay });
+    p.resolvedDate = useResolved;
+    toAdd.push({ ...p.row, _intakeDate: useResolved });
   });
   masterRecords = mergeRecordsById(masterRecords, toAdd);
   persistAllState(true);
@@ -9164,11 +9167,11 @@ async function commitProcItemsToApproved(items, tipLabel = "") {
   showToast(tipLabel || `✅ 已同意/开单 ${items.length} 项物资，已写入今日汇总与历史出库底表并扣减在账现存量`);
 }
 
-async function approveProcItem(id) {
+async function approveProcItem(id, overrideResolvedDate = "") {
   const item = procApprovals.find(p => p.id === id);
   if (!item) return;
   const wasUnopened = item.status === "unopened";
-  await commitProcItemsToApproved([item], "");
+  await commitProcItemsToApproved([item], "", overrideResolvedDate);
   const stockInfo = getLiveStockInfo(item.row.code);
   const stockTip = stockInfo ? `；实时现存量已扣减为 ${formatQtyNum(stockInfo.liveQty)}` : "（不在账不扣现存量）";
   showToast(`✅ ${wasUnopened ? "已开单" : "已同意"}「${item.row.name}」并记入历史出库底表${stockTip}`);
@@ -9499,14 +9502,18 @@ function renderProcApprovalTable() {
   const makeRowActions = (p, slipIdsCsv = "", compact = false) => {
     const pad = compact ? "px-2 py-0.5 rounded text-[11px]" : "px-2.5 py-1 rounded-md text-xs";
     if (p.status === "pending") {
+      const origDate = String(p.row?.date || "").trim();
+      const origBtn = (/^\d{4}-\d{2}-\d{2}$/.test(origDate) && origDate < getLocalTodayDateStr())
+        ? `<button onclick="approveProcItem('${p.id}','${origDate}')" class="${pad} bg-amber-600 hover:bg-amber-700 text-white font-bold mr-1">✅ 算${origDate.slice(5)}</button>`
+        : "";
       if (slipIdsCsv) {
         const safeSlip = slipIdsCsv.replace(/'/g, "\\'");
         const toggleBtn = p.preApproved
           ? `<button onclick="togglePreApproveProcItem('${p.id}','${safeSlip}')" class="${pad} bg-emerald-100 hover:bg-emerald-200 text-emerald-900 border border-emerald-400 font-bold mr-1" title="点击取消暂定同意">↩ 取消同意</button>`
           : `<button onclick="togglePreApproveProcItem('${p.id}','${safeSlip}')" class="${pad} bg-emerald-600 hover:bg-emerald-700 text-white font-bold mr-1" title="先标记此项同意并留在单内等待其余项；全部同意时自动整单入底表">✔ 标记同意</button>`;
-        return `${toggleBtn}<button onclick="rejectProcItem('${p.id}')" class="${pad} bg-rose-600 hover:bg-rose-700 text-white font-bold">❌ 拒绝</button>`;
+        return `${origBtn}${toggleBtn}<button onclick="rejectProcItem('${p.id}')" class="${pad} bg-rose-600 hover:bg-rose-700 text-white font-bold">❌ 拒绝</button>`;
       }
-      return `<button onclick="approveProcItem('${p.id}')" class="${pad} bg-emerald-600 hover:bg-emerald-700 text-white font-bold mr-1">✅ 同意</button>
+      return `${origBtn}<button onclick="approveProcItem('${p.id}')" class="${pad} bg-emerald-600 hover:bg-emerald-700 text-white font-bold mr-1">✅ 同意</button>
               <button onclick="rejectProcItem('${p.id}')" class="${pad} bg-rose-600 hover:bg-rose-700 text-white font-bold">❌ 拒绝</button>`;
     }
     if (p.status === "unopened") {
