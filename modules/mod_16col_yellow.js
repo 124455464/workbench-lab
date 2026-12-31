@@ -815,6 +815,15 @@
     }
   }
 
+  function parsePrTs(p) {
+    if (!p || typeof p !== 'object') return 0;
+    if (typeof p.updatedTs === 'number' && Number.isFinite(p.updatedTs) && p.updatedTs > 0) return p.updatedTs;
+    const s = String(p.updatedAt || p.createdAt || '').trim();
+    if (!s) return 0;
+    const t = Date.parse(s.replace(/-/g, '/'));
+    return Number.isFinite(t) ? t : 0;
+  }
+
   function mergePrLists(localArr, remoteArr) {
     const map = new Map();
     const put = p => {
@@ -823,9 +832,9 @@
       if (!k) return;
       const prev = map.get(k);
       if (!prev) { map.set(k, p); return; }
-      const pTime = String(p.updatedAt || '');
-      const prevTime = String(prev.updatedAt || '');
-      map.set(k, pTime >= prevTime ? { ...prev, ...p } : { ...p, ...prev });
+      const pTs = parsePrTs(p);
+      const prevTs = parsePrTs(prev);
+      map.set(k, pTs > prevTs ? { ...prev, ...p } : { ...p, ...prev });
     };
     (localArr || []).forEach(put);
     (remoteArr || []).forEach(put);
@@ -1399,6 +1408,7 @@
     target.status = newStatus;
     target.preApproved = false;
     target.updatedAt = nowStr;
+    target.updatedTs = Date.now();
     target.resolvedDate = resolvedIso;
 
     // 写回对应公司 IndexedDB（若同意，同步补入历史底表；拒绝则确保移出）
@@ -1440,14 +1450,15 @@
       const iframe = document.getElementById(cfg.iframeId);
       if (iframe && iframe.contentWindow) iframe.contentWindow.postMessage({ type: 'wb-proc-reload' }, '*');
     } catch {}
-    // 异步回写 D1（仅更新 procApprovals / masterRecords）
+    // 异步回写 D1（按时间戳合并远端请购列表，防止覆盖同时新增的请购记录）
     (async () => {
       try {
         const r = await fetch(`/api/data/${cfg.d1}`, { credentials: 'same-origin' });
         if (!r.ok) return;
         const j = await r.json();
         if (!j || !j.ok || !j.exists || !j.data) return;
-        const payload = { ...j.data, procApprovals: localList, ...(nextMaster ? { masterRecords: nextMaster } : {}), updatedAt: new Date().toISOString() };
+        const mergedPr = mergePrLists(j.data.procApprovals, localList);
+        const payload = { ...j.data, procApprovals: mergedPr, ...(nextMaster ? { masterRecords: nextMaster } : {}), updatedAt: new Date().toISOString() };
         await fetch(`/api/data/${cfg.d1}`, { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
       } catch {}
     })();

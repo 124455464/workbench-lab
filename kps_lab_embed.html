@@ -999,15 +999,24 @@
           (async () => {
             if (typeof loadKv !== 'function') return;
             const nextP = await loadKv("kps_proc_approvals_v1", []);
-            procApprovals = Array.isArray(nextP) ? nextP : [];
-            if (typeof renderProcApprovalTable === 'function') renderProcApprovalTable();
-            if (typeof renderWorkTable === 'function') renderWorkTable();
+            const arrP = Array.isArray(nextP) ? nextP : [];
+            let pChanged = true;
+            try { pChanged = JSON.stringify(arrP) !== JSON.stringify(procApprovals); } catch (_) {}
+            if (pChanged) {
+              procApprovals = arrP;
+              if (typeof renderProcApprovalTable === 'function') renderProcApprovalTable();
+              if (typeof renderWorkTable === 'function') renderWorkTable();
+            }
             if (typeof STORAGE_KEYS !== 'undefined') {
               const nextM = await loadKv(STORAGE_KEYS.MASTER, null);
               if (Array.isArray(nextM)) {
-                masterRecords = nextM;
-                if (typeof renderMasterTable === 'function') renderMasterTable();
-                if (typeof renderTodayTable === 'function') renderTodayTable();
+                let mChanged = true;
+                try { mChanged = JSON.stringify(nextM) !== JSON.stringify(masterRecords); } catch (_) {}
+                if (mChanged) {
+                  masterRecords = nextM;
+                  if (typeof renderMasterTable === 'function') renderMasterTable();
+                  if (typeof renderTodayTable === 'function') renderTodayTable();
+                }
               }
             }
           })();
@@ -3343,17 +3352,36 @@ window.__applyRemoteLedger = function(data) {
     if (typeof renderHjfStockBadge === "function") renderHjfStockBadge();
   }
   if (Array.isArray(data.procApprovals) && data.procApprovals.length > 0) {
-    const pMap = new Map();
-    const putP = p => {
-      if (!p || typeof p !== "object") return;
-      const k = p.id || `${p.createdAt || ""}|${p.dept || ""}|${p.warehouse || ""}`;
-      pMap.set(k, p);
+    const parseProcTs = p => {
+      if (!p || typeof p !== "object") return 0;
+      if (typeof p.updatedTs === "number" && Number.isFinite(p.updatedTs) && p.updatedTs > 0) return p.updatedTs;
+      const s = String(p.updatedAt || p.createdAt || "").trim();
+      if (!s) return 0;
+      const t = Date.parse(s.replace(/-/g, "/"));
+      return Number.isFinite(t) ? t : 0;
     };
-    (procApprovals || []).forEach(putP);
-    data.procApprovals.forEach(putP);
-    procApprovals = Array.from(pMap.values());
-    saveKv("kps_proc_approvals_v1", procApprovals);
-    if (typeof renderProcApprovalTable === "function") renderProcApprovalTable();
+    const pMap = new Map();
+    const keyOfP = p => p.id || p.sig || `${p.createdAt || ""}|${p.row?.dept || ""}|${p.row?.warehouse || ""}`;
+    (procApprovals || []).forEach(p => {
+      if (!p || typeof p !== "object") return;
+      pMap.set(keyOfP(p), p);
+    });
+    let procChanged = false;
+    data.procApprovals.forEach(rp => {
+      if (!rp || typeof rp !== "object") return;
+      const k = keyOfP(rp);
+      const lp = pMap.get(k);
+      if (!lp) { pMap.set(k, rp); procChanged = true; return; }
+      if (parseProcTs(rp) > parseProcTs(lp)) {
+        pMap.set(k, { ...lp, ...rp });
+        procChanged = true;
+      }
+    });
+    if (procChanged) {
+      procApprovals = Array.from(pMap.values());
+      saveKv("kps_proc_approvals_v1", procApprovals);
+      if (typeof renderProcApprovalTable === "function") renderProcApprovalTable();
+    }
   }
   if (Array.isArray(data.hjfSteelWeights) && data.hjfSteelWeights.length > 0) {
     const sMap = new Map();
@@ -5004,7 +5032,12 @@ function classifyRow(raw, deptCfg, targetDate, origIdx) {
   const isOffice = !isLabor && (OFFICE_KW.some(k => fullNameLower.includes(k.toLowerCase())) || isOfficePaperSize) && !OFFICE_EXCLUDE.some(k => fullNameLower.includes(k.toLowerCase()));
   const stockLocTag = resolveStockLocTag(code, wh);
   const isOil = stockLocTag === "oil";
-  const isMedical = MEDICAL_KW.some(k => allText.includes(k));
+  const CLINIC_CLEANING_EXCLUDE_RE = /(垃圾袋|trash\s*bag|清洁剂|洗洁精|洗洁剂|sunlight|super\s*pell|pembersih|洗碗|洗涤|洗衣|柔顺|漂白|洁厕|除垢|去污|扫把|扫帚|拖把|尘推|簸箕|抹布|擦布|百洁布|钢丝球|刷子|马桶刷|chamois|kanebo|樟脑球|卫生球|campor|camphor|pewangi|除臭|芳香|清新剂|杀虫|蚊香|蟑螂|粘鼠|黏鼠|填缝剂|香皂|肥皂|洗手液|洗发|沐浴|卫生纸|抽纸|卷纸|擦手纸|纸巾|笔筒|胶水|扳手|锁)/i;
+  const isClinicCleaning = CLINIC_CLEANING_EXCLUDE_RE.test(fullName);
+  const hasExplicitMedicalName = MEDICAL_KW.some(k => fullName.includes(k));
+  const hasMedicalRemark = MEDICAL_KW.some(k => allText.includes(k));
+  const isMedical = hasExplicitMedicalName
+    || (hasMedicalRemark && (!isClinicCleaning || (/洗手液/.test(fullName) && /医用洗手液|医疗用品/.test(allText))));
   const isLiving = LIVING_KW.some(k => allText.includes(k));
   const isCanteenItem = CANTEEN_KW.some(k => allText.includes(k));
   const isVehicleMaint = /车辆|汽修|汽车|挖机|装载机|叉车|卡车|自卸车|吊车/.test(allText) || deptCfg.std === "汽车机械维修科公共";
@@ -6431,9 +6464,12 @@ window.restoreDedupAndRerun = restoreDedupAndRerun;
 // =========================================================================
 let _currentPage = "work";
 let _savedWorkScrollY = 0;
+let _savedProcScrollY = 0;
 function switchPage(page) {
   if (_currentPage === "work" && page !== "work") {
     _savedWorkScrollY = window.scrollY || document.documentElement.scrollTop || 0;
+  } else if (_currentPage === "proc" && page !== "proc") {
+    _savedProcScrollY = window.scrollY || document.documentElement.scrollTop || 0;
   }
   _currentPage = page;
   activeGrid = page === "master" ? "master" : (page === "today" ? "today" : "work");
@@ -6465,8 +6501,8 @@ function switchPage(page) {
     refreshMasterDateOptions();
     renderMasterTable();
   } else if (page === "proc") {
-    if (typeof renderProcApprovalTable === "function") renderProcApprovalTable();
-    window.scrollTo({ top: 0, behavior: "instant" });
+    if (typeof renderProcApprovalTable === "function") renderProcApprovalTable({ preserveScroll: false });
+    requestAnimationFrame(() => window.scrollTo({ top: _savedProcScrollY, behavior: "instant" }));
   } else if (page === "work") {
     requestAnimationFrame(() => window.scrollTo({ top: _savedWorkScrollY, behavior: "instant" }));
   }
@@ -8536,18 +8572,19 @@ async function approveAllPendingProc() {
 window.approveAllPendingProc = approveAllPendingProc;
 
 async function clearRejectedProc() {
-  const before = procApprovals.length;
+  const cnt = procApprovals.filter(p => p.status === "rejected").length;
+  if (!cnt) return showToast("当前没有已拒绝记录可清理");
+  if (!confirm(`确定清理全部 ${cnt} 条「已拒绝」记录？（建议长期保留，清理后30天内可在回收站恢复）`)) return;
   procApprovals = procApprovals.filter(p => p.status !== "rejected");
-  if (procApprovals.length === before) return showToast("当前没有已拒绝记录可清理");
   await persistProcApprovals();
-  showToast(`🗑️ 已清理 ${before - procApprovals.length} 条已拒绝记录`);
+  showToast(`🗑️ 已清理 ${cnt} 条已拒绝记录`);
 }
 window.clearRejectedProc = clearRejectedProc;
 
 async function clearApprovedProc() {
   const cnt = procApprovals.filter(p => p.status === "approved").length;
   if (!cnt) return showToast("当前没有已同意/已开单记录可清理");
-  if (!confirm(`确定清理全部 ${cnt} 条「已同意/已开」记录？（不影响已写入的历史出库底表和现存量）`)) return;
+  if (!confirm(`确定清理全部 ${cnt} 条「已同意/已开」记录？（建议长期保留，清理后30天内可在回收站恢复，不影响已写入的历史出库底表和现存量）`)) return;
   procApprovals = procApprovals.filter(p => p.status !== "approved");
   await persistProcApprovals();
   showToast(`🗑️ 已清理 ${cnt} 条已同意/已开记录`);
@@ -8581,7 +8618,24 @@ function setProcViewMode(mode) {
 }
 window.setProcViewMode = setProcViewMode;
 
-function renderProcApprovalTable() {
+function renderProcApprovalTable(opts = {}) {
+  const _preserveScroll = opts.preserveScroll !== false;
+  const _pageProcEl = document.getElementById("pageProc");
+  const _isProcVisible = _preserveScroll && _pageProcEl && !_pageProcEl.classList.contains("hidden");
+  const _prevWinScrollY = _isProcVisible ? (window.scrollY || document.documentElement.scrollTop || 0) : 0;
+  const _procTblWrapEl = document.getElementById("procApprovalTableWrap");
+  const _prevTblScrollTop = (_isProcVisible && _procTblWrapEl) ? _procTblWrapEl.scrollTop : 0;
+  const _prevTblScrollLeft = (_isProcVisible && _procTblWrapEl) ? _procTblWrapEl.scrollLeft : 0;
+  const _restoreProcScroll = () => {
+    if (!_isProcVisible) return;
+    requestAnimationFrame(() => {
+      if (_procTblWrapEl) {
+        _procTblWrapEl.scrollTop = _prevTblScrollTop;
+        _procTblWrapEl.scrollLeft = _prevTblScrollLeft;
+      }
+      window.scrollTo({ top: _prevWinScrollY, behavior: "instant" });
+    });
+  };
   const pendingCnt = procApprovals.filter(p => p.status === "pending").length;
   const unopenedCnt = procApprovals.filter(p => p.status === "unopened").length;
   const approvedCnt = procApprovals.filter(p => p.status === "approved").length;
@@ -8856,9 +8910,10 @@ function renderProcApprovalTable() {
 
   // 2) 同步渲染表格视图
   const tbody = document.getElementById("procApprovalTbody");
-  if (!tbody) return;
+  if (!tbody) { _restoreProcScroll(); return; }
   if (!list.length) {
     tbody.innerHTML = `<tr><td colspan="14" class="text-center py-8 text-slate-400">当前筛选下暂无记录</td></tr>`;
+    _restoreProcScroll();
     return;
   }
 
@@ -8895,6 +8950,7 @@ function renderProcApprovalTable() {
       </tr>
     `;
   }).join("");
+  _restoreProcScroll();
 }
 
 /* -------------------- 4A. 选中行快捷询问请购弹窗（填请购部门后直接转入请购审批面板，无截图负担） -------------------- */

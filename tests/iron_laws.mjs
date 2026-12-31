@@ -1494,8 +1494,8 @@ function walkJs(dir) {
   assert.ok(/g_daily_billing[\s\S]*?'mod_aux_outbound'/.test(idxHtml), 'BILLING_GROUPS g_daily_billing must include mod_aux_outbound');
   assert.ok(hjfHtml.includes("e.data.type === 'wb-aux-ledger-reload'"), 'hjf_lab_embed.html must handle wb-aux-ledger-reload');
   assert.ok(kpsHtml.includes("e.data.type === 'wb-aux-ledger-reload'"), 'kps_lab_embed.html must handle wb-aux-ledger-reload');
-  assert.ok(hjfEmb.includes('hjf_lab_embed.html?v=20261231b'), 'mod_hjf_embed.js must bump hjf_lab_embed.html version');
-  assert.ok(kpsEmb.includes('kps_lab_embed.html?v=20261231b'), 'mod_kps_embed.js must bump kps_lab_embed.html version');
+  assert.ok(hjfEmb.includes('hjf_lab_embed.html?v=20261231c'), 'mod_hjf_embed.js must bump hjf_lab_embed.html version');
+  assert.ok(kpsEmb.includes('kps_lab_embed.html?v=20261231c'), 'mod_kps_embed.js must bump kps_lab_embed.html version');
   assert.ok(auxSrc.includes("WB.Undo.register('mod_aux_outbound'"), 'mod_aux_outbound must use verified WB.Undo.register API');
   assert.ok(auxSrc.includes("U.wireToolsTrigger(root, '#aux-btn-more', '#aux-tools-vault'"), 'mod_aux_outbound must use verified 5-arg wireToolsTrigger');
 
@@ -1824,5 +1824,50 @@ function walkJs(dir) {
   console.log('[Iron 20/20] Frame-drop & compositor guards (GPU wallpaper, no blur, lazy listeners, containment) PASSED');
 }
 
-console.log('ALL 20 IRON-LAW REGRESSION SUITES PASSED!');
+// 21. 请购记录长期保留（防误删/防旧云覆盖/不跳顶重刷）+ 诊所清洁用品分类修复（HJF/KPS/OST）
+{
+  for (const fname of ['hjf_lab_embed.html', 'kps_lab_embed.html', 'ost_lab_embed.html']) {
+    const src = fs.readFileSync(fname, 'utf8');
+    assert.ok(src.includes('CLINIC_CLEANING_EXCLUDE_RE'), `${fname} must exclude clinic cleaning items from medical classification`);
+    assert.ok(/async function clearRejectedProc\(\)[\s\S]{0,240}confirm\(/.test(src), `${fname} clearRejectedProc must require confirm()`);
+    assert.ok(src.includes('let _savedProcScrollY = 0;'), `${fname} must preserve 3.请购 scroll position on tab switch`);
+    assert.ok(src.includes('parseProcTs(rp) > parseProcTs(lp)'), `${fname} remote merge must compare parsed timestamps instead of overwriting blindly`);
+    assert.ok(src.includes('pChanged = JSON.stringify(arrP) !== JSON.stringify(procApprovals)'), `${fname} wb-proc-reload must skip redundant re-renders`);
+  }
+  const m16 = fs.readFileSync('modules/mod_16col_yellow.js', 'utf8');
+  assert.ok(m16.includes('function parsePrTs(p)'), 'mod_16col_yellow must parse PR timestamps instead of string-compare');
+  assert.ok(m16.includes('mergePrLists(j.data.procApprovals, localList)'), 'mod_16col_yellow D1 writeback must merge remote PR items');
+
+  // Behavioral check on HJF clinic cleaning regex extracted from source
+  const hjfSrc = fs.readFileSync('hjf_lab_embed.html', 'utf8');
+  const medKwMatch = hjfSrc.match(/const MEDICAL_KW = (\[[\s\S]*?\]);/);
+  const cleanReMatch = hjfSrc.match(/const CLINIC_CLEANING_EXCLUDE_RE = (\/[\s\S]*?\/i);/);
+  assert.ok(medKwMatch && cleanReMatch, 'HJF MEDICAL_KW and CLINIC_CLEANING_EXCLUDE_RE must be extractable');
+  const MEDICAL_KW = vm.runInNewContext(medKwMatch[1]);
+  const CLINIC_CLEANING_EXCLUDE_RE = vm.runInNewContext(cleanReMatch[1]);
+  const isMed = (code, fullName, remark) => {
+    const allText = `${fullName} ${remark}`;
+    const isClinicCleaning = CLINIC_CLEANING_EXCLUDE_RE.test(fullName);
+    const hasExplicitMedicalName = MEDICAL_KW.some(k => fullName.includes(k));
+    const hasMedicalRemark = MEDICAL_KW.some(k => allText.includes(k));
+    return hasExplicitMedicalName
+      || (code.startsWith('070000') && !isClinicCleaning)
+      || (hasMedicalRemark && (!isClinicCleaning || (/洗手液/.test(fullName) && /医用洗手液|医疗用品/.test(allText))));
+  };
+  assert.strictEqual(isMed('07000002539', '[停用]洗洁剂 Sunlight Sunlight ukuran 800 gram', '用于洗洁剂洗患者毯子和床'), false, 'Sunlight detergent must NOT be medical');
+  assert.strictEqual(isMed('07000006305', '[停用]地板清洁剂Super Pell fresh Apple地板清洁剂Pembersih Lantai, pouch 770 ml', '用于拖地所有区域在诊所'), false, 'Floor cleaner must NOT be medical');
+  assert.strictEqual(isMed('07000002066', '[停用]抹布 Lap Kanebo Plas Chamois', '用抹布洗诊所救护车和汽车'), false, 'Cleaning rag must NOT be medical');
+  assert.strictEqual(isMed('07000006194', '[停用]樟脑球 Campor BallsSwallow; isi 5 pcs - Pewangi Toilet', '诊所每个住院房与公共厕所'), false, 'Mothballs must NOT be medical');
+  assert.strictEqual(isMed('07000002052', '[停用]垃圾袋 Trash Bag Ukuran尺码 120 X 140 cm厘米', '用于在诊所，所有区使用'), false, 'Trash bag must NOT be medical');
+  assert.strictEqual(isMed('07000006179', '洗手液HAND WASH容量ISI 5L升', '医疗用品（医用洗手液，适用）'), true, 'Explicit 医用洗手液 must stay medical');
+  assert.strictEqual(isMed('07000006179', '洗手液HAND WASH容量ISI 5L升', '诊所普通卫生间洗手'), false, 'Ordinary hand wash without medical remark must NOT be medical');
+  assert.strictEqual(isMed('07000009999', '医用纱布', '诊所使用'), true, 'Explicit medical gauze must stay medical');
+
+  // Date comparison sanity check (2027/1/10 > 2027/1/2)
+  const parseTs = s => Date.parse(String(s).replace(/-/g, '/'));
+  assert.ok(parseTs('2027/1/10 09:00:00') > parseTs('2027/1/2 09:00:00'), 'parsed timestamp must rank Jan 10 newer than Jan 2');
+  console.log('[Iron 21/21] PR long-term retention, no-refresh scroll & clinic cleaning classification PASSED');
+}
+
+console.log('ALL 21 IRON-LAW REGRESSION SUITES PASSED!');
 
