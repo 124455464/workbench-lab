@@ -1494,8 +1494,8 @@ function walkJs(dir) {
   assert.ok(/g_daily_billing[\s\S]*?'mod_aux_outbound'/.test(idxHtml), 'BILLING_GROUPS g_daily_billing must include mod_aux_outbound');
   assert.ok(hjfHtml.includes("e.data.type === 'wb-aux-ledger-reload'"), 'hjf_lab_embed.html must handle wb-aux-ledger-reload');
   assert.ok(kpsHtml.includes("e.data.type === 'wb-aux-ledger-reload'"), 'kps_lab_embed.html must handle wb-aux-ledger-reload');
-  assert.ok(hjfEmb.includes('hjf_lab_embed.html?v=20261231c'), 'mod_hjf_embed.js must bump hjf_lab_embed.html version');
-  assert.ok(kpsEmb.includes('kps_lab_embed.html?v=20261231c'), 'mod_kps_embed.js must bump kps_lab_embed.html version');
+  assert.ok(hjfEmb.includes('hjf_lab_embed.html?v=20261231d'), 'mod_hjf_embed.js must bump hjf_lab_embed.html version');
+  assert.ok(kpsEmb.includes('kps_lab_embed.html?v=20261231d'), 'mod_kps_embed.js must bump kps_lab_embed.html version');
   assert.ok(auxSrc.includes("WB.Undo.register('mod_aux_outbound'"), 'mod_aux_outbound must use verified WB.Undo.register API');
   assert.ok(auxSrc.includes("U.wireToolsTrigger(root, '#aux-btn-more', '#aux-tools-vault'"), 'mod_aux_outbound must use verified 5-arg wireToolsTrigger');
 
@@ -1869,5 +1869,46 @@ function walkJs(dir) {
   console.log('[Iron 21/21] PR long-term retention, no-refresh scroll & clinic cleaning classification PASSED');
 }
 
-console.log('ALL 21 IRON-LAW REGRESSION SUITES PASSED!');
+// 22. Excel 日期格误转 1899/1900 序列号（如填 1.1 变 1900-1-1 2:24:00 / Dec 31 1899）恢复为 M.D 日期并提示歧义
+{
+  for (const fname of ['hjf_lab_embed.html', 'kps_lab_embed.html', 'ost_lab_embed.html']) {
+    const src = fs.readFileSync(fname, 'utf8');
+    assert.ok(src.includes('function recoverExcel1900MdSerial(v)'), `${fname} must define recoverExcel1900MdSerial`);
+    assert.ok(src.includes('d.startsWith("未识别(")'), `${fname} buildDateAuditHtml must not slice 未识别( labels`);
+    assert.ok(src.includes('源单1900时间格'), `${fname} must flag ambiguous recovered 1900 dates`);
+    assert.ok(src.includes('val.getFullYear() <= 1900'), `${fname} ExcelJS fallback must preserve time on 1900 dates`);
+  }
+  const hjfSrc = fs.readFileSync('hjf_lab_embed.html', 'utf8');
+  const fnMatch = hjfSrc.match(/function recoverExcel1900MdSerial\(v\) \{[\s\S]*?\n\}/);
+  const pDateMatch = hjfSrc.match(/function pDate\(v, allowDotMonthDay = false\) \{[\s\S]*?\n\}/);
+  assert.ok(fnMatch && pDateMatch, 'HJF recoverExcel1900MdSerial and pDate must be extractable');
+
+  const testDateInput = { value: '2027-01-01' };
+  const dtCtx = {
+    Date, Math, Number, String, Array, RegExp, Object,
+    formatDateIso: (y, m, d) => `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`,
+    kText: v => String(v ?? '').trim(),
+    document: { getElementById: id => id === 'dateInput' ? testDateInput : null }
+  };
+  vm.runInNewContext(`${fnMatch[0]}\n${pDateMatch[0]}`, dtCtx);
+
+  const d11 = new Date(1899, 11, 31, 2, 24, 0); // SheetJS serial 1.1
+  assert.strictEqual(dtCtx.pDate(d11, true), '2027-01-01', 'SheetJS Date(1899-12-31 02:24:00) under 2027-01-01 must recover to 2027-01-01');
+  assert.strictEqual(dtCtx.pDate('Sun Dec 31 1899 02:24:00 GMT+0922 (印度尼西亚东部时间)', true), '2027-01-01', 'Stringified 1899 Date must recover to 2027-01-01');
+  assert.strictEqual(dtCtx.pDate('1900-1-1 2:24:00', true), '2027-01-01', 'Excel display string 1900-1-1 2:24:00 must recover to 2027-01-01');
+  assert.strictEqual(dtCtx.pDate(d11, false), '', 'Must NOT recover 1899/1900 serial when allowDotMonthDay is false');
+
+  testDateInput.value = '2027-01-10';
+  assert.strictEqual(dtCtx.pDate(d11, true), '2027-01-10', 'Ambiguous 1.1 under 2027-01-10 must align to 2027-01-10');
+  testDateInput.value = '2026-12-31';
+  assert.strictEqual(dtCtx.pDate('1900-1-12 7:26:24', true), '2026-12-31', '12.31 Excel 1900 string must recover to 2026-12-31');
+
+  assert.strictEqual(dtCtx.recoverExcel1900MdSerial(new Date(1899, 11, 30, 12, 0, 0)), null, 'Time-only 0.5 serial must be rejected');
+  assert.strictEqual(dtCtx.recoverExcel1900MdSerial(new Date(1900, 0, 1, 0, 0, 0)), null, 'Bare integer serial without fractional day must be rejected');
+  assert.strictEqual(dtCtx.recoverExcel1900MdSerial(new Date(1899, 11, 31, 14, 33, 17)), null, 'Random non-.DD timestamp must be rejected');
+  assert.strictEqual(dtCtx.recoverExcel1900MdSerial(d11).ambiguous, true, '1.1 must be flagged ambiguous (.1 vs .10)');
+  console.log('[Iron 22/22] Excel 1899/1900 M.D serial date recovery & audit chip guard PASSED');
+}
+
+console.log('ALL 22 IRON-LAW REGRESSION SUITES PASSED!');
 

@@ -3794,6 +3794,47 @@ function formatDateIso(y, m, d) {
   return `${yy}-${mm}-${dd}`;
 }
 
+function recoverExcel1900MdSerial(v) {
+  let serial = NaN;
+  if (v instanceof Date && !isNaN(v.getTime())) {
+    const adj = (v.getHours() === 23 && v.getMinutes() >= 55)
+      ? new Date(v.getTime() + 10 * 60 * 1000)
+      : v;
+    const yr = adj.getFullYear();
+    if (yr !== 1899 && yr !== 1900) return null;
+    const utc = Date.UTC(yr, adj.getMonth(), adj.getDate(), adj.getHours(), adj.getMinutes(), adj.getSeconds());
+    serial = (utc - Date.UTC(1899, 11, 30)) / 86400000;
+  } else if (typeof v === "string") {
+    const s = v.trim();
+    if (!/(1899|1900)/.test(s)) return null;
+    let m = s.match(/^(1899|1900)[\/\-\.](\d{1,2})[\/\-\.](\d{1,2})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+    if (m) {
+      const yr = Number(m[1]), mo = Number(m[2]), da = Number(m[3]);
+      const hh = Number(m[4]), mm = Number(m[5]), ss = Number(m[6] || 0);
+      const epoch = yr === 1900 ? Date.UTC(1899, 11, 31) : Date.UTC(1899, 11, 30);
+      serial = (Date.UTC(yr, mo - 1, da, hh, mm, ss) - epoch) / 86400000;
+    } else {
+      m = s.match(/^(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat)\s+([A-Za-z]{3})\s+(\d{1,2})\s+(1899|1900)\s+(\d{1,2}):(\d{2}):(\d{2})/i);
+      if (m) {
+        const monIdx = { jan:0, feb:1, mar:2, apr:3, may:4, jun:5, jul:6, aug:7, sep:8, oct:9, nov:10, dec:11 }[m[1].toLowerCase()];
+        if (monIdx !== undefined) {
+          const yr = Number(m[3]), da = Number(m[2]);
+          const hh = Number(m[4]), mm = Number(m[5]), ss = Number(m[6]);
+          serial = (Date.UTC(yr, monIdx, da, hh, mm, ss) - Date.UTC(1899, 11, 30)) / 86400000;
+        }
+      }
+    }
+  }
+  if (!Number.isFinite(serial) || serial < 1 || serial >= 13) return null;
+  const mon = Math.floor(serial + 1e-6);
+  const frac100 = (serial - mon) * 100;
+  const d100 = Math.round(frac100);
+  if (d100 < 1 || d100 > 31 || Math.abs(frac100 - d100) > 0.02) return null;
+  const ambiguous = (d100 === 10 || d100 === 20 || d100 === 30);
+  const rawNumStr = ambiguous ? `${mon}.${d100 / 10}` : `${mon}.${String(d100).padStart(2, "0")}`;
+  return { mon, d100, rawNumStr, ambiguous };
+}
+
 function pDate(v, allowDotMonthDay = false) {
   if (v === null || v === undefined || v === "") return "";
   const checkValidYmd = (y, m, d) => {
@@ -3803,6 +3844,17 @@ function pDate(v, allowDotMonthDay = false) {
     if (dt.getUTCFullYear() !== yy || dt.getUTCMonth() + 1 !== mm || dt.getUTCDate() !== dd) return "";
     return formatDateIso(yy, mm, dd);
   };
+  if (allowDotMonthDay) {
+    const rec = recoverExcel1900MdSerial(v);
+    if (rec) {
+      const td = document.getElementById("dateInput")?.value || "";
+      const baseYear = td.slice(0, 4) || String(new Date().getFullYear());
+      const targetExact = `${baseYear}-${String(rec.mon).padStart(2, "0")}-${String(rec.d100).padStart(2, "0")}`;
+      const day = rec.ambiguous ? (td === targetExact ? rec.d100 : rec.d100 / 10) : rec.d100;
+      const res = checkValidYmd(baseYear, rec.mon, day);
+      if (res) return res;
+    }
+  }
   if (v instanceof Date && !isNaN(v.getTime())) {
     // 修复 SheetJS cellDates:true 在中国/印尼时区(UTC+7/+8/+9)因 1899 LMT 偏移导致 23:59:xx 少一天的问题
     const adj = (v.getHours() === 23 && v.getMinutes() >= 55)
@@ -3966,7 +4018,12 @@ async function readWorkbookSafe(file, extraOpts = {}) {
   const formatLocalDate = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   const unwrapEjVal = val => {
     if (val === null || val === undefined) return "";
-    if (val instanceof Date) return formatLocalDate(val);
+    if (val instanceof Date) {
+      if (val.getFullYear() <= 1900 && (val.getHours() || val.getMinutes() || val.getSeconds())) {
+        return `${val.getFullYear()}-${val.getMonth() + 1}-${val.getDate()} ${val.getHours()}:${String(val.getMinutes()).padStart(2, "0")}:${String(val.getSeconds()).padStart(2, "0")}`;
+      }
+      return formatLocalDate(val);
+    }
     if (typeof val === "object") {
       if (val.result !== undefined) return unwrapEjVal(val.result);
       if (Array.isArray(val.richText)) return val.richText.map(t => t && t.text ? t.text : "").join("");
@@ -5913,8 +5970,11 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
         carryDate = rd;
         state.foundDates.add(rd);
         const rv = row[c.date];
+        const recAmbig = recoverExcel1900MdSerial(rv);
         if (typeof rv === "number" && rv > 0 && rv < 13 && /^\d{1,2}\.[123]$/.test(String(rv))) {
           state.ambiguousDates.add(String(rv));
+        } else if (recAmbig && recAmbig.ambiguous) {
+          state.ambiguousDates.add(`${recAmbig.rawNumStr}(源单1900时间格)`);
         }
       } else if (rawDateText && !/^\d{1,3}$/.test(rawDateText)) {
         // 遇到非日期文字分隔行或乱码日期时立即重置 carryDate；若含数字则记为未识别日期格式
@@ -6315,7 +6375,7 @@ function auditSingleSheet(ws, sheetName, fName, targetDate, manualDept, existing
 function buildDateAuditHtml(state, targetDate) {
   const entries = Object.entries(state.dateCounts || {}).sort((a, b) => (a[0] === "无日期") - (b[0] === "无日期") || b[0].localeCompare(a[0]));
   if (!entries.length) return "";
-  const fmt = d => d === "无日期" ? "无日期" : d.slice(5);
+  const fmt = d => (d === "无日期" || d.startsWith("未识别(")) ? d : d.slice(5);
   const chips = entries.map(([d, n]) => d === "无日期"
     ? `<span style="display:inline-block;margin:2px 4px 0 0;padding:1px 7px;border-radius:5px;border:1px solid #cbd5e1;background:#f8fafc;font-weight:500;">${fmt(d)} × ${n}</span>`
     : `<button type="button" onclick="quickSwitchDateAndRun('${d}')" title="点击立即切换到 ${d} 并输出核算" style="display:inline-block;margin:2px 4px 0 0;padding:1px 7px;border-radius:5px;border:1px solid ${d === targetDate ? "#10b981" : "#cbd5e1"};background:${d === targetDate ? "#d1fae5" : "#f8fafc"};font-weight:${d === targetDate ? 700 : 500};cursor:pointer;">${fmt(d)} × ${n}</button>`
