@@ -1163,6 +1163,7 @@ function walkJs(dir) {
   const autoDelEnd = gb.indexOf("} else if (state.activeTab === 'ledger')", autoDelStart);
   assert.ok(gb.slice(autoDelStart, autoDelEnd).includes('Number(inp.dataset.autoIdx)'), 'auto-board input handlers must read dataset.autoIdx dynamically');
 
+  assert.ok(gb.includes('date: today') && gb.includes('onShow()'), 'mod_gas_borrow must reset gasForm/offForm date to today on hydrate and onShow');
   console.log('[Iron 16/16] mod_gas_borrow ledger/queue inline edit, direct push-to-ledger & no-refresh delete PASSED');
 }
 

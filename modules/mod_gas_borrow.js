@@ -689,19 +689,29 @@
       if (Array.isArray(saved.autoRows)) {
         state.autoRows = saved.autoRows.map(x => ({ ...makeBlankAutoRow(), ...x }));
       }
+      const today = todayStr();
       if (saved.gasForm && typeof saved.gasForm === 'object') {
-        state.gasForm = { company: 'HJF', ...state.gasForm, ...saved.gasForm };
+        state.gasForm = { company: 'HJF', ...state.gasForm, ...saved.gasForm, date: today };
+      } else {
+        state.gasForm.date = today;
       }
       if (saved.offForm && typeof saved.offForm === 'object') {
         state.offForm = {
           company: 'HJF',
           ...state.offForm,
           ...saved.offForm,
+          date: today,
           items: Array.isArray(saved.offForm.items) && saved.offForm.items.length
             ? saved.offForm.items.map(x => ({ ...makeBlankOffRow(), ...x }))
             : [makeBlankOffRow(), makeBlankOffRow(), makeBlankOffRow()]
         };
+      } else {
+        state.offForm.date = today;
       }
+    } else {
+      const today = todayStr();
+      state.gasForm.date = today;
+      state.offForm.date = today;
     }
     await refreshExternalDeptCaches();
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' && !window.__gbOstListenerBound) {
@@ -3154,8 +3164,17 @@
     async mount(container) {
       _gbMountedRoot = container;
       await hydrateState();
+      state.gasForm.date = todayStr();
+      state.offForm.date = todayStr();
       consumeInboxIfAny(false);
       renderModule(container);
+    },
+    onShow() {
+      const today = todayStr();
+      const changed = normIsoDate(state.gasForm.date) !== today || normIsoDate(state.offForm.date) !== today;
+      state.gasForm.date = today;
+      state.offForm.date = today;
+      if (changed && _gbMountedRoot) renderModule(_gbMountedRoot);
     },
     async receiveGasItems(items) {
       await hydrateState();
