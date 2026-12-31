@@ -1338,7 +1338,7 @@
     }
     const msg = label || `已复制 ${matrix.length} 行 × ${(matrix[0] || []).length} 列`;
     if (ok) {
-      if (ev && typeof U.popCopyBadge === 'function') U.popCopyBadge(ev, msg);
+      if (typeof U.popCopyBadge === 'function') U.popCopyBadge(msg);
       else U.toast(msg, 'success');
     } else {
       U.toast('复制失败', 'warn');
@@ -1671,9 +1671,51 @@
     _auxAutoScrollRaf = requestAnimationFrame(runAuxAutoScroll);
   }
 
+  function isAnyVisibleAuxModalOpen() {
+    if (typeof document === 'undefined') return false;
+    return Array.from(document.querySelectorAll('.modal-overlay, #wb-mod-tools-modal, [data-aux-modal="1"]')).some(el => {
+      if (!el) return false;
+      const st = getComputedStyle(el);
+      return st.display !== 'none' && st.visibility !== 'hidden' && el.offsetParent !== null;
+    });
+  }
+
+  function hasNativeNonAuxGridSelection() {
+    if (typeof window === 'undefined' || !window.getSelection) return false;
+    const sel = window.getSelection();
+    if (!sel || !sel.toString().trim()) return false;
+    const node = sel.anchorNode;
+    const el = node && (node.nodeType === 1 ? node : node.parentElement);
+    if (!el || !el.closest) return true;
+    return !el.closest('#aux-work-table, #aux-today-table, #aux-work-tbody, #aux-today-tbody');
+  }
+
+  function getAuxCopyPayloadForEvent() {
+    if (WB.activeModId !== 'mod_aux_outbound' || !_auxRoot || _editingCell) return null;
+    if (state.activeTab !== 'work' && state.activeTab !== 'today') return null;
+    if (isAnyVisibleAuxModalOpen() || hasNativeNonAuxGridSelection()) return null;
+    const grid = state.activeTab === 'today' ? 'today' : 'work';
+    const selRes = getSelectionMatrix(grid);
+    if (selRes && selRes.matrix.length) {
+      const { plainText, htmlText } = buildAuxCopyPayload(selRes.matrix, selRes.b.cMin);
+      const rN = selRes.b.rMax - selRes.b.rMin + 1;
+      const cN = selRes.b.cMax - selRes.b.cMin + 1;
+      return { plainText, htmlText, label: `已复制选中的 ${rN} 行 × ${cN} 列区域` };
+    }
+    if (typeof window !== 'undefined' && window.getSelection && window.getSelection().toString().trim()) return null;
+    const rows = getActiveGridRows(grid);
+    if (!rows.length) return null;
+    const matrix = rows.map(rowObjTo14);
+    const { plainText, htmlText } = buildAuxCopyPayload(matrix, 0);
+    return { plainText, htmlText, label: `已复制${grid === 'today' ? '今日汇总' : '工作台'}全部 ${rows.length} 行（14列）` };
+  }
+
   function bindAuxGridGlobalEvents() {
     if (typeof window === 'undefined' || window.__auxGridGlobalBound) return;
     window.__auxGridGlobalBound = true;
+    if (typeof U.registerCopyProvider === 'function') {
+      U.registerCopyProvider('mod_aux_outbound', getAuxCopyPayloadForEvent);
+    }
     window.addEventListener('mousemove', e => {
       if (!_auxDragMode) return;
       _auxLastX = e.clientX;
@@ -1692,19 +1734,12 @@
       if (state.activeTab !== 'work' && state.activeTab !== 'today') return;
       const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
-      if (document.querySelector('.modal-overlay, #wb-mod-tools-modal')) return;
+      if (isAnyVisibleAuxModalOpen()) return;
       const grid = state.activeTab === 'today' ? 'today' : 'work';
       const st = selState[grid];
       const rows = getActiveGridRows(grid);
       const isMod = e.ctrlKey || e.metaKey;
 
-      if (isMod && e.key.toLowerCase() === 'c') {
-        if (window.getSelection && window.getSelection().toString().trim()) return;
-        e.preventDefault();
-        if (getSelBounds(grid)) copySelectedRange(grid);
-        else copyRowsTsv(rows);
-        return;
-      }
       if (isMod && e.key.toLowerCase() === 'a') {
         e.preventDefault();
         selectAllGrid(grid);
@@ -1742,7 +1777,7 @@
       if (state.activeTab !== 'work') return;
       const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
-      if (document.querySelector('.modal-overlay, #wb-mod-tools-modal')) return;
+      if (isAnyVisibleAuxModalOpen()) return;
       const text = e.clipboardData && e.clipboardData.getData('text/plain');
       if (!text) return;
       // 优先智能识别领料单复制内容（9~11列含日期/辅料仓/编码），无需提前点选单元格
@@ -1843,8 +1878,6 @@
     }
     const btnFill = root.querySelector(`#aux-${grid}-bulkfill`);
     if (btnFill) btnFill.onclick = () => applyBulkFillAux();
-    const btnCopySel = root.querySelector(`#aux-${grid}-copysel`);
-    if (btnCopySel) btnCopySel.onclick = ev => copySelectedRange(grid, ev);
     const btnClr = root.querySelector(`#aux-${grid}-clrsel`);
     if (btnClr) btnClr.onclick = () => clearSelectedAuxCells();
     const btnDel = root.querySelector(`#aux-${grid}-delselrow`);
@@ -1858,6 +1891,7 @@
 
   function openPasteModal(root) {
     const overlay = document.createElement('div');
+    overlay.setAttribute('data-aux-modal', '1');
     overlay.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:9999;display:flex;align-items:center;justify-content:center;';
     overlay.innerHTML = `
       <div class="modal-box" style="width:680px;max-width:95vw;background:#fff;border-radius:12px;padding:16px 18px;box-shadow:0 20px 50px rgba(15,23,42,.25);">
@@ -1900,6 +1934,7 @@
 
   function openAddItemModal(root) {
     const overlay = document.createElement('div');
+    overlay.setAttribute('data-aux-modal', '1');
     overlay.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:9999;display:flex;align-items:center;justify-content:center;';
     overlay.innerHTML = `
       <div class="modal-box" style="width:460px;max-width:94vw;background:#fff;border-radius:12px;padding:16px 18px;box-shadow:0 20px 50px rgba(15,23,42,.25);">
@@ -2087,7 +2122,6 @@
             <button type="button" class="btn-sm" id="aux-chk-all">全选</button>
           </div>
           <div style="display:flex;gap:5px;flex-wrap:nowrap;align-items:center;flex-shrink:0;">
-            <button type="button" class="btn-sm" id="aux-w-copy">📋 复制14列</button>
             <button type="button" class="btn-sm" id="aux-w-exp">💾 导出</button>
             <button type="button" class="btn-sm btn-success" id="aux-w-commit">✅ 加入总账并核扣</button>
           </div>
@@ -2098,7 +2132,6 @@
           <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;">
             <input type="text" id="aux-work-bulkinput" placeholder="批量填充内容" style="height:26px;width:150px;border:1px solid #93c5fd;border-radius:6px;padding:0 8px;font-size:12px;background:#fff;" />
             <button type="button" class="btn-sm btn-primary" id="aux-work-bulkfill">批量填充</button>
-            <button type="button" class="btn-sm" id="aux-work-copysel">📋 复制选区</button>
             <button type="button" class="btn-sm" id="aux-work-clrsel">清空选格</button>
             <button type="button" class="btn-sm btn-danger" id="aux-work-delselrow">删选中行</button>
             <button type="button" class="btn-sm" id="aux-work-undosel">↩ 撤回</button>
@@ -2144,14 +2177,12 @@
         <div class="toolbar" style="justify-content:space-between;flex-wrap:nowrap;overflow-x:auto;white-space:nowrap;gap:6px;">
           <span style="font-weight:700;font-size:13px;">${cfg.label} 今日汇总 (${todayRows.length})</span>
           <div style="display:flex;gap:6px;flex-shrink:0;">
-            <button type="button" class="btn-sm" id="aux-td-copy">📋 复制14列</button>
             <button type="button" class="btn-sm" id="aux-td-exp">💾 导出</button>
           </div>
         </div>
         <div id="aux-today-bulkbar" style="display:none;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;padding:6px 10px;background:#eff6ff;border:1px solid #93c5fd;border-radius:8px;font-size:12px;">
           <span id="aux-today-selinfo" style="font-weight:700;color:#1d4ed8;">已选中 0 格</span>
           <div style="display:flex;gap:5px;align-items:center;">
-            <button type="button" class="btn-sm" id="aux-today-copysel">📋 复制选区</button>
             <button type="button" class="btn-sm" id="aux-today-cancelsel">取消</button>
           </div>
         </div>
@@ -2279,7 +2310,7 @@
         .aux-tab-btn { border:1px solid transparent; border-bottom:none; border-radius:8px 8px 0 0; padding:6px 12px; font-size:12.5px; font-weight:700; background:transparent; color:#475569; cursor:pointer; }
         .aux-tab-btn.active { background:#fff; color:${cfg.accent}; border-color:#cbd5e1; margin-bottom:-1px; padding-bottom:7px; }
         .aux-ctrl-card { background:#fff; border:1px solid #e2e8f0; border-radius:10px; padding:10px 12px; }
-        .aux-grid-wrap { border:1px solid #cbd5e1; border-radius:10px; overflow:auto; max-height:calc(100vh - 375px); background:#fff; }
+        .aux-grid-wrap { border:1px solid #cbd5e1; border-radius:10px; overflow:auto; max-height:calc(100vh - 280px); background:#fff; }
         .aux-excel-grid { width:100%; border-collapse:separate; border-spacing:0; font-size:12px; user-select:none; font-variant-numeric:tabular-nums; }
         .aux-excel-grid th, .aux-excel-grid td { border-right:1px solid #cbd5e1; border-bottom:1px solid #cbd5e1; white-space:nowrap; }
         .aux-excel-grid thead th { position:sticky; top:0; z-index:20; background:#1e293b; color:#fff; padding:7px 8px; border-right:1px solid #334155; border-bottom:1px solid #334155; font-weight:700; text-align:left; }
@@ -2331,13 +2362,6 @@
         </div>
 
         <div style="padding:0 12px 12px;display:flex;flex-direction:column;gap:8px;">
-          <div class="kpi-grid" style="margin:0;">
-            <div class="kpi-card blue"><div class="kpi-label">工作台行数</div><div class="kpi-val">${workRows.length}</div></div>
-            <div class="kpi-card"><div class="kpi-label">涉及物资项</div><div class="kpi-val">${plannedByCode.size}</div></div>
-            <div class="kpi-card green"><div class="kpi-label">今日入账 / 底表</div><div class="kpi-val">${todayRows.length} / ${compBatches.length}</div></div>
-            <div class="kpi-card ${shortageCount ? 'red' : ''}"><div class="kpi-label">库存不足项</div><div class="kpi-val">${shortageCount}</div></div>
-          </div>
-
           ${alertStripHtml}
           ${bodyHtml}
         </div>
@@ -2514,7 +2538,6 @@
       };
       root.querySelector('#aux-del-rows').onclick = () => deleteSelectedAuxRows();
       root.querySelector('#aux-chk-all').onclick = () => selectAllGrid('work');
-      root.querySelector('#aux-w-copy').onclick = ev => copyRowsTsv(workRows, ev);
       root.querySelector('#aux-w-exp').onclick = () => {
         if (!workRows.length) { U.toast('无数据可导出', 'warn'); return; }
         exportRowsExcel(workRows, `${cfg.label}_辅料仓出库_${ws.dept}_${state.date}.xlsx`);
@@ -2522,7 +2545,6 @@
       root.querySelector('#aux-w-commit').onclick = () => commitCurrentDraft();
       wireAuxExcelGrid(root, 'work');
     } else if (state.activeTab === 'today') {
-      root.querySelector('#aux-td-copy').onclick = ev => copyRowsTsv(todayRows, ev);
       root.querySelector('#aux-td-exp').onclick = () => {
         if (!todayRows.length) { U.toast('无今日记录', 'warn'); return; }
         exportRowsExcel(todayRows, `${cfg.label}_辅料仓今日_${state.date}.xlsx`);
@@ -2543,7 +2565,6 @@
             const b = compBatches[absIdx];
             if (!b) return '';
             return `<div style="display:flex;gap:4px;white-space:nowrap;">
-              <button type="button" class="btn-sm" data-aux-bcopy="${U.escHtml(b.id)}">复制</button>
               <button type="button" class="btn-sm" data-aux-bexp="${U.escHtml(b.id)}">导出</button>
               <button type="button" class="btn-sm btn-danger" data-aux-bdel="${U.escHtml(b.id)}">撤回</button>
             </div>`;
@@ -2551,9 +2572,6 @@
           return U.escHtml(val);
         },
         onPageChange: pg => { state.historyPage = pg; renderModule(root); }
-      });
-      root.querySelectorAll('[data-aux-bcopy]').forEach(btn => {
-        btn.onclick = ev => { const b = state.batches.find(x => x.id === btn.dataset.auxBcopy); if (b) copyRowsTsv(b.rows, ev); };
       });
       root.querySelectorAll('[data-aux-bexp]').forEach(btn => {
         btn.onclick = () => { const b = state.batches.find(x => x.id === btn.dataset.auxBexp); if (b) exportRowsExcel(b.rows, `${cfg.label}_辅料仓出库_${b.dept}_${b.date}.xlsx`); };

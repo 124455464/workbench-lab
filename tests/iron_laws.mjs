@@ -1538,10 +1538,16 @@ function walkJs(dir) {
   }
   const coreSrc = fs.readFileSync('core_utils.js', 'utf8');
   const idxSrc = fs.readFileSync('index.html', 'utf8');
-  assert.ok(coreSrc.includes('installGlobalPanEngine()') && coreSrc.includes('togglePanMode(') && coreSrc.includes('.aux-grid-wrap') && coreSrc.includes('.lb-excel-wrap') && coreSrc.includes('.gb-xl-wrap'), 'core_utils.js must provide global delegated pan engine covering all panels');
+  assert.ok(coreSrc.includes('installGlobalPanEngine()') && coreSrc.includes('togglePanMode(') && coreSrc.includes('registerCopyProvider(') && coreSrc.includes("addEventListener('copy'") && coreSrc.includes('.aux-grid-wrap') && coreSrc.includes('.lb-excel-wrap') && coreSrc.includes('.gb-xl-wrap'), 'core_utils.js must provide global delegated pan engine and central copy provider covering all panels');
   assert.ok(idxSrc.includes('id="wb-pan-btn"') && idxSrc.includes('WB.setNavBadge = function'), 'index.html must expose global pan toggle button and sidebar nav badge API');
   for (const ef of ['hjf_lab_embed.html', 'kps_lab_embed.html', 'ost_lab_embed.html']) {
     assert.ok(fs.readFileSync(ef, 'utf8').includes("e.data.type === 'wb-set-pan-mode'"), `${ef} must sync wb-set-pan-mode from topbar toggle`);
+  }
+  assert.ok(auxSrc.includes("U.registerCopyProvider('mod_aux_outbound'") && auxSrc.includes('function isAnyVisibleAuxModalOpen()'), 'mod_aux_outbound.js must use central synchronous Ctrl+C provider and visible-modal check');
+  assert.ok(!auxSrc.includes("document.querySelector('.modal-overlay, #wb-mod-tools-modal')"), 'mod_aux_outbound.js must NOT block hotkeys on hidden #wb-settings-modal.modal-overlay');
+  assert.ok(!auxSrc.includes('popCopyBadge(ev,'), 'mod_aux_outbound.js must NOT pass MouseEvent as text arg to popCopyBadge');
+  for (const badBtn of ['id="aux-w-copy"', 'id="aux-work-copysel"', 'id="aux-td-copy"', 'id="aux-today-copysel"', 'data-aux-bcopy', 'class="kpi-grid"']) {
+    assert.ok(!auxSrc.includes(badBtn), `mod_aux_outbound.js must remove ${badBtn} to match HJF Ctrl+C-only workflow`);
   }
   assert.ok(!auxSrc.includes("addEventListener('copy'"), 'mod_aux_outbound.js must NOT register global copy event listener (P0-4)');
   assert.ok(!auxSrc.includes('data-aux-cell='), 'mod_aux_outbound.js must NOT embed per-cell <input> inside grid cells');

@@ -2194,6 +2194,32 @@
         wrap.scrollLeft += e.deltaY;
         if (wrap.scrollLeft !== prev) e.preventDefault();
       }, { passive: false });
+
+      if (!global._wbGlobalCopyBound) {
+        global._wbGlobalCopyBound = true;
+        document.addEventListener('copy', e => {
+          const ae = document.activeElement;
+          const tag = (ae && ae.tagName || '').toLowerCase();
+          if (tag === 'input' || tag === 'textarea' || tag === 'select' || (ae && ae.isContentEditable)) return;
+          const activeMod = global.WB && global.WB.activeModId;
+          const fn = global._wbCopyProviders && activeMod && global._wbCopyProviders.get(activeMod);
+          if (typeof fn !== 'function') return;
+          const payload = fn(e);
+          if (!payload || (!payload.plainText && !payload.htmlText)) return;
+          if (e.clipboardData) {
+            e.preventDefault();
+            e.clipboardData.setData('text/plain', payload.plainText || '');
+            if (payload.htmlText) e.clipboardData.setData('text/html', payload.htmlText);
+            this.toast(payload.label || '已复制', 'success');
+          }
+        });
+      }
+    },
+
+    registerCopyProvider(modId, fn) {
+      if (!global._wbCopyProviders) global._wbCopyProviders = new Map();
+      if (typeof fn === 'function') global._wbCopyProviders.set(modId, fn);
+      else global._wbCopyProviders.delete(modId);
     },
 
     popCopyBadge(text = '✓ 已复制', x, y) {
