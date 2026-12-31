@@ -1539,6 +1539,7 @@ function walkJs(dir) {
   const coreSrc = fs.readFileSync('core_utils.js', 'utf8');
   const idxSrc = fs.readFileSync('index.html', 'utf8');
   assert.ok(coreSrc.includes('installGlobalPanEngine()') && coreSrc.includes('togglePanMode(') && coreSrc.includes('registerCopyProvider(') && coreSrc.includes("addEventListener('copy'") && coreSrc.includes('.aux-grid-wrap') && coreSrc.includes('.lb-excel-wrap') && coreSrc.includes('.gb-xl-wrap'), 'core_utils.js must provide global delegated pan engine and central copy provider covering all panels');
+  assert.ok(!coreSrc.includes('table:not(.data-table) tbody td'), 'core_utils.js must NOT hijack clicks on grid table cells for auto-copy');
   assert.ok(idxSrc.includes('id="wb-pan-btn"') && idxSrc.includes('WB.setNavBadge = function'), 'index.html must expose global pan toggle button and sidebar nav badge API');
   for (const ef of ['hjf_lab_embed.html', 'kps_lab_embed.html', 'ost_lab_embed.html']) {
     assert.ok(fs.readFileSync(ef, 'utf8').includes("e.data.type === 'wb-set-pan-mode'"), `${ef} must sync wb-set-pan-mode from topbar toggle`);

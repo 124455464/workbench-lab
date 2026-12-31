@@ -2005,20 +2005,7 @@
         tbl.addEventListener('dblclick', e => {
           const td = e.target.closest('td[data-r][data-c]');
           if (!td || e.target.closest('button, a, input, select, textarea')) return;
-          if (typeof onCellEdit === 'function') {
-            if (openInlineEditor(td)) return;
-          }
-          const r = Number(td.dataset.r), c = Number(td.dataset.c);
-          const origC = colOrder[c] !== undefined ? colOrder[c] : c;
-          const rawVal = slice[r] ? (slice[r][origC] ?? '') : '';
-          const txt = String(rawVal !== '' ? rawVal : (td.innerText || td.textContent || '')).trim();
-          if (!txt) return;
-          Utils.copyText(txt).then(() => {
-            td.classList.add('wb-cell-copied');
-            clearTimeout(td._wbCopyTimer);
-            td._wbCopyTimer = setTimeout(() => td.classList.remove('wb-cell-copied'), 750);
-            Utils.toast(`📋 已复制单元格：${txt.length > 42 ? txt.slice(0, 42) + '…' : txt}`, 'success');
-          }).catch(() => {});
+          if (typeof onCellEdit === 'function') openInlineEditor(td);
         });
 
         if (!global._wbTableGlobalBound) {
@@ -4739,7 +4726,7 @@
     document.addEventListener('click', e => {
       if (e.target.closest('button, a, input, select, textarea, label, [onclick], .ost-sm-copy, .gsearch-cell')) return;
       if (window.getSelection && window.getSelection().toString().trim()) return;
-      const cell = e.target.closest('table:not(.data-table) tbody td, .wb-copy-cell');
+      const cell = e.target.closest('.wb-copy-cell');
       if (!cell || cell.querySelector('input, select, textarea, button')) return;
       const txt = (cell.dataset.copyVal || cell.innerText || cell.textContent || '').replace(/\s+/g, ' ').trim();
       if (!txt || txt === '-') return;
