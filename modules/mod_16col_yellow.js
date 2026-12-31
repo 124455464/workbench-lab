@@ -3300,7 +3300,7 @@
         const txt = buildDeliveryReportText(sum, delivState.dateFilter);
         try {
           await navigator.clipboard.writeText(txt);
-          if (typeof U.popCopyBadge === 'function') U.popCopyBadge(ev, '已复制汇总');
+          if (typeof U.popCopyBadge === 'function') U.popCopyBadge('已复制汇总');
           else U.toast('已复制汇总', 'success');
         } catch { U.toast('复制失败', 'warn'); }
       };
@@ -3622,7 +3622,7 @@
         const txt = buildSelfReportText(sum, selfPickState.dateFilter);
         try {
           await navigator.clipboard.writeText(txt);
-          if (typeof U.popCopyBadge === 'function') U.popCopyBadge(ev, '已复制汇总');
+          if (typeof U.popCopyBadge === 'function') U.popCopyBadge('已复制汇总');
           else U.toast('已复制汇总', 'success');
         } catch { U.toast('复制失败', 'warn'); }
       };

@@ -1508,7 +1508,7 @@
     if (!ledgerRows.length) return U.toast('暂无总账记录', 'warn');
     const tsv = ledgerRows.map(r => r.cols.map(v => String(v ?? '').replace(/\t|\r|\n/g, ' ')).join('\t')).join('\n');
     navigator.clipboard?.writeText(tsv).then(() => {
-      if (typeof U.popCopyBadge === 'function') U.popCopyBadge(ev, `已复制 ${ledgerRows.length} 行`);
+      if (typeof U.popCopyBadge === 'function') U.popCopyBadge(`已复制 ${ledgerRows.length} 行`);
       else U.toast(`已复制 ${ledgerRows.length} 行`, 'success');
     }).catch(() => U.toast('复制失败', 'warn'));
   }

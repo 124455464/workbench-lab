@@ -495,13 +495,13 @@
     .col-idx { color: var(--muted); text-align: center !important; width: 44px; background: #f8fafc; cursor: pointer; user-select: none; font-weight: 600; }
     .empty-cell { text-align: center; color: var(--muted); padding: 32px !important; }
     .data-table td[data-r][data-c] { cursor: cell; }
-    /* 全站信息面板 / 弹窗可点击单元格（悬停蓝框，单击直接复制并闪绿提示） */
-    table:not(.data-table) tbody td {
+    /* 显式标记为可点击复制的单元格（悬停蓝框，单击直接复制并闪绿提示） */
+    .wb-copy-cell {
       user-select: text;
       -webkit-user-select: text;
       transition: background-color 0.12s ease, outline-color 0.12s ease;
     }
-    table:not(.data-table) tbody td:not(:has(input,select,textarea,button)):hover {
+    .wb-copy-cell:hover {
       background-color: #eff6ff !important;
       outline: 1.5px solid #93c5fd;
       outline-offset: -1.5px;
@@ -1166,18 +1166,18 @@
   <script src="./core_utils.js?v=20261231a"></script>
   <script src="./wb_power_suite.js?v=20261230c"></script>
   <!-- 8 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
-  <script src="./modules/mod_hjf_embed.js?v=20261231d"></script>
-  <script src="./modules/mod_kps_embed.js?v=20261231d"></script>
-  <script src="./modules/mod_ost_embed.js?v=20261231d"></script>
-  <script src="./modules/mod_16col_yellow.js?v=20261231e"></script>
-  <script src="./modules/mod_yellow_slip.js?v=20261230e"></script>
+  <script src="./modules/mod_hjf_embed.js?v=20261231e"></script>
+  <script src="./modules/mod_kps_embed.js?v=20261231e"></script>
+  <script src="./modules/mod_ost_embed.js?v=20261231e"></script>
+  <script src="./modules/mod_16col_yellow.js?v=20261231f"></script>
+  <script src="./modules/mod_yellow_slip.js?v=20261231a"></script>
   <script src="./modules/mod_photo_check.js?v=20261229c"></script>
-  <script src="./modules/mod_stagnant.js?v=20261231a"></script>
+  <script src="./modules/mod_stagnant.js?v=20261231b"></script>
   <script src="./modules/ost_ledger_v41.js?v=20261229c"></script>
-  <script src="./modules/mod_ost.js?v=20261229c"></script>
+  <script src="./modules/mod_ost.js?v=20261231a"></script>
   <script src="./modules/mod_laobao.js?v=20261229c"></script>
   <script src="./vendor/hjf_logo_b64.js?v=20261222b"></script>
-  <script src="./modules/mod_gas_borrow.js?v=20261231a"></script>
+  <script src="./modules/mod_gas_borrow.js?v=20261231b"></script>
   <script src="./modules/mod_aux_outbound.js?v=20261231f"></script>
 
   <script>

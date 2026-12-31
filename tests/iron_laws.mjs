@@ -1494,8 +1494,8 @@ function walkJs(dir) {
   assert.ok(/g_daily_billing[\s\S]*?'mod_aux_outbound'/.test(idxHtml), 'BILLING_GROUPS g_daily_billing must include mod_aux_outbound');
   assert.ok(hjfHtml.includes("e.data.type === 'wb-aux-ledger-reload'"), 'hjf_lab_embed.html must handle wb-aux-ledger-reload');
   assert.ok(kpsHtml.includes("e.data.type === 'wb-aux-ledger-reload'"), 'kps_lab_embed.html must handle wb-aux-ledger-reload');
-  assert.ok(hjfEmb.includes('hjf_lab_embed.html?v=20261231d'), 'mod_hjf_embed.js must bump hjf_lab_embed.html version');
-  assert.ok(kpsEmb.includes('kps_lab_embed.html?v=20261231d'), 'mod_kps_embed.js must bump kps_lab_embed.html version');
+  assert.ok(hjfEmb.includes('hjf_lab_embed.html?v=20261231e'), 'mod_hjf_embed.js must bump hjf_lab_embed.html version');
+  assert.ok(kpsEmb.includes('kps_lab_embed.html?v=20261231e'), 'mod_kps_embed.js must bump kps_lab_embed.html version');
   assert.ok(auxSrc.includes("WB.Undo.register('mod_aux_outbound'"), 'mod_aux_outbound must use verified WB.Undo.register API');
   assert.ok(auxSrc.includes("U.wireToolsTrigger(root, '#aux-btn-more', '#aux-tools-vault'"), 'mod_aux_outbound must use verified 5-arg wireToolsTrigger');
 
@@ -1922,5 +1922,30 @@ function walkJs(dir) {
   console.log('[Iron 23/23] Stagnant all-sheet pure black font guard PASSED');
 }
 
-console.log('ALL 23 IRON-LAW REGRESSION SUITES PASSED!');
+// 24. 全站「旧代码残余」零回退守卫（popCopyBadge 传参 / 隐藏弹窗拦截 / blur 残留 / 表格悬停劫持 / 呆滞导出全锁黑 / 底表清空确认）
+{
+  const uiFiles = [
+    'index.html', 'core_utils.js', 'wb_power_suite.js', 'shared_ledger_engine.js',
+    'hjf_lab_embed.html', 'kps_lab_embed.html', 'ost_lab_embed.html',
+    ...fs.readdirSync('modules').filter(f => f.endsWith('.js')).map(f => `modules/${f}`)
+  ];
+  for (const f of uiFiles) {
+    const s = fs.readFileSync(f, 'utf8');
+    assert.ok(!/U\.popCopyBadge\(\s*(?:ev|e|event)\s*,/.test(s), `${f} must NOT pass MouseEvent as first arg to U.popCopyBadge`);
+    assert.ok(!/document\.querySelector\(\s*['"]\.modal-overlay(?!\s*\[)/.test(s), `${f} must NOT use bare document.querySelector('.modal-overlay...') which matches hidden #wb-settings-modal`);
+    assert.ok(!/backdrop-filter\s*:\s*blur\(/i.test(s), `${f} must NOT keep backdrop-filter: blur(...)`);
+    assert.ok(!/table:not\(\.data-table\)\s+tbody\s+td/.test(s), `${f} must NOT hijack all non-.data-table tbody td clicks or hover styles`);
+  }
+  const stagSrc = fs.readFileSync('modules/mod_stagnant.js', 'utf8');
+  const forceBlackHits = (stagSrc.match(/forceBlackFont:\s*true/g) || []).length;
+  assert.ok(forceBlackHits >= 6, `mod_stagnant must set forceBlackFont: true on all 6 exportWorkbook sheet configs (got ${forceBlackHits})`);
+  for (const fname of ['hjf_lab_embed.html', 'kps_lab_embed.html', 'ost_lab_embed.html']) {
+    const src = fs.readFileSync(fname, 'utf8');
+    assert.ok(/function clearMasterBySelectedDate\(\)[\s\S]{0,360}confirm\(/.test(src), `${fname} clearMasterBySelectedDate must require confirm()`);
+    assert.ok(/function pruneMasterKeepRecent7Days\(\)[\s\S]{0,420}confirm\(/.test(src), `${fname} pruneMasterKeepRecent7Days must require confirm()`);
+  }
+  console.log(`[Iron 24/24] Global zero-leftover guard PASSED (${uiFiles.length} UI files verified)`);
+}
+
+console.log('ALL 24 IRON-LAW REGRESSION SUITES PASSED!');
 

@@ -547,7 +547,7 @@
     }
     .hjf-toast {
       position: relative; overflow: hidden; pointer-events: auto; cursor: pointer;
-      background: rgba(15, 23, 42, .90); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+      background: rgba(15, 23, 42, .95);
       color: #fff; padding: 10px 16px 12px; border-radius: 12px; max-width: 420px;
       box-shadow: 0 12px 32px rgba(15, 23, 42, .26), 0 2px 8px rgba(15, 23, 42, .12);
       font-size: 12.5px; font-weight: 600; line-height: 1.4;
@@ -7648,6 +7648,9 @@ function deleteSelectedMasterRows() {
 function clearMasterBySelectedDate() {
   const df = document.getElementById("masterDateFilter")?.value || "ALL";
   if (df === "ALL") return showToast("请先在左侧下拉框选择一个具体日期，再清除该日数据");
+  const cnt = masterRecords.filter(r => (r.date || "未标注日期") === df).length;
+  if (!cnt) return showToast(`${df} 暂无可清除的记录`);
+  if (!confirm(`确定清除 ${df} 的 ${cnt} 条历史底表记录？（清除后30天内可在回收站恢复）`)) return;
   const before = masterRecords.length;
   masterRecords = masterRecords.filter(r => (r.date || "未标注日期") !== df);
   const removed = before - masterRecords.length;
@@ -7663,6 +7666,9 @@ function pruneMasterKeepRecent7Days() {
   const cutoff = new Date();
   cutoff.setDate(cutoff.getDate() - 7);
   const cutoffStr = formatDateIso(cutoff.getFullYear(), cutoff.getMonth() + 1, cutoff.getDate());
+  const cnt = masterRecords.filter(r => r.date && r.date < cutoffStr && !isWithinTodaySummaryWindow(r._intakeDate)).length;
+  if (!cnt) return showToast(`${cutoffStr} 之前没有可清理的记录`);
+  if (!confirm(`确定清理 ${cutoffStr} 之前的 ${cnt} 条历史底表记录？（历史底表建议长期保留，清理后30天内可在回收站恢复）`)) return;
   const before = masterRecords.length;
   masterRecords = masterRecords.filter(r => !r.date || r.date >= cutoffStr || isWithinTodaySummaryWindow(r._intakeDate));
   const removed = before - masterRecords.length;

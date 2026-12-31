@@ -304,7 +304,7 @@
 
     const mask = document.createElement('div');
     mask.id = 'wb-ost-dept-modal';
-    mask.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(15,23,42,.52);backdrop-filter:blur(2px);display:flex;align-items:center;justify-content:center;padding:16px;';
+    mask.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(15,23,42,.60);display:flex;align-items:center;justify-content:center;padding:16px;';
 
     const presetOpts = OST_DEPT_PRESETS.map(d =>
       `<option value="${U.escHtml(d.std)}">${U.escHtml(d.std)}${d.prefix ? ` (${U.escHtml(d.prefix)})` : ' (无前缀)'}</option>`

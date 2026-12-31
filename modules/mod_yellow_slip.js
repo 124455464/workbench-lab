@@ -6127,7 +6127,11 @@
     window.__wbYellowDirectPasteBound = true;
     document.addEventListener('paste', async e => {
       if (WB.activeModId !== 'mod_yellow_slip') return;
-      if (document.querySelector('.modal-overlay, #y-paste-modal, #y-img-modal')) return;
+      const hasVisibleModal = Array.from(document.querySelectorAll('.modal-overlay, #y-paste-modal, #y-img-modal')).some(el => {
+        const st = getComputedStyle(el);
+        return st.display !== 'none' && st.visibility !== 'hidden' && el.offsetParent !== null;
+      });
+      if (hasVisibleModal) return;
       const ae = document.activeElement;
       const tag = (ae && ae.tagName || '').toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || (ae && ae.isContentEditable)) return;

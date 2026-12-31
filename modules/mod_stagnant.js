@@ -1786,7 +1786,8 @@
               rows: sumOut,
               textCols: [0, 1, 5, 6],
               numCols: [2, 3, 4, 7],
-              colWidths: [10, 14, 11, 11, 12, 28, 12, 16]
+              colWidths: [10, 14, 11, 11, 12, 28, 12, 16],
+              forceBlackFont: true
             },
             {
               name: '每周出库明细',
@@ -1794,7 +1795,8 @@
               rows: histRpt.detailRows,
               textCols: [0, 1, 3, 10],
               numCols: [6, 7, 8],
-              colWidths: [10, 14, 14, 16, 28, 8, 12, 14, 16, 14, 22]
+              colWidths: [10, 14, 14, 16, 28, 8, 12, 14, 16, 14, 22],
+              forceBlackFont: true
             }
           ], outName);
           U.toast(`✅ 已导出 ${outName}（${histRpt.weeks.length} 周 / ${histRpt.totalItems} 项次 / ${fmtMoney(histRpt.totalAmt)}）`, 'success');
@@ -1949,7 +1951,8 @@
             rows: outRows,
             textCols: [1, 3],
             numCols: [0, 6, 7, 8],
-            colWidths: [8, 12, 12, 16, 26, 8, 12, 14, 16, 14]
+            colWidths: [8, 12, 12, 16, 26, 8, 12, 14, 16, 14],
+            forceBlackFont: true
           }], `呆滞品每日出库金额_${tag}.xlsx`);
           U.toast(`✅ 已导出 呆滞品每日出库金额_${tag}.xlsx（总金额 ${rpt.totalRawAmt.toFixed(2)}）`, 'success');
         };
