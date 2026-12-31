@@ -1493,8 +1493,8 @@ function walkJs(dir) {
   assert.ok(/g_daily_billing[\s\S]*?'mod_aux_outbound'/.test(idxHtml), 'BILLING_GROUPS g_daily_billing must include mod_aux_outbound');
   assert.ok(hjfHtml.includes("e.data.type === 'wb-aux-ledger-reload'"), 'hjf_lab_embed.html must handle wb-aux-ledger-reload');
   assert.ok(kpsHtml.includes("e.data.type === 'wb-aux-ledger-reload'"), 'kps_lab_embed.html must handle wb-aux-ledger-reload');
-  assert.ok(hjfEmb.includes('hjf_lab_embed.html?v=20261231a'), 'mod_hjf_embed.js must bump hjf_lab_embed.html version');
-  assert.ok(kpsEmb.includes('kps_lab_embed.html?v=20261231a'), 'mod_kps_embed.js must bump kps_lab_embed.html version');
+  assert.ok(hjfEmb.includes('hjf_lab_embed.html?v=20261231b'), 'mod_hjf_embed.js must bump hjf_lab_embed.html version');
+  assert.ok(kpsEmb.includes('kps_lab_embed.html?v=20261231b'), 'mod_kps_embed.js must bump kps_lab_embed.html version');
   assert.ok(auxSrc.includes("WB.Undo.register('mod_aux_outbound'"), 'mod_aux_outbound must use verified WB.Undo.register API');
   assert.ok(auxSrc.includes("U.wireToolsTrigger(root, '#aux-btn-more', '#aux-tools-vault'"), 'mod_aux_outbound must use verified 5-arg wireToolsTrigger');
 
@@ -1526,15 +1526,22 @@ function walkJs(dir) {
   vm.createContext(auxCtx);
   const inst = auxSrc.replace(
     'WB.register({',
-    'window.__AUX_TEST__ = { DEFAULT_CATALOG, COMPANY_CFG, splitIntoFour, splitIntoN, parseFurnaceListFromRemark, parsePackInfoFromRemark, parseRequisitionMatrix, allocateByWeights, buildDraftRows, buildItemRemark, normCode, cloneDefaultCatalog, buildAuxCopyPayload }; WB.register({'
+    'window.__AUX_TEST__ = { DEFAULT_CATALOG, COMPANY_CFG, splitIntoFour, splitIntoN, parseFurnaceListFromRemark, parsePackInfoFromRemark, parseRequisitionMatrix, looksLikeRequisitionTsv, allocateByWeights, buildDraftRows, buildItemRemark, normCode, cloneDefaultCatalog, buildAuxCopyPayload, computeAuxCycleAlerts, getSelectedWsIds, toggleSelectedWs, loadQuotaCycleToWork, state }; WB.register({'
   );
   vm.runInContext(inst, auxCtx, { filename: 'modules/mod_aux_outbound.js' });
   const A = auxCtx.window.__AUX_TEST__;
 
   assert.ok(auxSrc.includes('1. 工作台') && auxSrc.includes('2. 今日') && auxSrc.includes('3. 底表') && auxSrc.includes('4. 配额库'), 'must render HJF-style 4 tabs');
   assert.ok(auxSrc.includes('aux-excel-grid') && auxSrc.includes('aux-paste-req') && auxSrc.includes('handleIncomingFiles'), 'must support HJF-style editable grid and requisition import/paste/drop');
-  for (const tok of ['buildAuxCopyPayload', 'copyMatrixWithExcelFormat', 'wireAuxExcelGrid', 'id="aux-work-table"', 'id="aux-today-table"', 'id="aux-work-bulkbar"', 'id="aux-today-bulkbar"', 'excel-cell-selected', 'excel-cell-active']) {
-    assert.ok(auxSrc.includes(tok), `mod_aux_outbound.js missing HJF excel-grid token: ${tok}`);
+  for (const tok of ['buildAuxCopyPayload', 'copyMatrixWithExcelFormat', 'wireAuxExcelGrid', 'id="aux-work-table"', 'id="aux-today-table"', 'id="aux-work-bulkbar"', 'id="aux-today-bulkbar"', 'excel-cell-selected', 'excel-cell-active', 'runAuxAutoScroll', 'data-wb-pan-wrap="1"', 'id="aux-btn-pan"', 'data-aux-mws=', 'computeAuxCycleAlerts']) {
+    assert.ok(auxSrc.includes(tok), `mod_aux_outbound.js missing required token: ${tok}`);
+  }
+  const coreSrc = fs.readFileSync('core_utils.js', 'utf8');
+  const idxSrc = fs.readFileSync('index.html', 'utf8');
+  assert.ok(coreSrc.includes('installGlobalPanEngine()') && coreSrc.includes('togglePanMode(') && coreSrc.includes('.aux-grid-wrap') && coreSrc.includes('.lb-excel-wrap') && coreSrc.includes('.gb-xl-wrap'), 'core_utils.js must provide global delegated pan engine covering all panels');
+  assert.ok(idxSrc.includes('id="wb-pan-btn"') && idxSrc.includes('WB.setNavBadge = function'), 'index.html must expose global pan toggle button and sidebar nav badge API');
+  for (const ef of ['hjf_lab_embed.html', 'kps_lab_embed.html', 'ost_lab_embed.html']) {
+    assert.ok(fs.readFileSync(ef, 'utf8').includes("e.data.type === 'wb-set-pan-mode'"), `${ef} must sync wb-set-pan-mode from topbar toggle`);
   }
   assert.ok(!auxSrc.includes("addEventListener('copy'"), 'mod_aux_outbound.js must NOT register global copy event listener (P0-4)');
   assert.ok(!auxSrc.includes('data-aux-cell='), 'mod_aux_outbound.js must NOT embed per-cell <input> inside grid cells');
@@ -1545,6 +1552,56 @@ function walkJs(dir) {
   assert.ok(copyTest.htmlText.includes('mso-number-format:"\\@";white-space:nowrap;">510107'), 'buildAuxCopyPayload must format col 10 with Excel text format');
   const subCopy = A.buildAuxCopyPayload([['03000003120', '电极糊', '25']], 3);
   assert.ok(subCopy.htmlText.includes('mso-number-format:"\\@";white-space:nowrap;">03000003120'), 'buildAuxCopyPayload must respect colOffset for partial range copy');
+
+  // 实单粘贴识别（含复合包装 8包骨料2包粉料 -> 10包 & 14列成品防误判）
+  const paste4 = [
+    '2026.12.30\t李广\t辅料仓\t03000003120\t电极糊\t电极糊\t吨\t75\t1.2.4#炉生产使用  （75包）',
+    '2026.12.30\t李广\t辅料仓\t03000003121\t脱模剂\t脱模剂\t吨\t67.5\t1.2.4#炉生产使用  （50包）',
+    '2026.12.30\t李广\t辅料仓\t03000003149\t镁质炮泥\t镁质炮泥\t吨\t60\t1.2.4#炉生产使用  (60袋)',
+    '2026.12.30\t李广\t辅料仓\t03000003150\t铁沟料\t铁沟料\t吨\t11\t1.2.4#炉生产使用（8包骨料2包粉料）'
+  ].join('\n');
+  assert.strictEqual(A.looksLikeRequisitionTsv(paste4), true, 'must auto-detect copied 9-col requisition slip');
+  assert.strictEqual(A.looksLikeRequisitionTsv('电炉一车间\tFURNACE 1 李广\t辅料仓生产领用\t03000003120\t电极糊\t25\t吨\tHF999999999NT9999\t冶炼1号炉\t大宗物资出库\t\t1号炉'), false, 'must NOT mistake 14-col outbound table for requisition slip');
+  const pkInfo = A.parsePackInfoFromRemark('1.2.4#炉生产使用（8包骨料2包粉料）');
+  assert.strictEqual(pkInfo.packQty, 10, 'composite pack 8+2 must total 10');
+  assert.strictEqual(pkInfo.packUnit, '包');
+  assert.strictEqual(pkInfo.detail, '8包骨料2包粉料');
+  const p4Res = A.parseRequisitionMatrix(paste4.split('\n').map(l => l.split('\t')), {
+    compId: 'hjf', ws: A.COMPANY_CFG.hjf.workshops[0], date: '2026-12-30', catalog: A.cloneDefaultCatalog()
+  });
+  assert.strictEqual(p4Res.rows.length, 12, '4 items x 3 furnaces (1.2.4#) = 12 rows');
+  const tglRows = Array.from(p4Res.rows).filter(r => r.code === '03000003150');
+  assert.strictEqual(tglRows.map(r => r.qty).join(','), '4.4,3.3,3.3', '铁沟料 11吨/10包 across 3 furnaces -> [4,3,3] x 1.1 = [4.4,3.3,3.3]');
+  assert.ok(tglRows[0].remark.includes('4包 共10包（8包骨料2包粉料）'), 'remark must keep composite breakdown');
+
+  // 多车间勾选合并生成 + 月初(1~5日)/周一警示自动消退测试
+  A.state.compId = 'hjf';
+  A.state.selectedWsByComp = { hjf: ['f1'], kps: ['f3'] };
+  A.toggleSelectedWs('hjf', 'f2');
+  assert.strictEqual(Array.from(A.getSelectedWsIds('hjf')).join(','), 'f1,f2', 'must allow selecting f1+f2 simultaneously');
+  A.loadQuotaCycleToWork('weekly', false);
+  const mwDepts = new Set(Array.from(A.state.workRowsByComp.hjf, r => r.dept));
+  assert.ok(mwDepts.has('电炉一车间') && mwDepts.has('电炉二车间'), 'multi-workshop weekly load must include both 电炉一 and 电炉二');
+  A.toggleSelectedWs('hjf', 'f2'); // 恢复仅 f1
+  assert.strictEqual(Array.from(A.getSelectedWsIds('hjf')).join(','), 'f1');
+
+  const alBoth = A.computeAuxCycleAlerts('2027-01-04', 'hjf', [], A.DEFAULT_CATALOG);
+  assert.strictEqual(alBoth.isEarlyMonth, true);
+  assert.strictEqual(alBoth.isMonday, true);
+  assert.strictEqual(alBoth.badgeText, '月初+周一');
+  assert.strictEqual(alBoth.badgeLevel, 'danger');
+  const alWkDone = A.computeAuxCycleAlerts('2027-01-04', 'hjf', [{ compId: 'hjf', date: '2027-01-04', rows: [{ code: '03000003120' }] }], A.DEFAULT_CATALOG);
+  assert.strictEqual(alWkDone.weeklyDone, true);
+  assert.strictEqual(alWkDone.badgeText, '月初');
+  const alAllDone = A.computeAuxCycleAlerts('2027-01-04', 'hjf', [{ compId: 'hjf', date: '2027-01-04', rows: [{ code: '03000003120' }, { code: '03000003126' }] }], A.DEFAULT_CATALOG);
+  assert.strictEqual(alAllDone.badgeText, '');
+  const alMonOnly = A.computeAuxCycleAlerts('2027-01-11', 'hjf', [{ compId: 'hjf', date: '2027-01-04', rows: [{ code: '03000003120' }] }], A.DEFAULT_CATALOG);
+  assert.strictEqual(alMonOnly.isEarlyMonth, false);
+  assert.strictEqual(alMonOnly.isMonday, true);
+  assert.strictEqual(alMonOnly.badgeText, '周一');
+  assert.strictEqual(alMonOnly.badgeLevel, 'warn');
+  const alNormal = A.computeAuxCycleAlerts('2027-01-15', 'hjf', [], A.DEFAULT_CATALOG);
+  assert.strictEqual(alNormal.badgeText, '');
   assert.strictEqual(A.DEFAULT_CATALOG.length, 21, 'catalog must contain all 21 items from image 1');
   assert.strictEqual(A.DEFAULT_CATALOG.filter(x => x.cycle === 'weekly').length, 4, 'must have 4 weekly yellow items');
   assert.strictEqual(A.DEFAULT_CATALOG.filter(x => x.cycle === 'monthly').length, 17, 'must have 17 monthly blue items');

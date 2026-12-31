@@ -215,12 +215,24 @@
     return [];
   }
 
-  /** 从备注提取包装信息：（75包） / （60袋） / （44箱） / （4托） / （8捆） */
+  /** 从备注提取包装信息：（75包） / （60袋） / （44箱） / （8包骨料2包粉料）-> 汇总为 10包 并保留明细 */
   function parsePackInfoFromRemark(text) {
     const s = String(text || '');
-    const m = s.match(/(\d+(?:\.\d+)?)\s*(包|袋|箱|托|捆)/);
-    if (!m) return { packQty: 0, packUnit: '' };
-    return { packQty: round6(parseQtySafe(m[1])), packUnit: m[2] };
+    const re = /(\d+(?:\.\d+)?)\s*(包|袋|箱|托|捆)([^\d（）()、,，\s]{0,6})?/g;
+    const matches = [];
+    let m;
+    while ((m = re.exec(s)) !== null) {
+      matches.push({ qty: round6(parseQtySafe(m[1])), unit: m[2], label: (m[3] || '').trim(), raw: m[0].trim() });
+    }
+    if (!matches.length) return { packQty: 0, packUnit: '', detail: '' };
+    const firstUnit = matches[0].unit;
+    const sameUnit = matches.filter(x => x.unit === firstUnit);
+    if (sameUnit.length > 1) {
+      const total = round6(sameUnit.reduce((sum, x) => sum + x.qty, 0));
+      const detail = sameUnit.map(x => `${fmtQty(x.qty)}${x.unit}${x.label}`).join('');
+      return { packQty: total, packUnit: firstUnit, detail };
+    }
+    return { packQty: matches[0].qty, packUnit: firstUnit, detail: '' };
   }
 
   function getItemFactor(item, compId) {
@@ -551,7 +563,9 @@
           if (rq <= 0) return;
           const pq = packAllocs ? packAllocs[idx] : 0;
           const parts = [`${fNo}号炉生产使用`];
-          if (effectivePackUnit && pq > 0) parts.push(`${fmtQty(pq)}${effectivePackUnit}`, `共${fmtQty(effectivePackQty)}${effectivePackUnit}`);
+          if (effectivePackUnit && pq > 0) {
+            parts.push(`${fmtQty(pq)}${effectivePackUnit}`, `共${fmtQty(effectivePackQty)}${effectivePackUnit}${packInfo.detail ? `（${packInfo.detail}）` : ''}`);
+          }
           if (extraTag) parts.push(extraTag);
           else if (catItem && !remAll.includes('用量')) parts.push(catItem.cycle === 'weekly' ? '周用量' : '月用量');
           if (date) parts.push(date);
@@ -580,7 +594,7 @@
         const line = fNo ? `冶炼${fNo}号炉` : comp.defaultLine;
         const usage = fNo ? '大宗物资出库' : '其他综合物资';
         const remText = remAll
-          ? `${remAll.replace(/[（(]\s*\d+(?:\.\d+)?\s*(?:包|袋|箱|托|捆)\s*[）)]/g, '').trim()}${effectivePackUnit && effectivePackQty > 0 ? ` ${fmtQty(effectivePackQty)}${effectivePackUnit}` : ''} ${date}`.trim()
+          ? `${remAll.replace(/[（(]\s*\d+(?:\.\d+)?\s*(?:包|袋|箱|托|捆)\s*[）)]/g, '').trim()}${effectivePackUnit && effectivePackQty > 0 ? ` ${fmtQty(effectivePackQty)}${effectivePackUnit}${packInfo.detail ? `（${packInfo.detail}）` : ''}` : ''} ${date}`.trim()
           : `${fNo ? `${fNo}号炉` : ws.furnaces.join('.') + '号炉'}生产使用 ${date}`;
         outRows.push({
           _id: `imp_${code}_s_${rIdx}_${Date.now().toString(36)}`,
@@ -604,7 +618,7 @@
         // 常规/长期资产 1 行（保留领料单里如 44箱 / 8捆；无包装且单位为 个/把/纯吨 时不写包数）
         const fList = furnaces.length ? furnaces : ws.furnaces;
         const remParts = [`${fList.join('.')}号炉生产使用`];
-        if (effectivePackUnit && effectivePackQty > 0) remParts.push(`${fmtQty(effectivePackQty)}${effectivePackUnit}`);
+        if (effectivePackUnit && effectivePackQty > 0) remParts.push(`${fmtQty(effectivePackQty)}${effectivePackUnit}${packInfo.detail ? `（${packInfo.detail}）` : ''}`);
         if (extraTag) remParts.push(extraTag);
         else if (catItem && !remAll.includes('用量')) remParts.push(catItem.cycle === 'weekly' ? '周用量' : '月用量');
         if (date) remParts.push(date);
@@ -632,6 +646,23 @@
     return { rows: outRows, changes, newItems };
   }
 
+  /** 判断剪贴板 TSV 是否为 9~11 列辅料仓领料单复制内容（与 14 列已核算成品表严格区分） */
+  function looksLikeRequisitionTsv(tsvText) {
+    const lines = String(tsvText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n').filter(l => l.trim());
+    if (!lines.length) return false;
+    let hits = 0;
+    for (const line of lines) {
+      if (/HF9999|KP9999|OT9999/i.test(line)) return false;
+      const cols = line.split('\t').map(c => String(c || '').trim());
+      if (cols.length < 7 || cols.length > 12) continue;
+      const hasCode = cols.some(c => /^\d{10,11}$/.test(c.replace(/^'+/, '')));
+      const hasDate = /\d{4}[./年\-]\d{1,2}[./月\-]\d{1,2}/.test(cols[0] || '');
+      const hasAuxOrFurnace = /辅料仓/.test(line) || /(?:#|号)炉/.test(line);
+      if (hasCode && (hasDate || hasAuxOrFurnace)) hits++;
+    }
+    return hits > 0;
+  }
+
   function rowObjTo14(r) {
     return ROW_KEYS_14.map(k => r[k] ?? '');
   }
@@ -642,6 +673,7 @@
     activeTab: 'work', // 'work' | 'today' | 'history' | 'quota'
     compId: 'hjf',
     wsByComp: { hjf: 'f1', kps: 'f3' },
+    selectedWsByComp: { hjf: ['f1'], kps: ['f3'] },
     date: U.localTodayStr(),
     personByWs: {},
     cycleFilter: 'all',
@@ -667,6 +699,113 @@
     return `${compId}:${wsId}`;
   }
 
+  function getSelectedWsIds(compId = state.compId) {
+    const cfg = COMPANY_CFG[compId] || COMPANY_CFG.hjf;
+    const valid = new Set(cfg.workshops.map(w => w.id));
+    const raw = (state.selectedWsByComp && Array.isArray(state.selectedWsByComp[compId]))
+      ? state.selectedWsByComp[compId].filter(id => valid.has(id))
+      : [];
+    if (raw.length) return raw;
+    const fb = valid.has(state.wsByComp[compId]) ? state.wsByComp[compId] : cfg.workshops[0].id;
+    return [fb];
+  }
+
+  function getSelectedWsList(compId = state.compId) {
+    const cfg = COMPANY_CFG[compId] || COMPANY_CFG.hjf;
+    const ids = new Set(getSelectedWsIds(compId));
+    const list = cfg.workshops.filter(w => ids.has(w.id));
+    return list.length ? list : [cfg.workshops[0]];
+  }
+
+  function toggleSelectedWs(compId, wsId) {
+    const cfg = COMPANY_CFG[compId] || COMPANY_CFG.hjf;
+    if (!cfg.workshops.some(w => w.id === wsId)) return;
+    const cur = getSelectedWsIds(compId).slice();
+    const idx = cur.indexOf(wsId);
+    if (idx >= 0) {
+      if (cur.length === 1) { U.toast('至少保留一个车间', 'warn'); return; }
+      cur.splice(idx, 1);
+    } else {
+      cur.push(wsId);
+    }
+    if (!state.selectedWsByComp) state.selectedWsByComp = { hjf: ['f1'], kps: ['f3'] };
+    state.selectedWsByComp[compId] = cfg.workshops.map(w => w.id).filter(id => cur.includes(id));
+    if (!state.selectedWsByComp[compId].includes(state.wsByComp[compId])) {
+      state.wsByComp[compId] = state.selectedWsByComp[compId][0];
+    }
+  }
+
+  function getWeekRangeMonSun(dateStr) {
+    const m = String(dateStr || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return { mon: '', sun: '', dayOfWeek: -1, dayOfMonth: -1, monthKey: '' };
+    const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+    const dt = new Date(y, mo - 1, d);
+    const dow = dt.getDay(); // 0=周日, 1=周一
+    const diffToMon = dow === 0 ? -6 : (1 - dow);
+    const fmt = (x) => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
+    const monDt = new Date(y, mo - 1, d + diffToMon);
+    const sunDt = new Date(y, mo - 1, d + diffToMon + 6);
+    return { mon: fmt(monDt), sun: fmt(sunDt), dayOfWeek: dow, dayOfMonth: d, monthKey: `${m[1]}-${m[2]}` };
+  }
+
+  function computeAuxCycleAlerts(dateStr, compId, batches, catalog) {
+    const info = getWeekRangeMonSun(dateStr);
+    const isEarlyMonth = info.dayOfMonth >= 1 && info.dayOfMonth <= 5;
+    const isMonday = info.dayOfWeek === 1;
+    const weeklyCodes = new Set();
+    const monthlyCodes = new Set();
+    (catalog || DEFAULT_CATALOG).forEach(it => {
+      const c = normCode(it.code);
+      if (!c) return;
+      if (it.cycle === 'weekly') weeklyCodes.add(c);
+      else monthlyCodes.add(c);
+    });
+    const compBatches = (batches || []).filter(b => b && b.compId === compId);
+    let monthlyDone = false;
+    let weeklyDone = false;
+    for (const b of compBatches) {
+      const bd = String(b.date || '');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(bd)) continue;
+      const rows = Array.isArray(b.rows) ? b.rows : [];
+      if (info.monthKey && bd.startsWith(info.monthKey)) {
+        if (rows.some(r => monthlyCodes.has(normCode(r.code)))) monthlyDone = true;
+      }
+      if (info.mon && info.sun && bd >= info.mon && bd <= info.sun) {
+        if (rows.some(r => weeklyCodes.has(normCode(r.code)))) weeklyDone = true;
+      }
+      if (monthlyDone && weeklyDone) break;
+    }
+    const monthlyDuePending = isEarlyMonth && !monthlyDone;
+    const weeklyDuePending = isMonday && !weeklyDone;
+    let badgeText = '';
+    let badgeLevel = '';
+    if (monthlyDuePending && weeklyDuePending) { badgeText = '月初+周一'; badgeLevel = 'danger'; }
+    else if (monthlyDuePending) { badgeText = '月初'; badgeLevel = 'danger'; }
+    else if (weeklyDuePending) { badgeText = '周一'; badgeLevel = 'warn'; }
+    return {
+      dateStr: String(dateStr || ''),
+      monthKey: info.monthKey,
+      weekMon: info.mon,
+      weekSun: info.sun,
+      dayOfMonth: info.dayOfMonth,
+      dayOfWeek: info.dayOfWeek,
+      isEarlyMonth,
+      isMonday,
+      monthlyDone,
+      weeklyDone,
+      monthlyDuePending,
+      weeklyDuePending,
+      badgeText,
+      badgeLevel
+    };
+  }
+
+  function syncSidebarAuxBadge() {
+    if (typeof WB === 'undefined' || typeof WB.setNavBadge !== 'function') return;
+    const al = computeAuxCycleAlerts(state.date, state.compId, state.batches, state.catalog);
+    WB.setNavBadge('mod_aux_outbound', al.badgeText, al.badgeLevel);
+  }
+
   function ensureWsMaps(compId, wsId) {
     const k = wsKey(compId, wsId);
     if (!state.selectedByWs[k]) state.selectedByWs[k] = {};
@@ -685,6 +824,7 @@
     return {
       compId: state.compId,
       wsByComp: state.wsByComp,
+      selectedWsByComp: state.selectedWsByComp,
       date: state.date,
       personByWs: state.personByWs,
       cycleFilter: state.cycleFilter,
@@ -713,6 +853,7 @@
     Object.assign(state, {
       compId: obj.compId && COMPANY_CFG[obj.compId] ? obj.compId : state.compId,
       wsByComp: obj.wsByComp || state.wsByComp,
+      selectedWsByComp: obj.selectedWsByComp || state.selectedWsByComp,
       date: obj.date || state.date,
       personByWs: obj.personByWs || {},
       cycleFilter: obj.cycleFilter || 'all',
@@ -725,6 +866,7 @@
       batches: Array.isArray(obj.batches) ? obj.batches : []
     });
     WB.Store.save(STORE_KEY, serializeState());
+    syncSidebarAuxBadge();
     if (_auxRoot) renderModule(_auxRoot);
   }
 
@@ -734,6 +876,14 @@
     if (saved && typeof saved === 'object') {
       if (saved.compId && COMPANY_CFG[saved.compId]) state.compId = saved.compId;
       if (saved.wsByComp && typeof saved.wsByComp === 'object') state.wsByComp = { hjf: 'f1', kps: 'f3', ...saved.wsByComp };
+      if (saved.selectedWsByComp && typeof saved.selectedWsByComp === 'object') {
+        state.selectedWsByComp = {
+          hjf: Array.isArray(saved.selectedWsByComp.hjf) && saved.selectedWsByComp.hjf.length ? saved.selectedWsByComp.hjf : [state.wsByComp.hjf || 'f1'],
+          kps: Array.isArray(saved.selectedWsByComp.kps) && saved.selectedWsByComp.kps.length ? saved.selectedWsByComp.kps : [state.wsByComp.kps || 'f3']
+        };
+      } else {
+        state.selectedWsByComp = { hjf: [state.wsByComp.hjf || 'f1'], kps: [state.wsByComp.kps || 'f3'] };
+      }
       if (/^\d{4}-\d{2}-\d{2}$/.test(saved.date || '')) state.date = saved.date;
       if (saved.personByWs && typeof saved.personByWs === 'object') state.personByWs = saved.personByWs;
       if (['all', 'weekly', 'monthly'].includes(saved.cycleFilter)) state.cycleFilter = saved.cycleFilter;
@@ -759,6 +909,7 @@
       });
     }
     state._loaded = true;
+    syncSidebarAuxBadge();
     if (WB.Undo && typeof WB.Undo.register === 'function') {
       WB.Undo.register('mod_aux_outbound', applyUndoSnapshot);
       if (typeof WB.Undo.seed === 'function') WB.Undo.seed('mod_aux_outbound', serializeState());
@@ -904,32 +1055,38 @@
       const today = U.localTodayStr();
       const curMaster = await idbGet(cfg.dbName, cfg.masterKey, []);
       const nextMaster = Array.isArray(curMaster) ? curMaster.slice() : [];
-      const addedRecords = rows.map((r, i) => ({
-        ...r,
-        _id: `${batchId}_${i}`,
-        _intakeDate: today,
-        _auxBatchId: batchId,
-        _auxSource: 'mod_aux_outbound',
-        _auxCompany: compId,
-        _auxWs: ws.id,
-        date: r.date || useDate,
-        code: normCode(r.code),
-        subject: '' // 收支项目严格留空
-      }));
+      const addedRecords = rows.map((r, i) => {
+        const rowWs = cfg.workshops.find(w => w.dept === r.dept) || ws;
+        return {
+          ...r,
+          _id: `${batchId}_${i}`,
+          _intakeDate: today,
+          _auxBatchId: batchId,
+          _auxSource: 'mod_aux_outbound',
+          _auxCompany: compId,
+          _auxWs: rowWs.id,
+          date: r.date || useDate,
+          code: normCode(r.code),
+          subject: '' // 收支项目严格留空
+        };
+      });
       nextMaster.push(...addedRecords);
       await idbSet(cfg.dbName, cfg.masterKey, nextMaster);
       await notifyLedgerAndCloud(cfg, nextMaster);
 
       const itemCount = new Set(addedRecords.map(r => r.code)).size;
+      const depts = Array.from(new Set(addedRecords.map(r => r.dept).filter(Boolean)));
+      const wsIds = Array.from(new Set(addedRecords.map(r => r._auxWs).filter(Boolean)));
       const batch = {
         id: batchId,
         sig: batchSig,
         createdAt: new Date().toLocaleString('zh-CN', { hour12: false }),
         compId,
-        wsId: ws.id,
-        dept: addedRecords[0].dept || ws.dept,
+        wsId: wsIds[0] || ws.id,
+        wsIds,
+        dept: depts.join('+') || ws.dept,
         date: useDate,
-        person: addedRecords[0].person || '',
+        person: Array.from(new Set(addedRecords.map(r => r.person).filter(Boolean))).join(' / '),
         itemCount,
         rowsCount: addedRecords.length,
         totalSummary: Array.from(addedRecords.reduce((m, r) => {
@@ -942,6 +1099,7 @@
       pushUndoSnapshot();
       state.batches.unshift(batch);
       persistState();
+      syncSidebarAuxBadge();
       await refreshLiveStock(compId, true);
       state.activeTab = 'history';
       state.historyPage = 1;
@@ -964,6 +1122,7 @@
     await notifyLedgerAndCloud(cfg, nextMaster);
     state.batches.splice(idx, 1);
     persistState();
+    syncSidebarAuxBadge();
     if (pushToTrash && WB.Trash && typeof WB.Trash.push === 'function') {
       WB.Trash.push({
         modId: 'mod_aux_outbound',
@@ -993,6 +1152,7 @@
       state.batches.unshift(batch);
       persistState();
     }
+    syncSidebarAuxBadge();
     await refreshLiveStock(batch.compId, true);
     if (opts.jump) {
       state.compId = batch.compId;
@@ -1048,34 +1208,44 @@
     state.lastImportNote = `已导入 ${res.rows.length} 行（更新配额 ${syncedCnt} 项 / 新增物资 ${addedCnt} 项）`;
     state.activeTab = 'work';
     persistState();
+    syncSidebarAuxBadge();
     U.toast(state.lastImportNote, 'success');
     if (_auxRoot) renderModule(_auxRoot);
   }
 
   function loadQuotaCycleToWork(cycleMode, append = false) {
     const compId = state.compId;
-    const ws = getWsObj(compId, state.wsByComp[compId]);
-    const k = wsKey(compId, ws.id);
-    const { sel, qty, alloc } = ensureWsMaps(compId, ws.id);
-    const tempSel = {};
-    state.catalog.forEach(it => {
-      const code = normCode(it.code);
-      if (cycleMode === 'selected') {
-        if (sel[code]) tempSel[code] = true;
-      } else if (cycleMode === 'all' || it.cycle === cycleMode) {
-        const q = parseQtySafe(qty[code] !== undefined ? qty[code] : (it.defQty[ws.id] || 0));
-        if (q > 0) tempSel[code] = true;
+    const wsList = getSelectedWsList(compId);
+    const allGenerated = [];
+    const loadedNames = [];
+    wsList.forEach(ws => {
+      const k = wsKey(compId, ws.id);
+      const { sel, qty, alloc } = ensureWsMaps(compId, ws.id);
+      const tempSel = {};
+      state.catalog.forEach(it => {
+        const code = normCode(it.code);
+        if (cycleMode === 'selected') {
+          if (sel[code]) tempSel[code] = true;
+        } else if (cycleMode === 'all' || it.cycle === cycleMode) {
+          const q = parseQtySafe(qty[code] !== undefined ? qty[code] : (it.defQty[ws.id] || 0));
+          if (q > 0) tempSel[code] = true;
+        }
+      });
+      const rows = buildDraftRows({
+        compId, ws, date: state.date, personName: state.personByWs[k] !== undefined ? state.personByWs[k] : ws.person,
+        catalog: state.catalog, selections: tempSel, qtyMap: qty, allocOverrides: alloc
+      });
+      if (rows.length) {
+        allGenerated.push(...rows);
+        loadedNames.push(ws.dept);
       }
     });
-    const generated = buildDraftRows({
-      compId, ws, date: state.date, personName: state.personByWs[k] !== undefined ? state.personByWs[k] : ws.person,
-      catalog: state.catalog, selections: tempSel, qtyMap: qty, allocOverrides: alloc
-    });
-    if (!generated.length) { U.toast('当前条件无非 0 配额物资', 'warn'); return; }
+    if (!allGenerated.length) { U.toast('所选车间当前无非 0 配额物资', 'warn'); return; }
     pushUndoSnapshot();
-    state.workRowsByComp[compId] = append ? [...getWorkRows(compId), ...generated] : generated;
+    state.workRowsByComp[compId] = append ? [...getWorkRows(compId), ...allGenerated] : allGenerated;
     if (!append) clearSelection('work');
-    state.lastImportNote = `已载入 ${ws.dept} ${cycleMode === 'weekly' ? '按周' : (cycleMode === 'monthly' ? '按月' : (cycleMode === 'selected' ? '已勾选' : '全部'))} ${generated.length} 行`;
+    const modeLabel = cycleMode === 'weekly' ? '按周' : (cycleMode === 'monthly' ? '按月' : (cycleMode === 'selected' ? '已勾选' : '全部'));
+    state.lastImportNote = `已载入 ${loadedNames.join('+')} ${modeLabel} ${allGenerated.length} 行`;
     state.activeTab = 'work';
     persistState();
     U.toast(state.lastImportNote, 'success');
@@ -1434,10 +1604,86 @@
     return true;
   }
 
+  let _auxAutoScrollRaf = null;
+  let _auxDragMode = null; // 'cell' | 'col' | 'row'
+  let _auxDragGrid = null;
+  let _auxLastX = 0;
+  let _auxLastY = 0;
+
+  function stopAuxAutoScroll() {
+    if (_auxAutoScrollRaf) {
+      cancelAnimationFrame(_auxAutoScrollRaf);
+      _auxAutoScrollRaf = null;
+    }
+  }
+
+  function updateAuxSelectionByPoint(clientX, clientY) {
+    if (!_auxDragMode || !_auxDragGrid || !_auxRoot) return;
+    const tbl = _auxRoot.querySelector(`#aux-${_auxDragGrid}-table`);
+    const wrap = tbl && tbl.closest ? tbl.closest('.aux-grid-wrap') : null;
+    if (!tbl || !wrap) return;
+    const rect = wrap.getBoundingClientRect();
+    const px = Math.max(rect.left + 8, Math.min(rect.right - 8, clientX));
+    const py = Math.max(rect.top + 8, Math.min(rect.bottom - 8, clientY));
+    const el = document.elementFromPoint(px, py);
+    if (!el || !tbl.contains(el)) return;
+    const st = selState[_auxDragGrid];
+    const rows = getActiveGridRows(_auxDragGrid);
+    if (!st || !rows.length) return;
+    if (_auxDragMode === 'cell') {
+      const td = el.closest('td[data-r][data-c]');
+      if (td) {
+        const r = Number(td.dataset.r), c = Number(td.dataset.c);
+        if (st.r1 !== r || st.c1 !== c) { st.r1 = r; st.c1 = c; applySelectionStyles(_auxDragGrid); }
+      }
+    } else if (_auxDragMode === 'row') {
+      const rCell = el.closest('td[data-rowidx]') || el.closest('td[data-r]');
+      if (rCell) {
+        const r = Number(rCell.dataset.rowidx !== undefined ? rCell.dataset.rowidx : rCell.dataset.r);
+        if (st.r1 !== r) { st.r1 = r; st.c1 = ROW_KEYS_14.length - 1; applySelectionStyles(_auxDragGrid); }
+      }
+    } else if (_auxDragMode === 'col') {
+      const th = el.closest('th[data-col]') || el.closest('td[data-c]');
+      if (th) {
+        const c = Number(th.dataset.col !== undefined ? th.dataset.col : th.dataset.c);
+        if (st.c1 !== c) { st.c1 = c; st.r1 = rows.length - 1; applySelectionStyles(_auxDragGrid); }
+      }
+    }
+  }
+
+  function runAuxAutoScroll() {
+    if (!_auxDragMode || !_auxDragGrid || !_auxRoot) { stopAuxAutoScroll(); return; }
+    const tbl = _auxRoot.querySelector(`#aux-${_auxDragGrid}-table`);
+    const wrap = tbl && tbl.closest ? tbl.closest('.aux-grid-wrap') : null;
+    if (!wrap) { stopAuxAutoScroll(); return; }
+    const rect = wrap.getBoundingClientRect();
+    const edge = 44;
+    let dx = 0, dy = 0;
+    if (_auxLastX > rect.right - edge) dx = Math.min(28, Math.max(4, (_auxLastX - (rect.right - edge)) * 0.6));
+    else if (_auxLastX < rect.left + edge + 36) dx = -Math.min(28, Math.max(4, ((rect.left + edge + 36) - _auxLastX) * 0.6));
+    if (_auxLastY > rect.bottom - edge) dy = Math.min(24, Math.max(4, (_auxLastY - (rect.bottom - edge)) * 0.55));
+    else if (_auxLastY < rect.top + edge + 28) dy = -Math.min(24, Math.max(4, ((rect.top + edge + 28) - _auxLastY) * 0.55));
+    if (dx !== 0 || dy !== 0) {
+      wrap.scrollLeft += dx;
+      wrap.scrollTop += dy;
+      updateAuxSelectionByPoint(_auxLastX, _auxLastY);
+    }
+    _auxAutoScrollRaf = requestAnimationFrame(runAuxAutoScroll);
+  }
+
   function bindAuxGridGlobalEvents() {
     if (typeof window === 'undefined' || window.__auxGridGlobalBound) return;
     window.__auxGridGlobalBound = true;
+    window.addEventListener('mousemove', e => {
+      if (!_auxDragMode) return;
+      _auxLastX = e.clientX;
+      _auxLastY = e.clientY;
+      updateAuxSelectionByPoint(e.clientX, e.clientY);
+    });
     document.addEventListener('mouseup', () => {
+      _auxDragMode = null;
+      _auxDragGrid = null;
+      stopAuxAutoScroll();
       if (selState.work.dragging) selState.work.dragging = false;
       if (selState.today.dragging) selState.today.dragging = false;
     });
@@ -1496,9 +1742,24 @@
       if (state.activeTab !== 'work') return;
       const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
-      if (!getSelBounds('work')) return;
+      if (document.querySelector('.modal-overlay, #wb-mod-tools-modal')) return;
       const text = e.clipboardData && e.clipboardData.getData('text/plain');
-      if (text && pasteMatrixToWorkGrid(text)) e.preventDefault();
+      if (!text) return;
+      // 优先智能识别领料单复制内容（9~11列含日期/辅料仓/编码），无需提前点选单元格
+      if (looksLikeRequisitionTsv(text)) {
+        const aoa = text.split(/\r?\n/).filter(l => l.trim()).map(l => l.split('\t'));
+        const ws = getSelectedWsList(state.compId)[0];
+        const k = wsKey(state.compId, ws.id);
+        const res = parseRequisitionMatrix(aoa, {
+          compId: state.compId, ws, date: state.date, personName: state.personByWs[k], catalog: state.catalog
+        });
+        if (res && res.rows.length) {
+          e.preventDefault();
+          applyParsedRequisition(res, 'replace');
+          return;
+        }
+      }
+      if (getSelBounds('work') && pasteMatrixToWorkGrid(text)) e.preventDefault();
     });
   }
 
@@ -1510,26 +1771,36 @@
       const ae = document.activeElement;
       if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) ae.blur();
     };
+    const startDrag = (mode, ev) => {
+      _auxDragMode = mode;
+      _auxDragGrid = grid;
+      _auxLastX = ev.clientX;
+      _auxLastY = ev.clientY;
+      stopAuxAutoScroll();
+      _auxAutoScrollRaf = requestAnimationFrame(runAuxAutoScroll);
+    };
     const corner = tbl.querySelector('thead th[data-corner]');
     if (corner) corner.onclick = () => { blurFocus(); selectAllGrid(grid); };
     tbl.querySelectorAll('thead th[data-col]').forEach(th => {
-      th.onclick = e => {
-        if (!rows.length) return;
+      th.addEventListener('mousedown', e => {
+        if (e.button !== 0 || !rows.length || (U.isPanModeEnabled && U.isPanModeEnabled())) return;
+        e.preventDefault();
         blurFocus();
         const c = Number(th.dataset.col);
         activeGrid = grid;
         if (e.shiftKey && selState[grid].active) {
-          selState[grid] = { active: true, dragging: false, r0: 0, c0: selState[grid].c0, r1: rows.length - 1, c1: c };
+          selState[grid] = { active: true, dragging: true, r0: 0, c0: selState[grid].c0, r1: rows.length - 1, c1: c };
         } else {
-          selState[grid] = { active: true, dragging: false, r0: 0, c0: c, r1: rows.length - 1, c1: c };
+          selState[grid] = { active: true, dragging: true, r0: 0, c0: c, r1: rows.length - 1, c1: c };
         }
         applySelectionStyles(grid);
-      };
+        startDrag('col', e);
+      });
     });
     const tbody = tbl.querySelector('tbody');
     if (tbody) {
       tbody.addEventListener('mousedown', e => {
-        if (e.button !== 0 || _editingCell) return;
+        if (e.button !== 0 || _editingCell || (U.isPanModeEnabled && U.isPanModeEnabled())) return;
         const rIdxCell = e.target.closest('td[data-rowidx]');
         if (rIdxCell) {
           e.preventDefault();
@@ -1537,11 +1808,12 @@
           const r = Number(rIdxCell.dataset.rowidx);
           activeGrid = grid;
           if (e.shiftKey && selState[grid].active) {
-            selState[grid] = { active: true, dragging: false, r0: selState[grid].r0, c0: 0, r1: r, c1: ROW_KEYS_14.length - 1 };
+            selState[grid] = { active: true, dragging: true, r0: selState[grid].r0, c0: 0, r1: r, c1: ROW_KEYS_14.length - 1 };
           } else {
-            selState[grid] = { active: true, dragging: false, r0: r, c0: 0, r1: r, c1: ROW_KEYS_14.length - 1 };
+            selState[grid] = { active: true, dragging: true, r0: r, c0: 0, r1: r, c1: ROW_KEYS_14.length - 1 };
           }
           applySelectionStyles(grid);
+          startDrag('row', e);
           return;
         }
         const td = e.target.closest('td[data-r][data-c]');
@@ -1554,24 +1826,12 @@
         if (e.shiftKey && selState[grid].active) {
           selState[grid].r1 = r;
           selState[grid].c1 = c;
-          selState[grid].dragging = false;
+          selState[grid].dragging = true;
         } else {
           selState[grid] = { active: true, dragging: true, r0: r, c0: c, r1: r, c1: c };
         }
         applySelectionStyles(grid);
-      });
-      tbody.addEventListener('mousemove', e => {
-        const st = selState[grid];
-        if (!st || !st.dragging) return;
-        const td = e.target.closest('td[data-r][data-c]');
-        if (!td) return;
-        const r = Number(td.dataset.r);
-        const c = Number(td.dataset.c);
-        if (st.r1 !== r || st.c1 !== c) {
-          st.r1 = r;
-          st.c1 = c;
-          applySelectionStyles(grid);
-        }
+        startDrag('cell', e);
       });
       if (grid === 'work') {
         tbody.addEventListener('dblclick', e => {
@@ -1626,7 +1886,7 @@
       const txt = overlay.querySelector('#aux-pst-ta').value || '';
       state.syncQuotaOnImport = overlay.querySelector('#aux-pst-sync').checked;
       const aoa = txt.split(/\r?\n/).filter(l => l.trim()).map(l => l.split('\t'));
-      const ws = getWsObj(state.compId, state.wsByComp[state.compId]);
+      const ws = getSelectedWsList(state.compId)[0];
       const k = wsKey(state.compId, ws.id);
       const res = parseRequisitionMatrix(aoa, {
         compId: state.compId, ws, date: state.date, personName: state.personByWs[k], catalog: state.catalog
@@ -1744,12 +2004,48 @@
     const visibleItems = state.catalog.filter(it => state.cycleFilter === 'all' || it.cycle === state.cycleFilter);
     const weeklyCnt = state.catalog.filter(x => x.cycle === 'weekly').length;
     const monthlyCnt = state.catalog.filter(x => x.cycle === 'monthly').length;
+    const selectedWsIds = getSelectedWsIds(compId);
+    const selectedWsSet = new Set(selectedWsIds);
+    const cycleAlert = computeAuxCycleAlerts(state.date, compId, state.batches, state.catalog);
+
+    let alertStripHtml = '';
+    if (cycleAlert.isEarlyMonth || cycleAlert.isMonday) {
+      const pills = [];
+      if (cycleAlert.isEarlyMonth) {
+        if (cycleAlert.monthlyDuePending) {
+          pills.push(`<div style="display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:8px;background:#fef2f2;border:1px solid #fca5a5;color:#b91c1c;font-size:12px;font-weight:700;"><span>⚠ 月初月供待开（${cycleAlert.monthKey} · 第${cycleAlert.dayOfMonth}日）</span><button type="button" class="btn-sm btn-primary" id="aux-alert-load-m">载入按月 (${monthlyCnt})</button></div>`);
+        } else {
+          pills.push(`<span style="display:inline-flex;align-items:center;gap:4px;padding:5px 10px;border-radius:8px;background:#dcfce7;border:1px solid #86efac;color:#166534;font-size:12px;font-weight:700;">✅ 本月月供已入账</span>`);
+        }
+      }
+      if (cycleAlert.isMonday) {
+        if (cycleAlert.weeklyDuePending) {
+          pills.push(`<div style="display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:8px;background:#fffbeb;border:1px solid #fcd34d;color:#92400e;font-size:12px;font-weight:700;"><span>⚠ 周一按周待开（${U.escHtml(cycleAlert.dateStr)}）</span><button type="button" class="btn-sm" id="aux-alert-load-w" style="background:#fef08a;border-color:#facc15;color:#854d0e;font-weight:700;">载入按周 (${weeklyCnt})</button></div>`);
+        } else {
+          pills.push(`<span style="display:inline-flex;align-items:center;gap:4px;padding:5px 10px;border-radius:8px;background:#dcfce7;border:1px solid #86efac;color:#166534;font-size:12px;font-weight:700;">✅ 本周周供已入账</span>`);
+        }
+      }
+      alertStripHtml = `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">${pills.join('')}</div>`;
+    }
+
+    const renderMultiWsPills = (showAllBtn = true) => `
+      <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+        ${cfg.workshops.map(w => {
+          const on = selectedWsSet.has(w.id);
+          return `<label style="display:inline-flex;align-items:center;gap:4px;height:30px;padding:0 9px;border-radius:8px;border:1px solid ${on ? '#2563eb' : '#cbd5e1'};background:${on ? '#eff6ff' : '#f8fafc'};color:${on ? '#1d4ed8' : '#475569'};font-size:12px;font-weight:${on ? '700' : '600'};cursor:pointer;white-space:nowrap;">
+            <input type="checkbox" data-aux-mws="${w.id}" ${on ? 'checked' : ''} style="margin:0;" />
+            <span>${U.escHtml(w.shortLabel)}</span>
+          </label>`;
+        }).join('')}
+        ${showAllBtn && cfg.workshops.length > 1 ? `<button type="button" class="btn-sm" id="aux-mws-all" style="height:28px;">${selectedWsIds.length === cfg.workshops.length ? '仅首车间' : '全选车间'}</button>` : ''}
+      </div>
+    `;
 
     let bodyHtml = '';
     if (state.activeTab === 'work') {
       bodyHtml = `
         <div class="aux-ctrl-card">
-          <div style="display:grid;grid-template-columns:minmax(180px,1.4fr) minmax(130px,1fr) 136px minmax(120px,.9fr) 126px;gap:8px;align-items:end;font-size:12px;">
+          <div style="display:grid;grid-template-columns:minmax(150px,1.1fr) minmax(120px,.9fr) 136px minmax(230px,1.8fr) 116px;gap:8px;align-items:end;font-size:12px;">
             <label style="display:flex;flex-direction:column;gap:4px;font-weight:600;color:#475569;">
               <span>领料单</span>
               <div style="display:flex;gap:5px;align-items:center;">
@@ -1769,12 +2065,10 @@
               <span>业务日期</span>
               <input type="date" id="aux-date" value="${U.escHtml(state.date)}" style="height:34px;border:1px solid #cbd5e1;border-radius:8px;padding:0 8px;background:#f8fafc;" />
             </label>
-            <label style="display:flex;flex-direction:column;gap:4px;font-weight:600;color:#475569;">
-              <span>默认车间</span>
-              <select id="aux-ws-sel" style="height:34px;border:1px solid #cbd5e1;border-radius:8px;padding:0 8px;background:#f8fafc;">
-                ${cfg.workshops.map(w => `<option value="${w.id}" ${w.id === ws.id ? 'selected' : ''}>${U.escHtml(w.shortLabel)}</option>`).join('')}
-              </select>
-            </label>
+            <div style="display:flex;flex-direction:column;gap:4px;font-weight:600;color:#475569;">
+              <span>目标车间</span>
+              ${renderMultiWsPills(true)}
+            </div>
             <button type="button" class="btn btn-primary" id="aux-run-req" style="height:34px;justify-content:center;font-weight:700;">▶ 核算/载入</button>
           </div>
         </div>
@@ -1812,7 +2106,7 @@
           </div>
         </div>
 
-        <div class="aux-grid-wrap">
+        <div class="aux-grid-wrap" data-wb-pan-wrap="1">
           <table id="aux-work-table" class="aux-excel-grid">
             <thead>
               <tr>
@@ -1861,7 +2155,7 @@
             <button type="button" class="btn-sm" id="aux-today-cancelsel">取消</button>
           </div>
         </div>
-        <div class="aux-grid-wrap">
+        <div class="aux-grid-wrap" data-wb-pan-wrap="1">
           <table id="aux-today-table" class="aux-excel-grid">
             <thead>
               <tr>
@@ -1903,14 +2197,15 @@
             <button type="button" class="btn-sm ${state.cycleFilter === 'monthly' ? 'btn-primary' : ''}" data-aux-cyc="monthly">按月 ${monthlyCnt}</button>
           </div>
           <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+            ${renderMultiWsPills(false)}
             <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
               <input type="checkbox" id="aux-sync-q" ${state.syncQuotaOnImport ? 'checked' : ''} />
               <span>导入同步更新</span>
             </label>
-            <button type="button" class="btn-sm btn-primary" id="aux-q-push">推送勾选至工作台</button>
+            <button type="button" class="btn-sm btn-primary" id="aux-q-push">推送所选车间 (${selectedWsIds.length})</button>
           </div>
         </div>
-        <div style="overflow-x:auto;max-height:calc(100vh - 340px);border:1px solid #cbd5e1;border-radius:10px;background:#fff;">
+        <div id="aux-quota-wrap" data-wb-pan-wrap="1" style="overflow:auto;max-height:calc(100vh - 340px);border:1px solid #cbd5e1;border-radius:10px;background:#fff;">
           <table class="data-table" style="width:100%;font-size:12px;">
             <thead style="position:sticky;top:0;z-index:2;background:#1e293b;color:#fff;">
               <tr>
@@ -2029,6 +2324,7 @@
             <button type="button" class="aux-tab-btn ${state.activeTab === 'quota' ? 'active' : ''}" data-tab="quota">4. 配额库 (${state.catalog.length})</button>
           </div>
           <div style="display:flex;gap:5px;padding-bottom:6px;flex-wrap:wrap;">
+            <button type="button" class="btn-sm wb-pan-btn" id="aux-btn-pan">🖱️ 选格</button>
             <button type="button" class="btn-sm" id="aux-btn-stock">🔍 现存量</button>
             <button type="button" class="btn-sm" id="aux-btn-more">⚙️ 更多</button>
           </div>
@@ -2042,6 +2338,7 @@
             <div class="kpi-card ${shortageCount ? 'red' : ''}"><div class="kpi-label">库存不足项</div><div class="kpi-val">${shortageCount}</div></div>
           </div>
 
+          ${alertStripHtml}
           ${bodyHtml}
         </div>
 
@@ -2065,6 +2362,7 @@
         clearSelection('work');
         clearSelection('today');
         persistState();
+        syncSidebarAuxBadge();
         if (!state.stockCache[next].loaded) await refreshLiveStock(next, true);
         renderModule(root);
       };
@@ -2083,7 +2381,35 @@
         U.attachFlipTabs(nav, { storageKey: 'wb_aux_subtab_v2', activeId: state.activeTab, idAttr: 'data-tab' });
       }
     }
+    const panBtn = root.querySelector('#aux-btn-pan');
+    if (panBtn) panBtn.onclick = () => { if (typeof U.togglePanMode === 'function') U.togglePanMode(); };
+    if (typeof U.syncPanModeButtons === 'function') U.syncPanModeButtons();
+    syncSidebarAuxBadge();
     root.querySelector('#aux-btn-stock').onclick = async () => { await refreshLiveStock(compId, false); renderModule(root); };
+
+    const alertLoadM = root.querySelector('#aux-alert-load-m');
+    if (alertLoadM) alertLoadM.onclick = () => loadQuotaCycleToWork('monthly', false);
+    const alertLoadW = root.querySelector('#aux-alert-load-w');
+    if (alertLoadW) alertLoadW.onclick = () => loadQuotaCycleToWork('weekly', false);
+
+    root.querySelectorAll('[data-aux-mws]').forEach(chk => {
+      chk.onchange = () => {
+        toggleSelectedWs(compId, chk.dataset.auxMws);
+        persistState();
+        renderModule(root);
+      };
+    });
+    const mwsAllBtn = root.querySelector('#aux-mws-all');
+    if (mwsAllBtn) {
+      mwsAllBtn.onclick = () => {
+        if (!state.selectedWsByComp) state.selectedWsByComp = { hjf: ['f1'], kps: ['f3'] };
+        const allIds = cfg.workshops.map(w => w.id);
+        state.selectedWsByComp[compId] = selectedWsIds.length === allIds.length ? [allIds[0]] : allIds;
+        state.wsByComp[compId] = state.selectedWsByComp[compId][0];
+        persistState();
+        renderModule(root);
+      };
+    }
 
     const closeToolsModal = () => {
       const m = document.getElementById('wb-mod-tools-modal');
@@ -2145,14 +2471,19 @@
         if (f) await handleReqExcelFile(f);
         e.target.value = '';
       };
-      root.querySelector('#aux-date').onchange = e => { state.date = e.target.value || U.localTodayStr(); persistState(); };
-      root.querySelector('#aux-ws-sel').onchange = e => { state.wsByComp[compId] = e.target.value; persistState(); renderModule(root); };
+      root.querySelector('#aux-date').onchange = e => {
+        state.date = e.target.value || U.localTodayStr();
+        persistState();
+        syncSidebarAuxBadge();
+        renderModule(root);
+      };
       root.querySelector('#aux-run-req').onclick = () => {
         const shSel = root.querySelector('#aux-sheet-sel');
         if (state.reqSheets && state.reqSheets.length && shSel && shSel.value !== '') {
           const sh = state.reqSheets[Number(shSel.value)] || state.reqSheets[0];
+          const fbWs = getSelectedWsList(compId)[0];
           const res = parseRequisitionMatrix(sh.aoa || [], {
-            compId, ws, date: state.date, personName: personVal, catalog: state.catalog
+            compId, ws: fbWs, date: state.date, personName: state.personByWs[wsKey(compId, fbWs.id)], catalog: state.catalog
           });
           applyParsedRequisition(res, 'replace');
         } else {

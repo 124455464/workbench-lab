@@ -1610,30 +1610,7 @@
           }
         }, { passive: false });
 
-        let panActive = false, panStartX = 0, panStartY = 0, panScrollL = 0, panScrollT = 0;
-        wrapEl.addEventListener('mousedown', e => {
-          // 鼠标中键按下 或 按住 Alt/Ctrl 左键 均可自由拖曳滑动表格视野
-          if (e.button === 1 || (e.button === 0 && (e.altKey || e.ctrlKey))) {
-            e.preventDefault();
-            panActive = true;
-            panStartX = e.clientX;
-            panStartY = e.clientY;
-            panScrollL = wrapEl.scrollLeft;
-            panScrollT = wrapEl.scrollTop;
-            wrapEl.style.cursor = 'grabbing';
-          }
-        });
-        window.addEventListener('mousemove', e => {
-          if (!panActive) return;
-          wrapEl.scrollLeft = panScrollL - (e.clientX - panStartX);
-          wrapEl.scrollTop = panScrollT - (e.clientY - panStartY);
-        });
-        window.addEventListener('mouseup', () => {
-          if (panActive) {
-            panActive = false;
-            wrapEl.style.cursor = '';
-          }
-        });
+        // 拖动平移（✋ 拖动开关 / Space / Ctrl / Alt / 中键）由全局单委托引擎 Utils.installGlobalPanEngine() 统一处理，避免重渲染泄漏监听器
       }
 
       // HJF 同款 Excel 框选 + 单击选整列/整行 + Ctrl+C 直接复制选中区域
@@ -2074,6 +2051,149 @@
         }
         global._wbTableMouseUp = () => { dragMode = null; dragging = false; stopAutoScroll(); };
       }
+    },
+
+    // 全站统一拖动平移引擎（单委托零泄漏，兼容所有 .table-wrap / 辅料仓 / 劳保 / 气体 / 分页表 / 弹窗表格）
+    isPanModeEnabled() {
+      return Boolean(global.__wbPanModeEnabled);
+    },
+
+    syncPanModeButtons() {
+      if (typeof document === 'undefined') return;
+      const on = Boolean(global.__wbPanModeEnabled);
+      document.querySelectorAll('.wb-pan-btn').forEach(btn => {
+        btn.classList.toggle('is-pan', on);
+        btn.textContent = on ? '✋ 拖动' : '🖱️ 选格';
+      });
+    },
+
+    togglePanMode(forceVal, opts = {}) {
+      const next = typeof forceVal === 'boolean' ? forceVal : !global.__wbPanModeEnabled;
+      global.__wbPanModeEnabled = next;
+      if (typeof document !== 'undefined') {
+        document.body.classList.toggle('wb-pan-mode-active', next || Boolean(global.__wbSpacePanHeld));
+        this.syncPanModeButtons();
+        // 同步 3 个嵌入出库表 iframe（HJF / KPS / OST新）
+        ['wb-hjf-iframe', 'wb-kps-iframe', 'wb-ost-embed-iframe'].forEach(fid => {
+          const ifr = document.getElementById(fid);
+          if (ifr && ifr.contentWindow) {
+            try { ifr.contentWindow.postMessage({ type: 'wb-set-pan-mode', enabled: next }, '*'); } catch {}
+          }
+        });
+      }
+      if (!opts.silent) {
+        this.toast(next ? '已切换拖动平移模式' : '已切换框选复制模式', 'info');
+      }
+      return next;
+    },
+
+    installGlobalPanEngine() {
+      if (typeof document === 'undefined' || global.__wbGlobalPanInstalled) return;
+      global.__wbGlobalPanInstalled = true;
+      global.__wbPanModeEnabled = Boolean(global.__wbPanModeEnabled);
+      global.__wbSpacePanHeld = false;
+
+      const PAN_WRAP_SEL = '.table-wrap, .aux-grid-wrap, .lb-excel-wrap, .gb-xl-wrap, .gb-stage, .m1-off-wrap, #gb-ledger-scroll, #gb-queue-scroll, #ost-sm-wrap, #aux-quota-wrap, [data-wb-pan-wrap]';
+      if (!document.getElementById('wb-pan-global-style')) {
+        const st = document.createElement('style');
+        st.id = 'wb-pan-global-style';
+        st.textContent = `
+          body.wb-pan-mode-active .table-wrap, body.wb-pan-mode-active .table-wrap td, body.wb-pan-mode-active .table-wrap th,
+          body.wb-pan-mode-active .aux-grid-wrap, body.wb-pan-mode-active .aux-grid-wrap td, body.wb-pan-mode-active .aux-grid-wrap th,
+          body.wb-pan-mode-active .lb-excel-wrap, body.wb-pan-mode-active .lb-excel-wrap td, body.wb-pan-mode-active .lb-excel-wrap th,
+          body.wb-pan-mode-active .gb-xl-wrap, body.wb-pan-mode-active .gb-xl-wrap td, body.wb-pan-mode-active .gb-xl-wrap th,
+          body.wb-pan-mode-active .gb-stage, body.wb-pan-mode-active .m1-off-wrap,
+          body.wb-pan-mode-active #gb-ledger-scroll, body.wb-pan-mode-active #gb-queue-scroll,
+          body.wb-pan-mode-active #ost-sm-wrap, body.wb-pan-mode-active #aux-quota-wrap,
+          body.wb-pan-mode-active [data-wb-pan-wrap] { cursor: grab !important; }
+          body.wb-pan-grabbing, body.wb-pan-grabbing * { cursor: grabbing !important; user-select: none !important; -webkit-user-select: none !important; }
+          .wb-pan-btn.is-pan { background: #fef3c7 !important; border-color: #f59e0b !important; color: #92400e !important; font-weight: 700 !important; }
+        `;
+        document.head.appendChild(st);
+      }
+
+      const findScrollableWrap = (startEl) => {
+        let cur = startEl && startEl.closest ? startEl.closest(PAN_WRAP_SEL) : null;
+        let first = cur;
+        while (cur) {
+          if (cur.scrollWidth > cur.clientWidth + 2 || cur.scrollHeight > cur.clientHeight + 2) return cur;
+          cur = cur.parentElement && cur.parentElement.closest ? cur.parentElement.closest(PAN_WRAP_SEL) : null;
+        }
+        return first;
+      };
+
+      let panWrap = null, panStartX = 0, panStartY = 0, scrollStartL = 0, scrollStartT = 0;
+
+      const stopPan = () => {
+        if (!panWrap) return;
+        panWrap = null;
+        document.body.classList.remove('wb-pan-grabbing');
+      };
+
+      const isTypingTarget = (el) => {
+        if (!el) return false;
+        const tag = (el.tagName || '').toLowerCase();
+        return tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable;
+      };
+
+      document.addEventListener('keydown', e => {
+        if (e.code === 'Space' && !isTypingTarget(document.activeElement) && !document.querySelector('.modal-overlay[style*="flex"]')) {
+          if (!global.__wbSpacePanHeld) {
+            global.__wbSpacePanHeld = true;
+            document.body.classList.add('wb-pan-mode-active');
+          }
+          if (e.target && e.target.closest && e.target.closest(PAN_WRAP_SEL)) e.preventDefault();
+        }
+      });
+      document.addEventListener('keyup', e => {
+        if (e.code === 'Space' && global.__wbSpacePanHeld) {
+          global.__wbSpacePanHeld = false;
+          if (!global.__wbPanModeEnabled) document.body.classList.remove('wb-pan-mode-active');
+        }
+      });
+      global.addEventListener('blur', () => {
+        global.__wbSpacePanHeld = false;
+        if (!global.__wbPanModeEnabled) document.body.classList.remove('wb-pan-mode-active');
+        stopPan();
+      });
+
+      document.addEventListener('mousedown', e => {
+        if (e.button !== 0 && e.button !== 1) return;
+        const wrap = findScrollableWrap(e.target);
+        if (!wrap) return;
+        // 原生滚动条滑块点击放行
+        const rect = wrap.getBoundingClientRect();
+        if (e.clientX >= rect.left + wrap.clientWidth || e.clientY >= rect.top + wrap.clientHeight) return;
+        const wantPan = Boolean(global.__wbPanModeEnabled) || Boolean(global.__wbSpacePanHeld) || e.button === 1 || (e.button === 0 && (e.ctrlKey || e.metaKey || e.altKey));
+        if (!wantPan) return;
+        if (e.button === 0 && !e.ctrlKey && !e.metaKey && !e.altKey && e.target.closest && e.target.closest('button, input, textarea, select, option, a, label, [contenteditable="true"]')) {
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        panWrap = wrap;
+        panStartX = e.clientX;
+        panStartY = e.clientY;
+        scrollStartL = wrap.scrollLeft;
+        scrollStartT = wrap.scrollTop;
+        document.body.classList.add('wb-pan-grabbing');
+      }, true);
+
+      global.addEventListener('mousemove', e => {
+        if (!panWrap) return;
+        panWrap.scrollLeft = scrollStartL - (e.clientX - panStartX);
+        panWrap.scrollTop = scrollStartT - (e.clientY - panStartY);
+      });
+      global.addEventListener('mouseup', stopPan);
+
+      document.addEventListener('wheel', e => {
+        if (!e.shiftKey || Math.abs(e.deltaY) <= 0) return;
+        const wrap = findScrollableWrap(e.target);
+        if (!wrap || wrap.scrollWidth <= wrap.clientWidth + 2) return;
+        const prev = wrap.scrollLeft;
+        wrap.scrollLeft += e.deltaY;
+        if (wrap.scrollLeft !== prev) e.preventDefault();
+      }, { passive: false });
     },
 
     popCopyBadge(text = '✓ 已复制', x, y) {
@@ -5214,4 +5334,9 @@
     }
     return { ok: true, msg: `已恢复记忆规则：${p.rule.fromRaw} → ${p.rule.toVal}` };
   });
+  try {
+    if (typeof document !== 'undefined' && typeof Utils !== 'undefined' && typeof Utils.installGlobalPanEngine === 'function') {
+      Utils.installGlobalPanEngine();
+    }
+  } catch {}
 })(window);

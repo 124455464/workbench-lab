@@ -192,6 +192,13 @@
     }
     .wb-side-item .dot { width: 7px; height: 7px; border-radius: 50%; background: #10b981; flex: 0 0 7px; }
     .wb-side-item .dot.err { background: #ef4444; }
+    .wb-nav-badge {
+      margin-left: auto; flex: 0 0 auto; font-size: 10px; font-weight: 800; line-height: 1;
+      padding: 2px 6px; border-radius: 999px; white-space: nowrap;
+    }
+    .wb-nav-badge.danger { background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; }
+    .wb-nav-badge.warn { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
+    .wb-nav-badge.ok { background: #dcfce7; color: #166534; border: 1px solid #86efac; }
     .wb-side-item.dragging { opacity: 0.45; }
     .wb-side-item.drag-over { box-shadow: inset 0 2px 0 #2563eb; background: #eff6ff; }
     .wb-side-footer {
@@ -882,6 +889,7 @@
     </div>
     <div class="top-util-group" style="flex-wrap:nowrap;flex:0 0 auto;">
       <span id="wb-bg-pill" class="top-util-btn" title="点击跳转查看后台识别结果" style="display:none;background:rgba(37,99,235,.32);border-color:rgba(147,197,253,.5);color:#eff6ff;"></span>
+      <button type="button" id="wb-pan-btn" class="top-util-btn wb-pan-btn" title="切换拖动平移 / 框选复制">🖱️ 选格</button>
       <button type="button" id="wb-settings-btn" class="top-util-btn" title="壁纸 / 调整模式 / 格式刷 / 同步 / 账号设置">⚙️</button>
     </div>
   </header>
@@ -1157,12 +1165,12 @@
   <!-- Excel 样式保留导出引擎 (ExcelJS 本地托管) -->
   <script defer src="./vendor/exceljs.min.js"></script>
   <!-- 核心公共库 -->
-  <script src="./core_utils.js?v=20261230e"></script>
+  <script src="./core_utils.js?v=20261230f"></script>
   <script src="./wb_power_suite.js?v=20261230c"></script>
   <!-- 8 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
-  <script src="./modules/mod_hjf_embed.js?v=20261231a"></script>
-  <script src="./modules/mod_kps_embed.js?v=20261231a"></script>
-  <script src="./modules/mod_ost_embed.js?v=20261230h"></script>
+  <script src="./modules/mod_hjf_embed.js?v=20261231b"></script>
+  <script src="./modules/mod_kps_embed.js?v=20261231b"></script>
+  <script src="./modules/mod_ost_embed.js?v=20261231b"></script>
   <script src="./modules/mod_16col_yellow.js?v=20261231d"></script>
   <script src="./modules/mod_yellow_slip.js?v=20261230e"></script>
   <script src="./modules/mod_photo_check.js?v=20261229c"></script>
@@ -1172,7 +1180,7 @@
   <script src="./modules/mod_laobao.js?v=20261229c"></script>
   <script src="./vendor/hjf_logo_b64.js?v=20261222b"></script>
   <script src="./modules/mod_gas_borrow.js?v=20261230h"></script>
-  <script src="./modules/mod_aux_outbound.js?v=20261231c"></script>
+  <script src="./modules/mod_aux_outbound.js?v=20261231d"></script>
 
   <script>
     window.addEventListener('error', function (ev) {
@@ -1408,7 +1416,11 @@
             item.draggable = true;
             item.dataset.modId = id;
             item.title = '点击切换子模块｜上下拖拽可调整顺序';
-            item.innerHTML = `<span class="dot ${modErrors[id] ? 'err' : ''}"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${mod.icon} ${mod.title}</span>`;
+            const badgeObj = window._wbNavBadges && window._wbNavBadges[id];
+            const badgeHtml = (badgeObj && badgeObj.text)
+              ? `<span class="wb-nav-badge ${badgeObj.level || 'warn'}">${WB.Utils.escHtml(badgeObj.text)}</span>`
+              : '';
+            item.innerHTML = `<span class="dot ${modErrors[id] ? 'err' : ''}"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${mod.icon} ${mod.title}</span>${badgeHtml}`;
             item.onclick = () => {
               document.body.classList.remove('wb-side-open');
               switchTab(id);
@@ -4793,6 +4805,30 @@
         console.error('[LayoutModeInitError]', layoutErr);
       }
 
+      window._wbNavBadges = window._wbNavBadges || {};
+      WB.setNavBadge = function (modId, text, level) {
+        if (!modId) return;
+        if (text) window._wbNavBadges[modId] = { text: String(text), level: level || 'warn' };
+        else delete window._wbNavBadges[modId];
+        document.querySelectorAll(`.wb-side-item[data-mod-id="${modId}"]`).forEach(btn => {
+          const old = btn.querySelector('.wb-nav-badge');
+          if (old) old.remove();
+          if (text) {
+            const sp = document.createElement('span');
+            sp.className = `wb-nav-badge ${level || 'warn'}`;
+            sp.textContent = String(text);
+            btn.appendChild(sp);
+          }
+        });
+      };
+
+      const globalPanBtn = document.getElementById('wb-pan-btn');
+      if (globalPanBtn) {
+        globalPanBtn.onclick = () => {
+          if (WB.Utils && typeof WB.Utils.togglePanMode === 'function') WB.Utils.togglePanMode();
+        };
+      }
+
       try {
         renderTabs();
         switchTab(activeId);
@@ -4803,6 +4839,47 @@
           mainEl.innerHTML = `<div class="error-banner"><b>⚠️ 工作台启动异常：</b><pre style="margin:6px 0 0;font-size:12px;white-space:pre-wrap;">${(bootErr && (bootErr.stack || bootErr.message)) || bootErr}</pre></div>`;
         }
       }
+
+      // 启动时轻量检查辅料仓周一/月初待开提醒（只读状态点，不影响任何模块数据）
+      setTimeout(async () => {
+        try {
+          if (!WB.Store || !WB.Utils || typeof WB.setNavBadge !== 'function') return;
+          const saved = await WB.Store.load('aux_outbound_v1');
+          const today = WB.Utils.localTodayStr();
+          const m = String(today || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+          if (!m) return;
+          const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+          const dt = new Date(y, mo - 1, d);
+          const dow = dt.getDay();
+          const isEarlyMonth = d >= 1 && d <= 5;
+          const isMonday = dow === 1;
+          if (!isEarlyMonth && !isMonday) return;
+          const diffToMon = dow === 0 ? -6 : (1 - dow);
+          const fmt = x => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
+          const weekMon = fmt(new Date(y, mo - 1, d + diffToMon));
+          const weekSun = fmt(new Date(y, mo - 1, d + diffToMon + 6));
+          const monthKey = `${m[1]}-${m[2]}`;
+          const compId = (saved && saved.compId) || 'hjf';
+          const batches = ((saved && Array.isArray(saved.batches)) ? saved.batches : []).filter(b => b && b.compId === compId);
+          const catalog = (saved && Array.isArray(saved.catalog) && saved.catalog.length) ? saved.catalog : [];
+          const wCodes = new Set(catalog.length ? catalog.filter(x => x.cycle === 'weekly').map(x => String(x.code || '').trim()) : ['03000003120', '03000003121', '03000003149', '03000003161']);
+          const mCodes = new Set(catalog.filter(x => x.cycle !== 'weekly').map(x => String(x.code || '').trim()));
+          let monthlyDone = false, weeklyDone = false;
+          for (const b of batches) {
+            const bd = String(b.date || '');
+            const rows = Array.isArray(b.rows) ? b.rows : [];
+            if (bd.startsWith(monthKey) && rows.some(r => !mCodes.size || mCodes.has(String(r.code || '').trim()))) {
+              if (rows.some(r => !wCodes.has(String(r.code || '').trim()))) monthlyDone = true;
+            }
+            if (bd >= weekMon && bd <= weekSun && rows.some(r => wCodes.has(String(r.code || '').trim()))) weeklyDone = true;
+          }
+          const mp = isEarlyMonth && !monthlyDone;
+          const wp = isMonday && !weeklyDone;
+          if (mp && wp) WB.setNavBadge('mod_aux_outbound', '月初+周一', 'danger');
+          else if (mp) WB.setNavBadge('mod_aux_outbound', '月初', 'danger');
+          else if (wp) WB.setNavBadge('mod_aux_outbound', '周一', 'warn');
+        } catch {}
+      }, 120);
 
       if (typeof window.XLSX === 'undefined') {
         const sx = document.createElement('script');

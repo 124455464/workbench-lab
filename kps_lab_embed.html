@@ -976,6 +976,16 @@
         if (e.data && e.data.type === 'wb-wallpaper') applyParentWp(e.data.active, e.data.alpha);
         if (e.data && e.data.type === 'wb-layout') applyParentLayout(e.data.fontSize, e.data.zoom);
         if (e.data && e.data.type === 'wb-edit-mode') setHjfEditMode(!!e.data.on);
+        if (e.data && e.data.type === 'wb-set-pan-mode' && typeof panModeEnabled !== 'undefined') {
+          panModeEnabled = !!e.data.enabled;
+          document.querySelectorAll('.grid-scroll').forEach(w => w.classList.toggle('pan-mode-active', panModeEnabled));
+          document.querySelectorAll('.pan-mode-btn').forEach(btn => {
+            btn.textContent = panModeEnabled ? '✋ 拖动' : '🖱️ 选格';
+            btn.className = panModeEnabled
+              ? 'pan-mode-btn h-7 px-2.5 bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-400 font-semibold rounded-lg text-[11px]'
+              : 'pan-mode-btn h-7 px-2.5 bg-slate-50 hover:bg-slate-200 text-slate-600 border border-slate-200 font-medium rounded-lg text-[11px]';
+          });
+        }
         if (e.data && e.data.type === 'wb-dept-snap-reload') {
           (async () => {
             if (typeof loadKv !== 'function' || typeof STORAGE_KEYS === 'undefined') return;
