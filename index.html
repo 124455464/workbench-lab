@@ -117,8 +117,7 @@
     }
     .wb-side-edge-handle {
       width: 18px; height: 40px; border-radius: 0 10px 10px 0;
-      background: rgba(15, 23, 42, .12); color: rgba(15, 23, 42, .52);
-      backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
+      background: rgba(15, 23, 42, .16); color: rgba(15, 23, 42, .62);
       display: flex; align-items: center; justify-content: center;
       font-size: 14px; font-weight: 700; line-height: 1;
       border: 1px solid rgba(148, 163, 184, .42); border-left: none;
@@ -126,8 +125,8 @@
       transition: width 160ms cubic-bezier(.22,1,.36,1), background-color 160ms ease, color 160ms ease, opacity 160ms ease;
     }
     body.has-wallpaper .wb-side-edge-handle {
-      background: rgba(255, 255, 255, .18); color: rgba(255, 255, 255, .82);
-      border-color: rgba(255, 255, 255, .34);
+      background: rgba(255, 255, 255, .24); color: rgba(255, 255, 255, .88);
+      border-color: rgba(255, 255, 255, .38);
     }
     .wb-side-edge-zone:hover .wb-side-edge-handle {
       width: 22px; background: rgba(37, 99, 235, .88); color: #fff; border-color: rgba(37, 99, 235, .95);
@@ -139,25 +138,25 @@
 
     .wb-sidebar {
       position: fixed; left: 10px; top: 62px; bottom: 14px; width: 256px; z-index: 9850;
-      background: rgba(255, 255, 255, .97); border: 1px solid var(--border-strong); border-radius: 14px;
+      background: rgba(255, 255, 255, .98); border: 1px solid var(--border-strong); border-radius: 14px;
       display: flex; flex-direction: column; justify-content: space-between;
       padding: 12px 10px 12px; overflow-y: auto;
       box-shadow: 0 20px 50px -12px rgba(15, 23, 42, .32), 0 4px 14px rgba(15, 23, 42, .1);
-      transform: translateX(calc(-100% - 24px)); opacity: 0; pointer-events: none;
-      transition: transform 200ms cubic-bezier(.22, 1, .36, 1), opacity 180ms ease;
+      transform: translate3d(calc(-100% - 24px), 0, 0); opacity: 0; pointer-events: none;
+      will-change: transform, opacity;
+      transition: transform 180ms cubic-bezier(.22, 1, .36, 1), opacity 160ms ease;
     }
     body.wb-side-open .wb-sidebar {
-      transform: translateX(0); opacity: 1; pointer-events: auto;
+      transform: translate3d(0, 0, 0); opacity: 1; pointer-events: auto;
     }
     body.wb-side-pinned .wb-sidebar {
       position: sticky; left: 0; top: 52px; bottom: auto; max-height: calc(100vh - 52px);
       width: 236px; flex: 0 0 236px; border-radius: 0; border-top: none; border-bottom: none; border-left: none;
-      transform: none; opacity: 1; pointer-events: auto;
+      transform: none; opacity: 1; pointer-events: auto; will-change: auto;
       box-shadow: 2px 0 12px rgba(15, 23, 42, .05);
     }
     body.has-wallpaper .wb-sidebar {
-      background: rgba(255, 255, 255, 0.94);
-      backdrop-filter: blur(16px) saturate(140%); -webkit-backdrop-filter: blur(16px) saturate(140%);
+      background: rgba(255, 255, 255, 0.97);
     }
     .wb-side-toggle {
       display: inline-flex; align-items: center; gap: 5px;
@@ -449,7 +448,7 @@
       overflow: auto; max-height: 540px; border: 1px solid var(--border-strong);
       border-radius: var(--radius-md); background: #fff;
       box-shadow: inset 0 1px 0 rgba(15, 23, 42, .03);
-      position: relative;
+      position: relative; contain: layout style;
     }
     .table-resize-bar {
       height: 7px; margin: -2px 8px 2px; border-radius: 0 0 6px 6px;
@@ -592,8 +591,7 @@
 
     /* 统一弹窗质感 */
     .modal-overlay {
-      position: fixed; inset: 0; background: rgba(15, 23, 42, .56);
-      backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
+      position: fixed; inset: 0; background: rgba(15, 23, 42, .60);
       display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 10000;
     }
     .modal-box {
@@ -612,7 +610,7 @@
     }
     .toast {
       position: relative; overflow: hidden; pointer-events: auto; cursor: pointer;
-      background: rgba(15, 23, 42, .90); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+      background: rgba(15, 23, 42, .95);
       color: #fff; padding: 10px 16px 12px; border-radius: 12px; max-width: 420px;
       box-shadow: 0 12px 32px rgba(15, 23, 42, .26), 0 2px 8px rgba(15, 23, 42, .12);
       font-size: 12.5px; font-weight: 600; line-height: 1.4;
@@ -742,24 +740,23 @@
       background: rgba(219, 234, 254, 0.35);
       border-radius: 12px;
     }
-    body.has-wallpaper {
-      background-size: cover !important;
-      background-position: center center !important;
-      background-attachment: fixed !important;
-      background-repeat: no-repeat !important;
+    #wb-wp-layer {
+      position: fixed; inset: 0; z-index: -1; pointer-events: none; display: none;
+      background-size: cover; background-position: center center; background-repeat: no-repeat;
+      transform: translateZ(0); will-change: transform;
     }
+    body.has-wallpaper { background: transparent !important; }
+    body.has-wallpaper #wb-wp-layer { display: block; }
     /* 顶端标签栏始终保持高对比清晰可读 */
     body.has-wallpaper .nav-tabs {
-      background: rgba(15, 23, 42, 0.84);
-      backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+      background: rgba(15, 23, 42, 0.90);
       border-bottom-color: rgba(255, 255, 255, 0.14);
     }
     body.has-wallpaper .nav-tab { color: #e2e8f0; }
     body.has-wallpaper .nav-tab:hover { color: #ffffff; background: rgba(255, 255, 255, 0.14); }
     body.has-wallpaper .nav-tab.active { background: #ffffff; color: #1d4ed8; border-color: #ffffff; }
     body.has-wallpaper .wb-intro-bar {
-      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.68) * 0.48)) !important;
-      backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px);
+      background: rgba(255, 255, 255, calc(var(--wp-alpha, 0.68) * 0.56)) !important;
     }
     body.has-wallpaper .panel,
     body.has-wallpaper .unrec-box {
@@ -872,6 +869,7 @@
   </style>
 </head>
 <body>
+  <div id="wb-wp-layer" aria-hidden="true"></div>
   <header class="topbar">
     <div class="brand">
       <button type="button" id="wb-side-toggle" class="wb-side-toggle" title="鼠标划过左侧边缘或点此弹出模块分栏">☰ 导航</button>
@@ -944,7 +942,7 @@
   <button type="button" id="wb-cmd-fab" class="wb-cmd-fab">⚡ 快捷指令</button>
 
   <!-- 全站全局搜索弹窗 (Ctrl+K) -->
-  <div id="gsearch-modal" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.62);backdrop-filter:blur(4px);z-index:10020;align-items:flex-start;justify-content:center;padding-top:5vh;">
+  <div id="gsearch-modal" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.66);z-index:10020;align-items:flex-start;justify-content:center;padding-top:5vh;">
     <div style="background:#fff;border-radius:14px;width:94%;max-width:1400px;max-height:90vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,.35);">
       <div style="padding:12px 16px;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;gap:8px;background:#f8fafc;flex:0 0 auto;">
         <span style="font-size:16px;">🔍</span>
@@ -1165,7 +1163,7 @@
   <!-- Excel 样式保留导出引擎 (ExcelJS 本地托管) -->
   <script defer src="./vendor/exceljs.min.js"></script>
   <!-- 核心公共库 -->
-  <script src="./core_utils.js?v=20261230h"></script>
+  <script src="./core_utils.js?v=20261230i"></script>
   <script src="./wb_power_suite.js?v=20261230c"></script>
   <!-- 8 大独立隔离业务模块（任一模块升级或出错，其余模块 100% 不受影响） -->
   <script src="./modules/mod_hjf_embed.js?v=20261231b"></script>
@@ -1180,7 +1178,7 @@
   <script src="./modules/mod_laobao.js?v=20261229c"></script>
   <script src="./vendor/hjf_logo_b64.js?v=20261222b"></script>
   <script src="./modules/mod_gas_borrow.js?v=20261231a"></script>
-  <script src="./modules/mod_aux_outbound.js?v=20261231e"></script>
+  <script src="./modules/mod_aux_outbound.js?v=20261231f"></script>
 
   <script>
     window.addEventListener('error', function (ev) {
@@ -3854,6 +3852,7 @@
             try { ifr.contentWindow && ifr.contentWindow.postMessage({ type: 'wb-wallpaper', active, alpha }, '*'); } catch {}
           });
         };
+        const wpLayer = document.getElementById('wb-wp-layer');
         const applyWp = (cfg) => {
           curCfg = cfg || { mode: 'default', value: '', alpha: 68 };
           const a = Math.min(95, Math.max(10, Number(curCfg.alpha || 68)));
@@ -3863,16 +3862,19 @@
           if (curCfg.mode === 'image' && curCfg.value) {
             document.body.classList.add('has-wallpaper');
             document.body.style.background = '';
-            document.body.style.backgroundImage = `url("${curCfg.value}")`;
+            document.body.style.backgroundImage = '';
+            if (wpLayer) wpLayer.style.backgroundImage = `url("${curCfg.value}")`;
             syncWpToIframes(true, a);
           } else if (curCfg.mode === 'preset' && curCfg.value && curCfg.value !== 'default') {
             document.body.classList.add('has-wallpaper');
-            document.body.style.backgroundImage = curCfg.value;
+            document.body.style.backgroundImage = '';
+            if (wpLayer) wpLayer.style.backgroundImage = curCfg.value;
             syncWpToIframes(true, a);
           } else {
             document.body.classList.remove('has-wallpaper');
             document.body.style.backgroundImage = '';
             document.body.style.background = '';
+            if (wpLayer) wpLayer.style.backgroundImage = '';
             syncWpToIframes(false, 100);
           }
         };

@@ -1605,8 +1605,12 @@
   }
 
   let _auxAutoScrollRaf = null;
+  let _auxMoveRaf = 0;
   let _auxDragMode = null; // 'cell' | 'col' | 'row'
   let _auxDragGrid = null;
+  let _auxDragTbl = null;
+  let _auxDragWrap = null;
+  let _auxDragRect = null;
   let _auxLastX = 0;
   let _auxLastY = 0;
 
@@ -1615,18 +1619,19 @@
       cancelAnimationFrame(_auxAutoScrollRaf);
       _auxAutoScrollRaf = null;
     }
+    if (_auxMoveRaf) {
+      cancelAnimationFrame(_auxMoveRaf);
+      _auxMoveRaf = 0;
+    }
   }
 
   function updateAuxSelectionByPoint(clientX, clientY) {
-    if (!_auxDragMode || !_auxDragGrid || !_auxRoot) return;
-    const tbl = _auxRoot.querySelector(`#aux-${_auxDragGrid}-table`);
-    const wrap = tbl && tbl.closest ? tbl.closest('.aux-grid-wrap') : null;
-    if (!tbl || !wrap) return;
-    const rect = wrap.getBoundingClientRect();
+    if (!_auxDragMode || !_auxDragGrid || !_auxDragTbl || !_auxDragWrap) return;
+    const rect = _auxDragRect || _auxDragWrap.getBoundingClientRect();
     const px = Math.max(rect.left + 8, Math.min(rect.right - 8, clientX));
     const py = Math.max(rect.top + 8, Math.min(rect.bottom - 8, clientY));
     const el = document.elementFromPoint(px, py);
-    if (!el || !tbl.contains(el)) return;
+    if (!el || !_auxDragTbl.contains(el)) return;
     const st = selState[_auxDragGrid];
     const rows = getActiveGridRows(_auxDragGrid);
     if (!st || !rows.length) return;
@@ -1652,11 +1657,8 @@
   }
 
   function runAuxAutoScroll() {
-    if (!_auxDragMode || !_auxDragGrid || !_auxRoot) { stopAuxAutoScroll(); return; }
-    const tbl = _auxRoot.querySelector(`#aux-${_auxDragGrid}-table`);
-    const wrap = tbl && tbl.closest ? tbl.closest('.aux-grid-wrap') : null;
-    if (!wrap) { stopAuxAutoScroll(); return; }
-    const rect = wrap.getBoundingClientRect();
+    if (!_auxDragMode || !_auxDragGrid || !_auxDragWrap) { stopAuxAutoScroll(); return; }
+    const rect = _auxDragRect || _auxDragWrap.getBoundingClientRect();
     const edge = 44;
     let dx = 0, dy = 0;
     if (_auxLastX > rect.right - edge) dx = Math.min(28, Math.max(4, (_auxLastX - (rect.right - edge)) * 0.6));
@@ -1664,11 +1666,23 @@
     if (_auxLastY > rect.bottom - edge) dy = Math.min(24, Math.max(4, (_auxLastY - (rect.bottom - edge)) * 0.55));
     else if (_auxLastY < rect.top + edge + 28) dy = -Math.min(24, Math.max(4, ((rect.top + edge + 28) - _auxLastY) * 0.55));
     if (dx !== 0 || dy !== 0) {
-      wrap.scrollLeft += dx;
-      wrap.scrollTop += dy;
+      _auxDragWrap.scrollLeft += dx;
+      _auxDragWrap.scrollTop += dy;
       updateAuxSelectionByPoint(_auxLastX, _auxLastY);
     }
     _auxAutoScrollRaf = requestAnimationFrame(runAuxAutoScroll);
+  }
+
+  function onAuxDragMouseMove(e) {
+    if (!_auxDragMode) return;
+    _auxLastX = e.clientX;
+    _auxLastY = e.clientY;
+    if (!_auxMoveRaf) {
+      _auxMoveRaf = requestAnimationFrame(() => {
+        _auxMoveRaf = 0;
+        if (_auxDragMode) updateAuxSelectionByPoint(_auxLastX, _auxLastY);
+      });
+    }
   }
 
   function isAnyVisibleAuxModalOpen() {
@@ -1716,15 +1730,15 @@
     if (typeof U.registerCopyProvider === 'function') {
       U.registerCopyProvider('mod_aux_outbound', getAuxCopyPayloadForEvent);
     }
-    window.addEventListener('mousemove', e => {
-      if (!_auxDragMode) return;
-      _auxLastX = e.clientX;
-      _auxLastY = e.clientY;
-      updateAuxSelectionByPoint(e.clientX, e.clientY);
-    });
     document.addEventListener('mouseup', () => {
+      if (_auxDragMode) {
+        window.removeEventListener('mousemove', onAuxDragMouseMove);
+      }
       _auxDragMode = null;
       _auxDragGrid = null;
+      _auxDragTbl = null;
+      _auxDragWrap = null;
+      _auxDragRect = null;
       stopAuxAutoScroll();
       if (selState.work.dragging) selState.work.dragging = false;
       if (selState.today.dragging) selState.today.dragging = false;
@@ -1809,8 +1823,12 @@
     const startDrag = (mode, ev) => {
       _auxDragMode = mode;
       _auxDragGrid = grid;
+      _auxDragTbl = tbl;
+      _auxDragWrap = tbl.closest ? tbl.closest('.aux-grid-wrap') : null;
+      _auxDragRect = _auxDragWrap ? _auxDragWrap.getBoundingClientRect() : null;
       _auxLastX = ev.clientX;
       _auxLastY = ev.clientY;
+      window.addEventListener('mousemove', onAuxDragMouseMove);
       stopAuxAutoScroll();
       _auxAutoScrollRaf = requestAnimationFrame(runAuxAutoScroll);
     };
@@ -2310,7 +2328,7 @@
         .aux-tab-btn { border:1px solid transparent; border-bottom:none; border-radius:8px 8px 0 0; padding:6px 12px; font-size:12.5px; font-weight:700; background:transparent; color:#475569; cursor:pointer; }
         .aux-tab-btn.active { background:#fff; color:${cfg.accent}; border-color:#cbd5e1; margin-bottom:-1px; padding-bottom:7px; }
         .aux-ctrl-card { background:#fff; border:1px solid #e2e8f0; border-radius:10px; padding:10px 12px; }
-        .aux-grid-wrap { border:1px solid #cbd5e1; border-radius:10px; overflow:auto; max-height:calc(100vh - 280px); background:#fff; }
+        .aux-grid-wrap { border:1px solid #cbd5e1; border-radius:10px; overflow:auto; max-height:calc(100vh - 280px); background:#fff; contain:layout style; }
         .aux-excel-grid { width:100%; border-collapse:separate; border-spacing:0; font-size:12px; user-select:none; font-variant-numeric:tabular-nums; }
         .aux-excel-grid th, .aux-excel-grid td { border-right:1px solid #cbd5e1; border-bottom:1px solid #cbd5e1; white-space:nowrap; }
         .aux-excel-grid thead th { position:sticky; top:0; z-index:20; background:#1e293b; color:#fff; padding:7px 8px; border-right:1px solid #334155; border-bottom:1px solid #334155; font-weight:700; text-align:left; }

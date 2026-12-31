@@ -1809,5 +1809,20 @@ function walkJs(dir) {
   console.log('[Iron 19/19] Auxiliary warehouse HJF-panel (21 items, requisition import, 1.2.4# split, ledger sync & rollback) PASSED');
 }
 
-console.log('ALL 19 IRON-LAW REGRESSION SUITES PASSED!');
+// 20. 全站流畅度与合成层防回退守卫（禁用 background-attachment:fixed、backdrop-filter:blur 及常驻 non-passive wheel）
+{
+  const idxHtml = fs.readFileSync('index.html', 'utf8');
+  const coreSrc = fs.readFileSync('core_utils.js', 'utf8');
+  const auxSrc = fs.readFileSync('modules/mod_aux_outbound.js', 'utf8');
+  assert.ok(idxHtml.includes('id="wb-wp-layer"'), 'index.html must mount GPU-promoted #wb-wp-layer for wallpaper');
+  assert.ok(!/background-attachment\s*:\s*fixed/i.test(idxHtml), 'index.html must NOT use background-attachment: fixed');
+  assert.ok(!/backdrop-filter\s*:\s*blur\(/i.test(idxHtml), 'index.html must NOT use backdrop-filter: blur(...)');
+  assert.ok(coreSrc.includes('setShiftWheelActive'), 'core_utils.js must bind Shift+wheel dynamically');
+  assert.ok(coreSrc.includes('global.removeEventListener(\'mousemove\', onPanMove)'), 'core_utils.js must detach pan mousemove when idle');
+  assert.ok(auxSrc.includes('contain:layout style'), 'mod_aux_outbound.js .aux-grid-wrap must enable CSS containment');
+  assert.ok(auxSrc.includes('window.removeEventListener(\'mousemove\', onAuxDragMouseMove)'), 'mod_aux_outbound.js must detach drag mousemove when idle');
+  console.log('[Iron 20/20] Frame-drop & compositor guards (GPU wallpaper, no blur, lazy listeners, containment) PASSED');
+}
+
+console.log('ALL 20 IRON-LAW REGRESSION SUITES PASSED!');
 

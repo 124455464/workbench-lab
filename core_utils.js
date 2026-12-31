@@ -1847,7 +1847,7 @@
 
         const updateSelectionByPoint = (clientX, clientY) => {
           if (!dragMode || !sel || !wrapEl) return;
-          const rect = wrapEl.getBoundingClientRect();
+          const rect = dragRect || wrapEl.getBoundingClientRect();
           const px = Math.max(rect.left + 8, Math.min(rect.right - 8, clientX));
           const py = Math.max(rect.top + 8, Math.min(rect.bottom - 8, clientY));
           const el = document.elementFromPoint(px, py);
@@ -1871,9 +1871,12 @@
           }
         };
 
+        let dragRect = null;
+        let moveRaf = 0;
+
         const runAutoScroll = () => {
           if (!dragMode || !wrapEl) { stopAutoScroll(); return; }
-          const rect = wrapEl.getBoundingClientRect();
+          const rect = dragRect || wrapEl.getBoundingClientRect();
           const edge = 42;
           let dx = 0, dy = 0;
           if (lastClientX > rect.right - edge) dx = Math.min(28, Math.max(4, (lastClientX - (rect.right - edge)) * 0.6));
@@ -1893,15 +1896,24 @@
           dragging = true;
           lastClientX = ev.clientX;
           lastClientY = ev.clientY;
+          dragRect = wrapEl ? wrapEl.getBoundingClientRect() : null;
           global._wbTableMouseMove = mv => {
             if (!dragMode) return;
             lastClientX = mv.clientX;
             lastClientY = mv.clientY;
-            updateSelectionByPoint(lastClientX, lastClientY);
+            if (!moveRaf) {
+              moveRaf = requestAnimationFrame(() => {
+                moveRaf = 0;
+                if (dragMode) updateSelectionByPoint(lastClientX, lastClientY);
+              });
+            }
           };
           global._wbTableMouseUp = () => {
             dragMode = null;
             dragging = false;
+            dragRect = null;
+            global._wbTableMouseMove = null;
+            if (moveRaf) { cancelAnimationFrame(moveRaf); moveRaf = 0; }
             stopAutoScroll();
           };
           stopAutoScroll();
@@ -2110,11 +2122,39 @@
       };
 
       let panWrap = null, panStartX = 0, panStartY = 0, scrollStartL = 0, scrollStartT = 0;
+      let shiftWheelBound = false;
+
+      const onShiftWheel = e => {
+        if (!e.shiftKey || Math.abs(e.deltaY) <= 0) return;
+        const wrap = findScrollableWrap(e.target);
+        if (!wrap || wrap.scrollWidth <= wrap.clientWidth + 2) return;
+        const prev = wrap.scrollLeft;
+        wrap.scrollLeft += e.deltaY;
+        if (wrap.scrollLeft !== prev) e.preventDefault();
+      };
+
+      const setShiftWheelActive = on => {
+        if (on && !shiftWheelBound) {
+          shiftWheelBound = true;
+          document.addEventListener('wheel', onShiftWheel, { passive: false });
+        } else if (!on && shiftWheelBound) {
+          shiftWheelBound = false;
+          document.removeEventListener('wheel', onShiftWheel, { passive: false });
+        }
+      };
+
+      const onPanMove = e => {
+        if (!panWrap) return;
+        panWrap.scrollLeft = scrollStartL - (e.clientX - panStartX);
+        panWrap.scrollTop = scrollStartT - (e.clientY - panStartY);
+      };
 
       const stopPan = () => {
         if (!panWrap) return;
         panWrap = null;
         document.body.classList.remove('wb-pan-grabbing');
+        global.removeEventListener('mousemove', onPanMove);
+        global.removeEventListener('mouseup', stopPan);
       };
 
       const isTypingTarget = (el) => {
@@ -2124,6 +2164,7 @@
       };
 
       document.addEventListener('keydown', e => {
+        if (e.key === 'Shift') setShiftWheelActive(true);
         if (e.code === 'Space' && !isTypingTarget(document.activeElement) && !document.querySelector('.modal-overlay[style*="flex"]')) {
           if (!global.__wbSpacePanHeld) {
             global.__wbSpacePanHeld = true;
@@ -2133,12 +2174,14 @@
         }
       });
       document.addEventListener('keyup', e => {
+        if (e.key === 'Shift') setShiftWheelActive(false);
         if (e.code === 'Space' && global.__wbSpacePanHeld) {
           global.__wbSpacePanHeld = false;
           if (!global.__wbPanModeEnabled) document.body.classList.remove('wb-pan-mode-active');
         }
       });
       global.addEventListener('blur', () => {
+        setShiftWheelActive(false);
         global.__wbSpacePanHeld = false;
         if (!global.__wbPanModeEnabled) document.body.classList.remove('wb-pan-mode-active');
         stopPan();
@@ -2164,23 +2207,9 @@
         scrollStartL = wrap.scrollLeft;
         scrollStartT = wrap.scrollTop;
         document.body.classList.add('wb-pan-grabbing');
+        global.addEventListener('mousemove', onPanMove);
+        global.addEventListener('mouseup', stopPan);
       }, true);
-
-      global.addEventListener('mousemove', e => {
-        if (!panWrap) return;
-        panWrap.scrollLeft = scrollStartL - (e.clientX - panStartX);
-        panWrap.scrollTop = scrollStartT - (e.clientY - panStartY);
-      });
-      global.addEventListener('mouseup', stopPan);
-
-      document.addEventListener('wheel', e => {
-        if (!e.shiftKey || Math.abs(e.deltaY) <= 0) return;
-        const wrap = findScrollableWrap(e.target);
-        if (!wrap || wrap.scrollWidth <= wrap.clientWidth + 2) return;
-        const prev = wrap.scrollLeft;
-        wrap.scrollLeft += e.deltaY;
-        if (wrap.scrollLeft !== prev) e.preventDefault();
-      }, { passive: false });
 
       if (!global._wbGlobalCopyBound) {
         global._wbGlobalCopyBound = true;
