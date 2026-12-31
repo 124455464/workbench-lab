@@ -1526,11 +1526,13 @@ function walkJs(dir) {
   vm.createContext(auxCtx);
   const inst = auxSrc.replace(
     'WB.register({',
-    'window.__AUX_TEST__ = { DEFAULT_CATALOG, COMPANY_CFG, splitIntoFour, buildDraftRows, buildItemRemark, normCode, cloneDefaultCatalog }; WB.register({'
+    'window.__AUX_TEST__ = { DEFAULT_CATALOG, COMPANY_CFG, splitIntoFour, splitIntoN, parseFurnaceListFromRemark, parsePackInfoFromRemark, parseRequisitionMatrix, allocateByWeights, buildDraftRows, buildItemRemark, normCode, cloneDefaultCatalog }; WB.register({'
   );
   vm.runInContext(inst, auxCtx, { filename: 'modules/mod_aux_outbound.js' });
   const A = auxCtx.window.__AUX_TEST__;
 
+  assert.ok(auxSrc.includes('1. 工作台') && auxSrc.includes('2. 今日') && auxSrc.includes('3. 底表') && auxSrc.includes('4. 配额库'), 'must render HJF-style 4 tabs');
+  assert.ok(auxSrc.includes('aux-excel-grid') && auxSrc.includes('aux-paste-req') && auxSrc.includes('handleIncomingFiles'), 'must support HJF-style editable grid and requisition import/paste/drop');
   assert.strictEqual(A.DEFAULT_CATALOG.length, 21, 'catalog must contain all 21 items from image 1');
   assert.strictEqual(A.DEFAULT_CATALOG.filter(x => x.cycle === 'weekly').length, 4, 'must have 4 weekly yellow items');
   assert.strictEqual(A.DEFAULT_CATALOG.filter(x => x.cycle === 'monthly').length, 17, 'must have 17 monthly blue items');
@@ -1542,7 +1544,7 @@ function walkJs(dir) {
   assert.strictEqual(dmj.factor.hjf, 1.2, '脱模剂 HJF must be 1.2 ton/bag');
   assert.strictEqual(dmj.factor.kps, 1.3, '脱模剂 KPS must be 1.3 ton/bag');
 
-  // 均衡整数自动拆分校验
+  // 均衡整数自动拆分校验（4炉与3炉）
   assert.strictEqual(Array.from(A.splitIntoFour(84)).join(','), '21,21,21,21');
   assert.strictEqual(Array.from(A.splitIntoFour(75)).join(','), '19,19,19,18');
   assert.strictEqual(Array.from(A.splitIntoFour(50)).join(','), '13,13,12,12');
@@ -1551,8 +1553,40 @@ function walkJs(dir) {
   assert.strictEqual(Array.from(A.splitIntoFour(25)).join(','), '7,6,6,6');
   assert.strictEqual(Array.from(A.splitIntoFour(90)).join(','), '23,23,22,22');
   assert.strictEqual(Array.from(A.splitIntoFour(1)).join(','), '1,0,0,0');
+  assert.strictEqual(Array.from(A.splitIntoN(50, 3)).join(','), '17,17,16');
+  assert.strictEqual(Array.from(A.allocateByWeights(67.5, [17, 17, 16])).join(','), '22.95,22.95,21.6');
   const dec = Array.from(A.splitIntoFour(181.3));
   assert.strictEqual(Math.round(dec.reduce((s, x) => s + x, 0) * 1000) / 1000, 181.3, 'decimal split sum must stay exact');
+
+  // 实单解析回归：10 列无表头领料单（含 1.2.4# 跳3号炉、67.5吨/50包比例拆、60袋两周使用量、3号炉烘炉新物资兰炭大料）
+  const parsedReal = A.parseRequisitionMatrix([
+    ['2026.12.25', '李广', '辅料仓', '05000126897', '快速测温热电偶', '快速测温热电偶\\KZ 单支 L=600mm 大纸管 Φ4 KV602P 0~1800℃', '个', '2200', '1.2.3.4#炉生产使用 （44箱）', ''],
+    ['2026.12.30', '李广', '辅料仓', '03000003209', '兰炭大料', '兰炭大料\\30-70mm', '吨', '40', '3号炉烘炉使用（大修物资）', ''],
+    ['2026.12.30', '李广', '辅料仓', '03000003120', '电极糊', '电极糊', '吨', '75', '1.2.4#炉生产使用 （75包）', ''],
+    ['2026.12.30', '李广', '辅料仓', '03000003121', '脱模剂', '脱模剂', '吨', '67.5', '1.2.4#炉生产使用 （50包）', ''],
+    ['2026.12.30', '李广', '辅料仓', '03000003149', '镁质炮泥', '镁质炮泥', '吨', '60', '1.2.4#炉生产使用 （60袋）', '两周使用量']
+  ], { compId: 'hjf', ws: A.COMPANY_CFG.hjf.workshops[0], date: '2026-12-30', catalog: A.cloneDefaultCatalog() });
+  assert.strictEqual(parsedReal.rows.length, 11, '1+1+3+3+3 = 11 rows from real 5-line requisition slip');
+  assert.strictEqual(parsedReal.newItems.length, 1, 'must detect 兰炭大料 03000003209 as new item');
+  const tcRow = Array.from(parsedReal.rows).find(r => r.code === '05000126897');
+  assert.strictEqual(tcRow.date, '2026-12-25');
+  assert.strictEqual(tcRow.qty, '2200');
+  assert.strictEqual(tcRow.warehouse, '辅料仓长期资产领用');
+  assert.ok(tcRow.remark.includes('44箱') && tcRow.subject === '');
+  const ltRow = Array.from(parsedReal.rows).find(r => r.code === '03000003209');
+  assert.strictEqual(ltRow.line, '冶炼3号炉');
+  assert.strictEqual(ltRow.usage, '大宗物资出库');
+  assert.ok(ltRow.remark.includes('大修物资') && ltRow.subject === '');
+  const djRows = Array.from(parsedReal.rows).filter(r => r.code === '03000003120');
+  assert.strictEqual(djRows.map(r => r.line).join(','), '冶炼1号炉,冶炼2号炉,冶炼4号炉');
+  assert.strictEqual(djRows.map(r => r.qty).join(','), '25,25,25');
+  const tmRows = Array.from(parsedReal.rows).filter(r => r.code === '03000003121');
+  assert.strictEqual(tmRows.map(r => r.line).join(','), '冶炼1号炉,冶炼2号炉,冶炼4号炉');
+  assert.strictEqual(tmRows.map(r => r.qty).join(','), '22.95,22.95,21.6');
+  assert.strictEqual(tmRows[0].remark, '1号炉生产使用 17包 共50包 周用量 2026-12-30');
+  const mzRows = Array.from(parsedReal.rows).filter(r => r.code === '03000003149');
+  assert.strictEqual(mzRows.map(r => r.qty).join(','), '20,20,20');
+  assert.ok(mzRows[0].remark.includes('20袋 共60袋 两周使用量 2026-12-30'));
 
   // HJF 电炉二车间（5~8号炉）：电极糊 84包/周 + 铸铁模 100个/月 + 铁口钻头Φ36 100个/月 + 吹氧管Φ16 2捆/月
   const hjfF2Rows = A.buildDraftRows({
@@ -1605,7 +1639,7 @@ function walkJs(dir) {
   assert.ok(Array.from(kpsF3Rows).every(r => r.project === 'KP999999999NT9999' && r.usage === '大宗物资出库' && r.subject === ''));
   assert.strictEqual(kpsF3Rows[0].remark, '9号炉生产使用 13包 共50包 周用量 2026-12-31');
 
-  // 端到端异步回归：入总账核扣 -> 防重复双击 -> 撤回回滚库存 -> 垃圾桶恢复 -> HJF/KPS 总账物理隔离
+  // 端到端异步回归：领料单导入更新配额 -> 入总账核扣 -> 防重复双击 -> 撤回回滚库存 -> 垃圾桶恢复 -> HJF/KPS 总账物理隔离
   const dbStore = {
     HJF_Ledger_DB_v292: { hjf_stock_base_v1: [{ code: '03000003120', baseQty: 100, name: '电极糊', unit: '吨' }], hjf_master_records_v292: [] },
     KPS_Ledger_DB_v1: { kps_stock_base_v1: [{ code: '03000003121', baseQty: 200, name: '脱模剂', unit: '吨' }], kps_master_records_v1: [] }
@@ -1665,30 +1699,37 @@ function walkJs(dir) {
   vm.createContext(e2eCtx);
   const instE2E = auxSrc.replace(
     'WB.register({',
-    'window.__AUX_E2E__ = { state, commitCurrentDraft, rollbackBatch, restoreBatchFromTrash, refreshLiveStock }; WB.register({'
+    'window.__AUX_E2E__ = { state, applyParsedRequisition, parseRequisitionMatrix, buildDraftRows, COMPANY_CFG, commitCurrentDraft, rollbackBatch, restoreBatchFromTrash, refreshLiveStock }; WB.register({'
   );
   vm.runInContext(instE2E, e2eCtx, { filename: 'modules/mod_aux_outbound.js' });
   const E = e2eCtx.window.__AUX_E2E__;
   E.state.compId = 'hjf';
   E.state.wsByComp.hjf = 'f2';
   E.state.date = '2026-12-31';
-  E.state.selectedByWs['hjf:f2'] = { '03000003120': true };
+  E.state.syncQuotaOnImport = true;
+  const imp = E.parseRequisitionMatrix([
+    ['2026.12.31', '葛继伟', '辅料仓', '03000003120', '电极糊', '电极糊', '吨', '84', '5.6.7.8#炉生产使用 （84包）', ''],
+    ['2026.12.31', '葛继伟', '辅料仓', '03000003209', '兰炭大料', '兰炭大料\\30-70mm', '吨', '40', '6号炉烘炉使用（大修物资）', '']
+  ], { compId: 'hjf', ws: E.COMPANY_CFG.hjf.workshops[1], date: '2026-12-31', catalog: E.state.catalog });
+  E.applyParsedRequisition(imp, 'replace');
+  assert.strictEqual(E.state.catalog.length, 22, 'applyParsedRequisition must sync new item 兰炭大料 into catalog');
+  assert.strictEqual(E.state.workRowsByComp.hjf.length, 5, '4 rows 电极糊 + 1 row 兰炭大料');
   await E.commitCurrentDraft();
-  assert.strictEqual(dbStore.HJF_Ledger_DB_v292.hjf_master_records_v292.length, 4, 'HJF commit must write 4 split rows');
+  assert.strictEqual(dbStore.HJF_Ledger_DB_v292.hjf_master_records_v292.length, 5, 'HJF commit must write 5 worktable rows');
   assert.strictEqual(dbStore.KPS_Ledger_DB_v1.kps_master_records_v1.length, 0, 'HJF commit must NOT touch KPS ledger');
   assert.strictEqual(E.state.stockCache.hjf.map.get('03000003120').liveQty, 16, '100 - 84 = 16 live stock after commit');
   await E.commitCurrentDraft();
-  assert.strictEqual(dbStore.HJF_Ledger_DB_v292.hjf_master_records_v292.length, 4, 'duplicate commit must be blocked');
+  assert.strictEqual(dbStore.HJF_Ledger_DB_v292.hjf_master_records_v292.length, 5, 'duplicate commit must be blocked');
   const bId = E.state.batches[0].id;
   await E.rollbackBatch(bId, true);
   assert.strictEqual(dbStore.HJF_Ledger_DB_v292.hjf_master_records_v292.length, 0, 'rollback must remove committed rows');
   assert.strictEqual(E.state.stockCache.hjf.map.get('03000003120').liveQty, 100, 'rollback must restore live stock to 100');
   assert.strictEqual(trashed.length, 1, 'rollback must push batch to WB.Trash');
   await E.restoreBatchFromTrash(trashed[0], { jump: false });
-  assert.strictEqual(dbStore.HJF_Ledger_DB_v292.hjf_master_records_v292.length, 4, 'trash restore must re-add rows');
+  assert.strictEqual(dbStore.HJF_Ledger_DB_v292.hjf_master_records_v292.length, 5, 'trash restore must re-add rows');
   assert.strictEqual(E.state.stockCache.hjf.map.get('03000003120').liveQty, 16, 'trash restore must re-deduct stock');
 
-  console.log('[Iron 19/19] Auxiliary warehouse outbound (HJF/KPS 21 items, 4-furnace split, blank subject, ledger sync & rollback) PASSED');
+  console.log('[Iron 19/19] Auxiliary warehouse HJF-panel (21 items, requisition import, 1.2.4# split, ledger sync & rollback) PASSED');
 }
 
 console.log('ALL 19 IRON-LAW REGRESSION SUITES PASSED!');

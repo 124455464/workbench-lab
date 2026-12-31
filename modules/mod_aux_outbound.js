@@ -1,14 +1,15 @@
 /**
- * 模块：辅料仓出库（归属「1. 日常开单」，支持 HJF / KPS 双公司）
- * 规则：
- * - 固定 21 项生产辅材目录（17 项蓝色按月 / 4 项黄色按周），黄沙编码补前导 0 -> 05000013201。
- * - 脱模剂包装系数按公司区分：HJF 1.2 吨/包，KPS 1.3 吨/包。
- * - 生产领用（7 项默认，可逐项切换）：1 份拆 4 炉（HJF 电炉一 1~4 / 电炉二 5~8；KPS 电炉三 9~12 / 电炉四 13~16 / 电炉五 17~20），
- *   使用位置「大宗物资出库」，收支项目留空，项目号与 HJF/KPS 主出库规则一致；备注格式：X号炉生产使用 X包 共XX包 周/月用量 YYYY-MM-DD。
- * - 长期资产（11 项）与普通辅料（3 项）：默认 1 行，收支项目留空；包装单位存在时写 X包/捆，单位为 个/把/纯吨 时不写包数。
- * - 除不尽总包数默认均衡整数自动分配（如 84->21/21/21/21，75->19/19/19/18，25->7/6/6/6），且支持逐炉手改实时重算。
- * - 入账直接写入 HJF_Ledger_DB_v292 / KPS_Ledger_DB_v1 主总账并自动扣减实时现存量（支持批次回滚与 30 天回收站）。
- * - 隔离边界：不改动 hjf_lab_embed.html / kps_lab_embed.html 既有导入核算规则；仅同步读取其现存量与回写总账。
+ * 模块：辅料仓出库（HJF 出库面板风格 · 归属「1. 日常开单」，支持 HJF / KPS 双公司）
+ * 设计与隔离边界：
+ * - 面板完全对齐 HJF 出库核算：顶部蓝/青横幅 + 4 页签（1.工作台 / 2.今日 / 3.底表 / 4.配额库）+ 领料单导入/粘贴栏 + 14列可编辑深色表头网格。
+ * - 默认预装第一张图 21 项辅料仓物资目录（17 项蓝色按月 / 4 项黄色按周），黄沙编码自动补前导 0 -> 05000013201。
+ * - 脱模剂包装系数按公司区分：HJF 1.2 吨/包，KPS 1.3 吨/包；导入领料单时以单据实发数量为准，按炉号比例精准分配。
+ * - 领料单智能解析（Excel / 粘贴文本均通吃）：兼容无表头 10 列格式（日期/领料人/仓库/编码/名称/长名称/单位/数量/备注/补充备注）与标准表头；
+ *   自动识别精确炉号（如 1.2.4#炉 -> 3 炉拆分、3号炉 -> 单炉、1.2.3.4#炉 -> 4 炉）、包/袋/箱/托/捆数、两周/周/月用量、烘炉/大修物资，
+ *   支持自动同步更新配额库默认数量及收录新物资。
+ * - 生产领用拆炉行使用位置固定「大宗物资出库」、收支项目全部留空；常规/长期物资收支项目亦留空；项目号与 HJF/KPS 主出库一致。
+ * - 加入总账直接写入 HJF_Ledger_DB_v292 / KPS_Ledger_DB_v1 主总账并实时核扣现存量，支持批次回滚、30 天回收站与 Ctrl+Z/Y 撤回重做。
+ * - 严格隔离：不改动 hjf_lab_embed.html / kps_lab_embed.html 既有导入核算规则。
  */
 (function () {
   'use strict';
@@ -20,11 +21,18 @@
     '车间', '领料人', '仓库', '物料编码', '物资名称', '数量', '单位',
     '实际项目号', '生产线', '使用位置', '收支项目', '备注', '自取/补单', '特殊情况'
   ];
+  const ROW_KEYS_14 = [
+    'dept', 'person', 'warehouse', 'code', 'name', 'qty', 'unit',
+    'project', 'line', 'usage', 'subject', 'remark', 'pickup', 'special'
+  ];
+  const COL_MIN_W = [102, 128, 124, 108, 118, 68, 52, 146, 98, 108, 72, 230, 74, 120];
 
   const COMPANY_CFG = {
     hjf: {
       id: 'hjf',
       label: 'HJF',
+      bannerBg: 'linear-gradient(90deg, #1e40af, #2563eb)',
+      accent: '#1d4ed8',
       project: 'HF999999999NT9999',
       defaultLine: '镍铁冶炼共用',
       dbName: 'HJF_Ledger_DB_v292',
@@ -40,6 +48,8 @@
     kps: {
       id: 'kps',
       label: 'KPS',
+      bannerBg: 'linear-gradient(90deg, #0f766e, #0d9488)',
+      accent: '#0f766e',
       project: 'KP999999999NT9999',
       defaultLine: '公用',
       dbName: 'KPS_Ledger_DB_v1',
@@ -55,40 +65,35 @@
     }
   };
 
-  // 默认 21 项辅料仓物资目录（源自生产辅材常用物资配送表）
+  // 默认 21 项辅料仓物资目录（源自第一张图《生产辅材各车间常用物资每周配送表》）
   const DEFAULT_CATALOG = [
-    { seq: 1,  code: '05000013586', name: '铁口钻头Φ36',   unit: '个', cycle: 'monthly', cat: 'long',   split4: false, packUnit: '',   factor: { hjf: 1,    kps: 1    }, defQty: { f1: 140,  f2: 100,   f3: 0, f4: 0, f5: 0 }, specNote: '',                       special: '' },
-    { seq: 2,  code: '05000099795', name: '铁口钻头Φ42',   unit: '个', cycle: 'monthly', cat: 'long',   split4: false, packUnit: '',   factor: { hjf: 1,    kps: 1    }, defQty: { f1: 100,  f2: 200,   f3: 0, f4: 0, f5: 0 }, specNote: '',                       special: '' },
-    { seq: 3,  code: '05000013590', name: '渣口钻头Φ52',   unit: '个', cycle: 'monthly', cat: 'long',   split4: false, packUnit: '',   factor: { hjf: 1,    kps: 1    }, defQty: { f1: 0,    f2: 0,     f3: 0, f4: 0, f5: 0 }, specNote: '',                       special: '' },
-    { seq: 4,  code: '05000013589', name: '渣口钻头Φ60',   unit: '个', cycle: 'monthly', cat: 'long',   split4: false, packUnit: '',   factor: { hjf: 1,    kps: 1    }, defQty: { f1: 10,   f2: 6,     f3: 0, f4: 0, f5: 0 }, specNote: '',                       special: '' },
-    { seq: 5,  code: '05000013588', name: '渣口钻头Φ70',   unit: '个', cycle: 'monthly', cat: 'long',   split4: false, packUnit: '',   factor: { hjf: 1,    kps: 1    }, defQty: { f1: 0,    f2: 0,     f3: 0, f4: 0, f5: 0 }, specNote: '',                       special: '' },
-    { seq: 6,  code: '05000099793', name: '渣口钻头Φ80',   unit: '个', cycle: 'monthly', cat: 'long',   split4: false, packUnit: '',   factor: { hjf: 1,    kps: 1    }, defQty: { f1: 20,   f2: 0,     f3: 0, f4: 0, f5: 0 }, specNote: '',                       special: '' },
-    { seq: 7,  code: '05000090788', name: '渣口钻头Φ90',   unit: '个', cycle: 'monthly', cat: 'long',   split4: false, packUnit: '',   factor: { hjf: 1,    kps: 1    }, defQty: { f1: 100,  f2: 200,   f3: 0, f4: 0, f5: 0 }, specNote: '',                       special: '' },
-    { seq: 8,  code: '09000019678', name: '铁口钻杆',       unit: '个', cycle: 'monthly', cat: 'long',   split4: false, packUnit: '',   factor: { hjf: 1,    kps: 1    }, defQty: { f1: 24,   f2: 16,    f3: 0, f4: 0, f5: 0 }, specNote: '',                       special: '' },
-    { seq: 9,  code: '05000112675', name: '渣口钻杆',       unit: '个', cycle: 'monthly', cat: 'long',   split4: false, packUnit: '',   factor: { hjf: 1,    kps: 1    }, defQty: { f1: 56,   f2: 80,    f3: 0, f4: 0, f5: 0 }, specNote: '',                       special: '' },
-    { seq: 10, code: '03000003120', name: '电极糊',         unit: '吨', cycle: 'weekly',  cat: 'prod',   split4: true,  packUnit: '包', factor: { hjf: 1,    kps: 1    }, defQty: { f1: 75,   f2: 84,    f3: 0, f4: 0, f5: 0 }, specNote: '1吨/包',                 special: 'P8' },
+    { seq: 1,  code: '05000013586', name: '铁口钻头Φ36',   unit: '个', cycle: 'monthly', cat: 'long',   split4: false, packUnit: '',   factor: { hjf: 1,    kps: 1    }, defQty: { f1: 140,  f2: 100,   f3: 0, f4: 0, f5: 0 }, specNote: '',                         special: '' },
+    { seq: 2,  code: '05000099795', name: '铁口钻头Φ42',   unit: '个', cycle: 'monthly', cat: 'long',   split4: false, packUnit: '',   factor: { hjf: 1,    kps: 1    }, defQty: { f1: 100,  f2: 200,   f3: 0, f4: 0, f5: 0 }, specNote: '',                         special: '' },
+    { seq: 3,  code: '05000013590', name: '渣口钻头Φ52',   unit: '个', cycle: 'monthly', cat: 'long',   split4: false, packUnit: '',   factor: { hjf: 1,    kps: 1    }, defQty: { f1: 0,    f2: 0,     f3: 0, f4: 0, f5: 0 }, specNote: '',                         special: '' },
+    { seq: 4,  code: '05000013589', name: '渣口钻头Φ60',   unit: '个', cycle: 'monthly', cat: 'long',   split4: false, packUnit: '',   factor: { hjf: 1,    kps: 1    }, defQty: { f1: 10,   f2: 6,     f3: 0, f4: 0, f5: 0 }, specNote: '',                         special: '' },
+    { seq: 5,  code: '05000013588', name: '渣口钻头Φ70',   unit: '个', cycle: 'monthly', cat: 'long',   split4: false, packUnit: '',   factor: { hjf: 1,    kps: 1    }, defQty: { f1: 0,    f2: 0,     f3: 0, f4: 0, f5: 0 }, specNote: '',                         special: '' },
+    { seq: 6,  code: '05000099793', name: '渣口钻头Φ80',   unit: '个', cycle: 'monthly', cat: 'long',   split4: false, packUnit: '',   factor: { hjf: 1,    kps: 1    }, defQty: { f1: 20,   f2: 0,     f3: 0, f4: 0, f5: 0 }, specNote: '',                         special: '' },
+    { seq: 7,  code: '05000090788', name: '渣口钻头Φ90',   unit: '个', cycle: 'monthly', cat: 'long',   split4: false, packUnit: '',   factor: { hjf: 1,    kps: 1    }, defQty: { f1: 100,  f2: 200,   f3: 0, f4: 0, f5: 0 }, specNote: '',                         special: '' },
+    { seq: 8,  code: '09000019678', name: '铁口钻杆',       unit: '个', cycle: 'monthly', cat: 'long',   split4: false, packUnit: '',   factor: { hjf: 1,    kps: 1    }, defQty: { f1: 24,   f2: 16,    f3: 0, f4: 0, f5: 0 }, specNote: '',                         special: '' },
+    { seq: 9,  code: '05000112675', name: '渣口钻杆',       unit: '个', cycle: 'monthly', cat: 'long',   split4: false, packUnit: '',   factor: { hjf: 1,    kps: 1    }, defQty: { f1: 56,   f2: 80,    f3: 0, f4: 0, f5: 0 }, specNote: '',                         special: '' },
+    { seq: 10, code: '03000003120', name: '电极糊',         unit: '吨', cycle: 'weekly',  cat: 'prod',   split4: true,  packUnit: '包', factor: { hjf: 1,    kps: 1    }, defQty: { f1: 75,   f2: 84,    f3: 0, f4: 0, f5: 0 }, specNote: '1吨/包',                   special: 'P8' },
     { seq: 11, code: '03000003121', name: '脱模剂',         unit: '吨', cycle: 'weekly',  cat: 'prod',   split4: true,  packUnit: '包', factor: { hjf: 1.2,  kps: 1.3  }, defQty: { f1: 50,   f2: 60,    f3: 0, f4: 0, f5: 0 }, specNote: 'HJF:1.2吨/包 KPS:1.3吨/包', special: '' },
-    { seq: 12, code: '03000003150', name: '铁沟料',         unit: '吨', cycle: 'monthly', cat: 'prod',   split4: true,  packUnit: '包', factor: { hjf: 1.1,  kps: 1.1  }, defQty: { f1: 11,   f2: 0,     f3: 0, f4: 0, f5: 0 }, specNote: '1.1吨/包',               special: '' },
-    { seq: 13, code: '05000123242', name: '吹氧管Φ16',     unit: '米', cycle: 'monthly', cat: 'long',   split4: false, packUnit: '捆', factor: { hjf: 2520, kps: 2520 }, defQty: { f1: 8,    f2: 2,     f3: 0, f4: 0, f5: 0 }, specNote: '2520米/捆',              special: '一捆2.44吨2520米' },
-    { seq: 14, code: '05000046870', name: '圆钢Φ20',       unit: '吨', cycle: 'monthly', cat: 'normal', split4: false, packUnit: '捆', factor: { hjf: 3.02, kps: 3.02 }, defQty: { f1: 8,    f2: 2,     f3: 0, f4: 0, f5: 0 }, specNote: '3.02吨/捆',              special: '' },
-    { seq: 15, code: '03000003126', name: '铸铁模',         unit: '个', cycle: 'monthly', cat: 'prod',   split4: true,  packUnit: '',   factor: { hjf: 1,    kps: 1    }, defQty: { f1: 90,   f2: 100,   f3: 0, f4: 0, f5: 0 }, specNote: '每框架/5T/48个',         special: '' },
-    { seq: 16, code: '03000003149', name: '镁质炮泥',       unit: '吨', cycle: 'weekly',  cat: 'prod',   split4: true,  packUnit: '包', factor: { hjf: 1,    kps: 1    }, defQty: { f1: 30,   f2: 27,    f3: 0, f4: 0, f5: 0 }, specNote: '1吨/包',                 special: '' },
-    { seq: 17, code: '03000003118', name: '绿泥',           unit: '吨', cycle: 'monthly', cat: 'prod',   split4: true,  packUnit: '托', factor: { hjf: 1.2,  kps: 1.2  }, defQty: { f1: 4,    f2: 4,     f3: 0, f4: 0, f5: 0 }, specNote: '1.2吨/托',               special: '' },
-    { seq: 18, code: '03000003161', name: '保温碳化稻壳',   unit: '吨', cycle: 'weekly',  cat: 'prod',   split4: true,  packUnit: '包', factor: { hjf: 0.4,  kps: 0.4  }, defQty: { f1: 2,    f2: 1,     f3: 0, f4: 0, f5: 0 }, specNote: '0.4吨/包',               special: '' },
-    { seq: 19, code: '05000013201', name: '黄沙',           unit: '吨', cycle: 'monthly', cat: 'normal', split4: false, packUnit: '',   factor: { hjf: 1,    kps: 1    }, defQty: { f1: 220,  f2: 181.3, f3: 0, f4: 0, f5: 0 }, specNote: '',                       special: '' },
-    { seq: 20, code: '05000126897', name: '快速测温热电偶', unit: '个', cycle: 'monthly', cat: 'long',   split4: false, packUnit: '',   factor: { hjf: 1,    kps: 1    }, defQty: { f1: 2200, f2: 2400,  f3: 0, f4: 0, f5: 0 }, specNote: '',                       special: '' },
-    { seq: 21, code: '05000043557', name: '铁锹方头',       unit: '把', cycle: 'monthly', cat: 'normal', split4: false, packUnit: '',   factor: { hjf: 1,    kps: 1    }, defQty: { f1: 48,   f2: 48,    f3: 0, f4: 0, f5: 0 }, specNote: '',                       special: '' }
+    { seq: 12, code: '03000003150', name: '铁沟料',         unit: '吨', cycle: 'monthly', cat: 'prod',   split4: true,  packUnit: '包', factor: { hjf: 1.1,  kps: 1.1  }, defQty: { f1: 11,   f2: 0,     f3: 0, f4: 0, f5: 0 }, specNote: '1.1吨/包',                 special: '' },
+    { seq: 13, code: '05000123242', name: '吹氧管Φ16',     unit: '米', cycle: 'monthly', cat: 'long',   split4: false, packUnit: '捆', factor: { hjf: 2520, kps: 2520 }, defQty: { f1: 8,    f2: 2,     f3: 0, f4: 0, f5: 0 }, specNote: '2520米/捆',                special: '一捆2.44吨2520米' },
+    { seq: 14, code: '05000046870', name: '圆钢Φ20',       unit: '吨', cycle: 'monthly', cat: 'normal', split4: false, packUnit: '捆', factor: { hjf: 3.02, kps: 3.02 }, defQty: { f1: 8,    f2: 2,     f3: 0, f4: 0, f5: 0 }, specNote: '3.02吨/捆',                special: '' },
+    { seq: 15, code: '03000003126', name: '铸铁模',         unit: '个', cycle: 'monthly', cat: 'prod',   split4: true,  packUnit: '',   factor: { hjf: 1,    kps: 1    }, defQty: { f1: 90,   f2: 100,   f3: 0, f4: 0, f5: 0 }, specNote: '每框架/5T/48个',           special: '' },
+    { seq: 16, code: '03000003149', name: '镁质炮泥',       unit: '吨', cycle: 'weekly',  cat: 'prod',   split4: true,  packUnit: '包', factor: { hjf: 1,    kps: 1    }, defQty: { f1: 30,   f2: 27,    f3: 0, f4: 0, f5: 0 }, specNote: '1吨/包',                   special: '' },
+    { seq: 17, code: '03000003118', name: '绿泥',           unit: '吨', cycle: 'monthly', cat: 'prod',   split4: true,  packUnit: '托', factor: { hjf: 1.2,  kps: 1.2  }, defQty: { f1: 4,    f2: 4,     f3: 0, f4: 0, f5: 0 }, specNote: '1.2吨/托',                 special: '' },
+    { seq: 18, code: '03000003161', name: '保温碳化稻壳',   unit: '吨', cycle: 'weekly',  cat: 'prod',   split4: true,  packUnit: '包', factor: { hjf: 0.4,  kps: 0.4  }, defQty: { f1: 2,    f2: 1,     f3: 0, f4: 0, f5: 0 }, specNote: '0.4吨/包',                 special: '' },
+    { seq: 19, code: '05000013201', name: '黄沙',           unit: '吨', cycle: 'monthly', cat: 'normal', split4: false, packUnit: '',   factor: { hjf: 1,    kps: 1    }, defQty: { f1: 220,  f2: 181.3, f3: 0, f4: 0, f5: 0 }, specNote: '',                         special: '' },
+    { seq: 20, code: '05000126897', name: '快速测温热电偶', unit: '个', cycle: 'monthly', cat: 'long',   split4: false, packUnit: '',   factor: { hjf: 1,    kps: 1    }, defQty: { f1: 2200, f2: 2400,  f3: 0, f4: 0, f5: 0 }, specNote: '',                         special: '' },
+    { seq: 21, code: '05000043557', name: '铁锹方头',       unit: '把', cycle: 'monthly', cat: 'normal', split4: false, packUnit: '',   factor: { hjf: 1,    kps: 1    }, defQty: { f1: 48,   f2: 48,    f3: 0, f4: 0, f5: 0 }, specNote: '',                         special: '' }
   ];
 
   const CAT_WH_MAP = {
     prod: '辅料仓生产领用',
     long: '辅料仓长期资产领用',
     normal: '辅料仓'
-  };
-  const CAT_LABEL_MAP = {
-    prod: '生产领用',
-    long: '长期资产',
-    normal: '常规辅料'
   };
 
   function cloneDefaultCatalog() {
@@ -106,8 +111,7 @@
   }
 
   function fmtQty(n) {
-    const r = round6(n);
-    return String(r);
+    return String(round6(n));
   }
 
   function normCode(raw) {
@@ -122,28 +126,101 @@
     return Number.isFinite(n) ? n : 0;
   }
 
+  function normIsoDateLocal(raw, fallback) {
+    const s = String(raw ?? '').trim();
+    if (!s) return fallback || '';
+    if (typeof U.parseDate === 'function') {
+      const p = U.parseDate(raw);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(p || '')) return p;
+    }
+    const m = s.match(/(\d{4})[./年\-](\d{1,2})[./月\-](\d{1,2})/);
+    if (m) {
+      return `${m[1]}-${String(Number(m[2])).padStart(2, '0')}-${String(Number(m[3])).padStart(2, '0')}`;
+    }
+    if (/^\d{5}$/.test(s)) {
+      const num = Number(s);
+      if (num > 30000 && num < 80000) {
+        const dt = new Date(Math.round((num - 25569) * 86400 * 1000) + 12 * 3600 * 1000);
+        const y = dt.getUTCFullYear();
+        const mo = String(dt.getUTCMonth() + 1).padStart(2, '0');
+        const da = String(dt.getUTCDate()).padStart(2, '0');
+        return `${y}-${mo}-${da}`;
+      }
+    }
+    return fallback || '';
+  }
+
   /**
-   * 均衡自动拆分为 4 份：
-   * - 整数：84->[21,21,21,21]，75->[19,19,19,18]，50->[13,13,12,12]，25->[7,6,6,6]，1->[1,0,0,0]
-   * - 小数：前 3 份按两位小数四舍五入，第 4 份兜底保证总和严格等于 total
+   * 均衡自动拆分为 N 份（默认 4 炉，也支持如 1.2.4# 拆 3 炉）：
+   * - 整数：84/4->[21,21,21,21]，75/4->[19,19,19,18]，75/3->[25,25,25]，50/3->[17,17,16]，25/4->[7,6,6,6]
+   * - 小数：前 N-1 份按两位小数四舍五入，最后 1 份兜底确保总和严格等于 total
    */
-  function splitIntoFour(total) {
+  function splitIntoN(total, nParts = 4) {
+    const k = Math.max(1, Math.floor(Number(nParts) || 4));
     const n = round6(parseQtySafe(total));
-    if (n <= 0) return [0, 0, 0, 0];
+    if (n <= 0) return Array(k).fill(0);
+    if (k === 1) return [n];
     if (Math.abs(n - Math.round(n)) < 1e-9) {
       const iv = Math.round(n);
-      const base = Math.floor(iv / 4);
-      const rem = iv - base * 4;
-      return [
-        base + (rem > 0 ? 1 : 0),
-        base + (rem > 1 ? 1 : 0),
-        base + (rem > 2 ? 1 : 0),
-        base
-      ];
+      const base = Math.floor(iv / k);
+      const rem = iv - base * k;
+      return Array.from({ length: k }, (_, i) => base + (i < rem ? 1 : 0));
     }
-    const q = Math.round((n / 4) * 100) / 100;
-    const last = round6(n - q * 3);
-    return [q, q, q, last];
+    const q = Math.round((n / k) * 100) / 100;
+    const arr = Array(k - 1).fill(q);
+    arr.push(round6(n - q * (k - 1)));
+    return arr;
+  }
+
+  function splitIntoFour(total) {
+    return splitIntoN(total, 4);
+  }
+
+  /** 按各炉权重（如包数 [17,17,16]）把领料单实发总量（如 67.5 吨）精确分配，总和严格等于 totalReal */
+  function allocateByWeights(totalReal, weights) {
+    const total = round6(parseQtySafe(totalReal));
+    if (!Array.isArray(weights) || !weights.length) return [];
+    if (weights.length === 1) return [total];
+    const wSum = weights.reduce((s, w) => s + Math.max(0, Number(w) || 0), 0);
+    if (wSum <= 0) return splitIntoN(total, weights.length);
+    const out = [];
+    let acc = 0;
+    for (let i = 0; i < weights.length - 1; i++) {
+      const part = Math.round((total * (Math.max(0, Number(weights[i]) || 0) / wSum)) * 100) / 100;
+      out.push(part);
+      acc = round6(acc + part);
+    }
+    out.push(round6(total - acc));
+    return out;
+  }
+
+  /** 从领料单备注精准提取炉号列表：1.2.4#炉 -> [1,2,4]，3号炉烘炉 -> [3]，1.2.3.4#炉 -> [1,2,3,4] */
+  function parseFurnaceListFromRemark(text) {
+    const s = String(text || '').replace(/[，、。．]/g, '.').replace(/\s+/g, '');
+    if (!s) return [];
+    const m = s.match(/(\d+(?:\.\d+)*)(?:#|号)炉/);
+    if (m) {
+      const nums = m[1].split('.').map(Number).filter(n => Number.isInteger(n) && n >= 1 && n <= 30);
+      return Array.from(new Set(nums));
+    }
+    const rangeM = s.match(/(\d+)\s*[-~至]\s*(\d+)(?:#|号)炉/);
+    if (rangeM) {
+      const a = Number(rangeM[1]), b = Number(rangeM[2]);
+      if (a >= 1 && b >= a && b - a <= 12) {
+        const res = [];
+        for (let i = a; i <= b; i++) res.push(i);
+        return res;
+      }
+    }
+    return [];
+  }
+
+  /** 从备注提取包装信息：（75包） / （60袋） / （44箱） / （4托） / （8捆） */
+  function parsePackInfoFromRemark(text) {
+    const s = String(text || '');
+    const m = s.match(/(\d+(?:\.\d+)?)\s*(包|袋|箱|托|捆)/);
+    if (!m) return { packQty: 0, packUnit: '' };
+    return { packQty: round6(parseQtySafe(m[1])), packUnit: m[2] };
   }
 
   function getItemFactor(item, compId) {
@@ -157,6 +234,16 @@
     return cfg.workshops.find(w => w.id === wsId) || cfg.workshops[0];
   }
 
+  function inferWorkshopByFurnaces(compId, furnaces, fallbackWs) {
+    const cfg = COMPANY_CFG[compId] || COMPANY_CFG.hjf;
+    if (Array.isArray(furnaces) && furnaces.length) {
+      const f0 = furnaces[0];
+      const hit = cfg.workshops.find(w => w.furnaces.includes(f0));
+      if (hit) return hit;
+    }
+    return fallbackWs || cfg.workshops[0];
+  }
+
   function getPersonText(ws, customName) {
     const name = String(customName !== undefined ? customName : (ws.person || '')).trim();
     if (!name) return ws.prefix || '';
@@ -166,36 +253,41 @@
   }
 
   function buildItemRemark(item, opts) {
-    const { ws, furnaceNo, allocQty, totalQty, date } = opts;
-    const cycleLabel = item.cycle === 'weekly' ? '周用量' : '月用量';
-    const hasPack = Boolean(String(item.packUnit || '').trim());
+    const { ws, furnaceNo, allocQty, totalQty, date, packUnitOverride, cycleOverride, extraTag } = opts;
+    const packUnit = packUnitOverride !== undefined ? String(packUnitOverride || '').trim() : String(item.packUnit || '').trim();
+    const cycleLabel = cycleOverride !== undefined
+      ? String(cycleOverride || '').trim()
+      : (item.cycle === 'weekly' ? '周用量' : '月用量');
+    const hasPack = Boolean(packUnit);
     const datePart = String(date || '').trim();
     const parts = [];
     if (furnaceNo != null) {
       parts.push(`${furnaceNo}号炉生产使用`);
-      if (hasPack) {
-        parts.push(`${fmtQty(allocQty)}${item.packUnit}`, `共${fmtQty(totalQty)}${item.packUnit}`);
+      if (hasPack && allocQty > 0) {
+        parts.push(`${fmtQty(allocQty)}${packUnit}`, `共${fmtQty(totalQty)}${packUnit}`);
       }
     } else {
-      parts.push(`${ws.furnaces.join('.')}号炉生产使用`);
-      if (hasPack) {
-        parts.push(`${fmtQty(totalQty)}${item.packUnit}`);
+      const fList = (opts.furnaces && opts.furnaces.length) ? opts.furnaces : ws.furnaces;
+      parts.push(`${fList.join('.')}号炉生产使用`);
+      if (hasPack && totalQty > 0) {
+        parts.push(`${fmtQty(totalQty)}${packUnit}`);
       }
     }
-    parts.push(cycleLabel);
+    if (extraTag) parts.push(String(extraTag).trim());
+    if (cycleLabel) parts.push(cycleLabel);
     if (datePart) parts.push(datePart);
     return parts.join(' ');
   }
 
   function buildItemSpecial(item, compId) {
-    if (item.special) return item.special;
-    if (item.code === '03000003121') {
+    if (item && item.special) return item.special;
+    if (item && item.code === '03000003121') {
       return compId === 'kps' ? 'KPS:1.3吨/包' : 'HJF:1.2吨/包';
     }
     return '';
   }
 
-  /** 按当前勾选、数量与每炉覆盖生成 14 列标准出库行 */
+  /** 按配额目录勾选生成 14 列标准出库行 */
   function buildDraftRows(cfg) {
     const { compId, ws, date, personName, catalog, selections, qtyMap, allocOverrides } = cfg;
     const comp = COMPANY_CFG[compId] || COMPANY_CFG.hjf;
@@ -225,6 +317,7 @@
           if (a <= 0) return;
           const realQty = hasPack ? round6(a * factor) : round6(a);
           rows.push({
+            _id: `q_${code}_${fNo}_${Date.now().toString(36)}`,
             date: useDate,
             dept: ws.dept,
             person,
@@ -236,7 +329,7 @@
             project: comp.project,
             line: `冶炼${fNo}号炉`,
             usage: '大宗物资出库',
-            subject: '', // 按规则收支项目留空
+            subject: '', // 收支项目留空
             remark: buildItemRemark(item, { ws, furnaceNo: fNo, allocQty: a, totalQty: totalPacks, date: useDate }),
             pickup: '',
             special
@@ -247,6 +340,7 @@
         if (rawTotal <= 0) return;
         const realQty = hasPack ? round6(rawTotal * factor) : round6(rawTotal);
         rows.push({
+          _id: `q_${code}_all_${Date.now().toString(36)}`,
           date: useDate,
           dept: ws.dept,
           person,
@@ -258,7 +352,7 @@
           project: comp.project,
           line: comp.defaultLine,
           usage: '其他综合物资',
-          subject: '', // 按规则收支项目留空
+          subject: '', // 收支项目留空
           remark: buildItemRemark(item, { ws, furnaceNo: null, allocQty: rawTotal, totalQty: rawTotal, date: useDate }),
           pickup: '',
           special
@@ -268,32 +362,304 @@
     return rows;
   }
 
+  function findHeaderColIndex(headers, kws) {
+    for (let i = 0; i < headers.length; i++) {
+      const h = String(headers[i] || '').replace(/\s+/g, '');
+      if (!h) continue;
+      if (kws.some(k => h === k || h.includes(k))) return i;
+    }
+    return -1;
+  }
+
+  /**
+   * 智能解析领料单矩阵（Excel 二维数组或粘贴 TSV）：
+   * 支持：
+   * 1) 无表头 10 列格式（如截图：日期 | 领料人 | 仓库 | 编码 | 名称 | 长名称规格 | 单位 | 数量 | 备注 | 补充备注）
+   * 2) 带表头格式（自动识别前 8 行表头列映射）
+   */
+  function parseRequisitionMatrix(aoa, opts = {}) {
+    const compId = opts.compId || 'hjf';
+    const comp = COMPANY_CFG[compId] || COMPANY_CFG.hjf;
+    const defaultWs = opts.ws || comp.workshops[0];
+    const defaultDate = opts.date || U.localTodayStr();
+    const catalog = Array.isArray(opts.catalog) ? opts.catalog : DEFAULT_CATALOG;
+    const catByCode = new Map(catalog.map(it => [normCode(it.code), it]));
+
+    const nonEmpty = (aoa || [])
+      .map(r => (Array.isArray(r) ? r.map(v => String(v ?? '').trim()) : []))
+      .filter(r => r.some(Boolean));
+    if (!nonEmpty.length) return { rows: [], changes: [], newItems: [] };
+
+    // 自动探测是否存在表头行
+    let hdrIdx = -1;
+    for (let i = 0; i < Math.min(8, nonEmpty.length); i++) {
+      const joined = nonEmpty[i].join('|');
+      if (/(物料编码|物资编码|编码)/.test(joined) && /(数量|实发|领用)/.test(joined)) {
+        hdrIdx = i;
+        break;
+      }
+    }
+
+    let colMap = null;
+    let startRow = 0;
+    if (hdrIdx >= 0) {
+      const h = nonEmpty[hdrIdx];
+      colMap = {
+        date: findHeaderColIndex(h, ['日期', 'date']),
+        person: findHeaderColIndex(h, ['领料人', '领料员']),
+        wh: findHeaderColIndex(h, ['仓库']),
+        code: findHeaderColIndex(h, ['物料编码', '物资编码', '编码']),
+        name: findHeaderColIndex(h, ['物资名称', '物料名称', '存货名称', '名称']),
+        unit: findHeaderColIndex(h, ['主单位', '单位']),
+        qty: findHeaderColIndex(h, ['实发数量', '领用数量', '数量']),
+        rem1: findHeaderColIndex(h, ['行备注', '备注']),
+        rem2: -1
+      };
+      for (let i = 0; i < h.length; i++) {
+        if (i !== colMap.rem1 && /(备注|说明|补充)/.test(h[i])) { colMap.rem2 = i; break; }
+      }
+      startRow = hdrIdx + 1;
+    }
+
+    const outRows = [];
+    const changes = [];
+    const newItems = [];
+
+    for (let rIdx = startRow; rIdx < nonEmpty.length; rIdx++) {
+      const r = nonEmpty[rIdx];
+      if (!r.length) continue;
+      if (/^(合计|总计|序号)/.test(r[0] || '')) continue;
+
+      let dtRaw = '', personRaw = '', whRaw = '', codeRaw = '', nameRaw = '', unitRaw = '', qtyRaw = '', rem1 = '', rem2 = '';
+      if (colMap) {
+        dtRaw = colMap.date >= 0 ? r[colMap.date] : '';
+        personRaw = colMap.person >= 0 ? r[colMap.person] : '';
+        whRaw = colMap.wh >= 0 ? r[colMap.wh] : '';
+        codeRaw = colMap.code >= 0 ? r[colMap.code] : '';
+        nameRaw = colMap.name >= 0 ? r[colMap.name] : '';
+        unitRaw = colMap.unit >= 0 ? r[colMap.unit] : '';
+        qtyRaw = colMap.qty >= 0 ? r[colMap.qty] : '';
+        rem1 = colMap.rem1 >= 0 ? r[colMap.rem1] : '';
+        rem2 = colMap.rem2 >= 0 ? r[colMap.rem2] : '';
+      } else {
+        // 无表头：自动定位物料编码列（10~11 位数字）兼容截图 10 列及省略日期/长名称的简版粘贴
+        const codePos = r.findIndex(c => /^\d{10,11}$/.test(String(c).replace(/^'+/, '').trim()));
+        if (codePos === 3) {
+          // 截图标准 10 列：[日期, 领料人, 仓库, 编码, 名称, 长名称, 单位, 数量, 备注, 补充备注]
+          dtRaw = r[0] || '';
+          personRaw = r[1] || '';
+          whRaw = r[2] || '';
+          codeRaw = r[3] || '';
+          nameRaw = r[4] || r[5] || '';
+          if (r.length >= 9) {
+            unitRaw = r[6] || '';
+            qtyRaw = r[7] || '';
+            rem1 = r[8] || '';
+            rem2 = r[9] || '';
+          } else {
+            unitRaw = r[5] || '';
+            qtyRaw = r[6] || '';
+            rem1 = r[7] || '';
+          }
+        } else if (codePos >= 0) {
+          codeRaw = r[codePos] || '';
+          dtRaw = codePos > 0 && /\d{4}[./\-]\d{1,2}[./\-]\d{1,2}/.test(r[0]) ? r[0] : '';
+          personRaw = codePos >= 2 ? r[1] : '';
+          whRaw = codePos >= 3 ? r[2] : '';
+          nameRaw = r[codePos + 1] || '';
+          unitRaw = r[codePos + 3] || r[codePos + 2] || '';
+          qtyRaw = r[codePos + 4] || r[codePos + 3] || '';
+          rem1 = r[codePos + 5] || '';
+          rem2 = r[codePos + 6] || '';
+        } else {
+          continue;
+        }
+      }
+
+      const code = normCode(codeRaw);
+      const qty = round6(parseQtySafe(qtyRaw));
+      if (!code || qty <= 0) continue;
+
+      const date = normIsoDateLocal(dtRaw, defaultDate);
+      const remAll = `${rem1} ${rem2}`.trim();
+      const catItem = catByCode.get(code) || null;
+      const furnaces = parseFurnaceListFromRemark(remAll);
+      const ws = inferWorkshopByFurnaces(compId, furnaces, defaultWs);
+      const person = getPersonText(ws, personRaw || opts.personName || ws.person);
+      const unit = unitRaw || (catItem ? catItem.unit : '');
+      const name = nameRaw || (catItem ? catItem.name : '');
+      const packInfo = parsePackInfoFromRemark(remAll);
+      const hasMajorRepair = /烘炉|大修/.test(remAll);
+      const isProdCat = catItem ? (catItem.cat === 'prod') : false;
+      const shouldSplit = (isProdCat && !hasMajorRepair) || (hasMajorRepair && furnaces.length > 1);
+      const singleFurnaceMode = !isProdCat && furnaces.length === 1 && !/1\.2\.3\.4|5\.6\.7\.8/.test(remAll);
+
+      // 计算仓库分类（尊重既有辅料仓归类，不乱改非辅料仓明确标记）
+      let warehouse = whRaw || (catItem ? CAT_WH_MAP[catItem.cat] : '辅料仓');
+      if (!whRaw || whRaw === '辅料仓') {
+        warehouse = catItem ? CAT_WH_MAP[catItem.cat] : '辅料仓';
+      }
+
+      const extraCycleMatch = remAll.match(/(两周使用量|双周用量|周用量|月用量|每周|每月)/);
+      const extraTag = extraCycleMatch ? extraCycleMatch[1] : '';
+
+      const effectivePackUnit = packInfo.packUnit || (catItem ? catItem.packUnit : '');
+      const effectivePackQty = packInfo.packQty || (effectivePackUnit && catItem && catItem.factor && catItem.factor[compId] > 0 ? round6(qty / catItem.factor[compId]) : 0);
+
+      if (catItem) {
+        changes.push({
+          code,
+          name: catItem.name,
+          wsId: ws.id,
+          dept: ws.dept,
+          oldQty: catItem.defQty[ws.id] || 0,
+          newPackOrQty: effectivePackUnit && effectivePackQty > 0 ? effectivePackQty : qty,
+          newRealQty: qty,
+          unit,
+          packUnit: effectivePackUnit,
+          furnaces: furnaces.length ? furnaces : ws.furnaces
+        });
+      } else {
+        newItems.push({
+          code,
+          name,
+          unit,
+          wsId: ws.id,
+          qty,
+          packQty: effectivePackQty,
+          packUnit: effectivePackUnit,
+          cycle: /周/.test(remAll) ? 'weekly' : 'monthly',
+          cat: isProdCat ? 'prod' : 'normal',
+          split4: shouldSplit,
+          remark: remAll
+        });
+      }
+
+      const special = catItem ? buildItemSpecial(catItem, compId) : '';
+
+      if (shouldSplit) {
+        const useFurnaces = furnaces.length ? furnaces : ws.furnaces;
+        const packAllocs = effectivePackUnit && effectivePackQty > 0
+          ? splitIntoN(effectivePackQty, useFurnaces.length)
+          : null;
+        const realAllocs = packAllocs
+          ? allocateByWeights(qty, packAllocs)
+          : splitIntoN(qty, useFurnaces.length);
+
+        useFurnaces.forEach((fNo, idx) => {
+          const rq = realAllocs[idx] || 0;
+          if (rq <= 0) return;
+          const pq = packAllocs ? packAllocs[idx] : 0;
+          const parts = [`${fNo}号炉生产使用`];
+          if (effectivePackUnit && pq > 0) parts.push(`${fmtQty(pq)}${effectivePackUnit}`, `共${fmtQty(effectivePackQty)}${effectivePackUnit}`);
+          if (extraTag) parts.push(extraTag);
+          else if (catItem && !remAll.includes('用量')) parts.push(catItem.cycle === 'weekly' ? '周用量' : '月用量');
+          if (date) parts.push(date);
+          outRows.push({
+            _id: `imp_${code}_${fNo}_${rIdx}_${Date.now().toString(36)}`,
+            date,
+            dept: ws.dept,
+            person,
+            warehouse,
+            code,
+            name,
+            qty: fmtQty(rq),
+            unit,
+            project: comp.project,
+            line: `冶炼${fNo}号炉`,
+            usage: '大宗物资出库',
+            subject: '', // 收支项目留空
+            remark: parts.join(' '),
+            pickup: '',
+            special
+          });
+        });
+      } else if (singleFurnaceMode || hasMajorRepair) {
+        // 单炉烘炉/大修（如 兰炭大料 3号炉烘炉使用（大修物资））
+        const fNo = furnaces[0];
+        const line = fNo ? `冶炼${fNo}号炉` : comp.defaultLine;
+        const usage = fNo ? '大宗物资出库' : '其他综合物资';
+        const remText = remAll
+          ? `${remAll.replace(/[（(]\s*\d+(?:\.\d+)?\s*(?:包|袋|箱|托|捆)\s*[）)]/g, '').trim()}${effectivePackUnit && effectivePackQty > 0 ? ` ${fmtQty(effectivePackQty)}${effectivePackUnit}` : ''} ${date}`.trim()
+          : `${fNo ? `${fNo}号炉` : ws.furnaces.join('.') + '号炉'}生产使用 ${date}`;
+        outRows.push({
+          _id: `imp_${code}_s_${rIdx}_${Date.now().toString(36)}`,
+          date,
+          dept: ws.dept,
+          person,
+          warehouse,
+          code,
+          name,
+          qty: fmtQty(qty),
+          unit,
+          project: comp.project,
+          line,
+          usage,
+          subject: '', // 收支项目留空
+          remark: remText.replace(/\s+/g, ' ').trim(),
+          pickup: '',
+          special
+        });
+      } else {
+        // 常规/长期资产 1 行（保留领料单里如 44箱 / 8捆；无包装且单位为 个/把/纯吨 时不写包数）
+        const fList = furnaces.length ? furnaces : ws.furnaces;
+        const remParts = [`${fList.join('.')}号炉生产使用`];
+        if (effectivePackUnit && effectivePackQty > 0) remParts.push(`${fmtQty(effectivePackQty)}${effectivePackUnit}`);
+        if (extraTag) remParts.push(extraTag);
+        else if (catItem && !remAll.includes('用量')) remParts.push(catItem.cycle === 'weekly' ? '周用量' : '月用量');
+        if (date) remParts.push(date);
+        outRows.push({
+          _id: `imp_${code}_1_${rIdx}_${Date.now().toString(36)}`,
+          date,
+          dept: ws.dept,
+          person,
+          warehouse,
+          code,
+          name,
+          qty: fmtQty(qty),
+          unit,
+          project: comp.project,
+          line: comp.defaultLine,
+          usage: '其他综合物资',
+          subject: '', // 收支项目留空
+          remark: remParts.join(' '),
+          pickup: '',
+          special
+        });
+      }
+    }
+
+    return { rows: outRows, changes, newItems };
+  }
+
   function rowObjTo14(r) {
-    return [
-      r.dept, r.person, r.warehouse, r.code, r.name, r.qty, r.unit,
-      r.project, r.line, r.usage, r.subject, r.remark, r.pickup, r.special
-    ];
+    return ROW_KEYS_14.map(k => r[k] ?? '');
   }
 
   // ==================== 状态与持久化 ====================
   const state = {
     _loaded: false,
-    activeTab: 'config',
+    activeTab: 'work', // 'work' | 'today' | 'history' | 'quota'
     compId: 'hjf',
     wsByComp: { hjf: 'f1', kps: 'f3' },
     date: U.localTodayStr(),
     personByWs: {},
     cycleFilter: 'all',
-    onlySelected: false,
+    syncQuotaOnImport: true,
     catalog: cloneDefaultCatalog(),
-    selectedByWs: {},      // wsKey(`${compId}:${wsId}`) -> { [code]: boolean }
-    qtyByWs: {},           // wsKey -> { [code]: number }
-    allocByWs: {},         // wsKey -> { [code]: [a1, a2, a3, a4] }
-    batches: [],           // [{ id, createdAt, compId, wsId, dept, date, person, rowsCount, totalSummary, rows }]
-    previewPage: 1,
+    selectedByWs: {},
+    qtyByWs: {},
+    allocByWs: {},
+    workRowsByComp: { hjf: [], kps: [] }, // HJF 风格工作台 14 列行（可直接修改、粘贴、导入领料单、按周/月载入）
+    checkedWorkIds: [],
+    lastImportNote: '',
+    batches: [],
+    todayPage: 1,
     historyPage: 1,
     stockCache: { hjf: { map: new Map(), loaded: false }, kps: { map: new Map(), loaded: false } },
-    masterCount: { hjf: 0, kps: 0 }
+    masterCount: { hjf: 0, kps: 0 },
+    reqSheets: null,
+    reqFileName: ''
   };
 
   let _auxRoot = null;
@@ -310,6 +676,12 @@
     return { sel: state.selectedByWs[k], qty: state.qtyByWs[k], alloc: state.allocByWs[k] };
   }
 
+  function getWorkRows(compId = state.compId) {
+    if (!state.workRowsByComp) state.workRowsByComp = { hjf: [], kps: [] };
+    if (!Array.isArray(state.workRowsByComp[compId])) state.workRowsByComp[compId] = [];
+    return state.workRowsByComp[compId];
+  }
+
   function serializeState() {
     return {
       compId: state.compId,
@@ -317,10 +689,12 @@
       date: state.date,
       personByWs: state.personByWs,
       cycleFilter: state.cycleFilter,
+      syncQuotaOnImport: state.syncQuotaOnImport,
       catalog: state.catalog,
       selectedByWs: state.selectedByWs,
       qtyByWs: state.qtyByWs,
       allocByWs: state.allocByWs,
+      workRowsByComp: state.workRowsByComp,
       batches: state.batches
     };
   }
@@ -343,10 +717,12 @@
       date: obj.date || state.date,
       personByWs: obj.personByWs || {},
       cycleFilter: obj.cycleFilter || 'all',
+      syncQuotaOnImport: obj.syncQuotaOnImport !== false,
       catalog: Array.isArray(obj.catalog) && obj.catalog.length ? obj.catalog : cloneDefaultCatalog(),
       selectedByWs: obj.selectedByWs || {},
       qtyByWs: obj.qtyByWs || {},
       allocByWs: obj.allocByWs || {},
+      workRowsByComp: obj.workRowsByComp && typeof obj.workRowsByComp === 'object' ? obj.workRowsByComp : { hjf: [], kps: [] },
       batches: Array.isArray(obj.batches) ? obj.batches : []
     });
     WB.Store.save(STORE_KEY, serializeState());
@@ -362,13 +738,26 @@
       if (/^\d{4}-\d{2}-\d{2}$/.test(saved.date || '')) state.date = saved.date;
       if (saved.personByWs && typeof saved.personByWs === 'object') state.personByWs = saved.personByWs;
       if (['all', 'weekly', 'monthly'].includes(saved.cycleFilter)) state.cycleFilter = saved.cycleFilter;
+      if (typeof saved.syncQuotaOnImport === 'boolean') state.syncQuotaOnImport = saved.syncQuotaOnImport;
       if (Array.isArray(saved.catalog) && saved.catalog.length) {
         state.catalog = saved.catalog.map(it => ({ ...it, code: normCode(it.code) }));
       }
       if (saved.selectedByWs && typeof saved.selectedByWs === 'object') state.selectedByWs = saved.selectedByWs;
       if (saved.qtyByWs && typeof saved.qtyByWs === 'object') state.qtyByWs = saved.qtyByWs;
       if (saved.allocByWs && typeof saved.allocByWs === 'object') state.allocByWs = saved.allocByWs;
+      if (saved.workRowsByComp && typeof saved.workRowsByComp === 'object') state.workRowsByComp = { hjf: [], kps: [], ...saved.workRowsByComp };
       if (Array.isArray(saved.batches)) state.batches = saved.batches;
+    }
+    // 首次打开工作台若为空，自动载入当前公司默认 21 项非 0 配额（开箱即用，也可直接导入领料单替换）
+    const hjfW = getWorkRows('hjf');
+    if (!hjfW.length && !state.batches.length) {
+      const ws1 = COMPANY_CFG.hjf.workshops[0];
+      const initSel = {};
+      state.catalog.forEach(it => { if ((it.defQty[ws1.id] || 0) > 0) initSel[normCode(it.code)] = true; });
+      state.workRowsByComp.hjf = buildDraftRows({
+        compId: 'hjf', ws: ws1, date: state.date, personName: ws1.person,
+        catalog: state.catalog, selections: initSel, qtyMap: {}, allocOverrides: {}
+      });
     }
     state._loaded = true;
     if (WB.Undo && typeof WB.Undo.register === 'function') {
@@ -443,13 +832,9 @@
       const baseQty = round6(parseQtySafe(it.baseQty));
       const usedQty = round6(usedMap.get(c) || 0);
       map.set(c, {
-        code: c,
-        baseQty,
-        usedQty,
+        code: c, baseQty, usedQty,
         liveQty: round6(baseQty - usedQty),
-        name: it.name || '',
-        unit: it.unit || '',
-        warehouses: it.warehouses || ''
+        name: it.name || '', unit: it.unit || '', warehouses: it.warehouses || ''
       });
     });
     state.stockCache[compId] = { map, loaded: true };
@@ -468,7 +853,6 @@
         return;
       } catch {}
     }
-    // iframe 未挂载或未就绪时安全合并远端 D1 现有完整对象，绝不覆盖其他字段
     try {
       const res = await fetch(`/api/data/${cfg.d1Key}`, { credentials: 'same-origin' });
       if (!res.ok) return;
@@ -498,30 +882,20 @@
     const compId = state.compId;
     const cfg = COMPANY_CFG[compId];
     const ws = getWsObj(compId, state.wsByComp[compId]);
-    const k = wsKey(compId, ws.id);
-    const { sel, qty, alloc } = ensureWsMaps(compId, ws.id);
-    const rows = buildDraftRows({
-      compId,
-      ws,
-      date: state.date,
-      personName: state.personByWs[k],
-      catalog: state.catalog,
-      selections: sel,
-      qtyMap: qty,
-      allocOverrides: alloc
-    });
+    const rows = getWorkRows(compId).filter(r => r && normCode(r.code) && parseQtySafe(r.qty) > 0);
     if (!rows.length) {
-      U.toast('请先勾选数量大于 0 的物资', 'warn');
+      U.toast('工作台无有效出库行', 'warn');
       return;
     }
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(state.date || '')) {
-      U.toast('请填写有效使用日期', 'warn');
+    const useDate = rows[0].date || state.date || U.localTodayStr();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(useDate)) {
+      U.toast('请填写有效业务日期', 'warn');
       return;
     }
-    const batchSig = makeBatchSig(compId, ws.id, state.date, rows);
+    const batchSig = makeBatchSig(compId, ws.id, useDate, rows);
     const dupBatch = state.batches.find(b => (b.sig || makeBatchSig(b.compId, b.wsId, b.date, b.rows)) === batchSig);
     if (dupBatch) {
-      U.toast(`该批次已于 ${dupBatch.createdAt} 入账（如需重开请先在出库记录撤回）`, 'warn');
+      U.toast(`该批次已于 ${dupBatch.createdAt} 入账（如需重开请先在底表撤回）`, 'warn');
       return;
     }
 
@@ -532,31 +906,34 @@
       const curMaster = await idbGet(cfg.dbName, cfg.masterKey, []);
       const nextMaster = Array.isArray(curMaster) ? curMaster.slice() : [];
       const addedRecords = rows.map((r, i) => ({
+        ...r,
         _id: `${batchId}_${i}`,
         _intakeDate: today,
         _auxBatchId: batchId,
         _auxSource: 'mod_aux_outbound',
         _auxCompany: compId,
         _auxWs: ws.id,
-        ...r
+        date: r.date || useDate,
+        code: normCode(r.code),
+        subject: '' // 收支项目严格留空
       }));
       nextMaster.push(...addedRecords);
       await idbSet(cfg.dbName, cfg.masterKey, nextMaster);
       await notifyLedgerAndCloud(cfg, nextMaster);
 
-      const itemCount = new Set(rows.map(r => r.code)).size;
+      const itemCount = new Set(addedRecords.map(r => r.code)).size;
       const batch = {
         id: batchId,
         sig: batchSig,
         createdAt: new Date().toLocaleString('zh-CN', { hour12: false }),
         compId,
         wsId: ws.id,
-        dept: ws.dept,
-        date: state.date,
-        person: rows[0].person,
+        dept: addedRecords[0].dept || ws.dept,
+        date: useDate,
+        person: addedRecords[0].person || '',
         itemCount,
-        rowsCount: rows.length,
-        totalSummary: Array.from(rows.reduce((m, r) => {
+        rowsCount: addedRecords.length,
+        totalSummary: Array.from(addedRecords.reduce((m, r) => {
           const key = `${r.name}(${r.unit})`;
           m.set(key, round6((m.get(key) || 0) + parseQtySafe(r.qty)));
           return m;
@@ -569,7 +946,7 @@
       await refreshLiveStock(compId, true);
       state.activeTab = 'history';
       state.historyPage = 1;
-      U.toast(`已加入 ${cfg.label} 总账并核扣：${rows.length} 行（${itemCount} 项）`, 'success');
+      U.toast(`已加入 ${cfg.label} 总账并核扣：${addedRecords.length} 行（${itemCount} 项）`, 'success');
       if (_auxRoot) renderModule(_auxRoot);
     } finally {
       _auxCommitting = false;
@@ -626,13 +1003,112 @@
     return { ok: true, msg: item.title };
   }
 
+  function applyParsedRequisition(res, mode = 'replace') {
+    if (!res || !res.rows.length) {
+      U.toast('未识别到有效辅料仓领料行', 'warn');
+      return;
+    }
+    pushUndoSnapshot();
+    const cur = getWorkRows(state.compId);
+    state.workRowsByComp[state.compId] = mode === 'append' ? [...cur, ...res.rows] : res.rows;
+    if (res.rows[0].date) state.date = res.rows[0].date;
+
+    let syncedCnt = 0;
+    let addedCnt = 0;
+    if (state.syncQuotaOnImport) {
+      (res.changes || []).forEach(ch => {
+        const it = state.catalog.find(x => normCode(x.code) === ch.code);
+        if (it && ch.wsId) {
+          it.defQty[ch.wsId] = ch.newPackOrQty;
+          const { qty, alloc } = ensureWsMaps(state.compId, ch.wsId);
+          qty[ch.code] = ch.newPackOrQty;
+          delete alloc[ch.code];
+          syncedCnt++;
+        }
+      });
+      (res.newItems || []).forEach(ni => {
+        if (state.catalog.some(x => normCode(x.code) === ni.code)) return;
+        state.catalog.push({
+          seq: state.catalog.length + 1,
+          code: ni.code,
+          name: ni.name,
+          unit: ni.unit || '吨',
+          cycle: ni.cycle || 'monthly',
+          cat: ni.cat || 'normal',
+          split4: Boolean(ni.split4),
+          packUnit: ni.packUnit || '',
+          factor: { hjf: 1, kps: 1 },
+          defQty: { f1: 0, f2: 0, f3: 0, f4: 0, f5: 0, [ni.wsId]: ni.packUnit && ni.packQty > 0 ? ni.packQty : ni.qty },
+          specNote: '',
+          special: ''
+        });
+        addedCnt++;
+      });
+    }
+    state.lastImportNote = `已导入 ${res.rows.length} 行（更新配额 ${syncedCnt} 项 / 新增物资 ${addedCnt} 项）`;
+    state.activeTab = 'work';
+    persistState();
+    U.toast(state.lastImportNote, 'success');
+    if (_auxRoot) renderModule(_auxRoot);
+  }
+
+  function loadQuotaCycleToWork(cycleMode, append = false) {
+    const compId = state.compId;
+    const ws = getWsObj(compId, state.wsByComp[compId]);
+    const k = wsKey(compId, ws.id);
+    const { sel, qty, alloc } = ensureWsMaps(compId, ws.id);
+    const tempSel = {};
+    state.catalog.forEach(it => {
+      const code = normCode(it.code);
+      if (cycleMode === 'selected') {
+        if (sel[code]) tempSel[code] = true;
+      } else if (cycleMode === 'all' || it.cycle === cycleMode) {
+        const q = parseQtySafe(qty[code] !== undefined ? qty[code] : (it.defQty[ws.id] || 0));
+        if (q > 0) tempSel[code] = true;
+      }
+    });
+    const generated = buildDraftRows({
+      compId, ws, date: state.date, personName: state.personByWs[k] !== undefined ? state.personByWs[k] : ws.person,
+      catalog: state.catalog, selections: tempSel, qtyMap: qty, allocOverrides: alloc
+    });
+    if (!generated.length) { U.toast('当前条件无非 0 配额物资', 'warn'); return; }
+    pushUndoSnapshot();
+    state.workRowsByComp[compId] = append ? [...getWorkRows(compId), ...generated] : generated;
+    state.lastImportNote = `已载入 ${ws.dept} ${cycleMode === 'weekly' ? '按周' : (cycleMode === 'monthly' ? '按月' : (cycleMode === 'selected' ? '已勾选' : '全部'))} ${generated.length} 行`;
+    state.activeTab = 'work';
+    persistState();
+    U.toast(state.lastImportNote, 'success');
+    if (_auxRoot) renderModule(_auxRoot);
+  }
+
+  async function handleReqExcelFile(file) {
+    if (!file) return;
+    try {
+      const wb = await U.readSpreadsheet(file);
+      state.reqFileName = file.name || '';
+      state.reqSheets = wb && Array.isArray(wb.sheets) ? wb.sheets : [];
+      if (!state.reqSheets.length) { U.toast('表格无有效工作表', 'warn'); return; }
+      const ws = getWsObj(state.compId, state.wsByComp[state.compId]);
+      const k = wsKey(state.compId, ws.id);
+      const parsed = parseRequisitionMatrix(state.reqSheets[0].aoa || [], {
+        compId: state.compId,
+        ws,
+        date: state.date,
+        personName: state.personByWs[k],
+        catalog: state.catalog
+      });
+      applyParsedRequisition(parsed, 'replace');
+    } catch (err) {
+      U.toast('领料单解析失败：' + (err.message || err), 'error');
+    }
+  }
+
   function exportRowsExcel(rows, fileName) {
-    const aoaRows = rows.map(rowObjTo14);
     U.exportWorkbook([
       {
         name: '辅料仓出库14列',
         headers: HEADERS_14,
-        rows: aoaRows,
+        rows: rows.map(rowObjTo14),
         textCols: [3, 7, 10],
         numCols: [5],
         colWidths: [14, 22, 18, 15, 16, 10, 7, 20, 14, 15, 10, 38, 10, 18]
@@ -655,9 +1131,50 @@
     }
   }
 
+  function openPasteModal(root) {
+    const overlay = document.createElement('div');
+    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:9999;display:flex;align-items:center;justify-content:center;';
+    overlay.innerHTML = `
+      <div class="modal-box" style="width:680px;max-width:95vw;background:#fff;border-radius:12px;padding:16px 18px;box-shadow:0 20px 50px rgba(15,23,42,.25);">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <b style="font-size:15px;">粘贴领料单明细</b>
+          <button type="button" class="btn-sm" id="aux-pst-x">✕</button>
+        </div>
+        <textarea id="aux-pst-ta" rows="8" placeholder="直接 Ctrl+V 粘贴 Excel 领料单行" style="width:100%;border:1px solid #cbd5e1;border-radius:8px;padding:8px;font-family:monospace;font-size:12px;"></textarea>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;gap:8px;flex-wrap:wrap;">
+          <label style="font-size:12px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+            <input type="checkbox" id="aux-pst-sync" ${state.syncQuotaOnImport ? 'checked' : ''} />
+            <span>同步更新配额库</span>
+          </label>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="btn" id="aux-pst-append">追加到工作台</button>
+            <button type="button" class="btn btn-primary" id="aux-pst-replace">替换工作台</button>
+          </div>
+        </div>
+      </div>
+    `;
+    const close = () => overlay.remove();
+    overlay.onclick = e => { if (e.target === overlay) close(); };
+    document.body.appendChild(overlay);
+    overlay.querySelector('#aux-pst-x').onclick = close;
+    const run = (mode) => {
+      const txt = overlay.querySelector('#aux-pst-ta').value || '';
+      state.syncQuotaOnImport = overlay.querySelector('#aux-pst-sync').checked;
+      const aoa = txt.split(/\r?\n/).filter(l => l.trim()).map(l => l.split('\t'));
+      const ws = getWsObj(state.compId, state.wsByComp[state.compId]);
+      const k = wsKey(state.compId, ws.id);
+      const res = parseRequisitionMatrix(aoa, {
+        compId: state.compId, ws, date: state.date, personName: state.personByWs[k], catalog: state.catalog
+      });
+      close();
+      applyParsedRequisition(res, mode);
+    };
+    overlay.querySelector('#aux-pst-append').onclick = () => run('append');
+    overlay.querySelector('#aux-pst-replace').onclick = () => run('replace');
+  }
+
   function openAddItemModal(root) {
     const overlay = document.createElement('div');
-    overlay.className = 'wb-modal-overlay';
     overlay.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:9999;display:flex;align-items:center;justify-content:center;';
     overlay.innerHTML = `
       <div class="modal-box" style="width:460px;max-width:94vw;background:#fff;border-radius:12px;padding:16px 18px;box-shadow:0 20px 50px rgba(15,23,42,.25);">
@@ -669,7 +1186,7 @@
           <label>编码<input id="aux-n-code" class="wb-inp" style="width:100%;margin-top:3px;" /></label>
           <label>名称<input id="aux-n-name" class="wb-inp" style="width:100%;margin-top:3px;" /></label>
           <label>主单位<input id="aux-n-unit" value="吨" class="wb-inp" style="width:100%;margin-top:3px;" /></label>
-          <label>包装词<input id="aux-n-pack" placeholder="包/托/捆/留空" class="wb-inp" style="width:100%;margin-top:3px;" /></label>
+          <label>包装词<input id="aux-n-pack" placeholder="包/袋/箱/托/捆" class="wb-inp" style="width:100%;margin-top:3px;" /></label>
           <label>HJF 系数<input id="aux-n-fh" type="number" step="0.01" value="1" class="wb-inp" style="width:100%;margin-top:3px;" /></label>
           <label>KPS 系数<input id="aux-n-fk" type="number" step="0.01" value="1" class="wb-inp" style="width:100%;margin-top:3px;" /></label>
           <label>周期
@@ -680,7 +1197,7 @@
           </label>
           <label>类别
             <select id="aux-n-cat" class="wb-inp" style="width:100%;margin-top:3px;">
-              <option value="prod">生产领用（拆4炉）</option>
+              <option value="prod">生产领用</option>
               <option value="long">长期资产</option>
               <option value="normal">常规辅料</option>
             </select>
@@ -708,17 +1225,14 @@
       pushUndoSnapshot();
       state.catalog.push({
         seq: state.catalog.length + 1,
-        code,
-        name,
+        code, name,
         unit: String(overlay.querySelector('#aux-n-unit').value || '个').trim(),
         cycle: overlay.querySelector('#aux-n-cyc').value,
-        cat,
-        split4: cat === 'prod',
+        cat, split4: cat === 'prod',
         packUnit: String(overlay.querySelector('#aux-n-pack').value || '').trim(),
         factor: { hjf: fh, kps: fk },
         defQty: { f1: 0, f2: 0, f3: 0, f4: 0, f5: 0 },
-        specNote: '',
-        special: ''
+        specNote: '', special: ''
       });
       persistState();
       close();
@@ -727,7 +1241,7 @@
     };
   }
 
-  // ==================== 渲染视图 ====================
+  // ==================== 渲染 HJF 出库风格面板 ====================
   function renderModule(root) {
     _auxRoot = root;
     const compId = state.compId;
@@ -737,87 +1251,181 @@
     const { sel, qty, alloc } = ensureWsMaps(compId, ws.id);
     const personVal = state.personByWs[k] !== undefined ? state.personByWs[k] : ws.person;
     const stockMap = state.stockCache[compId].map;
+    const workRows = getWorkRows(compId);
 
     if (WB.activeModId === 'mod_aux_outbound' && typeof WB.setFormatScope === 'function') {
       WB.setFormatScope(`aux_${compId}`, `${cfg.label} 辅料仓14列`);
     }
 
-    const draftRows = buildDraftRows({
-      compId, ws, date: state.date, personName: personVal,
-      catalog: state.catalog, selections: sel, qtyMap: qty, allocOverrides: alloc
-    });
-
-    // 计算每项预计扣减总量与库存缺口
     const plannedByCode = new Map();
-    draftRows.forEach(r => plannedByCode.set(r.code, round6((plannedByCode.get(r.code) || 0) + parseQtySafe(r.qty))));
+    workRows.forEach(r => {
+      const c = normCode(r.code);
+      if (!c) return;
+      plannedByCode.set(c, round6((plannedByCode.get(c) || 0) + parseQtySafe(r.qty)));
+    });
     let shortageCount = 0;
-    plannedByCode.forEach((pQty, code) => {
-      const sInfo = stockMap.get(code);
-      if (sInfo && round6(sInfo.liveQty - pQty) < 0) shortageCount++;
+    plannedByCode.forEach((pQty, c) => {
+      const s = stockMap.get(c);
+      if (s && round6(s.liveQty - pQty) < 0) shortageCount++;
     });
 
-    const visibleItems = state.catalog.filter(it => {
-      if (state.cycleFilter !== 'all' && it.cycle !== state.cycleFilter) return false;
-      if (state.onlySelected && !sel[normCode(it.code)]) return false;
-      return true;
-    });
+    const todayIso = U.localTodayStr();
+    const todayRows = state.batches
+      .filter(b => b.compId === compId && (b.date === todayIso || b.date === state.date))
+      .flatMap(b => b.rows || []);
+    const compBatches = state.batches.filter(b => b.compId === compId);
 
-    const tabsHtml = `
-      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-        <div style="display:inline-flex;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;background:#f1f5f9;">
-          <button type="button" class="btn-sm" data-aux-comp="hjf" style="border:none;border-radius:0;padding:4px 10px;font-weight:700;${compId === 'hjf' ? 'background:#1e293b;color:#fff;' : 'background:transparent;color:#475569;'}">HJF</button>
-          <button type="button" class="btn-sm" data-aux-comp="kps" style="border:none;border-radius:0;padding:4px 10px;font-weight:700;${compId === 'kps' ? 'background:#0f766e;color:#fff;' : 'background:transparent;color:#475569;'}">KPS</button>
-        </div>
-        <div class="wb-flip-tabs" id="aux-mode-tabs">
-          <button type="button" class="btn-sm ${state.activeTab === 'config' ? 'active' : ''}" data-tab="config">配额开单</button>
-          <button type="button" class="btn-sm ${state.activeTab === 'preview' ? 'active' : ''}" data-tab="preview">出库预览 (${draftRows.length})</button>
-          <button type="button" class="btn-sm ${state.activeTab === 'history' ? 'active' : ''}" data-tab="history">出库记录 (${state.batches.length})</button>
-        </div>
-      </div>
-    `;
-
-    const wsBtnsHtml = cfg.workshops.map(w => `
-      <button type="button" class="btn-sm ${w.id === ws.id ? 'btn-primary' : ''}" data-aux-ws="${w.id}">${U.escHtml(w.shortLabel)}</button>
-    `).join('');
-
+    const visibleItems = state.catalog.filter(it => state.cycleFilter === 'all' || it.cycle === state.cycleFilter);
     const weeklyCnt = state.catalog.filter(x => x.cycle === 'weekly').length;
     const monthlyCnt = state.catalog.filter(x => x.cycle === 'monthly').length;
 
     let bodyHtml = '';
-    if (state.activeTab === 'config') {
+    if (state.activeTab === 'work') {
       bodyHtml = `
-        <div class="toolbar" style="justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
-          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            ${wsBtnsHtml}
-            <span class="pill pill-blue" style="font-size:11.5px;">${U.escHtml(cfg.project)}</span>
-            <input type="date" id="aux-date" value="${U.escHtml(state.date)}" style="height:28px;border:1px solid #cbd5e1;border-radius:6px;padding:0 6px;font-size:12px;" />
-            <input type="text" id="aux-person" value="${U.escHtml(personVal)}" placeholder="领料人" style="height:28px;width:96px;border:1px solid #cbd5e1;border-radius:6px;padding:0 7px;font-size:12px;" />
+        <div class="aux-ctrl-card">
+          <div style="display:grid;grid-template-columns:minmax(180px,1.4fr) minmax(130px,1fr) 136px minmax(120px,.9fr) 126px;gap:8px;align-items:end;font-size:12px;">
+            <label style="display:flex;flex-direction:column;gap:4px;font-weight:600;color:#475569;">
+              <span>领料单</span>
+              <div style="display:flex;gap:5px;align-items:center;">
+                <button type="button" class="btn btn-primary" id="aux-pick-file" style="height:34px;flex:1;justify-content:center;">📂 选择领料单</button>
+                <input type="file" id="aux-file-in" accept=".xlsx,.xls,.xlsm,.csv" style="display:none;" />
+              </div>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;font-weight:600;color:#475569;">
+              <span>工作表</span>
+              <select id="aux-sheet-sel" style="height:34px;border:1px solid #cbd5e1;border-radius:8px;padding:0 8px;background:#f8fafc;">
+                ${state.reqSheets && state.reqSheets.length
+                  ? state.reqSheets.map((sh, i) => `<option value="${i}">${U.escHtml(sh.name)}</option>`).join('')
+                  : '<option value="">-- 可选领料单 --</option>'}
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;font-weight:600;color:#475569;">
+              <span>业务日期</span>
+              <input type="date" id="aux-date" value="${U.escHtml(state.date)}" style="height:34px;border:1px solid #cbd5e1;border-radius:8px;padding:0 8px;background:#f8fafc;" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;font-weight:600;color:#475569;">
+              <span>默认车间</span>
+              <select id="aux-ws-sel" style="height:34px;border:1px solid #cbd5e1;border-radius:8px;padding:0 8px;background:#f8fafc;">
+                ${cfg.workshops.map(w => `<option value="${w.id}" ${w.id === ws.id ? 'selected' : ''}>${U.escHtml(w.shortLabel)}</option>`).join('')}
+              </select>
+            </label>
+            <button type="button" class="btn btn-primary" id="aux-run-req" style="height:34px;justify-content:center;font-weight:700;">▶ 核算/载入</button>
           </div>
-          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+        </div>
+
+        ${state.lastImportNote ? `<div style="padding:7px 12px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;color:#1e40af;font-size:12px;font-weight:600;">${U.escHtml(state.lastImportNote)}</div>` : ''}
+
+        <div class="toolbar" style="justify-content:space-between;flex-wrap:wrap;gap:6px;background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:8px 10px;">
+          <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+            <button type="button" class="btn-sm" id="aux-load-week" style="background:#fef9c3;color:#854d0e;border-color:#fde047;font-weight:700;">按周 (${weeklyCnt})</button>
+            <button type="button" class="btn-sm" id="aux-load-month" style="background:#dbeafe;color:#1d4ed8;border-color:#93c5fd;font-weight:700;">按月 (${monthlyCnt})</button>
+            <button type="button" class="btn-sm" id="aux-load-all">载入全部</button>
+            <button type="button" class="btn-sm" id="aux-paste-req">📋 粘贴领料单</button>
+            <span style="color:#cbd5e1;">|</span>
+            <button type="button" class="btn-sm btn-primary" id="aux-add-row">+ 新增行</button>
+            <button type="button" class="btn-sm btn-danger" id="aux-del-rows">- 删除选中</button>
+            <button type="button" class="btn-sm" id="aux-chk-all">全选</button>
+          </div>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+            <button type="button" class="btn-sm" id="aux-w-copy">📋 复制14列</button>
+            <button type="button" class="btn-sm" id="aux-w-exp">💾 导出</button>
+            <button type="button" class="btn-sm btn-success" id="aux-w-commit">✅ 加入总账并核扣</button>
+          </div>
+        </div>
+
+        <div class="aux-grid-wrap">
+          <table class="aux-excel-grid">
+            <thead>
+              <tr>
+                <th style="width:36px;text-align:center;">#</th>
+                ${HEADERS_14.map((h, i) => `<th style="min-width:${COL_MIN_W[i]}px;">${i + 1}.${h}</th>`).join('')}
+                <th style="width:74px;text-align:center;">现存量</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${workRows.length ? workRows.map((r, rIdx) => {
+                const rid = r._id || `w_${rIdx}`;
+                const checked = state.checkedWorkIds.includes(rid);
+                const c = normCode(r.code);
+                const sInfo = stockMap.get(c);
+                const planned = plannedByCode.get(c) || 0;
+                const after = sInfo ? round6(sInfo.liveQty - planned) : null;
+                return `<tr class="${checked ? 'aux-row-sel' : ''}">
+                  <td style="text-align:center;background:#f8fafc;white-space:nowrap;">
+                    <input type="checkbox" data-aux-rchk="${U.escHtml(rid)}" ${checked ? 'checked' : ''} style="vertical-align:middle;" />
+                    <span style="color:#64748b;font-size:11px;margin-left:2px;">${rIdx + 1}</span>
+                  </td>
+                  ${ROW_KEYS_14.map((key, cIdx) => {
+                    const isCode = key === 'code';
+                    const isQty = key === 'qty';
+                    const isBlankSubj = key === 'subject' && !r[key];
+                    return `<td style="${isBlankSubj ? 'background:#fafafa;' : ''}">
+                      <input type="text" data-aux-cell="${rIdx}" data-aux-key="${key}" value="${U.escHtml(r[key] ?? '')}"
+                        style="width:100%;border:none;background:transparent;padding:4px 6px;font-size:12px;outline:none;${isCode ? 'font-family:monospace;' : ''}${isQty ? 'text-align:right;font-weight:700;' : ''}" />
+                    </td>`;
+                  }).join('')}
+                  <td style="text-align:right;padding:4px 6px;font-size:11.5px;white-space:nowrap;color:${after !== null && after < 0 ? '#dc2626' : (sInfo ? '#059669' : '#94a3b8')};font-weight:700;">
+                    ${sInfo ? `${fmtQty(sInfo.liveQty)}` : '-'}
+                  </td>
+                </tr>`;
+              }).join('') : `<tr><td colspan="16" style="text-align:center;padding:34px;color:#94a3b8;">暂无数据</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      `;
+    } else if (state.activeTab === 'today') {
+      bodyHtml = `
+        <div class="toolbar" style="justify-content:space-between;flex-wrap:wrap;gap:6px;">
+          <span style="font-weight:700;font-size:13px;">${cfg.label} 今日汇总 (${todayRows.length})</span>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn-sm" id="aux-td-copy">📋 复制14列</button>
+            <button type="button" class="btn-sm" id="aux-td-exp">💾 导出</button>
+          </div>
+        </div>
+        <div id="aux-today-box"></div>
+      `;
+    } else if (state.activeTab === 'history') {
+      bodyHtml = `
+        <div class="toolbar" style="justify-content:space-between;flex-wrap:wrap;gap:6px;">
+          <span style="font-weight:700;font-size:13px;">${cfg.label} 已入总账批次 (${compBatches.length})</span>
+          <button type="button" class="btn-sm" id="aux-h-refresh">🔄 刷新现存量</button>
+        </div>
+        <div id="aux-history-box"></div>
+      `;
+    } else {
+      bodyHtml = `
+        <div class="toolbar" style="justify-content:space-between;flex-wrap:wrap;gap:6px;">
+          <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+            ${cfg.workshops.map(w => `<button type="button" class="btn-sm ${w.id === ws.id ? 'btn-primary' : ''}" data-aux-ws="${w.id}">${U.escHtml(w.shortLabel)}</button>`).join('')}
+            <input type="text" id="aux-person" value="${U.escHtml(personVal)}" placeholder="领料人" style="height:26px;width:92px;border:1px solid #cbd5e1;border-radius:6px;padding:0 6px;font-size:12px;" />
             <button type="button" class="btn-sm ${state.cycleFilter === 'all' ? 'btn-primary' : ''}" data-aux-cyc="all">全部 ${state.catalog.length}</button>
             <button type="button" class="btn-sm ${state.cycleFilter === 'weekly' ? 'btn-warning' : ''}" data-aux-cyc="weekly">按周 ${weeklyCnt}</button>
             <button type="button" class="btn-sm ${state.cycleFilter === 'monthly' ? 'btn-primary' : ''}" data-aux-cyc="monthly">按月 ${monthlyCnt}</button>
-            <button type="button" class="btn-sm ${state.onlySelected ? 'btn-success' : ''}" id="aux-only-sel">仅已选</button>
-            <button type="button" class="btn-sm" id="aux-sel-visible">全选当前</button>
+          </div>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+            <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
+              <input type="checkbox" id="aux-sync-q" ${state.syncQuotaOnImport ? 'checked' : ''} />
+              <span>导入同步更新</span>
+            </label>
+            <button type="button" class="btn-sm btn-primary" id="aux-q-push">推送勾选至工作台</button>
           </div>
         </div>
-        <div style="overflow-x:auto;max-height:calc(100vh - 340px);">
+        <div style="overflow-x:auto;max-height:calc(100vh - 340px);border:1px solid #cbd5e1;border-radius:10px;background:#fff;">
           <table class="data-table" style="width:100%;font-size:12px;">
-            <thead style="position:sticky;top:0;z-index:2;background:#f8fafc;">
+            <thead style="position:sticky;top:0;z-index:2;background:#1e293b;color:#fff;">
               <tr>
                 <th style="width:34px;text-align:center;">选</th>
                 <th style="width:36px;text-align:center;">#</th>
                 <th style="width:52px;text-align:center;">周期</th>
                 <th style="width:108px;">物料编码</th>
-                <th style="min-width:112px;">物资名称</th>
+                <th style="min-width:116px;">物资名称</th>
                 <th style="width:74px;text-align:center;">分类</th>
-                <th style="width:56px;text-align:center;">拆4炉</th>
-                <th style="width:78px;text-align:center;">换算</th>
-                <th style="width:88px;text-align:center;">数量</th>
-                ${ws.furnaces.map(f => `<th style="width:58px;text-align:center;">${f}#</th>`).join('')}
+                <th style="width:54px;text-align:center;">拆4炉</th>
+                <th style="width:86px;text-align:center;">换算</th>
+                <th style="width:94px;text-align:center;">默认数量</th>
+                ${ws.furnaces.map(f => `<th style="width:54px;text-align:center;">${f}#</th>`).join('')}
                 <th style="width:84px;text-align:right;">实发总量</th>
                 <th style="width:80px;text-align:right;">现存量</th>
-                <th style="width:80px;text-align:right;">扣后</th>
               </tr>
             </thead>
             <tbody>
@@ -832,11 +1440,8 @@
                 const effPacks = it.split4 ? round6(allocs.reduce((s, x) => s + parseQtySafe(x), 0)) : rawQty;
                 const realQty = hasPack ? round6(effPacks * factor) : round6(effPacks);
                 const sInfo = stockMap.get(code);
-                const liveStr = sInfo ? fmtQty(sInfo.liveQty) : '-';
-                const afterVal = sInfo ? round6(sInfo.liveQty - (checked ? realQty : 0)) : null;
-                const afterStr = afterVal !== null ? fmtQty(afterVal) : '-';
                 const rowBg = it.cycle === 'weekly' ? '#fef9c3' : '#eff6ff';
-                return `<tr style="${checked ? 'background:#f0fdf4;' : ''}">
+                return `<tr>
                   <td style="text-align:center;"><input type="checkbox" data-aux-chk="${U.escHtml(code)}" ${checked ? 'checked' : ''} /></td>
                   <td style="text-align:center;color:#64748b;">${it.seq || (vIdx + 1)}</td>
                   <td style="text-align:center;background:${rowBg};font-weight:700;color:${it.cycle === 'weekly' ? '#854d0e' : '#1d4ed8'};">${it.cycle === 'weekly' ? '按周' : '按月'}</td>
@@ -858,83 +1463,90 @@
                   ${ws.furnaces.map((f, fIdx) => `
                     <td style="text-align:center;">
                       ${it.split4
-                        ? `<input type="number" step="any" min="0" data-aux-alloc="${U.escHtml(code)}" data-fidx="${fIdx}" value="${fmtQty(allocs[fIdx])}" style="width:48px;height:24px;text-align:center;border:1px solid #cbd5e1;border-radius:4px;padding:0 2px;font-size:11.5px;background:#fff;" />`
+                        ? `<input type="number" step="any" min="0" data-aux-alloc="${U.escHtml(code)}" data-fidx="${fIdx}" value="${fmtQty(allocs[fIdx])}" style="width:46px;height:24px;text-align:center;border:1px solid #cbd5e1;border-radius:4px;padding:0 2px;font-size:11.5px;background:#fff;" />`
                         : '<span style="color:#cbd5e1;">-</span>'}
                     </td>
                   `).join('')}
-                  <td style="text-align:right;font-weight:700;white-space:nowrap;" data-aux-real="${U.escHtml(code)}">${fmtQty(realQty)} ${U.escHtml(it.unit)}</td>
-                  <td style="text-align:right;color:${sInfo ? '#0f172a' : '#94a3b8'};">${liveStr}</td>
-                  <td style="text-align:right;font-weight:700;color:${afterVal !== null && afterVal < 0 ? '#dc2626' : '#059669'};" data-aux-after="${U.escHtml(code)}">${afterStr}</td>
+                  <td style="text-align:right;font-weight:700;white-space:nowrap;">${fmtQty(realQty)} ${U.escHtml(it.unit)}</td>
+                  <td style="text-align:right;color:${sInfo ? '#0f172a' : '#94a3b8'};">${sInfo ? fmtQty(sInfo.liveQty) : '-'}</td>
                 </tr>`;
               }).join('')}
             </tbody>
           </table>
         </div>
       `;
-    } else if (state.activeTab === 'preview') {
-      bodyHtml = `
-        <div class="toolbar" style="justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span style="font-weight:700;font-size:13px;">${cfg.label} · ${U.escHtml(ws.dept)} · ${U.escHtml(state.date)}</span>
-            <span class="pill pill-blue">${draftRows.length} 行</span>
-            <span class="pill pill-green">收支项目已留空</span>
-          </div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <button type="button" class="btn" id="aux-p-copy">📋 复制14列</button>
-            <button type="button" class="btn" id="aux-p-exp">💾 导出Excel</button>
-            <button type="button" class="btn btn-success" id="aux-p-commit">✅ 加入总账并核扣</button>
-          </div>
-        </div>
-        <div id="aux-preview-box"></div>
-      `;
-    } else {
-      bodyHtml = `
-        <div class="toolbar" style="justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
-          <span style="font-weight:700;font-size:13px;">已入总账批次 (${state.batches.length})</span>
-          <button type="button" class="btn-sm" id="aux-h-refresh">🔄 刷新现存量</button>
-        </div>
-        <div id="aux-history-box"></div>
-      `;
     }
 
     root.innerHTML = `
-      <div class="panel">
-        <div class="panel-title">
-          ${tabsHtml}
-          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-            <button type="button" class="btn" id="aux-btn-stock">🔄 现存量</button>
-            <button type="button" class="btn" id="aux-btn-copy">📋 复制14列</button>
-            <button type="button" class="btn" id="aux-btn-exp">💾 导出</button>
-            <button type="button" class="btn btn-success" id="aux-btn-commit">✅ 加入总账并核扣</button>
-            <button type="button" class="btn" id="aux-btn-more">⚙️ 更多</button>
+      <style>
+        .aux-banner { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:8px 14px; border-radius:10px 10px 0 0; color:#fff; background:${cfg.bannerBg}; }
+        .aux-tabbar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:6px 12px 0; background:#f1f5f9; border-bottom:1px solid #cbd5e1; margin-bottom:10px; }
+        .aux-tab-btn { border:1px solid transparent; border-bottom:none; border-radius:8px 8px 0 0; padding:6px 12px; font-size:12.5px; font-weight:700; background:transparent; color:#475569; cursor:pointer; }
+        .aux-tab-btn.active { background:#fff; color:${cfg.accent}; border-color:#cbd5e1; margin-bottom:-1px; padding-bottom:7px; }
+        .aux-ctrl-card { background:#fff; border:1px solid #e2e8f0; border-radius:10px; padding:10px 12px; }
+        .aux-grid-wrap { border:1px solid #cbd5e1; border-radius:10px; overflow:auto; max-height:calc(100vh - 375px); background:#fff; }
+        .aux-excel-grid { width:100%; border-collapse:collapse; font-size:12px; }
+        .aux-excel-grid thead th { position:sticky; top:0; z-index:2; background:#1e293b; color:#fff; padding:7px 6px; border:1px solid #334155; font-weight:700; text-align:left; white-space:nowrap; }
+        .aux-excel-grid tbody td { border:1px solid #e2e8f0; padding:0; vertical-align:middle; }
+        .aux-excel-grid tbody tr:hover { background:#f8fafc; }
+        .aux-excel-grid tbody tr.aux-row-sel { background:#dbeafe !important; }
+      </style>
+      <div class="panel" style="padding:0;overflow:hidden;">
+        <div class="aux-banner">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <b style="font-size:15px;">🧱 辅料仓出库核算（${cfg.label}）</b>
+            <span style="font-size:11.5px;background:rgba(255,255,255,.18);padding:2px 9px;border-radius:999px;">现存量 ${stockMap.size} 项</span>
+            <span style="font-size:11.5px;background:rgba(255,255,255,.18);padding:2px 9px;border-radius:999px;">总账 ${state.masterCount[compId]} 行</span>
+            ${shortageCount ? `<span style="font-size:11.5px;background:#ef4444;padding:2px 9px;border-radius:999px;font-weight:700;">不足 ${shortageCount} 项</span>` : ''}
+          </div>
+          <div style="display:inline-flex;border:1px solid rgba(255,255,255,.35);border-radius:8px;overflow:hidden;background:rgba(15,23,42,.2);">
+            <button type="button" data-aux-comp="hjf" style="border:none;padding:4px 11px;font-size:12px;font-weight:700;cursor:pointer;${compId === 'hjf' ? 'background:#fff;color:#1e40af;' : 'background:transparent;color:#fff;'}">HJF</button>
+            <button type="button" data-aux-comp="kps" style="border:none;padding:4px 11px;font-size:12px;font-weight:700;cursor:pointer;${compId === 'kps' ? 'background:#fff;color:#0f766e;' : 'background:transparent;color:#fff;'}">KPS</button>
           </div>
         </div>
 
-        <div class="kpi-grid">
-          <div class="kpi-card blue"><div class="kpi-label">已选物资项</div><div class="kpi-val">${plannedByCode.size}</div></div>
-          <div class="kpi-card"><div class="kpi-label">预计出库行数</div><div class="kpi-val">${draftRows.length}</div></div>
-          <div class="kpi-card green"><div class="kpi-label">${cfg.label} 总账 / 现存量</div><div class="kpi-val">${state.masterCount[compId]} / ${stockMap.size}</div></div>
-          <div class="kpi-card ${shortageCount ? 'red' : ''}"><div class="kpi-label">库存不足项</div><div class="kpi-val">${shortageCount}</div></div>
+        <div class="aux-tabbar">
+          <div class="wb-flip-tabs" id="aux-mode-tabs" style="display:flex;gap:4px;">
+            <button type="button" class="aux-tab-btn ${state.activeTab === 'work' ? 'active' : ''}" data-tab="work">1. 工作台 (${workRows.length})</button>
+            <button type="button" class="aux-tab-btn ${state.activeTab === 'today' ? 'active' : ''}" data-tab="today">2. 今日 (${todayRows.length})</button>
+            <button type="button" class="aux-tab-btn ${state.activeTab === 'history' ? 'active' : ''}" data-tab="history">3. 底表 (${compBatches.length})</button>
+            <button type="button" class="aux-tab-btn ${state.activeTab === 'quota' ? 'active' : ''}" data-tab="quota">4. 配额库 (${state.catalog.length})</button>
+          </div>
+          <div style="display:flex;gap:5px;padding-bottom:6px;flex-wrap:wrap;">
+            <button type="button" class="btn-sm" id="aux-btn-stock">🔍 现存量</button>
+            <button type="button" class="btn-sm" id="aux-btn-more">⚙️ 更多</button>
+          </div>
         </div>
 
-        ${bodyHtml}
+        <div style="padding:0 12px 12px;display:flex;flex-direction:column;gap:8px;">
+          <div class="kpi-grid" style="margin:0;">
+            <div class="kpi-card blue"><div class="kpi-label">工作台行数</div><div class="kpi-val">${workRows.length}</div></div>
+            <div class="kpi-card"><div class="kpi-label">涉及物资项</div><div class="kpi-val">${plannedByCode.size}</div></div>
+            <div class="kpi-card green"><div class="kpi-label">今日入账 / 底表</div><div class="kpi-val">${todayRows.length} / ${compBatches.length}</div></div>
+            <div class="kpi-card ${shortageCount ? 'red' : ''}"><div class="kpi-label">库存不足项</div><div class="kpi-val">${shortageCount}</div></div>
+          </div>
+
+          ${bodyHtml}
+        </div>
+
         <div id="aux-tools-vault" style="display:none;">
           <button type="button" class="btn btn-primary" id="aux-t-add">+ 新增物资</button>
           <button type="button" class="btn" id="aux-t-savedef">设为默认配额</button>
           <button type="button" class="btn" id="aux-t-copy-f1">载入HJF电炉一</button>
           <button type="button" class="btn" id="aux-t-copy-f2">载入HJF电炉二</button>
-          <button type="button" class="btn btn-warning" id="aux-t-clearsel">清空当前勾选</button>
+          <button type="button" class="btn btn-warning" id="aux-t-clearw">清空工作台</button>
           <button type="button" class="btn btn-danger" id="aux-t-reset">恢复默认21项</button>
         </div>
       </div>
     `;
 
-    // 绑定顶栏切公司/子页签/更多工具
+    // 顶栏公司切换 & 页签 & 工具箱
     root.querySelectorAll('[data-aux-comp]').forEach(btn => {
       btn.onclick = async () => {
         const next = btn.dataset.auxComp;
         if (state.compId === next) return;
         state.compId = next;
+        state.checkedWorkIds = [];
         persistState();
         if (!state.stockCache[next].loaded) await refreshLiveStock(next, true);
         renderModule(root);
@@ -943,22 +1555,13 @@
     const nav = root.querySelector('#aux-mode-tabs');
     if (nav) {
       nav.querySelectorAll('[data-tab]').forEach(btn => {
-        btn.onclick = () => {
-          state.activeTab = btn.dataset.tab;
-          renderModule(root);
-        };
+        btn.onclick = () => { state.activeTab = btn.dataset.tab; renderModule(root); };
       });
       if (typeof U.attachFlipTabs === 'function') {
-        U.attachFlipTabs(nav, { storageKey: 'wb_aux_subtab_v1', activeId: state.activeTab, idAttr: 'data-tab' });
+        U.attachFlipTabs(nav, { storageKey: 'wb_aux_subtab_v2', activeId: state.activeTab, idAttr: 'data-tab' });
       }
     }
     root.querySelector('#aux-btn-stock').onclick = async () => { await refreshLiveStock(compId, false); renderModule(root); };
-    root.querySelector('#aux-btn-copy').onclick = ev => copyRowsTsv(draftRows, ev);
-    root.querySelector('#aux-btn-exp').onclick = () => {
-      if (!draftRows.length) { U.toast('无数据可导出', 'warn'); return; }
-      exportRowsExcel(draftRows, `${cfg.label}_辅料仓出库_${ws.dept}_${state.date}.xlsx`);
-    };
-    root.querySelector('#aux-btn-commit').onclick = () => commitCurrentDraft();
 
     const closeToolsModal = () => {
       const m = document.getElementById('wb-mod-tools-modal');
@@ -989,10 +1592,12 @@
     };
     root.querySelector('#aux-t-copy-f1').onclick = () => copyHjfQuota('f1', '电炉一');
     root.querySelector('#aux-t-copy-f2').onclick = () => copyHjfQuota('f2', '电炉二');
-    root.querySelector('#aux-t-clearsel').onclick = () => {
+    root.querySelector('#aux-t-clearw').onclick = () => {
       closeToolsModal();
       pushUndoSnapshot();
-      state.selectedByWs[k] = {};
+      state.workRowsByComp[compId] = [];
+      state.checkedWorkIds = [];
+      state.lastImportNote = '';
       persistState();
       renderModule(root);
     };
@@ -1010,33 +1615,149 @@
       U.wireToolsTrigger(root, '#aux-btn-more', '#aux-tools-vault', '辅料仓工具', '');
     }
 
-    if (state.activeTab === 'config') {
-      root.querySelectorAll('[data-aux-ws]').forEach(btn => {
-        btn.onclick = () => {
-          state.wsByComp[compId] = btn.dataset.auxWs;
-          persistState();
-          renderModule(root);
+    if (state.activeTab === 'work') {
+      const fIn = root.querySelector('#aux-file-in');
+      root.querySelector('#aux-pick-file').onclick = () => fIn.click();
+      fIn.onchange = async e => {
+        const f = e.target.files && e.target.files[0];
+        if (f) await handleReqExcelFile(f);
+        e.target.value = '';
+      };
+      root.querySelector('#aux-date').onchange = e => { state.date = e.target.value || U.localTodayStr(); persistState(); };
+      root.querySelector('#aux-ws-sel').onchange = e => { state.wsByComp[compId] = e.target.value; persistState(); renderModule(root); };
+      root.querySelector('#aux-run-req').onclick = () => {
+        const shSel = root.querySelector('#aux-sheet-sel');
+        if (state.reqSheets && state.reqSheets.length && shSel && shSel.value !== '') {
+          const sh = state.reqSheets[Number(shSel.value)] || state.reqSheets[0];
+          const res = parseRequisitionMatrix(sh.aoa || [], {
+            compId, ws, date: state.date, personName: personVal, catalog: state.catalog
+          });
+          applyParsedRequisition(res, 'replace');
+        } else {
+          loadQuotaCycleToWork('all', false);
+        }
+      };
+      root.querySelector('#aux-load-week').onclick = () => loadQuotaCycleToWork('weekly', false);
+      root.querySelector('#aux-load-month').onclick = () => loadQuotaCycleToWork('monthly', false);
+      root.querySelector('#aux-load-all').onclick = () => loadQuotaCycleToWork('all', false);
+      root.querySelector('#aux-paste-req').onclick = () => openPasteModal(root);
+      root.querySelector('#aux-add-row').onclick = () => {
+        pushUndoSnapshot();
+        workRows.push({
+          _id: `man_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          date: state.date,
+          dept: ws.dept,
+          person: getPersonText(ws, personVal),
+          warehouse: '辅料仓',
+          code: '', name: '', qty: '', unit: '吨',
+          project: cfg.project,
+          line: cfg.defaultLine,
+          usage: '其他综合物资',
+          subject: '', // 收支项目留空
+          remark: '', pickup: '', special: ''
+        });
+        persistState();
+        renderModule(root);
+      };
+      root.querySelector('#aux-del-rows').onclick = () => {
+        if (!state.checkedWorkIds.length) { U.toast('请先勾选要删除的行', 'warn'); return; }
+        pushUndoSnapshot();
+        const delSet = new Set(state.checkedWorkIds);
+        state.workRowsByComp[compId] = workRows.filter((r, i) => !delSet.has(r._id || `w_${i}`));
+        state.checkedWorkIds = [];
+        persistState();
+        renderModule(root);
+      };
+      root.querySelector('#aux-chk-all').onclick = () => {
+        const allIds = workRows.map((r, i) => r._id || `w_${i}`);
+        state.checkedWorkIds = state.checkedWorkIds.length === allIds.length ? [] : allIds;
+        renderModule(root);
+      };
+      root.querySelector('#aux-w-copy').onclick = ev => copyRowsTsv(workRows, ev);
+      root.querySelector('#aux-w-exp').onclick = () => {
+        if (!workRows.length) { U.toast('无数据可导出', 'warn'); return; }
+        exportRowsExcel(workRows, `${cfg.label}_辅料仓出库_${ws.dept}_${state.date}.xlsx`);
+      };
+      root.querySelector('#aux-w-commit').onclick = () => commitCurrentDraft();
+
+      root.querySelectorAll('[data-aux-rchk]').forEach(chk => {
+        chk.onchange = () => {
+          const id = chk.dataset.auxRchk;
+          if (chk.checked) { if (!state.checkedWorkIds.includes(id)) state.checkedWorkIds.push(id); }
+          else state.checkedWorkIds = state.checkedWorkIds.filter(x => x !== id);
+          const tr = chk.closest('tr');
+          if (tr) tr.classList.toggle('aux-row-sel', chk.checked);
         };
       });
-      root.querySelector('#aux-date').onchange = e => { state.date = e.target.value || U.localTodayStr(); persistState(); };
+      root.querySelectorAll('[data-aux-cell]').forEach(inp => {
+        inp.onchange = () => {
+          const rIdx = Number(inp.dataset.auxCell);
+          const key = inp.dataset.auxKey;
+          if (!workRows[rIdx]) return;
+          pushUndoSnapshot();
+          workRows[rIdx][key] = key === 'code' ? normCode(inp.value) : inp.value;
+          persistState();
+          if (key === 'code' || key === 'qty') renderModule(root);
+        };
+      });
+    } else if (state.activeTab === 'today') {
+      root.querySelector('#aux-td-copy').onclick = ev => copyRowsTsv(todayRows, ev);
+      root.querySelector('#aux-td-exp').onclick = () => {
+        if (!todayRows.length) { U.toast('无今日记录', 'warn'); return; }
+        exportRowsExcel(todayRows, `${cfg.label}_辅料仓今日_${state.date}.xlsx`);
+      };
+      U.renderPagedTable(root.querySelector('#aux-today-box'), {
+        headers: HEADERS_14,
+        rows: todayRows.map(rowObjTo14),
+        page: state.todayPage,
+        pageSize: 100,
+        onPageChange: pg => { state.todayPage = pg; renderModule(root); }
+      });
+    } else if (state.activeTab === 'history') {
+      root.querySelector('#aux-h-refresh').onclick = async () => { await refreshLiveStock(compId, false); renderModule(root); };
+      const hRows = compBatches.map(b => [
+        b.date, b.dept, b.person, b.itemCount, b.rowsCount, b.totalSummary, b.createdAt, b.id
+      ]);
+      U.renderPagedTable(root.querySelector('#aux-history-box'), {
+        headers: ['使用日期', '车间', '领料人', '项数', '行数', '汇总摘要', '入账时间', '操作'],
+        rows: hRows,
+        page: state.historyPage,
+        pageSize: 50,
+        cellRenderFn: (val, _row, absIdx, origCIdx) => {
+          if (origCIdx === 7) {
+            const b = compBatches[absIdx];
+            if (!b) return '';
+            return `<div style="display:flex;gap:4px;white-space:nowrap;">
+              <button type="button" class="btn-sm" data-aux-bcopy="${U.escHtml(b.id)}">复制</button>
+              <button type="button" class="btn-sm" data-aux-bexp="${U.escHtml(b.id)}">导出</button>
+              <button type="button" class="btn-sm btn-danger" data-aux-bdel="${U.escHtml(b.id)}">撤回</button>
+            </div>`;
+          }
+          return U.escHtml(val);
+        },
+        onPageChange: pg => { state.historyPage = pg; renderModule(root); }
+      });
+      root.querySelectorAll('[data-aux-bcopy]').forEach(btn => {
+        btn.onclick = ev => { const b = state.batches.find(x => x.id === btn.dataset.auxBcopy); if (b) copyRowsTsv(b.rows, ev); };
+      });
+      root.querySelectorAll('[data-aux-bexp]').forEach(btn => {
+        btn.onclick = () => { const b = state.batches.find(x => x.id === btn.dataset.auxBexp); if (b) exportRowsExcel(b.rows, `${cfg.label}_辅料仓出库_${b.dept}_${b.date}.xlsx`); };
+      });
+      root.querySelectorAll('[data-aux-bdel]').forEach(btn => {
+        btn.onclick = () => rollbackBatch(btn.dataset.auxBdel, true);
+      });
+    } else {
+      root.querySelectorAll('[data-aux-ws]').forEach(btn => {
+        btn.onclick = () => { state.wsByComp[compId] = btn.dataset.auxWs; persistState(); renderModule(root); };
+      });
       root.querySelector('#aux-person').oninput = e => { state.personByWs[k] = e.target.value; persistState(); };
       root.querySelectorAll('[data-aux-cyc]').forEach(btn => {
         btn.onclick = () => { state.cycleFilter = btn.dataset.auxCyc; persistState(); renderModule(root); };
       });
-      root.querySelector('#aux-only-sel').onclick = () => { state.onlySelected = !state.onlySelected; renderModule(root); };
-      root.querySelector('#aux-sel-visible').onclick = () => {
-        pushUndoSnapshot();
-        const allChecked = visibleItems.every(it => sel[normCode(it.code)]);
-        visibleItems.forEach(it => { sel[normCode(it.code)] = !allChecked; });
-        persistState();
-        renderModule(root);
-      };
+      root.querySelector('#aux-sync-q').onchange = e => { state.syncQuotaOnImport = e.target.checked; persistState(); };
+      root.querySelector('#aux-q-push').onclick = () => loadQuotaCycleToWork('selected', false);
       root.querySelectorAll('[data-aux-chk]').forEach(el => {
-        el.onchange = () => {
-          sel[el.dataset.auxChk] = el.checked;
-          persistState();
-          renderModule(root);
-        };
+        el.onchange = () => { sel[el.dataset.auxChk] = el.checked; persistState(); };
       });
       root.querySelectorAll('[data-aux-cat]').forEach(el => {
         el.onchange = () => {
@@ -1044,8 +1765,7 @@
           if (!it) return;
           pushUndoSnapshot();
           it.cat = el.value;
-          if (el.value === 'prod') it.split4 = true;
-          else if (el.value !== 'prod') it.split4 = false;
+          it.split4 = el.value === 'prod';
           persistState();
           renderModule(root);
         };
@@ -1066,8 +1786,10 @@
           const c = inp.dataset.auxQty;
           const v = Math.max(0, round6(parseQtySafe(inp.value)));
           qty[c] = v;
+          const it = state.catalog.find(x => normCode(x.code) === c);
+          if (it) it.defQty[ws.id] = v;
           delete alloc[c];
-          if (v > 0 && sel[c] === undefined) sel[c] = true;
+          if (v > 0) sel[c] = true;
           persistState();
           renderModule(root);
         };
@@ -1083,70 +1805,10 @@
           arr[fIdx] = Math.max(0, round6(parseQtySafe(inp.value)));
           alloc[c] = arr;
           qty[c] = round6(arr.reduce((s, x) => s + x, 0));
+          it.defQty[ws.id] = qty[c];
           persistState();
           renderModule(root);
         };
-      });
-    } else if (state.activeTab === 'preview') {
-      root.querySelector('#aux-p-copy').onclick = ev => copyRowsTsv(draftRows, ev);
-      root.querySelector('#aux-p-exp').onclick = () => {
-        if (!draftRows.length) { U.toast('无数据可导出', 'warn'); return; }
-        exportRowsExcel(draftRows, `${cfg.label}_辅料仓出库_${ws.dept}_${state.date}.xlsx`);
-      };
-      root.querySelector('#aux-p-commit').onclick = () => commitCurrentDraft();
-      U.renderPagedTable(root.querySelector('#aux-preview-box'), {
-        headers: HEADERS_14,
-        rows: draftRows.map(rowObjTo14),
-        page: state.previewPage,
-        pageSize: 100,
-        onPageChange: pg => { state.previewPage = pg; renderModule(root); }
-      });
-    } else {
-      root.querySelector('#aux-h-refresh').onclick = async () => { await refreshLiveStock(compId, false); renderModule(root); };
-      const hRows = state.batches.map(b => [
-        b.date,
-        COMPANY_CFG[b.compId]?.label || b.compId.toUpperCase(),
-        b.dept,
-        b.person,
-        b.itemCount,
-        b.rowsCount,
-        b.totalSummary,
-        b.createdAt,
-        b.id
-      ]);
-      U.renderPagedTable(root.querySelector('#aux-history-box'), {
-        headers: ['使用日期', '公司', '车间', '领料人', '项数', '行数', '汇总摘要', '入账时间', '操作'],
-        rows: hRows,
-        page: state.historyPage,
-        pageSize: 50,
-        cellRenderFn: (val, _row, absIdx, origCIdx) => {
-          if (origCIdx === 8) {
-            const b = state.batches[absIdx];
-            if (!b) return '';
-            return `<div style="display:flex;gap:4px;white-space:nowrap;">
-              <button type="button" class="btn-sm" data-aux-bcopy="${U.escHtml(b.id)}">复制</button>
-              <button type="button" class="btn-sm" data-aux-bexp="${U.escHtml(b.id)}">导出</button>
-              <button type="button" class="btn-sm btn-danger" data-aux-bdel="${U.escHtml(b.id)}">撤回</button>
-            </div>`;
-          }
-          return U.escHtml(val);
-        },
-        onPageChange: pg => { state.historyPage = pg; renderModule(root); }
-      });
-      root.querySelectorAll('[data-aux-bcopy]').forEach(btn => {
-        btn.onclick = ev => {
-          const b = state.batches.find(x => x.id === btn.dataset.auxBcopy);
-          if (b) copyRowsTsv(b.rows, ev);
-        };
-      });
-      root.querySelectorAll('[data-aux-bexp]').forEach(btn => {
-        btn.onclick = () => {
-          const b = state.batches.find(x => x.id === btn.dataset.auxBexp);
-          if (b) exportRowsExcel(b.rows, `${(COMPANY_CFG[b.compId]?.label || b.compId)}_辅料仓出库_${b.dept}_${b.date}.xlsx`);
-        };
-      });
-      root.querySelectorAll('[data-aux-bdel]').forEach(btn => {
-        btn.onclick = () => rollbackBatch(btn.dataset.auxBdel, true);
       });
     }
   }
@@ -1164,6 +1826,10 @@
       renderModule(container);
       await Promise.all([refreshLiveStock('hjf', true), refreshLiveStock('kps', true)]);
       renderModule(container);
+    },
+    async handleIncomingFiles(files) {
+      const excel = Array.from(files || []).find(f => /\.(xlsx?|xlsm|csv)$/i.test(f.name || ''));
+      if (excel) await handleReqExcelFile(excel);
     }
   });
 })();
