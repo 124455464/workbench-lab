@@ -984,12 +984,20 @@ function walkJs(dir) {
     grabFn('doesPrMatchItem'),
     grabFn('buildPrLookup'),
     grabFn('resolvePrBinding'),
+    grabFn('inferOffbookSubComp'),
+    grabFn('getDocSourceKey'),
+    grabFn('formatDocSourceLabel'),
+    grabFn('normalizeDateFilterObj'),
+    grabFn('isDateFilterAll'),
+    grabFn('getDateFilterUpperBound'),
+    grabFn('matchesDateFilter'),
+    grabFn('formatDateFilterLabel'),
     grabFn('reconcilePrHolds'),
     grabFn('bindPrManual'),
     grabFn('computeDeliverySummary'),
     grabFn('fmtRegPlusCarryText'),
     grabFn('buildDeliveryReportText'),
-    `this.api = { reconcilePrHolds, bindPrManual, computeDeliverySummary, buildDeliveryReportText };`
+    `this.api = { reconcilePrHolds, bindPrManual, computeDeliverySummary, buildDeliveryReportText, inferOffbookSubComp, formatDocSourceLabel, matchesDateFilter };`
   ].join('\n');
 
   const mkHarness = (docsByDate, prList) => {
@@ -1016,6 +1024,7 @@ function walkJs(dir) {
           availDatesSet.add(d.date);
           allDocMap.set(`${d.src}|${d.docNo}`, {
             src: d.src,
+            subComp: d.subComp || d.src,
             docNo: d.docNo,
             date: d.date,
             dept: d.dept,
@@ -1157,5 +1166,117 @@ function walkJs(dir) {
   console.log('[Iron 16/16] mod_gas_borrow ledger/queue inline edit, direct push-to-ledger & no-refresh delete PASSED');
 }
 
-console.log('ALL 16 IRON-LAW REGRESSION SUITES PASSED!');
+// 17. 配送明细细分 HJF / OST（含不在帐拆分公司与多来源筛选）+ 全视图多选日期/区间筛选
+{
+  const m16 = fs.readFileSync('modules/mod_16col_yellow.js', 'utf8');
+  for (const token of [
+    "renderMultiDatePickerHtml('d-mdp'",
+    "renderMultiDatePickerHtml('off-mdp'",
+    "renderMultiDatePickerHtml('m1-mdp'",
+    'data-dpill-src=',
+    'data-dkpi-src=',
+    '不在帐-HJF',
+    '不在帐-OST',
+    '不在帐-KPS',
+    '不在帐-BJL',
+    '不在帐-CKM',
+    'function inferOffbookSubComp',
+    'function formatDocSourceLabel',
+    'function matchesDateFilter'
+  ]) {
+    assert.ok(m16.includes(token), `mod_16col_yellow.js missing token: ${token}`);
+  }
+
+  const grabFn17 = (name) => {
+    const start = m16.indexOf(`  function ${name}(`);
+    assert.ok(start >= 0, `cannot find function ${name}`);
+    let depth = 0, end = -1;
+    for (let i = m16.indexOf('{', start); i < m16.length; i++) {
+      if (m16[i] === '{') depth++;
+      else if (m16[i] === '}') {
+        depth--;
+        if (depth === 0) { end = i + 1; break; }
+      }
+    }
+    return m16.slice(start, end);
+  };
+
+  const ctx17 = vm.createContext({
+    Set, Map, Array, Object, String, Number, Boolean, RegExp, Date, Math,
+    prState: {
+      items: { hjf: [], ost_vnext: [], kps: [] },
+      loaded: { hjf: true, ost_vnext: true, kps: true },
+      byDesk: {
+        hjf_ost: { manualBinds: {}, manualUnbinds: {}, heldDocs: {} },
+        kps_bjl_ckm: { manualBinds: {}, manualUnbinds: {}, heldDocs: {} }
+      }
+    },
+    normIsoDateAny: (v) => String(v || '').trim(),
+    persistPrHoldDesk: () => {},
+    U: { toast: () => {} },
+    collectRawDeliveryDocs: () => {
+      const docs = [
+        { src: 'offbook', subComp: 'hjf', docNo: '2026-12-29|hjf|原料一车间|aux', date: '2026-12-29', dept: '原料一车间', cats: new Set(['aux']), items: [{ catId: 'aux', catLabel: '辅料仓', dept: '原料一车间', code: 'A1', name: '抹布', qty: 1, unit: '件', loc: 'A1', rem: '' }] },
+        { src: 'offbook', subComp: 'ost', docNo: '2026-12-30|ost|HSE|off_other', date: '2026-12-30', dept: 'HSE', cats: new Set(['off_other']), items: [{ catId: 'off_other', catLabel: '不在帐其他', dept: 'HSE', code: 'OST-1', name: '警示带', qty: 2, unit: '卷', loc: 'B1', rem: '' }] },
+        { src: 'ost', subComp: 'ost', docNo: 'CK-OST-1', date: '2026-12-31', dept: '电炉一车间', cats: new Set(['gen_3']), items: [{ catId: 'gen_3', catLabel: 'P2', dept: '电炉一车间', code: '0500001', name: '螺栓', qty: 5, unit: '套', loc: 'P2', rem: '' }] }
+      ];
+      const allDocMap = new Map();
+      const availDatesSet = new Set();
+      docs.forEach(d => { availDatesSet.add(d.date); allDocMap.set(`${d.src}|${d.docNo}`, d); });
+      return { allDocMap, availDatesSet, offSelfByDate: new Map(), stockHitByDate: new Map() };
+    }
+  });
+  vm.runInContext([
+    `const DELIV_CATS = [{ id:'aux',label:'辅料仓'},{id:'parts',label:'配件仓'},{id:'gen_1',label:'P3'},{id:'gen_2',label:'P7'},{id:'gen_3',label:'P2'},{id:'off_other',label:'不在帐其他'}];`,
+    `const CAT_LABEL_MAP = Object.fromEntries(DELIV_CATS.map(c => [c.id, c.label]));`,
+    `const PR_SRC_CFG = [{ src:'hjf',label:'HJF',desk:'hjf_ost'},{src:'ost_vnext',label:'OST(新)',desk:'hjf_ost'},{src:'kps',label:'KPS',desk:'kps_bjl_ckm'}];`,
+    grabFn17('getLocalTodayIso'),
+    grabFn17('normPrMatCode'),
+    grabFn17('normPrDeptCore'),
+    grabFn17('normPrMatName'),
+    grabFn17('getPrKey'),
+    grabFn17('getPrResolvedDate'),
+    grabFn17('daysBetweenIso'),
+    grabFn17('doesPrMatchItem'),
+    grabFn17('buildPrLookup'),
+    grabFn17('resolvePrBinding'),
+    grabFn17('inferOffbookSubComp'),
+    grabFn17('getDocSourceKey'),
+    grabFn17('formatDocSourceLabel'),
+    grabFn17('normalizeDateFilterObj'),
+    grabFn17('isDateFilterAll'),
+    grabFn17('getDateFilterUpperBound'),
+    grabFn17('matchesDateFilter'),
+    grabFn17('formatDateFilterLabel'),
+    grabFn17('computeDeliverySummary'),
+    grabFn17('fmtRegPlusCarryText'),
+    grabFn17('buildDeliveryReportText'),
+    `this.api = { inferOffbookSubComp, formatDocSourceLabel, computeDeliverySummary, buildDeliveryReportText };`
+  ].join('\n'), ctx17);
+
+  assert.strictEqual(ctx17.api.inferOffbookSubComp({ company: 'OST' }, false), 'ost');
+  assert.strictEqual(ctx17.api.inferOffbookSubComp({ deptPerson: 'HSE (SAFETY) 张三' }, false), 'ost');
+  assert.strictEqual(ctx17.api.inferOffbookSubComp({ company: 'HJF', deptPerson: '原料一车间' }, false), 'hjf');
+  assert.strictEqual(ctx17.api.formatDocSourceLabel({ src: 'offbook', subComp: 'ost' }), '不在帐·OST');
+  assert.strictEqual(ctx17.api.formatDocSourceLabel({ src: 'offbook', subComp: 'hjf' }), '不在帐·HJF');
+
+  const sAll = ctx17.api.computeDeliverySummary({ dates: [], start: '', end: '' }, 'hjf_ost');
+  assert.strictEqual(sAll.totals.offByComp.hjf, 1, 'must count 1 offbook HJF slip');
+  assert.strictEqual(sAll.totals.offByComp.ost, 1, 'must count 1 offbook OST slip');
+  const repAll = ctx17.api.buildDeliveryReportText(sAll, { dates: [], start: '', end: '' });
+  assert.ok(repAll.includes('不在帐 2[HJF 1/OST 1]'), `report must show offbook HJF/OST breakdown: ${repAll}`);
+
+  const sMulti = ctx17.api.computeDeliverySummary({ dates: ['2026-12-29', '2026-12-31'], start: '', end: '' }, 'hjf_ost');
+  assert.strictEqual(sMulti.totals.total, 2, 'multi-day checkbox filter must include 12-29 & 12-31 only');
+  assert.strictEqual(sMulti.totals.offByComp.hjf, 1);
+  assert.strictEqual(sMulti.totals.offByComp.ost, 0);
+
+  const sRange = ctx17.api.computeDeliverySummary({ dates: [], start: '2026-12-29', end: '2026-12-30' }, 'hjf_ost');
+  assert.strictEqual(sRange.totals.total, 2, 'date range filter must include 12-29 & 12-30 only');
+  assert.strictEqual(sRange.totals.ost, 0);
+
+  console.log('[Iron 17/17] Delivery HJF/OST offbook breakdown & multi-day date picker PASSED');
+}
+
+console.log('ALL 17 IRON-LAW REGRESSION SUITES PASSED!');
 

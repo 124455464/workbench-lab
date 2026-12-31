@@ -90,6 +90,7 @@
       lastTotalCount: 0,
       lastSkippedCount: 0,
       seqStart: 1,
+      dateFilter: { dates: [], start: '', end: '' },
       _loaded: false
     };
   }
@@ -137,8 +138,9 @@
   const _savedDelivDesk = (() => { try { return localStorage.getItem(DELIV_DESK_LS_KEY) === 'kps_bjl_ckm' ? 'kps_bjl_ckm' : 'hjf_ost'; } catch { return 'hjf_ost'; } })();
   const delivState = {
     deskGroup: _savedDelivDesk, // 'hjf_ost' (A岗) | 'kps_bjl_ckm' (B岗)
-    dateFilter: 'ALL',
+    dateFilter: { dates: [], start: '', end: '' },
     activeCat: 'ALL',
+    activeSrc: 'ALL',
     searchQ: '',
     page: 1
   };
@@ -863,15 +865,198 @@
     return null;
   }
 
+  function inferOffbookSubComp(it, isDeskB) {
+    const raw = String((it && it.company) || '').toUpperCase().trim();
+    const ctx = [it && it.company, it && it.deptPerson, it && it.remark, it && it.code].map(v => String(v || '')).join(' ');
+    if (isDeskB) {
+      if (raw === 'CKM' || /\bCKM\b/i.test(ctx)) return 'ckm';
+      if (raw === 'BJL' || /\bBJL\b/i.test(ctx)) return 'bjl';
+      return 'kps';
+    }
+    if (raw === 'OST' || /\bOST\b|^OST-/i.test(ctx) || /HSE\s*\(?\s*SAFETY\s*\)?/i.test(ctx)) return 'ost';
+    return 'hjf';
+  }
+
+  function getDocSourceKey(doc) {
+    if (!doc) return '';
+    if (doc.src === 'offbook') return `off_${doc.subComp || 'hjf'}`;
+    return doc.src;
+  }
+
+  function formatDocSourceLabel(doc) {
+    if (!doc) return '';
+    if (doc.src === 'offbook') return `不在帐·${String(doc.subComp || 'hjf').toUpperCase()}`;
+    if (doc.src === 'ost_vnext') return 'OST(新)';
+    return String(doc.src || '').toUpperCase();
+  }
+
+  function normalizeDateFilterObj(f) {
+    if (!f || f === 'ALL') return { dates: [], start: '', end: '' };
+    if (typeof f === 'string') {
+      const s = f.trim();
+      return s && s !== 'ALL' ? { dates: [s], start: '', end: '' } : { dates: [], start: '', end: '' };
+    }
+    return {
+      dates: Array.isArray(f.dates) ? Array.from(new Set(f.dates.map(v => String(v || '').trim()).filter(Boolean))).sort() : [],
+      start: String(f.start || '').trim(),
+      end: String(f.end || '').trim()
+    };
+  }
+
+  function isDateFilterAll(f) {
+    const o = normalizeDateFilterObj(f);
+    return !o.dates.length && !o.start && !o.end;
+  }
+
+  function getDateFilterUpperBound(f) {
+    const o = normalizeDateFilterObj(f);
+    if (o.dates.length) return o.dates[o.dates.length - 1];
+    if (o.end) return o.end;
+    if (o.start) return o.start;
+    return '';
+  }
+
+  function matchesDateFilter(isoDate, f) {
+    const o = normalizeDateFilterObj(f);
+    if (!o.dates.length && !o.start && !o.end) return true;
+    const d = String(isoDate || '').trim();
+    if (o.dates.length) return o.dates.includes(d);
+    if (!d) return false;
+    if (o.start && d < o.start) return false;
+    if (o.end && d > o.end) return false;
+    return true;
+  }
+
+  function formatDateFilterLabel(f) {
+    const o = normalizeDateFilterObj(f);
+    if (o.dates.length === 1) return o.dates[0];
+    if (o.dates.length > 1) return `已选 ${o.dates.length} 天`;
+    if (o.start && o.end) return o.start === o.end ? o.start : `${o.start.slice(5)}~${o.end.slice(5)}`;
+    if (o.start) return `${o.start.slice(5)}起`;
+    if (o.end) return `至${o.end.slice(5)}`;
+    return '全部日期';
+  }
+
+  function formatDateFilterFileTag(f) {
+    const o = normalizeDateFilterObj(f);
+    if (o.dates.length === 1) return o.dates[0];
+    if (o.dates.length > 1) return `${o.dates[0]}等${o.dates.length}天`;
+    if (o.start && o.end) return o.start === o.end ? o.start : `${o.start}_${o.end}`;
+    if (o.start) return `${o.start}起`;
+    if (o.end) return `至${o.end}`;
+    return '全部';
+  }
+
+  const _openDatePopovers = new Set();
+
+  function renderMultiDatePickerHtml(idPrefix, availDates, dateCountsMap, filterObj) {
+    const o = normalizeDateFilterObj(filterObj);
+    const label = formatDateFilterLabel(o);
+    const isAll = !o.dates.length && !o.start && !o.end;
+    const isOpen = _openDatePopovers.has(idPrefix);
+    const checkedSet = new Set(o.dates);
+    return `
+      <div class="m1-mdp-wrap" data-mdp="${idPrefix}" style="position:relative;display:inline-block;">
+        <button type="button" class="btn ${isAll ? '' : 'btn-primary'}" id="${idPrefix}-btn" style="height:30px;padding:0 9px;font-size:12px;">📅 ${U.escHtml(label)} ▾</button>
+        <div id="${idPrefix}-pop" style="display:${isOpen ? 'block' : 'none'};position:absolute;top:34px;left:0;z-index:1200;min-width:262px;background:#fff;border:1px solid #cbd5e1;border-radius:10px;box-shadow:0 12px 28px rgba(15,23,42,.18);padding:10px;color:#0f172a;">
+          <div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:8px;">
+            <button type="button" class="btn ${isAll ? 'btn-primary' : ''}" data-mdp-preset="all" style="font-size:11px;padding:2px 7px;height:24px;">全部</button>
+            <button type="button" class="btn" data-mdp-preset="1" style="font-size:11px;padding:2px 7px;height:24px;" ${availDates.length ? '' : 'disabled'}>最新1天</button>
+            <button type="button" class="btn" data-mdp-preset="3" style="font-size:11px;padding:2px 7px;height:24px;" ${availDates.length ? '' : 'disabled'}>近3天</button>
+            <button type="button" class="btn" data-mdp-preset="7" style="font-size:11px;padding:2px 7px;height:24px;" ${availDates.length ? '' : 'disabled'}>近7天</button>
+          </div>
+          <div style="display:flex;gap:4px;align-items:center;margin-bottom:8px;font-size:11.5px;">
+            <input type="date" id="${idPrefix}-start" value="${U.escHtml(o.start)}" style="flex:1;min-width:0;height:26px;border:1px solid #cbd5e1;border-radius:6px;padding:0 4px;font-size:11.5px;" />
+            <span>~</span>
+            <input type="date" id="${idPrefix}-end" value="${U.escHtml(o.end)}" style="flex:1;min-width:0;height:26px;border:1px solid #cbd5e1;border-radius:6px;padding:0 4px;font-size:11.5px;" />
+          </div>
+          <div style="max-height:190px;overflow-y:auto;border:1px solid #e2e8f0;border-radius:6px;padding:4px 6px;">
+            ${availDates.length ? availDates.map(dt => `
+              <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:3px 2px;font-size:12px;cursor:pointer;">
+                <span style="display:inline-flex;align-items:center;gap:6px;">
+                  <input type="checkbox" data-mdp-dt="${U.escHtml(dt)}" ${checkedSet.has(dt) ? 'checked' : ''} />
+                  <span>${U.escHtml(dt)}</span>
+                </span>
+                <span style="color:#64748b;font-size:11px;">${dateCountsMap && dateCountsMap.get(dt) != null ? dateCountsMap.get(dt) : ''}</span>
+              </label>
+            `).join('') : '<div style="color:#94a3b8;font-size:11.5px;text-align:center;padding:8px;">暂无日期</div>'}
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:8px;">
+            <button type="button" class="btn btn-primary" id="${idPrefix}-done" style="font-size:11.5px;padding:2px 10px;height:25px;">完成</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function wireMultiDatePicker(root, idPrefix, availDates, filterObj, onUpdate) {
+    const wrap = root.querySelector(`[data-mdp="${idPrefix}"]`);
+    const btn = root.querySelector(`#${idPrefix}-btn`);
+    const pop = root.querySelector(`#${idPrefix}-pop`);
+    if (!wrap || !btn || !pop) return;
+    const apply = (next, closeAfter = false) => {
+      if (closeAfter) _openDatePopovers.delete(idPrefix);
+      else _openDatePopovers.add(idPrefix);
+      onUpdate(normalizeDateFilterObj(next));
+    };
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      if (_openDatePopovers.has(idPrefix)) {
+        _openDatePopovers.delete(idPrefix);
+        pop.style.display = 'none';
+      } else {
+        _openDatePopovers.add(idPrefix);
+        pop.style.display = 'block';
+      }
+    };
+    pop.onclick = (e) => e.stopPropagation();
+    const doneBtn = root.querySelector(`#${idPrefix}-done`);
+    if (doneBtn) doneBtn.onclick = () => { _openDatePopovers.delete(idPrefix); pop.style.display = 'none'; };
+    const startInp = root.querySelector(`#${idPrefix}-start`);
+    const endInp = root.querySelector(`#${idPrefix}-end`);
+    if (startInp) startInp.onchange = () => apply({ dates: [], start: startInp.value, end: endInp ? endInp.value : '' }, false);
+    if (endInp) endInp.onchange = () => apply({ dates: [], start: startInp ? startInp.value : '', end: endInp.value }, false);
+    wrap.querySelectorAll('[data-mdp-preset]').forEach(pBtn => {
+      pBtn.onclick = () => {
+        const pv = pBtn.dataset.mdpPreset;
+        if (pv === 'all') apply({ dates: [], start: '', end: '' }, true);
+        else {
+          const n = Number(pv) || 1;
+          const picked = availDates.slice(0, n);
+          apply({ dates: picked, start: '', end: '' }, true);
+        }
+      };
+    });
+    wrap.querySelectorAll('[data-mdp-dt]').forEach(cb => {
+      cb.onchange = () => {
+        const cur = new Set(normalizeDateFilterObj(filterObj).dates);
+        if (cb.checked) cur.add(cb.dataset.mdpDt);
+        else cur.delete(cb.dataset.mdpDt);
+        apply({ dates: Array.from(cur), start: '', end: '' }, false);
+      };
+    });
+    if (!window.__m16MdpOutBound) {
+      window.__m16MdpOutBound = true;
+      document.addEventListener('click', () => {
+        if (!_openDatePopovers.size) return;
+        _openDatePopovers.forEach(id => {
+          const p = document.getElementById(`${id}-pop`);
+          if (p) p.style.display = 'none';
+        });
+        _openDatePopovers.clear();
+      });
+    }
+  }
+
   function collectRawDeliveryDocs(deskGroup) {
     rebuildStockLocIndex();
     const isDeskB = deskGroup === 'kps_bjl_ckm';
     const availDatesSet = new Set();
-    const allDocMap = new Map(); // `${src}|${docNo}` -> { src, docNo, date, dept, cats: Set, items: [] }
+    const allDocMap = new Map(); // `${src}|${docNo}` -> { src, subComp, docNo, date, dept, cats: Set, items: [] }
     const offSelfByDate = new Map();
     const stockHitByDate = new Map();
 
-    const pushItem = (src, docNo, date, dept, wh, code, name, qty, unit, loc, rem, res) => {
+    const pushItem = (src, docNo, date, dept, wh, code, name, qty, unit, loc, rem, res, subComp = '') => {
       if (date) availDatesSet.add(date);
       const catId = (res && typeof res === 'object') ? res.catId : res;
       const catSource = (res && typeof res === 'object') ? (res.source || '') : '';
@@ -881,7 +1066,7 @@
       }
       const key = `${src}|${docNo}`;
       if (!allDocMap.has(key)) {
-        allDocMap.set(key, { src, docNo, date, dept, cats: new Set(), items: [] });
+        allDocMap.set(key, { src, subComp: subComp || src, docNo, date, dept, cats: new Set(), items: [] });
       }
       const d = allDocMap.get(key);
       d.cats.add(catId);
@@ -966,9 +1151,10 @@
         return;
       }
       const res = resolveOffbookCategory(it);
+      const subComp = inferOffbookSubComp(it, isDeskB);
       const deptKey = normalizeOffbookDeptKey(it.deptPerson);
-      const groupDocKey = `${it.isoDate}|${deptKey}|${res.catId}`;
-      pushItem('offbook', groupDocKey, it.isoDate, deptKey, '不在帐', it.code, it.name, it.qty, it.unit, it.loc, it.remark, res);
+      const groupDocKey = `${it.isoDate}|${subComp}|${deptKey}|${res.catId}`;
+      pushItem('offbook', groupDocKey, it.isoDate, deptKey, '不在帐', it.code, it.name, it.qty, it.unit, it.loc, it.remark, res, subComp);
     });
 
     return { allDocMap, availDatesSet, offSelfByDate, stockHitByDate };
@@ -2036,10 +2222,14 @@
     });
 
     // 统计分类表
+    const isDeskB = deskGroup === 'kps_bjl_ckm';
+    const isAllDates = isDateFilterAll(dateFilter);
+    const upperDate = getDateFilterUpperBound(dateFilter);
     const stats = {};
     DELIV_CATS.forEach(c => {
       stats[c.id] = {
         hjf: 0, ost: 0, ost_vnext: 0, kps: 0, bjl: 0, ckm: 0, offbook: 0,
+        offByComp: { hjf: 0, ost: 0, kps: 0, bjl: 0, ckm: 0 },
         carryBySrc: { hjf: 0, ost: 0, ost_vnext: 0, kps: 0, bjl: 0, ckm: 0, offbook: 0 },
         carryover: 0,
         carryDates: [],
@@ -2049,12 +2239,15 @@
     });
     const conflicts = [];
     const validDocs = [];
+    const dateDocCounts = new Map();
 
     const emitDoc = (doc) => {
-      if (dateFilter !== 'ALL' && doc.date !== dateFilter) return;
+      if (doc.date) dateDocCounts.set(doc.date, (dateDocCounts.get(doc.date) || 0) + 1);
+      if (!isAllDates && !matchesDateFilter(doc.date, dateFilter)) return;
       if (doc.cats.size > 1) {
         conflicts.push({
           src: doc.src,
+          subComp: doc.subComp || doc.src,
           docNo: doc.docNo,
           date: doc.date,
           dept: doc.dept,
@@ -2067,13 +2260,17 @@
       const bucket = stats[catId];
       if (!bucket) return;
       bucket[doc.src] = (bucket[doc.src] || 0) + 1;
+      if (doc.src === 'offbook') {
+        const sc = doc.subComp || (isDeskB ? 'kps' : 'hjf');
+        bucket.offByComp[sc] = (bucket.offByComp[sc] || 0) + 1;
+      }
       if (doc.isCarryover) {
         bucket.carryover++;
         bucket.carryBySrc[doc.src] = (bucket.carryBySrc[doc.src] || 0) + 1;
         if (doc.carryFromDate && !bucket.carryDates.includes(doc.carryFromDate)) bucket.carryDates.push(doc.carryFromDate);
       }
       bucket.total++;
-      const record = { ...doc, catId, catLabel: CAT_LABEL_MAP[catId] || catId };
+      const record = { ...doc, subComp: doc.subComp || doc.src, catId, catLabel: CAT_LABEL_MAP[catId] || catId };
       bucket.docs.push(record);
       validDocs.push(record);
     };
@@ -2093,31 +2290,32 @@
       acc.bjl += s.bjl;
       acc.ckm += s.ckm;
       acc.offbook += s.offbook;
+      ['hjf', 'ost', 'kps', 'bjl', 'ckm'].forEach(k => {
+        acc.offByComp[k] += (s.offByComp[k] || 0);
+      });
       acc.carryover += s.carryover;
       ['hjf', 'ost', 'ost_vnext', 'kps', 'bjl', 'ckm', 'offbook'].forEach(k => {
         acc.carryBySrc[k] += (s.carryBySrc[k] || 0);
       });
       acc.total += s.total;
       return acc;
-    }, { hjf: 0, ost: 0, ost_vnext: 0, kps: 0, bjl: 0, ckm: 0, offbook: 0, carryover: 0, carryBySrc: { hjf: 0, ost: 0, ost_vnext: 0, kps: 0, bjl: 0, ckm: 0, offbook: 0 }, total: 0 });
+    }, { hjf: 0, ost: 0, ost_vnext: 0, kps: 0, bjl: 0, ckm: 0, offbook: 0, offByComp: { hjf: 0, ost: 0, kps: 0, bjl: 0, ckm: 0 }, carryover: 0, carryBySrc: { hjf: 0, ost: 0, ost_vnext: 0, kps: 0, bjl: 0, ckm: 0, offbook: 0 }, total: 0 });
 
-    const offSelfCount = dateFilter === 'ALL'
-      ? Array.from(offSelfByDate.values()).reduce((s, n) => s + n, 0)
-      : (offSelfByDate.get(dateFilter) || 0);
-    const stockHitCount = dateFilter === 'ALL'
-      ? Array.from(stockHitByDate.values()).reduce((s, n) => s + n, 0)
-      : (stockHitByDate.get(dateFilter) || 0);
+    const offSelfCount = Array.from(offSelfByDate.entries())
+      .reduce((s, [dt, n]) => s + (isAllDates || matchesDateFilter(dt, dateFilter) ? n : 0), 0);
+    const stockHitCount = Array.from(stockHitByDate.entries())
+      .reduce((s, [dt, n]) => s + (isAllDates || matchesDateFilter(dt, dateFilter) ? n : 0), 0);
 
     // 过滤当前日期视图的暂存与拒绝移除清单（早先仍未回复的暂存单直接同屏显示，避免来回切日期）
-    const heldDocs = dateFilter === 'ALL' ? heldDocsAll : heldDocsAll.filter(h => !h.origDate || h.origDate <= dateFilter);
+    const heldDocs = isAllDates ? heldDocsAll : heldDocsAll.filter(h => !h.origDate || !upperDate || h.origDate <= upperDate);
     const otherHeldCount = heldDocsAll.length - heldDocs.length;
-    const rejectedDropped = dateFilter === 'ALL' ? rejectedDroppedAll : rejectedDroppedAll.filter(h => h.origDate === dateFilter);
+    const rejectedDropped = isAllDates ? rejectedDroppedAll : rejectedDroppedAll.filter(h => matchesDateFilter(h.origDate, dateFilter));
 
     // 未自动命中的 pending 请购：优先列出近 3 天候选单据，其次全部日期候选供手动绑定
     const allDocArr = Array.from(allDocMap.values());
     const unmatchedPendingPrs = lookup.pendingList
       .filter(pr => !boundPrKeys.has(pr.prKey) && !store.manualUnbinds[pr.prKey])
-      .filter(pr => dateFilter === 'ALL' || !pr.prDate || pr.prDate === dateFilter || daysBetweenIso(pr.prDate, dateFilter) <= 3)
+      .filter(pr => isAllDates || !pr.prDate || matchesDateFilter(pr.prDate, dateFilter) || (upperDate && daysBetweenIso(pr.prDate, upperDate) <= 3))
       .map(pr => {
         const cands = allDocArr
           .filter(d => d.src === pr.src)
@@ -2147,6 +2345,7 @@
       unmatchedPendingPrs,
       offSelfCount,
       stockHitCount,
+      dateDocCounts,
       availDates: Array.from(availDatesSet).filter(Boolean).sort().reverse()
     };
   }
@@ -2156,25 +2355,32 @@
   }
 
   function buildDeliveryReportText(sum, dateFilter) {
-    const dtLabel = dateFilter === 'ALL' ? '全部日期' : dateFilter;
+    const dtLabel = formatDateFilterLabel(dateFilter);
     const isDeskB = sum.deskGroup === 'kps_bjl_ckm';
     const deskLabel = isDeskB ? 'B岗·KPS+BJL+CKM' : 'A岗·HJF+OST';
     const lines = [`【配送单据汇总（${deskLabel}）· ${dtLabel}】`];
     const fmtSrc = (s, k) => fmtRegPlusCarryText(s[k] || 0, (s.carryBySrc && s.carryBySrc[k]) || 0);
+    const fmtOff = (s) => {
+      if (!s.offbook) return '不在帐 0';
+      const oc = s.offByComp || {};
+      return isDeskB
+        ? `不在帐 ${s.offbook}[KPS ${oc.kps || 0}/BJL ${oc.bjl || 0}/CKM ${oc.ckm || 0}]`
+        : `不在帐 ${s.offbook}[HJF ${oc.hjf || 0}/OST ${oc.ost || 0}]`;
+    };
     DELIV_CATS.forEach(c => {
       const s = sum.stats[c.id];
       const carryNote = s.carryover > 0 ? `含+${s.carryover}补送${s.carryDates.length ? `:${s.carryDates.map(d => d.slice(5)).join('/')}` : ''} ｜ ` : '';
       if (isDeskB) {
-        lines.push(`${c.label}：${s.total} 单（${carryNote}KPS ${fmtSrc(s, 'kps')} / BJL ${fmtSrc(s, 'bjl')} / CKM ${fmtSrc(s, 'ckm')} / 不在帐 ${s.offbook}）`);
+        lines.push(`${c.label}：${s.total} 单（${carryNote}KPS ${fmtSrc(s, 'kps')} / BJL ${fmtSrc(s, 'bjl')} / CKM ${fmtSrc(s, 'ckm')} / ${fmtOff(s)}）`);
       } else {
-        lines.push(`${c.label}：${s.total} 单（${carryNote}HJF ${fmtSrc(s, 'hjf')} / OST ${fmtSrc(s, 'ost')}${s.ost_vnext ? ` / OST(新) ${fmtSrc(s, 'ost_vnext')}` : ''} / 不在帐 ${s.offbook}）`);
+        lines.push(`${c.label}：${s.total} 单（${carryNote}HJF ${fmtSrc(s, 'hjf')} / OST ${fmtSrc(s, 'ost')}${s.ost_vnext ? ` / OST(新) ${fmtSrc(s, 'ost_vnext')}` : ''} / ${fmtOff(s)}）`);
       }
     });
     const totCarryNote = sum.totals.carryover > 0 ? `常规 ${sum.totals.total - sum.totals.carryover} + 补送 ${sum.totals.carryover} ｜ ` : '';
     if (isDeskB) {
-      lines.push(`合计：${sum.totals.total} 单（${totCarryNote}KPS ${fmtSrc(sum.totals, 'kps')} / BJL ${fmtSrc(sum.totals, 'bjl')} / CKM ${fmtSrc(sum.totals, 'ckm')} / 不在帐 ${sum.totals.offbook}）`);
+      lines.push(`合计：${sum.totals.total} 单（${totCarryNote}KPS ${fmtSrc(sum.totals, 'kps')} / BJL ${fmtSrc(sum.totals, 'bjl')} / CKM ${fmtSrc(sum.totals, 'ckm')} / ${fmtOff(sum.totals)}）`);
     } else {
-      lines.push(`合计：${sum.totals.total} 单（${totCarryNote}HJF ${fmtSrc(sum.totals, 'hjf')} / OST ${fmtSrc(sum.totals, 'ost')}${sum.totals.ost_vnext ? ` / OST(新) ${fmtSrc(sum.totals, 'ost_vnext')}` : ''} / 不在帐 ${sum.totals.offbook}）`);
+      lines.push(`合计：${sum.totals.total} 单（${totCarryNote}HJF ${fmtSrc(sum.totals, 'hjf')} / OST ${fmtSrc(sum.totals, 'ost')}${sum.totals.ost_vnext ? ` / OST(新) ${fmtSrc(sum.totals, 'ost_vnext')}` : ''} / ${fmtOff(sum.totals)}）`);
     }
     if (sum.heldDocs && sum.heldDocs.length > 0) {
       const byCat = {};
@@ -2196,14 +2402,14 @@
   function exportOffbookWorkbook() {
     const allRaw = getMergedOffbookRows();
     const df = offState.dateFilter || 'ALL';
-    const all = df === 'ALL' ? allRaw : allRaw.filter(x => x.isoDate === df);
+    const all = isDateFilterAll(df) ? allRaw : allRaw.filter(x => matchesDateFilter(x.isoDate, df));
     const to12 = arr => arr.map(x => [
       x.cnDate, x.code, x.name, x.indo, x.model, x.unit,
       x.qty, x.deptPerson, x.loc, x.extra1, x.extra2, x.remark
     ]);
     const ho = to12(all.filter(x => x.group === 'hjf_ost'));
     const kb = to12(all.filter(x => x.group === 'kps_bjl_ckm'));
-    const suffix = df === 'ALL' ? '' : `_${df}`;
+    const suffix = isDateFilterAll(df) ? '' : `_${formatDateFilterFileTag(df)}`;
     const outName = `不在帐物资汇总（HJF+OST 与 KPS+BJL+CKM）${suffix}.xlsx`;
     U.exportWorkbook([
       { name: 'HJF+OST', headers: OFF_HEADERS_12, rows: ho, textCols: [0, 1, 8], numCols: [6], colWidths: OFF_COL_WIDTHS_12 },
@@ -2216,13 +2422,15 @@
     const isDeskB = sum.deskGroup === 'kps_bjl_ckm';
     const sumRows = DELIV_CATS.map(c => {
       const s = sum.stats[c.id];
+      const oc = s.offByComp || {};
       return isDeskB
-        ? [c.label, (s.kps || 0) - (s.carryBySrc.kps || 0), (s.bjl || 0) - (s.carryBySrc.bjl || 0), (s.ckm || 0) - (s.carryBySrc.ckm || 0), s.offbook, s.carryover, s.total]
-        : [c.label, s.hjf - (s.carryBySrc.hjf || 0), s.ost - (s.carryBySrc.ost || 0), (s.ost_vnext || 0) - (s.carryBySrc.ost_vnext || 0), s.offbook, s.carryover, s.total];
+        ? [c.label, (s.kps || 0) - (s.carryBySrc.kps || 0), (s.bjl || 0) - (s.carryBySrc.bjl || 0), (s.ckm || 0) - (s.carryBySrc.ckm || 0), oc.kps || 0, oc.bjl || 0, oc.ckm || 0, s.carryover, s.total]
+        : [c.label, s.hjf - (s.carryBySrc.hjf || 0), s.ost - (s.carryBySrc.ost || 0), (s.ost_vnext || 0) - (s.carryBySrc.ost_vnext || 0), oc.hjf || 0, oc.ost || 0, s.carryover, s.total];
     });
+    const toc = sum.totals.offByComp || {};
     sumRows.push(isDeskB
-      ? ['合计', (sum.totals.kps || 0) - (sum.totals.carryBySrc.kps || 0), (sum.totals.bjl || 0) - (sum.totals.carryBySrc.bjl || 0), (sum.totals.ckm || 0) - (sum.totals.carryBySrc.ckm || 0), sum.totals.offbook, sum.totals.carryover, sum.totals.total]
-      : ['合计', sum.totals.hjf - (sum.totals.carryBySrc.hjf || 0), sum.totals.ost - (sum.totals.carryBySrc.ost || 0), (sum.totals.ost_vnext || 0) - (sum.totals.carryBySrc.ost_vnext || 0), sum.totals.offbook, sum.totals.carryover, sum.totals.total]);
+      ? ['合计', (sum.totals.kps || 0) - (sum.totals.carryBySrc.kps || 0), (sum.totals.bjl || 0) - (sum.totals.carryBySrc.bjl || 0), (sum.totals.ckm || 0) - (sum.totals.carryBySrc.ckm || 0), toc.kps || 0, toc.bjl || 0, toc.ckm || 0, sum.totals.carryover, sum.totals.total]
+      : ['合计', sum.totals.hjf - (sum.totals.carryBySrc.hjf || 0), sum.totals.ost - (sum.totals.carryBySrc.ost || 0), (sum.totals.ost_vnext || 0) - (sum.totals.carryBySrc.ost_vnext || 0), toc.hjf || 0, toc.ost || 0, sum.totals.carryover, sum.totals.total]);
 
     const detailRows = [];
     sum.validDocs.forEach(d => {
@@ -2230,45 +2438,45 @@
         + (d.rejectedItems && d.rejectedItems.length ? ` [已剔除拒绝:${d.rejectedItems.map(x => x.name || x.code).join('、')}]` : '');
       const locs = Array.from(new Set(d.items.map(x => x.loc).filter(Boolean))).join(' / ');
       const mark = d.isCarryover ? `+补送(${d.carryFromDate || ''})` : '常规';
-      detailRows.push([d.date, d.src.toUpperCase(), d.catLabel, mark, d.docNo, d.dept, locs, d.items.length, names]);
+      detailRows.push([d.date, formatDocSourceLabel(d), d.catLabel, mark, d.docNo, d.dept, locs, d.items.length, names]);
     });
 
     const conflictRows = [];
     sum.conflicts.forEach(cf => {
       cf.items.forEach(it => {
-        conflictRows.push([cf.date, cf.src.toUpperCase(), cf.docNo, cf.dept, cf.catLabels.join(' / '), it.catLabel, it.wh, it.code, it.name, it.loc]);
+        conflictRows.push([cf.date, formatDocSourceLabel(cf), cf.docNo, cf.dept, cf.catLabels.join(' / '), it.catLabel, it.wh, it.code, it.name, it.loc]);
       });
     });
 
     const heldRows = (sum.heldDocs || []).map(h => [
-      h.origDate, h.src.toUpperCase(), h.catLabel, h.docNo, h.dept,
+      h.origDate, formatDocSourceLabel(h), h.catLabel, h.docNo, h.dept,
       h.bindings.map(b => `${(b.pr || b.binding).name || (b.pr || b.binding).code}`).join('、'),
       h.items.length
     ]);
 
-    const tag = dateFilter === 'ALL' ? '全部' : dateFilter;
+    const tag = formatDateFilterFileTag(dateFilter);
     const outName = isDeskB
       ? `配送单据统计（KPS+BJL+CKM+不在帐）_${tag}.xlsx`
       : `配送单据统计（HJF+OST+不在帐）_${tag}.xlsx`;
     const sumHeaders = isDeskB
-      ? ['分类', 'KPS', 'BJL', 'CKM', '不在帐', '补送(+)', '合计']
-      : ['分类', 'HJF', 'OST', 'OST(新)', '不在帐', '补送(+)', '合计'];
+      ? ['分类', 'KPS', 'BJL', 'CKM', '不在帐-KPS', '不在帐-BJL', '不在帐-CKM', '补送(+)', '合计']
+      : ['分类', 'HJF', 'OST', 'OST(新)', '不在帐-HJF', '不在帐-OST', '补送(+)', '合计'];
     const sheets = [
-      { name: '配送汇总', headers: sumHeaders, rows: sumRows, numCols: [1, 2, 3, 4, 5, 6], colWidths: [24, 10, 10, 12, 12, 12, 12] },
-      { name: '配送明细', headers: ['日期', '来源', '分类', '类型', '单据号', '部门/领料人', '货位', '行数', '物资摘要'], rows: detailRows, textCols: [0, 4], numCols: [7], colWidths: [12, 10, 14, 16, 22, 20, 18, 8, 42] }
+      { name: '配送汇总', headers: sumHeaders, rows: sumRows, numCols: isDeskB ? [1, 2, 3, 4, 5, 6, 7, 8] : [1, 2, 3, 4, 5, 6, 7], colWidths: isDeskB ? [22, 9, 9, 9, 12, 12, 12, 10, 10] : [22, 9, 9, 11, 12, 12, 10, 10] },
+      { name: '配送明细', headers: ['日期', '来源', '分类', '类型', '单据号', '部门/领料人', '货位', '行数', '物资摘要'], rows: detailRows, textCols: [0, 4], numCols: [7], colWidths: [12, 13, 14, 16, 22, 20, 18, 8, 42] }
     ];
     if (heldRows.length) {
       sheets.push({
         name: '请购暂存(不配送)',
         headers: ['原日期', '来源', '分类', '单据号', '部门', '待回复请购物资', '整单行数'],
-        rows: heldRows, textCols: [0, 3], numCols: [6], colWidths: [12, 10, 14, 22, 18, 32, 10]
+        rows: heldRows, textCols: [0, 3], numCols: [6], colWidths: [12, 12, 14, 22, 18, 32, 10]
       });
     }
     if (conflictRows.length) {
       sheets.push({
         name: '混类异常',
         headers: ['日期', '来源', '单据号', '部门', '冲突分类', '本行分类', '仓库', '编码', '名称', '货位'],
-        rows: conflictRows, textCols: [0, 2, 7], colWidths: [12, 10, 22, 18, 28, 20, 12, 14, 24, 16]
+        rows: conflictRows, textCols: [0, 2, 7], colWidths: [12, 12, 22, 18, 28, 20, 12, 14, 24, 16]
       });
     }
     U.exportWorkbook(sheets, outName);
@@ -2283,6 +2491,7 @@
       const targetGroup = activeDesk === 'B' ? 'kps_bjl_ckm' : 'hjf_ost';
       delivState.deskGroup = targetGroup;
       delivState.activeCat = 'ALL';
+      delivState.activeSrc = 'ALL';
       delivState.page = 1;
       try { localStorage.setItem(DELIV_DESK_LS_KEY, targetGroup); } catch {}
       if (offState.activeGroup === 'hjf_ost' || offState.activeGroup === 'kps_bjl_ckm') {
@@ -2384,17 +2593,47 @@
       const fmtRegPlusCarryHtml = (total, carry) => carry > 0
         ? `${total - carry}<span style="color:#d97706;font-weight:800;">+${carry}</span>`
         : String(total);
-      const qLower = (delivState.searchQ || '').trim().toLowerCase();
-      const filteredDocs = (delivState.activeCat === 'ALL'
+      const docMatchesSrc = (d, sKey) => {
+        if (!sKey || sKey === 'ALL') return true;
+        if (sKey === 'hjf_all') return d.src === 'hjf' || (d.src === 'offbook' && d.subComp === 'hjf');
+        if (sKey === 'ost_all') return d.src === 'ost' || d.src === 'ost_vnext' || (d.src === 'offbook' && d.subComp === 'ost');
+        if (sKey === 'kps_all') return d.src === 'kps' || (d.src === 'offbook' && d.subComp === 'kps');
+        if (sKey === 'bjl_all') return d.src === 'bjl' || (d.src === 'offbook' && d.subComp === 'bjl');
+        if (sKey === 'ckm_all') return d.src === 'ckm' || (d.src === 'offbook' && d.subComp === 'ckm');
+        if (sKey === 'offbook') return d.src === 'offbook';
+        return getDocSourceKey(d) === sKey;
+      };
+      const catDocsBase = delivState.activeCat === 'ALL'
         ? sum.validDocs
-        : (sum.stats[delivState.activeCat] ? sum.stats[delivState.activeCat].docs : []))
+        : (sum.stats[delivState.activeCat] ? sum.stats[delivState.activeCat].docs : []);
+      const srcPillDefs = isDeskB
+        ? [
+          { k: 'ALL', lbl: '全部' },
+          { k: 'kps', lbl: 'KPS' },
+          { k: 'bjl', lbl: 'BJL' },
+          { k: 'ckm', lbl: 'CKM' },
+          { k: 'off_kps', lbl: '不在帐-KPS' },
+          { k: 'off_bjl', lbl: '不在帐-BJL' },
+          { k: 'off_ckm', lbl: '不在帐-CKM' }
+        ]
+        : [
+          { k: 'ALL', lbl: '全部' },
+          { k: 'hjf', lbl: 'HJF' },
+          { k: 'ost', lbl: 'OST' },
+          { k: 'ost_vnext', lbl: 'OST(新)' },
+          { k: 'off_hjf', lbl: '不在帐-HJF' },
+          { k: 'off_ost', lbl: '不在帐-OST' }
+        ];
+      const qLower = (delivState.searchQ || '').trim().toLowerCase();
+      const filteredDocs = catDocsBase
+        .filter(d => docMatchesSrc(d, delivState.activeSrc))
         .filter(d => {
           if (!qLower) return true;
-          return `${d.docNo} ${d.dept} ${d.catLabel} ${d.items.map(x => `${x.code} ${x.name} ${x.loc}`).join(' ')}`.toLowerCase().includes(qLower);
+          return `${formatDocSourceLabel(d)} ${d.docNo} ${d.dept} ${d.catLabel} ${d.items.map(x => `${x.code} ${x.name} ${x.loc}`).join(' ')}`.toLowerCase().includes(qLower);
         });
       const docRows = filteredDocs.map(d => [
         d.date,
-        d.src.toUpperCase(),
+        formatDocSourceLabel(d),
         d.catLabel,
         d.docNo,
         d.dept,
@@ -2403,16 +2642,20 @@
         d.items.map(x => `${x.name || x.code}×${x.qty}${x.unit || ''}`).join('；')
       ]);
       const showPrPanel = sum.heldDocs.length || sum.unmatchedPendingPrs.length || sum.rejectedDropped.length || sum.otherHeldCount;
+      const cellActStyle = (catId, sKey) => (delivState.activeCat === catId && delivState.activeSrc === sKey)
+        ? 'background:#dbeafe;font-weight:800;box-shadow:inset 0 0 0 1.5px #2563eb;'
+        : '';
+      const toc = sum.totals.offByComp || {};
+      const activeSrcLabelMap = {
+        hjf_all: 'HJF合计', ost_all: 'OST合计', kps_all: 'KPS合计', bjl_all: 'BJL合计', ckm_all: 'CKM合计', offbook: '不在帐合计'
+      };
 
       root.innerHTML = `
         <div class="panel">
           <div class="panel-title">
             ${tabsHtml}
             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-              <select id="d-date-sel" style="height:30px;border:1px solid #cbd5e1;border-radius:7px;padding:0 8px;font-size:12.5px;">
-                <option value="ALL" ${delivState.dateFilter === 'ALL' ? 'selected' : ''}>全部日期</option>
-                ${sum.availDates.map(dt => `<option value="${dt}" ${delivState.dateFilter === dt ? 'selected' : ''}>${dt}</option>`).join('')}
-              </select>
+              ${renderMultiDatePickerHtml('d-mdp', sum.availDates, sum.dateDocCounts, delivState.dateFilter)}
               <span class="pill pill-blue" style="font-size:11.5px;" title="6104CD(钢材/P3) / 6105(油脂/P7)">6104CD:${stockLocState.steelCodes.size} / 6105:${stockLocState.oilCodes.size}</span>
               <button class="btn" id="d-sync-pr" title="${U.escHtml(prState.lastSyncedAt ? `上次同步 ${prState.lastSyncedAt}` : '同步请购审批')}">🔄 请购</button>
               <button class="btn" id="d-sync-stock" title="同步 6104CD / 6105 货位">🔄 现存量</button>
@@ -2430,50 +2673,81 @@
             <div style="margin:8px 0;padding:10px 12px;background:#fef2f2;border:1.5px solid #ef4444;border-radius:10px;color:#991b1b;font-size:13px;">
               <b>🚨 报错：检测到 ${sum.conflicts.length} 张单据混装多类物资（已暂停计入正常分类）</b>
               <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:6px;">
-                ${sum.conflicts.map(c => `<span style="background:#fee2e2;border:1px solid #fca5a5;border-radius:6px;padding:2px 8px;font-size:12px;">[${c.src.toUpperCase()}] <b>${U.escHtml(c.docNo)}</b>：${U.escHtml(c.catLabels.join(' + '))}</span>`).join('')}
+                ${sum.conflicts.map(c => `<span style="background:#fee2e2;border:1px solid #fca5a5;border-radius:6px;padding:2px 8px;font-size:12px;">[${U.escHtml(formatDocSourceLabel(c))}] <b>${U.escHtml(c.docNo)}</b>：${U.escHtml(c.catLabels.join(' + '))}</span>`).join('')}
               </div>
             </div>
           ` : ''}
 
           <div class="kpi-grid">
-            <div class="kpi-card blue"><div class="kpi-label">${isDeskB ? 'B岗总配送单数' : 'A岗总配送单数'}</div><div class="kpi-val">${fmtRegPlusCarryHtml(sum.totals.total, sum.totals.carryover)}${sum.heldDocs.length ? `<span style="font-size:12px;color:#b45309;font-weight:700;margin-left:6px;">暂存 ${sum.heldDocs.length}</span>` : ''}</div></div>
-            <div class="kpi-card"><div class="kpi-label">${isDeskB ? 'KPS 单数' : 'HJF 单数'}</div><div class="kpi-val">${isDeskB ? fmtRegPlusCarryHtml(sum.totals.kps || 0, sum.totals.carryBySrc.kps || 0) : fmtRegPlusCarryHtml(sum.totals.hjf, sum.totals.carryBySrc.hjf || 0)}</div></div>
-            <div class="kpi-card green"><div class="kpi-label">${isDeskB ? 'BJL / CKM 单数' : 'OST / 新单数'}</div><div class="kpi-val">${isDeskB ? `${fmtRegPlusCarryHtml(sum.totals.bjl || 0, sum.totals.carryBySrc.bjl || 0)} / ${fmtRegPlusCarryHtml(sum.totals.ckm || 0, sum.totals.carryBySrc.ckm || 0)}` : `${fmtRegPlusCarryHtml(sum.totals.ost, sum.totals.carryBySrc.ost || 0)} / ${fmtRegPlusCarryHtml(sum.totals.ost_vnext || 0, sum.totals.carryBySrc.ost_vnext || 0)}`}</div></div>
-            <div class="kpi-card ${sum.conflicts.length ? 'red' : ''}"><div class="kpi-label">不在帐单 / 自取</div><div class="kpi-val">${sum.totals.offbook} / ${sum.offSelfCount || 0}${sum.conflicts.length ? ` ⚠️${sum.conflicts.length}` : ''}</div></div>
+            <div class="kpi-card blue" data-dkpi-src="ALL" style="cursor:pointer;"><div class="kpi-label">${isDeskB ? 'B岗总配送单数' : 'A岗总配送单数'}</div><div class="kpi-val">${fmtRegPlusCarryHtml(sum.totals.total, sum.totals.carryover)}${sum.heldDocs.length ? `<span style="font-size:12px;color:#b45309;font-weight:700;margin-left:6px;">暂存 ${sum.heldDocs.length}</span>` : ''}</div></div>
+            <div class="kpi-card" data-dkpi-src="${isDeskB ? 'kps_all' : 'hjf_all'}" style="cursor:pointer;${(delivState.activeSrc === (isDeskB ? 'kps_all' : 'hjf_all')) ? 'box-shadow:inset 0 0 0 2px #2563eb;' : ''}"><div class="kpi-label">${isDeskB ? 'KPS (在账 / 不在帐)' : 'HJF (在账 / 不在帐)'}</div><div class="kpi-val">${isDeskB ? `${fmtRegPlusCarryHtml(sum.totals.kps || 0, sum.totals.carryBySrc.kps || 0)} / ${toc.kps || 0}` : `${fmtRegPlusCarryHtml(sum.totals.hjf, sum.totals.carryBySrc.hjf || 0)} / ${toc.hjf || 0}`}</div></div>
+            <div class="kpi-card green" data-dkpi-src="${isDeskB ? 'bjl_all' : 'ost_all'}" style="cursor:pointer;${(delivState.activeSrc === (isDeskB ? 'bjl_all' : 'ost_all')) ? 'box-shadow:inset 0 0 0 2px #16a34a;' : ''}"><div class="kpi-label">${isDeskB ? 'BJL / CKM (在账 / 不在帐)' : 'OST (在账 / 新 / 不在帐)'}</div><div class="kpi-val">${isDeskB ? `${(sum.totals.bjl || 0) + (sum.totals.ckm || 0)} / ${(toc.bjl || 0) + (toc.ckm || 0)}` : `${fmtRegPlusCarryHtml(sum.totals.ost, sum.totals.carryBySrc.ost || 0)} / ${fmtRegPlusCarryHtml(sum.totals.ost_vnext || 0, sum.totals.carryBySrc.ost_vnext || 0)} / ${toc.ost || 0}`}</div></div>
+            <div class="kpi-card ${sum.conflicts.length ? 'red' : ''}" data-dkpi-src="offbook" style="cursor:pointer;${delivState.activeSrc === 'offbook' ? 'box-shadow:inset 0 0 0 2px #d97706;' : ''}"><div class="kpi-label">不在帐单 / 自取</div><div class="kpi-val">${sum.totals.offbook} / ${sum.offSelfCount || 0}${sum.conflicts.length ? ` ⚠️${sum.conflicts.length}` : ''}</div></div>
           </div>
 
           <div style="overflow-x:auto;">
             <table class="data-table" style="width:100%;font-size:13px;">
               <thead>
                 <tr>
-                  <th style="text-align:left;">分类</th>
-                  <th style="width:90px;text-align:center;">${isDeskB ? 'KPS' : 'HJF'}</th>
-                  <th style="width:90px;text-align:center;">${isDeskB ? 'BJL' : 'OST'}</th>
-                  <th style="width:90px;text-align:center;">${isDeskB ? 'CKM' : 'OST(新)'}</th>
-                  <th style="width:90px;text-align:center;">不在帐</th>
-                  <th style="width:90px;text-align:center;">合计</th>
+                  <th style="text-align:left;cursor:pointer;" data-dcat="ALL" data-dsrc="ALL">分类</th>
+                  ${isDeskB ? `
+                    <th style="width:76px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="kps">KPS</th>
+                    <th style="width:76px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="bjl">BJL</th>
+                    <th style="width:76px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="ckm">CKM</th>
+                    <th style="width:94px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="off_kps">不在帐-KPS</th>
+                    <th style="width:94px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="off_bjl">不在帐-BJL</th>
+                    <th style="width:94px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="off_ckm">不在帐-CKM</th>
+                  ` : `
+                    <th style="width:82px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="hjf">HJF</th>
+                    <th style="width:82px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="ost">OST</th>
+                    <th style="width:86px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="ost_vnext">OST(新)</th>
+                    <th style="width:96px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="off_hjf">不在帐-HJF</th>
+                    <th style="width:96px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="off_ost">不在帐-OST</th>
+                  `}
+                  <th style="width:84px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="ALL">合计</th>
                 </tr>
               </thead>
               <tbody>
                 ${DELIV_CATS.map(c => {
                   const s = sum.stats[c.id];
-                  const active = delivState.activeCat === c.id;
-                  return `<tr data-dcat="${c.id}" style="cursor:pointer;${active ? 'background:#eff6ff;font-weight:700;' : ''}">
-                    <td>${U.escHtml(c.label)}</td>
-                    <td style="text-align:center;">${isDeskB ? fmtRegPlusCarryHtml(s.kps || 0, s.carryBySrc.kps || 0) : fmtRegPlusCarryHtml(s.hjf, s.carryBySrc.hjf || 0)}</td>
-                    <td style="text-align:center;">${isDeskB ? fmtRegPlusCarryHtml(s.bjl || 0, s.carryBySrc.bjl || 0) : fmtRegPlusCarryHtml(s.ost, s.carryBySrc.ost || 0)}</td>
-                    <td style="text-align:center;">${isDeskB ? fmtRegPlusCarryHtml(s.ckm || 0, s.carryBySrc.ckm || 0) : fmtRegPlusCarryHtml(s.ost_vnext || 0, s.carryBySrc.ost_vnext || 0)}</td>
-                    <td style="text-align:center;">${s.offbook}</td>
-                    <td style="text-align:center;font-weight:700;color:#1d4ed8;">${fmtRegPlusCarryHtml(s.total, s.carryover)}</td>
+                  const oc = s.offByComp || {};
+                  const active = delivState.activeCat === c.id && delivState.activeSrc === 'ALL';
+                  return `<tr style="${active ? 'background:#eff6ff;font-weight:700;' : ''}">
+                    <td data-dcat="${c.id}" data-dsrc="ALL" style="cursor:pointer;">${U.escHtml(c.label)}</td>
+                    ${isDeskB ? `
+                      <td data-dcat="${c.id}" data-dsrc="kps" style="text-align:center;cursor:pointer;${cellActStyle(c.id, 'kps')}">${fmtRegPlusCarryHtml(s.kps || 0, s.carryBySrc.kps || 0)}</td>
+                      <td data-dcat="${c.id}" data-dsrc="bjl" style="text-align:center;cursor:pointer;${cellActStyle(c.id, 'bjl')}">${fmtRegPlusCarryHtml(s.bjl || 0, s.carryBySrc.bjl || 0)}</td>
+                      <td data-dcat="${c.id}" data-dsrc="ckm" style="text-align:center;cursor:pointer;${cellActStyle(c.id, 'ckm')}">${fmtRegPlusCarryHtml(s.ckm || 0, s.carryBySrc.ckm || 0)}</td>
+                      <td data-dcat="${c.id}" data-dsrc="off_kps" style="text-align:center;cursor:pointer;${cellActStyle(c.id, 'off_kps')}">${oc.kps || 0}</td>
+                      <td data-dcat="${c.id}" data-dsrc="off_bjl" style="text-align:center;cursor:pointer;${cellActStyle(c.id, 'off_bjl')}">${oc.bjl || 0}</td>
+                      <td data-dcat="${c.id}" data-dsrc="off_ckm" style="text-align:center;cursor:pointer;${cellActStyle(c.id, 'off_ckm')}">${oc.ckm || 0}</td>
+                    ` : `
+                      <td data-dcat="${c.id}" data-dsrc="hjf" style="text-align:center;cursor:pointer;${cellActStyle(c.id, 'hjf')}">${fmtRegPlusCarryHtml(s.hjf, s.carryBySrc.hjf || 0)}</td>
+                      <td data-dcat="${c.id}" data-dsrc="ost" style="text-align:center;cursor:pointer;${cellActStyle(c.id, 'ost')}">${fmtRegPlusCarryHtml(s.ost, s.carryBySrc.ost || 0)}</td>
+                      <td data-dcat="${c.id}" data-dsrc="ost_vnext" style="text-align:center;cursor:pointer;${cellActStyle(c.id, 'ost_vnext')}">${fmtRegPlusCarryHtml(s.ost_vnext || 0, s.carryBySrc.ost_vnext || 0)}</td>
+                      <td data-dcat="${c.id}" data-dsrc="off_hjf" style="text-align:center;cursor:pointer;${cellActStyle(c.id, 'off_hjf')}">${oc.hjf || 0}</td>
+                      <td data-dcat="${c.id}" data-dsrc="off_ost" style="text-align:center;cursor:pointer;${cellActStyle(c.id, 'off_ost')}">${oc.ost || 0}</td>
+                    `}
+                    <td data-dcat="${c.id}" data-dsrc="ALL" style="text-align:center;font-weight:700;color:#1d4ed8;cursor:pointer;${cellActStyle(c.id, 'ALL')}">${fmtRegPlusCarryHtml(s.total, s.carryover)}</td>
                   </tr>`;
                 }).join('')}
-                <tr data-dcat="ALL" style="cursor:pointer;background:#f8fafc;font-weight:800;">
-                  <td>合计（去重单据号）</td>
-                  <td style="text-align:center;">${isDeskB ? fmtRegPlusCarryHtml(sum.totals.kps || 0, sum.totals.carryBySrc.kps || 0) : fmtRegPlusCarryHtml(sum.totals.hjf, sum.totals.carryBySrc.hjf || 0)}</td>
-                  <td style="text-align:center;">${isDeskB ? fmtRegPlusCarryHtml(sum.totals.bjl || 0, sum.totals.carryBySrc.bjl || 0) : fmtRegPlusCarryHtml(sum.totals.ost, sum.totals.carryBySrc.ost || 0)}</td>
-                  <td style="text-align:center;">${isDeskB ? fmtRegPlusCarryHtml(sum.totals.ckm || 0, sum.totals.carryBySrc.ckm || 0) : fmtRegPlusCarryHtml(sum.totals.ost_vnext || 0, sum.totals.carryBySrc.ost_vnext || 0)}</td>
-                  <td style="text-align:center;">${sum.totals.offbook}</td>
-                  <td style="text-align:center;color:#0f766e;">${fmtRegPlusCarryHtml(sum.totals.total, sum.totals.carryover)}</td>
+                <tr style="background:#f8fafc;font-weight:800;">
+                  <td data-dcat="ALL" data-dsrc="ALL" style="cursor:pointer;">合计（去重单据号）</td>
+                  ${isDeskB ? `
+                    <td data-dcat="ALL" data-dsrc="kps" style="text-align:center;cursor:pointer;${cellActStyle('ALL', 'kps')}">${fmtRegPlusCarryHtml(sum.totals.kps || 0, sum.totals.carryBySrc.kps || 0)}</td>
+                    <td data-dcat="ALL" data-dsrc="bjl" style="text-align:center;cursor:pointer;${cellActStyle('ALL', 'bjl')}">${fmtRegPlusCarryHtml(sum.totals.bjl || 0, sum.totals.carryBySrc.bjl || 0)}</td>
+                    <td data-dcat="ALL" data-dsrc="ckm" style="text-align:center;cursor:pointer;${cellActStyle('ALL', 'ckm')}">${fmtRegPlusCarryHtml(sum.totals.ckm || 0, sum.totals.carryBySrc.ckm || 0)}</td>
+                    <td data-dcat="ALL" data-dsrc="off_kps" style="text-align:center;cursor:pointer;${cellActStyle('ALL', 'off_kps')}">${toc.kps || 0}</td>
+                    <td data-dcat="ALL" data-dsrc="off_bjl" style="text-align:center;cursor:pointer;${cellActStyle('ALL', 'off_bjl')}">${toc.bjl || 0}</td>
+                    <td data-dcat="ALL" data-dsrc="off_ckm" style="text-align:center;cursor:pointer;${cellActStyle('ALL', 'off_ckm')}">${toc.ckm || 0}</td>
+                  ` : `
+                    <td data-dcat="ALL" data-dsrc="hjf" style="text-align:center;cursor:pointer;${cellActStyle('ALL', 'hjf')}">${fmtRegPlusCarryHtml(sum.totals.hjf, sum.totals.carryBySrc.hjf || 0)}</td>
+                    <td data-dcat="ALL" data-dsrc="ost" style="text-align:center;cursor:pointer;${cellActStyle('ALL', 'ost')}">${fmtRegPlusCarryHtml(sum.totals.ost, sum.totals.carryBySrc.ost || 0)}</td>
+                    <td data-dcat="ALL" data-dsrc="ost_vnext" style="text-align:center;cursor:pointer;${cellActStyle('ALL', 'ost_vnext')}">${fmtRegPlusCarryHtml(sum.totals.ost_vnext || 0, sum.totals.carryBySrc.ost_vnext || 0)}</td>
+                    <td data-dcat="ALL" data-dsrc="off_hjf" style="text-align:center;cursor:pointer;${cellActStyle('ALL', 'off_hjf')}">${toc.hjf || 0}</td>
+                    <td data-dcat="ALL" data-dsrc="off_ost" style="text-align:center;cursor:pointer;${cellActStyle('ALL', 'off_ost')}">${toc.ost || 0}</td>
+                  `}
+                  <td data-dcat="ALL" data-dsrc="ALL" style="text-align:center;color:#0f766e;cursor:pointer;${cellActStyle('ALL', 'ALL')}">${fmtRegPlusCarryHtml(sum.totals.total, sum.totals.carryover)}</td>
                 </tr>
               </tbody>
             </table>
@@ -2584,8 +2858,17 @@
         ` : ''}
 
         <div class="panel">
-          <div class="toolbar" style="justify-content:space-between;">
-            <span style="font-weight:700;font-size:13px;">${delivState.activeCat === 'ALL' ? '全部配送单据' : (CAT_LABEL_MAP[delivState.activeCat] || '')} (${docRows.length})${sum.stockHitCount ? ` <span class="pill pill-green" style="font-size:11px;margin-left:4px;">现存量筛查命中 ${sum.stockHitCount} 行</span>` : ''}</span>
+          <div class="toolbar" style="justify-content:space-between;flex-wrap:wrap;gap:6px;">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span style="font-weight:700;font-size:13px;">${delivState.activeCat === 'ALL' ? '全部配送单据' : (CAT_LABEL_MAP[delivState.activeCat] || '')}${activeSrcLabelMap[delivState.activeSrc] ? ` · ${activeSrcLabelMap[delivState.activeSrc]}` : ''} (${docRows.length})${sum.stockHitCount ? ` <span class="pill pill-green" style="font-size:11px;margin-left:4px;">现存量筛查命中 ${sum.stockHitCount} 行</span>` : ''}</span>
+              <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
+                ${srcPillDefs.map(sp => {
+                  const cnt = catDocsBase.filter(d => docMatchesSrc(d, sp.k)).length;
+                  const act = delivState.activeSrc === sp.k;
+                  return `<button type="button" class="btn ${act ? 'btn-primary' : ''}" data-dpill-src="${sp.k}" style="height:24px;padding:0 7px;font-size:11.5px;">${U.escHtml(sp.lbl)} ${cnt}</button>`;
+                }).join('')}
+              </div>
+            </div>
             <input id="d-search" value="${U.escHtml(delivState.searchQ)}" placeholder="搜索单号/部门/名称/货位..." style="height:28px;width:210px;border:1px solid #cbd5e1;border-radius:6px;padding:0 8px;font-size:12px;" />
           </div>
           <div id="d-table-box"></div>
@@ -2593,7 +2876,11 @@
       `;
 
       renderNavTabs(root);
-      root.querySelector('#d-date-sel').onchange = e => { delivState.dateFilter = e.target.value; delivState.page = 1; renderModule(root); };
+      wireMultiDatePicker(root, 'd-mdp', sum.availDates, delivState.dateFilter, (nextF) => {
+        delivState.dateFilter = nextF;
+        delivState.page = 1;
+        renderModule(root);
+      });
       root.querySelector('#d-sync-pr').onclick = async () => { await syncProcApprovals(false, true); renderModule(root); };
       root.querySelector('#d-sync-stock').onclick = async () => { await syncHjfStockLocIndex(false); renderModule(root); };
       const dStockIn = root.querySelector('#d-stock-in');
@@ -2622,12 +2909,29 @@
         } catch { U.toast('复制失败', 'warn'); }
       };
       root.querySelector('#d-exp-xlsx').onclick = () => exportDeliveryWorkbook(sum, delivState.dateFilter);
-      root.querySelectorAll('[data-dcat]').forEach(tr => {
-        tr.onclick = () => { delivState.activeCat = tr.dataset.dcat; delivState.page = 1; renderModule(root); };
+      root.querySelectorAll('[data-dkpi-src]').forEach(card => {
+        card.onclick = () => {
+          const sk = card.dataset.dkpiSrc;
+          delivState.activeSrc = (sk !== 'ALL' && delivState.activeSrc === sk) ? 'ALL' : sk;
+          if (sk === 'ALL') delivState.activeCat = 'ALL';
+          delivState.page = 1;
+          renderModule(root);
+        };
+      });
+      root.querySelectorAll('[data-dcat]').forEach(el => {
+        el.onclick = () => {
+          delivState.activeCat = el.dataset.dcat;
+          delivState.activeSrc = el.dataset.dsrc || 'ALL';
+          delivState.page = 1;
+          renderModule(root);
+        };
+      });
+      root.querySelectorAll('[data-dpill-src]').forEach(btn => {
+        btn.onclick = () => { delivState.activeSrc = btn.dataset.dpillSrc; delivState.page = 1; renderModule(root); };
       });
       root.querySelector('#d-search').oninput = e => { delivState.searchQ = e.target.value; delivState.page = 1; renderModule(root); };
       const dPrShowAll = root.querySelector('#d-pr-show-all');
-      if (dPrShowAll) dPrShowAll.onclick = () => { delivState.dateFilter = 'ALL'; delivState.page = 1; renderModule(root); };
+      if (dPrShowAll) dPrShowAll.onclick = () => { delivState.dateFilter = { dates: [], start: '', end: '' }; delivState.page = 1; renderModule(root); };
       root.querySelectorAll('.d-pr-approve').forEach(btn => {
         btn.onclick = async () => {
           btn.disabled = true;
@@ -2696,12 +3000,14 @@
     // ==================== 视图 B：不在帐（图2 导入 → 图3 12列模板，分 HJF+OST / KPS+BJL+CKM / P4 / 自取） ====================
     if (isOff) {
       const mergedAll = getMergedOffbookRows();
-      const availDates = Array.from(new Set(mergedAll.map(x => x.isoDate).filter(Boolean))).sort().reverse();
-      if (offState.dateFilter && offState.dateFilter !== 'ALL' && availDates.length && !availDates.includes(offState.dateFilter)) {
+      const offDateCounts = new Map();
+      mergedAll.forEach(x => { if (x.isoDate) offDateCounts.set(x.isoDate, (offDateCounts.get(x.isoDate) || 0) + 1); });
+      const availDates = Array.from(offDateCounts.keys()).sort().reverse();
+      if (typeof offState.dateFilter === 'string' && offState.dateFilter !== 'ALL' && availDates.length && !availDates.includes(offState.dateFilter)) {
         offState.dateFilter = 'ALL';
       }
       const curDateFilter = offState.dateFilter || 'ALL';
-      const merged = curDateFilter === 'ALL' ? mergedAll : mergedAll.filter(x => x.isoDate === curDateFilter);
+      const merged = isDateFilterAll(curDateFilter) ? mergedAll : mergedAll.filter(x => matchesDateFilter(x.isoDate, curDateFilter));
       const hoRows = merged.filter(x => x.group === 'hjf_ost');
       const kbRows = merged.filter(x => x.group === 'kps_bjl_ckm');
       const p4Rows = merged.filter(x => !x.isGas && (isExplicitP4Item(x) || isP4RefHit(x)));
@@ -2746,10 +3052,7 @@
           <div class="panel-title">
             ${tabsHtml}
             <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-              <select id="off-date-sel" style="height:30px;border:1px solid #cbd5e1;border-radius:7px;padding:0 8px;font-size:12.5px;">
-                <option value="ALL" ${curDateFilter === 'ALL' ? 'selected' : ''}>全部日期 (${mergedAll.length})</option>
-                ${availDates.map(dt => `<option value="${dt}" ${curDateFilter === dt ? 'selected' : ''}>${dt} (${mergedAll.filter(x => x.isoDate === dt).length})</option>`).join('')}
-              </select>
+              ${renderMultiDatePickerHtml('off-mdp', availDates, offDateCounts, curDateFilter)}
               <span class="pill pill-blue">${offState.sourceName ? U.escHtml(offState.sourceName) : '待导入不在帐表'}</span>
               ${offState.p4RefItems.length ? `<span class="pill pill-green" title="${U.escHtml(offState.p4RefSource)}">P4库：${offState.p4RefItems.length} 项</span>` : ''}
             </div>
@@ -2831,15 +3134,12 @@
       `;
 
       renderNavTabs(root);
-      const offDateSel = root.querySelector('#off-date-sel');
-      if (offDateSel) {
-        offDateSel.onchange = e => {
-          offState.dateFilter = e.target.value;
-          offState.page = 1;
-          persistState('offbook');
-          renderModule(root);
-        };
-      }
+      wireMultiDatePicker(root, 'off-mdp', availDates, curDateFilter, (nextF) => {
+        offState.dateFilter = isDateFilterAll(nextF) ? 'ALL' : nextF;
+        offState.page = 1;
+        persistState('offbook');
+        renderModule(root);
+      });
       const offIn = root.querySelector('#off-up-in');
       root.querySelector('#off-up-btn').onclick = () => offIn.click();
       offIn.onchange = async e => {
@@ -2967,14 +3267,28 @@
 
     // ==================== 视图 C：HJF / OST / KPS（统一以 HJF 为基准布局：4张KPI + 出库单/自取双子表 + 统一复制导出） ====================
     const st = getState(companyMode);
+    if (!st.dateFilter) st.dateFilter = { dates: [], start: '', end: '' };
     const headers = isKps ? KPS_14COL_CONFIG.outputHeaders : (isOst ? OST_HEADERS_16 : HEADERS_16);
     const delivColIdx = isKps ? 10 : (isOst ? 11 : 12);
     const qtyColIdx = (isKps || isOst) ? 8 : 9;
     const docNoColIdx = (isKps || isOst) ? 0 : 1;
-    const mainRows = isOst
+    const dateColIdx = (isKps || isOst) ? 1 : 2;
+    const rawMainRows = isOst
       ? st.mainRows.map(r => (Array.isArray(r) && r.length === 17) ? r.slice(1) : r)
       : st.mainRows;
-    const selfRows = Array.isArray(st.selfRows) ? st.selfRows : [];
+    const rawSelfRows = Array.isArray(st.selfRows) ? st.selfRows : [];
+    const m1DateCounts = new Map();
+    rawMainRows.forEach(r => {
+      const dt = normIsoDateAny(r[dateColIdx]);
+      if (dt) m1DateCounts.set(dt, (m1DateCounts.get(dt) || 0) + 1);
+    });
+    const m1AvailDates = Array.from(m1DateCounts.keys()).sort().reverse();
+    const isM1AllDates = isDateFilterAll(st.dateFilter);
+    const mainRows = isM1AllDates ? rawMainRows : rawMainRows.filter(r => matchesDateFilter(normIsoDateAny(r[dateColIdx]), st.dateFilter));
+    const selfRows = isM1AllDates ? rawSelfRows : rawSelfRows.filter(r => {
+      const rr = (isOst && Array.isArray(r) && r.length === 17) ? r.slice(1) : r;
+      return matchesDateFilter(normIsoDateAny(rr[dateColIdx]), st.dateFilter);
+    });
     const delivDocsCount = new Set(mainRows.filter(r => r[delivColIdx] === '是' && parseQty(r[qtyColIdx]) >= 0).map(r => r[docNoColIdx]).filter(Boolean)).size;
     const displayRows = st.activeView === 'self' ? selfRows : mainRows;
     const seenTotal = getSeenTotalCount(st);
@@ -3015,9 +3329,10 @@
           <div class="kpi-card green"><div class="kpi-label">自取行数</div><div class="kpi-val">${selfRows.length}</div></div>
           <div class="kpi-card ${st.lastSkippedCount ? 'orange' : ''}"><div class="kpi-label">防重跳过</div><div class="kpi-val">${st.lastSkippedCount}</div></div>
         </div>
-        <div class="toolbar" style="margin-bottom:0;">
+        <div class="toolbar" style="margin-bottom:0;flex-wrap:wrap;gap:6px;">
           <button class="btn btn-primary" id="btn-up-xlsx">📂 上传</button>
           <input type="file" id="in-up-xlsx" accept=".xlsx,.xls,.csv" class="hidden-input" />
+          ${renderMultiDatePickerHtml('m1-mdp', m1AvailDates, m1DateCounts, st.dateFilter)}
           <span class="pill ${st.dedupEnabled ? 'pill-green' : ''}" style="font-size:11.5px;">🛡️ ${modeTitle}防重：${st.dedupEnabled ? '开' : '关'}</span>
           <span style="flex:1"></span>
           <button class="btn btn-success" id="btn-copy-tsv" ${!displayRows.length ? 'disabled' : ''}>📋 复制</button>
@@ -3032,9 +3347,9 @@
             <input type="checkbox" id="m1-auto-yellow" ${isAutoYellowOn() ? 'checked' : ''} />
             <span>自动累计入黄单底表</span>
           </label>
-          <button class="btn" id="btn-manual-sync-down" ${!mainRows.length ? 'disabled' : ''} title="将当前已加载的表格立即同步到黄单底表">➡️ 立即同步至黄单底表</button>
+          <button class="btn" id="btn-manual-sync-down" ${!rawMainRows.length ? 'disabled' : ''} title="将当前已加载的表格立即同步到黄单底表">➡️ 立即同步至黄单底表</button>
           <button class="btn" id="btn-clear-dedup" ${!seenTotal ? 'disabled' : ''}>🧹 重置防重 (${seenTotal})</button>
-          <button class="btn btn-danger" id="btn-clear-table" ${!mainRows.length ? 'disabled' : ''}>🗑️ 清空</button>
+          <button class="btn btn-danger" id="btn-clear-table" ${!rawMainRows.length ? 'disabled' : ''}>🗑️ 清空</button>
         </div>
       </div>
 
@@ -3051,6 +3366,11 @@
 
     renderNavTabs(root);
     U.wireToolsTrigger(root, '#m1-tools-btn', '#m1-tools-vault', `${modeTitle} · 工具箱`, '');
+    wireMultiDatePicker(root, 'm1-mdp', m1AvailDates, st.dateFilter, (nextF) => {
+      st.dateFilter = nextF;
+      st.page = 1;
+      renderModule(root);
+    });
 
     const inXlsx = root.querySelector('#in-up-xlsx');
     root.querySelector('#btn-up-xlsx').onclick = () => inXlsx.click();
@@ -3071,7 +3391,7 @@
     const btnManualSync = root.querySelector('#btn-manual-sync-down');
     if (btnManualSync) {
       btnManualSync.onclick = async () => {
-        const notes = await sync16ColDownstream(companyMode, mainRows, st.sourceName || modeTitle, true);
+        const notes = await sync16ColDownstream(companyMode, rawMainRows, st.sourceName || modeTitle, true);
         U.toast(notes.length ? `✅ 已同步：${notes.join('、')}` : '当前数据均已在黄单底表中（无需重复追加）', 'success');
       };
     }
