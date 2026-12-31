@@ -1526,13 +1526,25 @@ function walkJs(dir) {
   vm.createContext(auxCtx);
   const inst = auxSrc.replace(
     'WB.register({',
-    'window.__AUX_TEST__ = { DEFAULT_CATALOG, COMPANY_CFG, splitIntoFour, splitIntoN, parseFurnaceListFromRemark, parsePackInfoFromRemark, parseRequisitionMatrix, allocateByWeights, buildDraftRows, buildItemRemark, normCode, cloneDefaultCatalog }; WB.register({'
+    'window.__AUX_TEST__ = { DEFAULT_CATALOG, COMPANY_CFG, splitIntoFour, splitIntoN, parseFurnaceListFromRemark, parsePackInfoFromRemark, parseRequisitionMatrix, allocateByWeights, buildDraftRows, buildItemRemark, normCode, cloneDefaultCatalog, buildAuxCopyPayload }; WB.register({'
   );
   vm.runInContext(inst, auxCtx, { filename: 'modules/mod_aux_outbound.js' });
   const A = auxCtx.window.__AUX_TEST__;
 
   assert.ok(auxSrc.includes('1. 工作台') && auxSrc.includes('2. 今日') && auxSrc.includes('3. 底表') && auxSrc.includes('4. 配额库'), 'must render HJF-style 4 tabs');
   assert.ok(auxSrc.includes('aux-excel-grid') && auxSrc.includes('aux-paste-req') && auxSrc.includes('handleIncomingFiles'), 'must support HJF-style editable grid and requisition import/paste/drop');
+  for (const tok of ['buildAuxCopyPayload', 'copyMatrixWithExcelFormat', 'wireAuxExcelGrid', 'id="aux-work-table"', 'id="aux-today-table"', 'id="aux-work-bulkbar"', 'id="aux-today-bulkbar"', 'excel-cell-selected', 'excel-cell-active']) {
+    assert.ok(auxSrc.includes(tok), `mod_aux_outbound.js missing HJF excel-grid token: ${tok}`);
+  }
+  assert.ok(!auxSrc.includes("addEventListener('copy'"), 'mod_aux_outbound.js must NOT register global copy event listener (P0-4)');
+  assert.ok(!auxSrc.includes('data-aux-cell='), 'mod_aux_outbound.js must NOT embed per-cell <input> inside grid cells');
+  const copyTest = A.buildAuxCopyPayload([['2026-12-31', '电炉一', '李广', '03000003120', '电极糊', '25', '吨', '05000013201', '', '', '510107', '', '', '']], 0);
+  assert.ok(copyTest.plainText.includes('2026-12-31\t电炉一\t李广\t03000003120\t电极糊\t25'), 'buildAuxCopyPayload must produce tab-separated plainText');
+  assert.ok(copyTest.htmlText.includes('mso-number-format:"\\@";white-space:nowrap;">03000003120'), 'buildAuxCopyPayload must format col 3 with Excel text format');
+  assert.ok(copyTest.htmlText.includes('mso-number-format:"\\@";white-space:nowrap;">05000013201'), 'buildAuxCopyPayload must format col 7 with Excel text format');
+  assert.ok(copyTest.htmlText.includes('mso-number-format:"\\@";white-space:nowrap;">510107'), 'buildAuxCopyPayload must format col 10 with Excel text format');
+  const subCopy = A.buildAuxCopyPayload([['03000003120', '电极糊', '25']], 3);
+  assert.ok(subCopy.htmlText.includes('mso-number-format:"\\@";white-space:nowrap;">03000003120'), 'buildAuxCopyPayload must respect colOffset for partial range copy');
   assert.strictEqual(A.DEFAULT_CATALOG.length, 21, 'catalog must contain all 21 items from image 1');
   assert.strictEqual(A.DEFAULT_CATALOG.filter(x => x.cycle === 'weekly').length, 4, 'must have 4 weekly yellow items');
   assert.strictEqual(A.DEFAULT_CATALOG.filter(x => x.cycle === 'monthly').length, 17, 'must have 17 monthly blue items');

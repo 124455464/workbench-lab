@@ -651,7 +651,6 @@
     qtyByWs: {},
     allocByWs: {},
     workRowsByComp: { hjf: [], kps: [] }, // HJF 风格工作台 14 列行（可直接修改、粘贴、导入领料单、按周/月载入）
-    checkedWorkIds: [],
     lastImportNote: '',
     batches: [],
     todayPage: 1,
@@ -1011,6 +1010,7 @@
     pushUndoSnapshot();
     const cur = getWorkRows(state.compId);
     state.workRowsByComp[state.compId] = mode === 'append' ? [...cur, ...res.rows] : res.rows;
+    if (mode !== 'append') clearSelection('work');
     if (res.rows[0].date) state.date = res.rows[0].date;
 
     let syncedCnt = 0;
@@ -1074,6 +1074,7 @@
     if (!generated.length) { U.toast('当前条件无非 0 配额物资', 'warn'); return; }
     pushUndoSnapshot();
     state.workRowsByComp[compId] = append ? [...getWorkRows(compId), ...generated] : generated;
+    if (!append) clearSelection('work');
     state.lastImportNote = `已载入 ${ws.dept} ${cycleMode === 'weekly' ? '按周' : (cycleMode === 'monthly' ? '按月' : (cycleMode === 'selected' ? '已勾选' : '全部'))} ${generated.length} 行`;
     state.activeTab = 'work';
     persistState();
@@ -1117,18 +1118,482 @@
     U.toast('已导出：' + fileName, 'success');
   }
 
+  function buildAuxCopyPayload(matrix, colOffset = 0) {
+    const plainText = (matrix || [])
+      .map(r => r.map(v => String(v ?? '').replace(/[\r\n\t]+/g, ' ')).join('\t'))
+      .join('\n');
+    const esc = v => U.escHtml(String(v ?? ''));
+    const bodyHtml = (matrix || []).map(row => {
+      const tds = row.map((val, c) => {
+        const absCol = c + colOffset;
+        const isText = absCol === 3 || absCol === 7 || absCol === 10;
+        const st = isText
+          ? 'mso-number-format:"\\@";white-space:nowrap;'
+          : (absCol === 5 ? 'text-align:right;white-space:nowrap;' : 'white-space:nowrap;');
+        return `<td style="${st}">${esc(val)}</td>`;
+      }).join('');
+      return `<tr>${tds}</tr>`;
+    }).join('');
+    const htmlText = `<table><tbody>${bodyHtml}</tbody></table>`;
+    return { plainText, htmlText };
+  }
+
+  async function copyMatrixWithExcelFormat(matrix, colOffset = 0, label = '', ev = null) {
+    if (!matrix || !matrix.length) { U.toast('无数据可复制', 'warn'); return false; }
+    const { plainText, htmlText } = buildAuxCopyPayload(matrix, colOffset);
+    let ok = false;
+    if (typeof ClipboardItem !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.write === 'function') {
+      try {
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            'text/html': new Blob([htmlText], { type: 'text/html' }),
+            'text/plain': new Blob([plainText], { type: 'text/plain' })
+          })
+        ]);
+        ok = true;
+      } catch {}
+    }
+    if (!ok && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try { await navigator.clipboard.writeText(plainText); ok = true; } catch {}
+    }
+    if (!ok) {
+      const ta = document.createElement('textarea');
+      ta.value = plainText;
+      ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+      document.body.appendChild(ta);
+      ta.select();
+      try { ok = document.execCommand('copy'); } catch {}
+      ta.remove();
+    }
+    const msg = label || `已复制 ${matrix.length} 行 × ${(matrix[0] || []).length} 列`;
+    if (ok) {
+      if (ev && typeof U.popCopyBadge === 'function') U.popCopyBadge(ev, msg);
+      else U.toast(msg, 'success');
+    } else {
+      U.toast('复制失败', 'warn');
+    }
+    return ok;
+  }
+
   async function copyRowsTsv(rows, ev) {
     if (!rows.length) { U.toast('无数据可复制', 'warn'); return; }
-    const aoa = [HEADERS_14, ...rows.map(rowObjTo14)];
-    const tsv = aoa.map(r => r.map(v => String(v ?? '').replace(/[\r\n\t]+/g, ' ')).join('\t')).join('\n');
-    try {
-      await navigator.clipboard.writeText(tsv);
-      if (typeof U.popCopyBadge === 'function') U.popCopyBadge(ev, `已复制 ${rows.length} 行`);
-      else U.toast(`已复制 ${rows.length} 行`, 'success');
-    } catch {
-      if (typeof U.copyAsTSV === 'function') U.copyAsTSV(HEADERS_14, rows.map(rowObjTo14));
-      else U.toast('复制失败', 'warn');
+    const matrix = rows.map(rowObjTo14);
+    await copyMatrixWithExcelFormat(matrix, 0, `已复制 ${rows.length} 行（14列）`, ev);
+  }
+
+  // ==================== HJF 同款多选格 / 拖选 / 粘贴 / 行内编辑引擎 ====================
+  const selState = {
+    work:  { active: false, dragging: false, r0: -1, c0: -1, r1: -1, c1: -1 },
+    today: { active: false, dragging: false, r0: -1, c0: -1, r1: -1, c1: -1 }
+  };
+  let activeGrid = 'work';
+  let _editingCell = null;
+
+  function getActiveGridRows(grid) {
+    if (grid === 'today') {
+      const todayIso = U.localTodayStr();
+      return state.batches
+        .filter(b => b.compId === state.compId && (b.date === todayIso || b.date === state.date))
+        .flatMap(b => b.rows || []);
     }
+    return getWorkRows(state.compId);
+  }
+
+  function getSelBounds(grid) {
+    const st = selState[grid];
+    if (!st || !st.active || st.r0 < 0 || st.c0 < 0) return null;
+    return {
+      rMin: Math.min(st.r0, st.r1),
+      rMax: Math.max(st.r0, st.r1),
+      cMin: Math.min(st.c0, st.c1),
+      cMax: Math.max(st.c0, st.c1)
+    };
+  }
+
+  function getGridDom(grid) {
+    if (!_auxRoot) return {};
+    return {
+      tbody: _auxRoot.querySelector(`#aux-${grid}-tbody`),
+      bar: _auxRoot.querySelector(`#aux-${grid}-bulkbar`),
+      info: _auxRoot.querySelector(`#aux-${grid}-selinfo`)
+    };
+  }
+
+  function applySelectionStyles(grid) {
+    const { tbody, bar, info } = getGridDom(grid);
+    if (!tbody) return;
+    tbody.querySelectorAll('td.excel-cell-selected, td.excel-cell-active, td.sel-top, td.sel-bottom, td.sel-left, td.sel-right').forEach(td => {
+      td.classList.remove('excel-cell-selected', 'excel-cell-active', 'sel-top', 'sel-bottom', 'sel-left', 'sel-right');
+    });
+    const b = getSelBounds(grid);
+    if (!b) {
+      if (bar) bar.style.display = 'none';
+      return;
+    }
+    const st = selState[grid];
+    let count = 0;
+    for (let r = b.rMin; r <= b.rMax; r++) {
+      const tr = tbody.children[r];
+      if (!tr) continue;
+      for (let c = b.cMin; c <= b.cMax; c++) {
+        const td = tr.children[c + 1];
+        if (!td) continue;
+        td.classList.add('excel-cell-selected');
+        if (r === b.rMin) td.classList.add('sel-top');
+        if (r === b.rMax) td.classList.add('sel-bottom');
+        if (c === b.cMin) td.classList.add('sel-left');
+        if (c === b.cMax) td.classList.add('sel-right');
+        if (r === st.r0 && c === st.c0) td.classList.add('excel-cell-active');
+        count++;
+      }
+    }
+    if (bar && info) {
+      bar.style.display = 'flex';
+      info.textContent = `已选中 ${b.rMax - b.rMin + 1} 行 × ${b.cMax - b.cMin + 1} 列（共 ${count} 格）`;
+    }
+  }
+
+  function clearSelection(grid) {
+    selState[grid] = { active: false, dragging: false, r0: -1, c0: -1, r1: -1, c1: -1 };
+    applySelectionStyles(grid);
+  }
+
+  function selectAllGrid(grid) {
+    const rows = getActiveGridRows(grid);
+    if (!rows.length) { U.toast('当前表格暂无数据', 'warn'); return; }
+    activeGrid = grid;
+    selState[grid] = { active: true, dragging: false, r0: 0, c0: 0, r1: rows.length - 1, c1: ROW_KEYS_14.length - 1 };
+    applySelectionStyles(grid);
+  }
+
+  function getSelectionMatrix(grid) {
+    const b = getSelBounds(grid);
+    if (!b) return null;
+    const rows = getActiveGridRows(grid);
+    const matrix = [];
+    for (let r = b.rMin; r <= b.rMax; r++) {
+      const row = rows[r];
+      if (!row) continue;
+      const line = [];
+      for (let c = b.cMin; c <= b.cMax; c++) {
+        line.push(row[ROW_KEYS_14[c]] ?? '');
+      }
+      matrix.push(line);
+    }
+    return { matrix, b };
+  }
+
+  async function copySelectedRange(grid, ev = null) {
+    const res = getSelectionMatrix(grid);
+    if (!res || !res.matrix.length) { U.toast('请先点击或框选单元格', 'warn'); return; }
+    const rowsN = res.b.rMax - res.b.rMin + 1;
+    const colsN = res.b.cMax - res.b.cMin + 1;
+    await copyMatrixWithExcelFormat(res.matrix, res.b.cMin, `已复制 ${rowsN} 行 × ${colsN} 列`, ev);
+  }
+
+  function startAuxCellEdit(grid, rIdx, cIdx) {
+    if (grid !== 'work') return;
+    const rows = getActiveGridRows('work');
+    const row = rows[rIdx];
+    const { tbody } = getGridDom('work');
+    if (!row || !tbody || !tbody.children[rIdx]) return;
+    const td = tbody.children[rIdx].children[cIdx + 1];
+    if (!td || td.querySelector('input.aux-inline-editor')) return;
+    const key = ROW_KEYS_14[cIdx];
+    const oldVal = String(row[key] ?? '');
+    const inp = document.createElement('input');
+    inp.type = 'text';
+    inp.className = 'aux-inline-editor';
+    inp.value = oldVal;
+    inp.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;border:2px solid #2563eb;background:#fff;padding:0 6px;font-size:12px;outline:none;z-index:20;box-sizing:border-box;';
+    if (key === 'code') inp.style.fontFamily = 'monospace';
+    if (key === 'qty') inp.style.textAlign = 'right';
+    td.textContent = '';
+    td.appendChild(inp);
+    _editingCell = { grid, rIdx, cIdx, cancelled: false };
+    inp.focus();
+    inp.select();
+
+    const finish = (commit, moveNext = '') => {
+      if (!_editingCell) return;
+      const curEdit = _editingCell;
+      _editingCell = null;
+      const newVal = commit ? (key === 'code' ? normCode(inp.value) : inp.value) : oldVal;
+      if (commit && newVal !== oldVal) {
+        pushUndoSnapshot();
+        row[key] = newVal;
+        persistState();
+      }
+      td.textContent = newVal;
+      if (moveNext === 'down' && curEdit.rIdx < rows.length - 1) {
+        selState.work = { active: true, dragging: false, r0: curEdit.rIdx + 1, c0: curEdit.cIdx, r1: curEdit.rIdx + 1, c1: curEdit.cIdx };
+      } else if (moveNext === 'right' && curEdit.cIdx < ROW_KEYS_14.length - 1) {
+        selState.work = { active: true, dragging: false, r0: curEdit.rIdx, c0: curEdit.cIdx + 1, r1: curEdit.rIdx, c1: curEdit.cIdx + 1 };
+      }
+      if (commit && newVal !== oldVal && (key === 'code' || key === 'qty') && _auxRoot) {
+        renderModule(_auxRoot);
+      } else {
+        applySelectionStyles('work');
+      }
+    };
+
+    inp.onkeydown = e => {
+      if (e.key === 'Enter') { e.preventDefault(); finish(true, 'down'); }
+      else if (e.key === 'Tab') { e.preventDefault(); finish(true, 'right'); }
+      else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+    };
+    inp.onblur = () => finish(true);
+  }
+
+  function applyBulkFillAux() {
+    const b = getSelBounds('work');
+    const inp = _auxRoot && _auxRoot.querySelector('#aux-work-bulkinput');
+    if (!b || !inp) return;
+    const rows = getWorkRows(state.compId);
+    const val = inp.value;
+    pushUndoSnapshot();
+    for (let r = b.rMin; r <= b.rMax; r++) {
+      const row = rows[r];
+      if (!row) continue;
+      for (let c = b.cMin; c <= b.cMax; c++) {
+        const key = ROW_KEYS_14[c];
+        row[key] = key === 'code' ? normCode(val) : val;
+      }
+    }
+    persistState();
+    U.toast(`已填充 ${b.rMax - b.rMin + 1} 行 × ${b.cMax - b.cMin + 1} 列`, 'success');
+    if (_auxRoot) renderModule(_auxRoot);
+  }
+
+  function clearSelectedAuxCells() {
+    const b = getSelBounds('work');
+    if (!b) return;
+    const rows = getWorkRows(state.compId);
+    pushUndoSnapshot();
+    for (let r = b.rMin; r <= b.rMax; r++) {
+      const row = rows[r];
+      if (!row) continue;
+      for (let c = b.cMin; c <= b.cMax; c++) row[ROW_KEYS_14[c]] = '';
+    }
+    persistState();
+    if (_auxRoot) renderModule(_auxRoot);
+    U.toast('已清空选中单元格', 'success');
+  }
+
+  function deleteSelectedAuxRows() {
+    const b = getSelBounds('work');
+    if (!b) { U.toast('请先框选或点击要删除的行', 'warn'); return; }
+    const rows = getWorkRows(state.compId);
+    pushUndoSnapshot();
+    rows.splice(b.rMin, b.rMax - b.rMin + 1);
+    clearSelection('work');
+    persistState();
+    if (_auxRoot) renderModule(_auxRoot);
+  }
+
+  function pasteMatrixToWorkGrid(tsvText) {
+    const b = getSelBounds('work');
+    if (!b || !tsvText) return false;
+    const gridData = String(tsvText).replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+    while (gridData.length && gridData[gridData.length - 1] === '') gridData.pop();
+    if (!gridData.length) return false;
+    const matrix = gridData.map(line => line.split('\t'));
+    const rows = getWorkRows(state.compId);
+    const comp = COMPANY_CFG[state.compId] || COMPANY_CFG.hjf;
+    const ws = getWsObj(state.compId, state.wsByComp[state.compId]);
+    pushUndoSnapshot();
+    matrix.forEach((pRow, dr) => {
+      const rIdx = b.rMin + dr;
+      while (rows.length <= rIdx) {
+        rows.push({
+          _id: `pst_${Date.now()}_${rIdx}`,
+          date: state.date, dept: ws.dept, person: getPersonText(ws, state.personByWs[wsKey(state.compId, ws.id)]),
+          warehouse: '辅料仓', code: '', name: '', qty: '', unit: '吨',
+          project: comp.project, line: comp.defaultLine, usage: '其他综合物资',
+          subject: '', remark: '', pickup: '', special: ''
+        });
+      }
+      const target = rows[rIdx];
+      pRow.forEach((val, dc) => {
+        const cIdx = b.cMin + dc;
+        if (cIdx >= ROW_KEYS_14.length) return;
+        const key = ROW_KEYS_14[cIdx];
+        target[key] = key === 'code' ? normCode(val) : String(val ?? '').trim();
+      });
+    });
+    selState.work = {
+      active: true, dragging: false,
+      r0: b.rMin, c0: b.cMin,
+      r1: Math.min(rows.length - 1, b.rMin + matrix.length - 1),
+      c1: Math.min(ROW_KEYS_14.length - 1, b.cMin + Math.max(...matrix.map(x => x.length)) - 1)
+    };
+    persistState();
+    if (_auxRoot) renderModule(_auxRoot);
+    U.toast(`已粘贴 ${matrix.length} 行`, 'success');
+    return true;
+  }
+
+  function bindAuxGridGlobalEvents() {
+    if (typeof window === 'undefined' || window.__auxGridGlobalBound) return;
+    window.__auxGridGlobalBound = true;
+    document.addEventListener('mouseup', () => {
+      if (selState.work.dragging) selState.work.dragging = false;
+      if (selState.today.dragging) selState.today.dragging = false;
+    });
+    document.addEventListener('keydown', e => {
+      if (WB.activeModId !== 'mod_aux_outbound' || !_auxRoot || _editingCell) return;
+      if (state.activeTab !== 'work' && state.activeTab !== 'today') return;
+      const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if (document.querySelector('.modal-overlay, #wb-mod-tools-modal')) return;
+      const grid = state.activeTab === 'today' ? 'today' : 'work';
+      const st = selState[grid];
+      const rows = getActiveGridRows(grid);
+      const isMod = e.ctrlKey || e.metaKey;
+
+      if (isMod && e.key.toLowerCase() === 'c') {
+        if (window.getSelection && window.getSelection().toString().trim()) return;
+        e.preventDefault();
+        if (getSelBounds(grid)) copySelectedRange(grid);
+        else copyRowsTsv(rows);
+        return;
+      }
+      if (isMod && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        selectAllGrid(grid);
+        return;
+      }
+      if (!st.active || st.r0 < 0 || !rows.length) return;
+      if (e.key === 'Escape') { clearSelection(grid); return; }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && grid === 'work') {
+        e.preventDefault();
+        clearSelectedAuxCells();
+        return;
+      }
+      if ((e.key === 'F2' || e.key === 'Enter') && grid === 'work') {
+        e.preventDefault();
+        startAuxCellEdit('work', st.r0, st.c0);
+        return;
+      }
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+        e.preventDefault();
+        const dr = e.key === 'ArrowUp' ? -1 : (e.key === 'ArrowDown' ? 1 : 0);
+        const dc = e.key === 'ArrowLeft' ? -1 : (e.key === 'ArrowRight' ? 1 : 0);
+        if (e.shiftKey) {
+          st.r1 = Math.max(0, Math.min(rows.length - 1, st.r1 + dr));
+          st.c1 = Math.max(0, Math.min(ROW_KEYS_14.length - 1, st.c1 + dc));
+        } else {
+          const nr = Math.max(0, Math.min(rows.length - 1, st.r0 + dr));
+          const nc = Math.max(0, Math.min(ROW_KEYS_14.length - 1, st.c0 + dc));
+          st.r0 = nr; st.c0 = nc; st.r1 = nr; st.c1 = nc;
+        }
+        applySelectionStyles(grid);
+      }
+    });
+    document.addEventListener('paste', e => {
+      if (WB.activeModId !== 'mod_aux_outbound' || !_auxRoot || _editingCell) return;
+      if (state.activeTab !== 'work') return;
+      const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if (!getSelBounds('work')) return;
+      const text = e.clipboardData && e.clipboardData.getData('text/plain');
+      if (text && pasteMatrixToWorkGrid(text)) e.preventDefault();
+    });
+  }
+
+  function wireAuxExcelGrid(root, grid) {
+    const tbl = root.querySelector(`#aux-${grid}-table`);
+    if (!tbl) return;
+    const rows = getActiveGridRows(grid);
+    const blurFocus = () => {
+      const ae = document.activeElement;
+      if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) ae.blur();
+    };
+    const corner = tbl.querySelector('thead th[data-corner]');
+    if (corner) corner.onclick = () => { blurFocus(); selectAllGrid(grid); };
+    tbl.querySelectorAll('thead th[data-col]').forEach(th => {
+      th.onclick = e => {
+        if (!rows.length) return;
+        blurFocus();
+        const c = Number(th.dataset.col);
+        activeGrid = grid;
+        if (e.shiftKey && selState[grid].active) {
+          selState[grid] = { active: true, dragging: false, r0: 0, c0: selState[grid].c0, r1: rows.length - 1, c1: c };
+        } else {
+          selState[grid] = { active: true, dragging: false, r0: 0, c0: c, r1: rows.length - 1, c1: c };
+        }
+        applySelectionStyles(grid);
+      };
+    });
+    const tbody = tbl.querySelector('tbody');
+    if (tbody) {
+      tbody.addEventListener('mousedown', e => {
+        if (e.button !== 0 || _editingCell) return;
+        const rIdxCell = e.target.closest('td[data-rowidx]');
+        if (rIdxCell) {
+          e.preventDefault();
+          blurFocus();
+          const r = Number(rIdxCell.dataset.rowidx);
+          activeGrid = grid;
+          if (e.shiftKey && selState[grid].active) {
+            selState[grid] = { active: true, dragging: false, r0: selState[grid].r0, c0: 0, r1: r, c1: ROW_KEYS_14.length - 1 };
+          } else {
+            selState[grid] = { active: true, dragging: false, r0: r, c0: 0, r1: r, c1: ROW_KEYS_14.length - 1 };
+          }
+          applySelectionStyles(grid);
+          return;
+        }
+        const td = e.target.closest('td[data-r][data-c]');
+        if (!td) return;
+        e.preventDefault();
+        blurFocus();
+        const r = Number(td.dataset.r);
+        const c = Number(td.dataset.c);
+        activeGrid = grid;
+        if (e.shiftKey && selState[grid].active) {
+          selState[grid].r1 = r;
+          selState[grid].c1 = c;
+          selState[grid].dragging = false;
+        } else {
+          selState[grid] = { active: true, dragging: true, r0: r, c0: c, r1: r, c1: c };
+        }
+        applySelectionStyles(grid);
+      });
+      tbody.addEventListener('mousemove', e => {
+        const st = selState[grid];
+        if (!st || !st.dragging) return;
+        const td = e.target.closest('td[data-r][data-c]');
+        if (!td) return;
+        const r = Number(td.dataset.r);
+        const c = Number(td.dataset.c);
+        if (st.r1 !== r || st.c1 !== c) {
+          st.r1 = r;
+          st.c1 = c;
+          applySelectionStyles(grid);
+        }
+      });
+      if (grid === 'work') {
+        tbody.addEventListener('dblclick', e => {
+          const td = e.target.closest('td[data-r][data-c]');
+          if (!td) return;
+          startAuxCellEdit('work', Number(td.dataset.r), Number(td.dataset.c));
+        });
+      }
+    }
+    const btnFill = root.querySelector(`#aux-${grid}-bulkfill`);
+    if (btnFill) btnFill.onclick = () => applyBulkFillAux();
+    const btnCopySel = root.querySelector(`#aux-${grid}-copysel`);
+    if (btnCopySel) btnCopySel.onclick = ev => copySelectedRange(grid, ev);
+    const btnClr = root.querySelector(`#aux-${grid}-clrsel`);
+    if (btnClr) btnClr.onclick = () => clearSelectedAuxCells();
+    const btnDel = root.querySelector(`#aux-${grid}-delselrow`);
+    if (btnDel) btnDel.onclick = () => deleteSelectedAuxRows();
+    const btnUndo = root.querySelector(`#aux-${grid}-undosel`);
+    if (btnUndo) btnUndo.onclick = () => { if (WB.Undo && typeof WB.Undo.undo === 'function') WB.Undo.undo('mod_aux_outbound'); };
+    const btnCancel = root.querySelector(`#aux-${grid}-cancelsel`);
+    if (btnCancel) btnCancel.onclick = () => clearSelection(grid);
+    applySelectionStyles(grid);
   }
 
   function openPasteModal(root) {
@@ -1244,6 +1709,7 @@
   // ==================== 渲染 HJF 出库风格面板 ====================
   function renderModule(root) {
     _auxRoot = root;
+    bindAuxGridGlobalEvents();
     const compId = state.compId;
     const cfg = COMPANY_CFG[compId] || COMPANY_CFG.hjf;
     const ws = getWsObj(compId, state.wsByComp[compId]);
@@ -1315,8 +1781,8 @@
 
         ${state.lastImportNote ? `<div style="padding:7px 12px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;color:#1e40af;font-size:12px;font-weight:600;">${U.escHtml(state.lastImportNote)}</div>` : ''}
 
-        <div class="toolbar" style="justify-content:space-between;flex-wrap:wrap;gap:6px;background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:8px 10px;">
-          <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+        <div class="toolbar" style="justify-content:space-between;flex-wrap:nowrap;overflow-x:auto;white-space:nowrap;gap:8px;background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:6px 10px;">
+          <div style="display:flex;gap:5px;flex-wrap:nowrap;align-items:center;flex-shrink:0;">
             <button type="button" class="btn-sm" id="aux-load-week" style="background:#fef9c3;color:#854d0e;border-color:#fde047;font-weight:700;">按周 (${weeklyCnt})</button>
             <button type="button" class="btn-sm" id="aux-load-month" style="background:#dbeafe;color:#1d4ed8;border-color:#93c5fd;font-weight:700;">按月 (${monthlyCnt})</button>
             <button type="button" class="btn-sm" id="aux-load-all">载入全部</button>
@@ -1326,45 +1792,51 @@
             <button type="button" class="btn-sm btn-danger" id="aux-del-rows">- 删除选中</button>
             <button type="button" class="btn-sm" id="aux-chk-all">全选</button>
           </div>
-          <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+          <div style="display:flex;gap:5px;flex-wrap:nowrap;align-items:center;flex-shrink:0;">
             <button type="button" class="btn-sm" id="aux-w-copy">📋 复制14列</button>
             <button type="button" class="btn-sm" id="aux-w-exp">💾 导出</button>
             <button type="button" class="btn-sm btn-success" id="aux-w-commit">✅ 加入总账并核扣</button>
           </div>
         </div>
 
+        <div id="aux-work-bulkbar" style="display:none;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;padding:6px 10px;background:#eff6ff;border:1px solid #93c5fd;border-radius:8px;font-size:12px;">
+          <span id="aux-work-selinfo" style="font-weight:700;color:#1d4ed8;">已选中 0 格</span>
+          <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;">
+            <input type="text" id="aux-work-bulkinput" placeholder="批量填充内容" style="height:26px;width:150px;border:1px solid #93c5fd;border-radius:6px;padding:0 8px;font-size:12px;background:#fff;" />
+            <button type="button" class="btn-sm btn-primary" id="aux-work-bulkfill">批量填充</button>
+            <button type="button" class="btn-sm" id="aux-work-copysel">📋 复制选区</button>
+            <button type="button" class="btn-sm" id="aux-work-clrsel">清空选格</button>
+            <button type="button" class="btn-sm btn-danger" id="aux-work-delselrow">删选中行</button>
+            <button type="button" class="btn-sm" id="aux-work-undosel">↩ 撤回</button>
+            <button type="button" class="btn-sm" id="aux-work-cancelsel">取消</button>
+          </div>
+        </div>
+
         <div class="aux-grid-wrap">
-          <table class="aux-excel-grid">
+          <table id="aux-work-table" class="aux-excel-grid">
             <thead>
               <tr>
-                <th style="width:36px;text-align:center;">#</th>
-                ${HEADERS_14.map((h, i) => `<th style="min-width:${COL_MIN_W[i]}px;">${i + 1}.${h}</th>`).join('')}
-                <th style="width:74px;text-align:center;">现存量</th>
+                <th data-corner="1" style="width:38px;text-align:center;cursor:pointer;">#</th>
+                ${HEADERS_14.map((h, i) => `<th data-col="${i}" style="min-width:${COL_MIN_W[i]}px;">${i + 1}.${h}</th>`).join('')}
+                <th style="min-width:74px;text-align:right;">现存量</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody id="aux-work-tbody">
               ${workRows.length ? workRows.map((r, rIdx) => {
-                const rid = r._id || `w_${rIdx}`;
-                const checked = state.checkedWorkIds.includes(rid);
                 const c = normCode(r.code);
                 const sInfo = stockMap.get(c);
                 const planned = plannedByCode.get(c) || 0;
                 const after = sInfo ? round6(sInfo.liveQty - planned) : null;
-                return `<tr class="${checked ? 'aux-row-sel' : ''}">
-                  <td style="text-align:center;background:#f8fafc;white-space:nowrap;">
-                    <input type="checkbox" data-aux-rchk="${U.escHtml(rid)}" ${checked ? 'checked' : ''} style="vertical-align:middle;" />
-                    <span style="color:#64748b;font-size:11px;margin-left:2px;">${rIdx + 1}</span>
-                  </td>
+                return `<tr>
+                  <td data-rowidx="${rIdx}" class="row-idx-cell" style="text-align:center;color:#64748b;font-size:11px;">${rIdx + 1}</td>
                   ${ROW_KEYS_14.map((key, cIdx) => {
                     const isCode = key === 'code';
                     const isQty = key === 'qty';
                     const isBlankSubj = key === 'subject' && !r[key];
-                    return `<td style="${isBlankSubj ? 'background:#fafafa;' : ''}">
-                      <input type="text" data-aux-cell="${rIdx}" data-aux-key="${key}" value="${U.escHtml(r[key] ?? '')}"
-                        style="width:100%;border:none;background:transparent;padding:4px 6px;font-size:12px;outline:none;${isCode ? 'font-family:monospace;' : ''}${isQty ? 'text-align:right;font-weight:700;' : ''}" />
-                    </td>`;
+                    const cellStyle = `${isCode ? 'font-family:monospace;' : ''}${isQty ? 'text-align:right;font-weight:700;' : ''}${isBlankSubj ? 'background:#fafafa;' : ''}`;
+                    return `<td data-r="${rIdx}" data-c="${cIdx}" style="${cellStyle}">${U.escHtml(r[key] ?? '')}</td>`;
                   }).join('')}
-                  <td style="text-align:right;padding:4px 6px;font-size:11.5px;white-space:nowrap;color:${after !== null && after < 0 ? '#dc2626' : (sInfo ? '#059669' : '#94a3b8')};font-weight:700;">
+                  <td style="text-align:right;font-size:11.5px;white-space:nowrap;color:${after !== null && after < 0 ? '#dc2626' : (sInfo ? '#059669' : '#94a3b8')};font-weight:700;">
                     ${sInfo ? `${fmtQty(sInfo.liveQty)}` : '-'}
                   </td>
                 </tr>`;
@@ -1375,14 +1847,42 @@
       `;
     } else if (state.activeTab === 'today') {
       bodyHtml = `
-        <div class="toolbar" style="justify-content:space-between;flex-wrap:wrap;gap:6px;">
+        <div class="toolbar" style="justify-content:space-between;flex-wrap:nowrap;overflow-x:auto;white-space:nowrap;gap:6px;">
           <span style="font-weight:700;font-size:13px;">${cfg.label} 今日汇总 (${todayRows.length})</span>
-          <div style="display:flex;gap:6px;">
+          <div style="display:flex;gap:6px;flex-shrink:0;">
             <button type="button" class="btn-sm" id="aux-td-copy">📋 复制14列</button>
             <button type="button" class="btn-sm" id="aux-td-exp">💾 导出</button>
           </div>
         </div>
-        <div id="aux-today-box"></div>
+        <div id="aux-today-bulkbar" style="display:none;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;padding:6px 10px;background:#eff6ff;border:1px solid #93c5fd;border-radius:8px;font-size:12px;">
+          <span id="aux-today-selinfo" style="font-weight:700;color:#1d4ed8;">已选中 0 格</span>
+          <div style="display:flex;gap:5px;align-items:center;">
+            <button type="button" class="btn-sm" id="aux-today-copysel">📋 复制选区</button>
+            <button type="button" class="btn-sm" id="aux-today-cancelsel">取消</button>
+          </div>
+        </div>
+        <div class="aux-grid-wrap">
+          <table id="aux-today-table" class="aux-excel-grid">
+            <thead>
+              <tr>
+                <th data-corner="1" style="width:38px;text-align:center;cursor:pointer;">#</th>
+                ${HEADERS_14.map((h, i) => `<th data-col="${i}" style="min-width:${COL_MIN_W[i]}px;">${i + 1}.${h}</th>`).join('')}
+              </tr>
+            </thead>
+            <tbody id="aux-today-tbody">
+              ${todayRows.length ? todayRows.map((r, rIdx) => `<tr>
+                <td data-rowidx="${rIdx}" class="row-idx-cell" style="text-align:center;color:#64748b;font-size:11px;">${rIdx + 1}</td>
+                ${ROW_KEYS_14.map((key, cIdx) => {
+                  const isCode = key === 'code';
+                  const isQty = key === 'qty';
+                  const isBlankSubj = key === 'subject' && !r[key];
+                  const cellStyle = `${isCode ? 'font-family:monospace;' : ''}${isQty ? 'text-align:right;font-weight:700;' : ''}${isBlankSubj ? 'background:#fafafa;' : ''}`;
+                  return `<td data-r="${rIdx}" data-c="${cIdx}" style="${cellStyle}">${U.escHtml(r[key] ?? '')}</td>`;
+                }).join('')}
+              </tr>`).join('') : `<tr><td colspan="15" style="text-align:center;padding:34px;color:#94a3b8;">暂无数据</td></tr>`}
+            </tbody>
+          </table>
+        </div>
       `;
     } else if (state.activeTab === 'history') {
       bodyHtml = `
@@ -1485,11 +1985,27 @@
         .aux-tab-btn.active { background:#fff; color:${cfg.accent}; border-color:#cbd5e1; margin-bottom:-1px; padding-bottom:7px; }
         .aux-ctrl-card { background:#fff; border:1px solid #e2e8f0; border-radius:10px; padding:10px 12px; }
         .aux-grid-wrap { border:1px solid #cbd5e1; border-radius:10px; overflow:auto; max-height:calc(100vh - 375px); background:#fff; }
-        .aux-excel-grid { width:100%; border-collapse:collapse; font-size:12px; }
-        .aux-excel-grid thead th { position:sticky; top:0; z-index:2; background:#1e293b; color:#fff; padding:7px 6px; border:1px solid #334155; font-weight:700; text-align:left; white-space:nowrap; }
-        .aux-excel-grid tbody td { border:1px solid #e2e8f0; padding:0; vertical-align:middle; }
-        .aux-excel-grid tbody tr:hover { background:#f8fafc; }
-        .aux-excel-grid tbody tr.aux-row-sel { background:#dbeafe !important; }
+        .aux-excel-grid { width:100%; border-collapse:separate; border-spacing:0; font-size:12px; user-select:none; font-variant-numeric:tabular-nums; }
+        .aux-excel-grid th, .aux-excel-grid td { border-right:1px solid #cbd5e1; border-bottom:1px solid #cbd5e1; white-space:nowrap; }
+        .aux-excel-grid thead th { position:sticky; top:0; z-index:20; background:#1e293b; color:#fff; padding:7px 8px; border-right:1px solid #334155; border-bottom:1px solid #334155; font-weight:700; text-align:left; }
+        .aux-excel-grid th:first-child, .aux-excel-grid td:first-child { position:sticky; left:0; z-index:15; border-right:1px solid #94a3b8; }
+        .aux-excel-grid thead th:first-child { z-index:30; background:#1e293b; }
+        .aux-excel-grid thead th[data-col] { cursor:pointer; }
+        .aux-excel-grid thead th[data-col]:hover { background:#334155; }
+        .aux-excel-grid td { padding:5px 8px; vertical-align:middle; background:#fff; }
+        .aux-excel-grid td[data-r] { cursor:cell; position:relative; }
+        .aux-excel-grid td.row-idx-cell { cursor:pointer; background:#f8fafc; }
+        .aux-excel-grid td.row-idx-cell:hover { background:#e2e8f0; color:#1e293b; }
+        .aux-excel-grid tbody tr:hover td { background:#f8fafc; }
+        .aux-excel-grid tbody tr:hover td.row-idx-cell { background:#e2e8f0; }
+        .aux-excel-grid td.excel-cell-selected,
+        .aux-excel-grid tbody tr:hover td.excel-cell-selected { background-color:rgba(37,99,235,0.14) !important; }
+        .aux-excel-grid td.excel-cell-active,
+        .aux-excel-grid tbody tr:hover td.excel-cell-active { background-color:rgba(37,99,235,0.06) !important; box-shadow:inset 0 0 0 2px #1d4ed8; z-index:8; }
+        .aux-excel-grid td.sel-top { border-top:2px solid #2563eb !important; }
+        .aux-excel-grid td.sel-bottom { border-bottom:2px solid #2563eb !important; }
+        .aux-excel-grid td.sel-left { border-left:2px solid #2563eb !important; }
+        .aux-excel-grid td.sel-right { border-right:2px solid #2563eb !important; }
       </style>
       <div class="panel" style="padding:0;overflow:hidden;">
         <div class="aux-banner">
@@ -1546,7 +2062,8 @@
         const next = btn.dataset.auxComp;
         if (state.compId === next) return;
         state.compId = next;
-        state.checkedWorkIds = [];
+        clearSelection('work');
+        clearSelection('today');
         persistState();
         if (!state.stockCache[next].loaded) await refreshLiveStock(next, true);
         renderModule(root);
@@ -1555,7 +2072,12 @@
     const nav = root.querySelector('#aux-mode-tabs');
     if (nav) {
       nav.querySelectorAll('[data-tab]').forEach(btn => {
-        btn.onclick = () => { state.activeTab = btn.dataset.tab; renderModule(root); };
+        btn.onclick = () => {
+          state.activeTab = btn.dataset.tab;
+          clearSelection('work');
+          clearSelection('today');
+          renderModule(root);
+        };
       });
       if (typeof U.attachFlipTabs === 'function') {
         U.attachFlipTabs(nav, { storageKey: 'wb_aux_subtab_v2', activeId: state.activeTab, idAttr: 'data-tab' });
@@ -1596,7 +2118,7 @@
       closeToolsModal();
       pushUndoSnapshot();
       state.workRowsByComp[compId] = [];
-      state.checkedWorkIds = [];
+      clearSelection('work');
       state.lastImportNote = '';
       persistState();
       renderModule(root);
@@ -1659,60 +2181,22 @@
         persistState();
         renderModule(root);
       };
-      root.querySelector('#aux-del-rows').onclick = () => {
-        if (!state.checkedWorkIds.length) { U.toast('请先勾选要删除的行', 'warn'); return; }
-        pushUndoSnapshot();
-        const delSet = new Set(state.checkedWorkIds);
-        state.workRowsByComp[compId] = workRows.filter((r, i) => !delSet.has(r._id || `w_${i}`));
-        state.checkedWorkIds = [];
-        persistState();
-        renderModule(root);
-      };
-      root.querySelector('#aux-chk-all').onclick = () => {
-        const allIds = workRows.map((r, i) => r._id || `w_${i}`);
-        state.checkedWorkIds = state.checkedWorkIds.length === allIds.length ? [] : allIds;
-        renderModule(root);
-      };
+      root.querySelector('#aux-del-rows').onclick = () => deleteSelectedAuxRows();
+      root.querySelector('#aux-chk-all').onclick = () => selectAllGrid('work');
       root.querySelector('#aux-w-copy').onclick = ev => copyRowsTsv(workRows, ev);
       root.querySelector('#aux-w-exp').onclick = () => {
         if (!workRows.length) { U.toast('无数据可导出', 'warn'); return; }
         exportRowsExcel(workRows, `${cfg.label}_辅料仓出库_${ws.dept}_${state.date}.xlsx`);
       };
       root.querySelector('#aux-w-commit').onclick = () => commitCurrentDraft();
-
-      root.querySelectorAll('[data-aux-rchk]').forEach(chk => {
-        chk.onchange = () => {
-          const id = chk.dataset.auxRchk;
-          if (chk.checked) { if (!state.checkedWorkIds.includes(id)) state.checkedWorkIds.push(id); }
-          else state.checkedWorkIds = state.checkedWorkIds.filter(x => x !== id);
-          const tr = chk.closest('tr');
-          if (tr) tr.classList.toggle('aux-row-sel', chk.checked);
-        };
-      });
-      root.querySelectorAll('[data-aux-cell]').forEach(inp => {
-        inp.onchange = () => {
-          const rIdx = Number(inp.dataset.auxCell);
-          const key = inp.dataset.auxKey;
-          if (!workRows[rIdx]) return;
-          pushUndoSnapshot();
-          workRows[rIdx][key] = key === 'code' ? normCode(inp.value) : inp.value;
-          persistState();
-          if (key === 'code' || key === 'qty') renderModule(root);
-        };
-      });
+      wireAuxExcelGrid(root, 'work');
     } else if (state.activeTab === 'today') {
       root.querySelector('#aux-td-copy').onclick = ev => copyRowsTsv(todayRows, ev);
       root.querySelector('#aux-td-exp').onclick = () => {
         if (!todayRows.length) { U.toast('无今日记录', 'warn'); return; }
         exportRowsExcel(todayRows, `${cfg.label}_辅料仓今日_${state.date}.xlsx`);
       };
-      U.renderPagedTable(root.querySelector('#aux-today-box'), {
-        headers: HEADERS_14,
-        rows: todayRows.map(rowObjTo14),
-        page: state.todayPage,
-        pageSize: 100,
-        onPageChange: pg => { state.todayPage = pg; renderModule(root); }
-      });
+      wireAuxExcelGrid(root, 'today');
     } else if (state.activeTab === 'history') {
       root.querySelector('#aux-h-refresh').onclick = async () => { await refreshLiveStock(compId, false); renderModule(root); };
       const hRows = compBatches.map(b => [
