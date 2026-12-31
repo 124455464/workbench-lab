@@ -1258,9 +1258,82 @@ function walkJs(dir) {
     `this.api = { inferOffbookSubComp, formatDocSourceLabel, computeDeliverySummary, buildDeliveryReportText };`
   ].join('\n'), ctx17);
 
-  for (const tok of ['id="d-self-panel"', 'id="d-self-table-box"', 'data-dself-src=', "name: '自取明细'"]) {
-    assert.ok(m16.includes(tok), `mod_16col_yellow.js missing self-pickup token: ${tok}`);
+  for (const tok of [
+    'data-tab="selfpickup"',
+    'function collectRawSelfDocs',
+    'function computeSelfSummary',
+    'function buildSelfReportText',
+    'function exportSelfWorkbook',
+    "renderMultiDatePickerHtml('s-mdp'",
+    'id="s-table-box"',
+    'data-spill-src=',
+    'data-skpi-src=',
+    'data-scat=',
+    "name: '自取汇总'",
+    "name: '自取明细'"
+  ]) {
+    assert.ok(m16.includes(tok), `mod_16col_yellow.js missing standalone self-pickup token: ${tok}`);
   }
+  assert.ok(!m16.includes('id="d-self-panel"'), 'redundant inline #d-self-panel must be removed from 配送明细');
+  assert.ok(!m16.includes('delivState.selfSrc'), 'removed delivState.selfSrc must not linger');
+  assert.ok(!m16.includes('delivState.selfPage'), 'removed delivState.selfPage must not linger');
+
+  const ctxSelf = vm.createContext({
+    Set, Map, Array, Object, String, Number, Boolean, RegExp, Date, Math,
+    buckets: {
+      hjf: {
+        selfRows: [
+          ['', 'CK-SELF-1', '2026-12-29', '综合仓', '', '施工管理部', 'S1', '手套', '副', 2, '自取', '', '', '', '', 'A1'],
+          ['', 'CK-SELF-1', '2026-12-29', '综合仓', '', '施工管理部', 'S2', '安全帽', '顶', 1, '自取', '', '', '', '', 'A2'],
+          ['', 'CK-SELF-2', '2026-12-30', '综合仓', '', '机修车间', 'S3', '氧气', '瓶', 1, '自取', '', '', '', '', 'Q1']
+        ]
+      },
+      ost: { selfRows: [] },
+      ost_vnext: { selfRows: [] },
+      kps: { selfRows: [] },
+      bjl: { selfRows: [] },
+      ckm: { selfRows: [] }
+    },
+    rebuildStockLocIndex: () => {},
+    normIsoDateAny: (v) => String(v || '').trim(),
+    parseQty: (v) => Number(v) || 0,
+    isFiveGasItem: (name) => /氧气|乙炔|氩气|二氧化碳|氮气|丙烷/.test(String(name || '')),
+    resolveInbookCategory: () => ({ catId: 'aux', source: '规则', matchedLoc: '' }),
+    getMergedOffbookRows: () => [
+      { group: 'hjf_ost', isGas: false, isSelfPickup: true, isoDate: '2026-12-30', company: 'OST', deptPerson: 'HSE', code: '', name: '胶带', qty: 1, unit: '卷', loc: '', remark: '自取' },
+      { group: 'hjf_ost', isGas: false, isSelfPickup: false, isoDate: '2026-12-30', company: 'HJF', deptPerson: '原料一车间', code: '', name: '抹布', qty: 2, unit: '件', loc: '', remark: '配送' }
+    ],
+    isOffbookSelfPickup: () => false,
+    resolveOffbookCategory: () => ({ catId: 'off_other', source: '规则', matchedLoc: '' }),
+    normalizeOffbookDeptKey: (v) => String(v || '').trim(),
+    U: { toast: () => {} }
+  });
+  vm.runInContext([
+    `const DELIV_CATS = [{ id:'aux',label:'辅料仓'},{id:'parts',label:'配件仓'},{id:'gen_1',label:'P3'},{id:'gen_2',label:'P7'},{id:'gen_3',label:'P2'},{id:'off_other',label:'不在帐其他'}];`,
+    `const CAT_LABEL_MAP = Object.fromEntries(DELIV_CATS.map(c => [c.id, c.label]));`,
+    grabFn17('inferOffbookSubComp'),
+    grabFn17('normalizeDateFilterObj'),
+    grabFn17('isDateFilterAll'),
+    grabFn17('getDateFilterUpperBound'),
+    grabFn17('matchesDateFilter'),
+    grabFn17('formatDateFilterLabel'),
+    grabFn17('collectRawSelfDocs'),
+    grabFn17('computeSelfSummary'),
+    grabFn17('buildSelfReportText'),
+    `this.api = { computeSelfSummary, buildSelfReportText };`
+  ].join('\n'), ctxSelf);
+
+  const selfAll = ctxSelf.api.computeSelfSummary({ dates: [], start: '', end: '' }, 'hjf_ost');
+  assert.strictEqual(selfAll.totals.total, 2, 'self-pickup must dedup CK-SELF-1 (2 rows -> 1 doc) + 1 offbook OST doc and skip gas');
+  assert.strictEqual(selfAll.totals.hjf, 1, 'must count 1 in-book HJF self-pickup doc');
+  assert.strictEqual(selfAll.totals.offByComp.ost, 1, 'must count 1 offbook OST self-pickup doc');
+  assert.strictEqual(selfAll.totalRows, 3, 'must count 3 total self-pickup rows across 2 docs');
+  const selfRep = ctxSelf.api.buildSelfReportText(selfAll, { dates: [], start: '', end: '' });
+  assert.ok(selfRep.includes('【自取单据汇总（A岗·HJF+OST）') && selfRep.includes('不在帐 1[HJF 0/OST 1]') && selfRep.includes('共 3 行'), `unexpected self report: ${selfRep}`);
+  const selfDay = ctxSelf.api.computeSelfSummary({ dates: ['2026-12-29'], start: '', end: '' }, 'hjf_ost');
+  assert.strictEqual(selfDay.totals.total, 1, 'self-pickup date filter must include 12-29 only');
+  assert.strictEqual(selfDay.totalRows, 2);
+
   assert.strictEqual(ctx17.api.inferOffbookSubComp({ company: 'OST' }, false), 'ost');
   assert.strictEqual(ctx17.api.inferOffbookSubComp({ deptPerson: 'HSE (SAFETY) 张三' }, false), 'ost');
   assert.strictEqual(ctx17.api.inferOffbookSubComp({ company: 'HJF', deptPerson: '原料一车间' }, false), 'hjf');
@@ -1286,7 +1359,7 @@ function walkJs(dir) {
   assert.strictEqual(sRange.totals.ost, 0);
   assert.strictEqual(sRange.selfItems.length, 2);
 
-  console.log('[Iron 17/17] Delivery HJF/OST breakdown, multi-day picker & 自取明细 PASSED');
+  console.log('[Iron 17/17] Delivery HJF/OST breakdown, multi-day picker & standalone 自取明细 tab PASSED');
 }
 
 console.log('ALL 17 IRON-LAW REGRESSION SUITES PASSED!');
