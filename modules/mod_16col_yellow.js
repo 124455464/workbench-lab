@@ -61,6 +61,19 @@
   const CAT_LABEL_MAP = Object.fromEntries(DELIV_CATS.map(c => [c.id, c.label]));
 
   const EXCLUDE_LOCS = new Set(['6104CD-C1', '6105-1']);
+  // 仅在 A岗（HJF/OST/OST(新)）本模块过滤配送/自取，并在单据整理中留空「是否配送」；不影响 B岗与其他出库模块
+  const DESK_A_EXCLUDED_LOCS = new Set(['6-07', '6-08', '6K13', '9']);
+  function normalizeDeskALoc(locRaw) {
+    return String(locRaw ?? '')
+      .replace(/^'+/, '')
+      .replace(/[\u2010-\u2015\u2212\uFF0D]/g, '-')
+      .replace(/\s+/g, '')
+      .toUpperCase();
+  }
+  function isDeskAExcludedLoc(locRaw) {
+    const k = normalizeDeskALoc(locRaw);
+    return Boolean(k) && DESK_A_EXCLUDED_LOCS.has(k);
+  }
   const GAS_OIL_WORDS = [
     '氧气', '乙炔', '氮气', '氩气', '二氧化碳', '丙烷', '液化气', '丁烷',
     '柴油', '汽油', '煤油', '机油', '润滑油', '液压油', '齿轮油', '重油', '黄油'
@@ -278,6 +291,7 @@
     const loc = String(row[isKps ? 13 : 15] || '').trim();
     const combined = `${rem} ${lrem}`;
     if (qty < 0 || lrem === 'KP-J' || lrem === 'BJ-J') return false;
+    if (DESK_A_MODES.includes(mode) && isDeskAExcludedLoc(loc)) return false;
     if (isCivilEngDept(dept)) return true; // 施工管理部全部为自取（含「施工管理部公共」等）
     return (wh === '通用仓' || wh === '综合仓') && combined.includes('自取') && !combined.includes('补单')
       && !EXCLUDE_LOCS.has(loc) && !isExcludedGasOrOil(name);
@@ -287,22 +301,24 @@
     const st = getState(mode);
     const saved = await WB.Store.load(getStoreKey(mode));
     if (saved) {
+      const isDeskAMode = DESK_A_MODES.includes(mode);
       let loadedMain = Array.isArray(saved.mainRows) ? saved.mainRows : [];
       // 兼容旧版 OST 17列（含序号）缓存 → 自动裁掉首列序号转为 16列
       if (mode === 'ost') {
         loadedMain = loadedMain.map(r => (Array.isArray(r) && r.length === 17) ? r.slice(1) : r);
       }
-      // 负数数量（回冲/退库）自动清空「是否配送」并标「回冲」；施工管理部全部为自取（不计配送）
+      // 负数数量（回冲/退库）自动清空「是否配送」并标「回冲」；施工管理部全部为自取（不计配送）；A岗指定排除货位留空「是否配送」
       loadedMain.forEach(r => {
         if (!Array.isArray(r)) return;
         const qIdx = isHjf16Mode(mode) ? 9 : 8;
         const deptIdx = (mode === 'kps' || mode === 'ost') ? 4 : 5;
         const dIdx = mode === 'kps' ? 10 : (mode === 'ost' ? 11 : 12);
+        const locIdx = mode === 'kps' ? 13 : 15;
         const yIdx = dIdx + 1;
         if (r[qIdx] !== '' && r[qIdx] != null && parseQty(r[qIdx]) < 0) {
           r[dIdx] = '';
           r[yIdx] = '回冲';
-        } else if (isCivilEngDept(r[deptIdx])) {
+        } else if (isCivilEngDept(r[deptIdx]) || (isDeskAMode && isDeskAExcludedLoc(r[locIdx]))) {
           r[dIdx] = '';
         }
       });
@@ -310,6 +326,9 @@
       let loadedSelf = Array.isArray(saved.selfRows) ? saved.selfRows : [];
       if (mode === 'ost') {
         loadedSelf = loadedSelf.map(r => (Array.isArray(r) && r.length === 17) ? r.slice(1) : r);
+      }
+      if (isDeskAMode) {
+        loadedSelf = loadedSelf.filter(r => !Array.isArray(r) || !isDeskAExcludedLoc(r[15]));
       }
       loadedSelf.forEach(r => {
         if (!Array.isArray(r)) return;
@@ -1088,7 +1107,9 @@
         const qty = r[9];
         const name = String(r[7] || '').trim();
         const code = String(r[6] || '').trim();
+        const loc = String(r[15] || '').trim();
         if (parseQty(qty) < 0 || isFiveGasItem(name, code)) return;
+        if (!isDeskB && isDeskAExcludedLoc(loc)) return;
         if (dt) availDatesSet.add(dt);
         selfItems.push({
           src: srcKey, subComp: srcKey, date: dt,
@@ -1097,7 +1118,7 @@
           dept: String(r[5] || '').trim(),
           code, name, qty,
           unit: String(r[8] || '').trim(),
-          loc: String(r[15] || '').trim(),
+          loc,
           rem: `${r[10] || ''} ${r[11] || ''}`.trim()
         });
       });
@@ -1118,6 +1139,7 @@
         const loc = String(r[15] || '').trim();
         if (!docNo || deliv !== '是' || parseQty(qty) < 0) return;
         if (wh === '自制材料仓' || isCivilEngDept(dept) || r[11] === 'KP-J' || r[11] === 'BJ-J') return;
+        if (!isDeskB && isDeskAExcludedLoc(loc)) return;
         if (/自取|补单/.test(rem)) return;
         if (isFiveGasItem(name, code)) return;
         pushItem(srcKey, docNo, dt, dept, wh, code, name, qty, unit, loc, rem, resolveInbookCategory(srcKey, r));
@@ -1144,6 +1166,7 @@
         const loc = String(r[15] || '').trim();
         if (!docNo || wh !== '综合仓' || deliv !== '是' || parseQty(qty) < 0) return;
         if (isCivilEngDept(dept) || r[10] === 'KP-J' || r[10] === 'BJ-J') return;
+        if (isDeskAExcludedLoc(loc)) return;
         if (/自取|补单/.test(rem)) return;
         if (isFiveGasItem(name, code)) return;
         pushItem('ost', docNo, dt, dept, wh, code, name, qty, unit, loc, rem, resolveInbookCategory('ost', r));
@@ -1154,7 +1177,8 @@
         const qty = r[8];
         const name = String(r[6] || '').trim();
         const code = String(r[5] || '').trim();
-        if (parseQty(qty) < 0 || isFiveGasItem(name, code)) return;
+        const loc = String(r[15] || '').trim();
+        if (parseQty(qty) < 0 || isFiveGasItem(name, code) || isDeskAExcludedLoc(loc)) return;
         if (dt) availDatesSet.add(dt);
         selfItems.push({
           src: 'ost', subComp: 'ost', date: dt,
@@ -1163,7 +1187,7 @@
           dept: String(r[4] || '').trim(),
           code, name, qty,
           unit: String(r[7] || '').trim(),
-          loc: String(r[15] || '').trim(),
+          loc,
           rem: `${r[9] || ''} ${r[10] || ''}`.trim()
         });
       });
@@ -1213,6 +1237,7 @@
     const targetOffGroup = isDeskB ? 'kps_bjl_ckm' : 'hjf_ost';
     getMergedOffbookRows().forEach(it => {
       if (it.group !== targetOffGroup || it.isGas) return;
+      if (!isDeskB && isDeskAExcludedLoc(it.loc)) return;
       if (it.isoDate) availDatesSet.add(it.isoDate);
       if (it.qty !== '' && it.qty != null && parseQty(it.qty) < 0) return;
       if (isFiveGasItem(it.name, it.code)) return;
@@ -1957,8 +1982,9 @@
 
       const isNegative = Number(qty) < 0;
       const isCivilEng = isCivilEngDept(dept);
-      const forceNoDelivery = isNegative || isCivilEng || (lrem === 'KP-J') || (lrem === 'BJ-J');
-      const isSelf = !isNegative && (lrem !== 'KP-J') && (lrem !== 'BJ-J') && (
+      const isDeskAExLoc = DESK_A_MODES.includes(mode) && isDeskAExcludedLoc(loc);
+      const forceNoDelivery = isNegative || isCivilEng || isDeskAExLoc || (lrem === 'KP-J') || (lrem === 'BJ-J');
+      const isSelf = !isNegative && !isDeskAExLoc && (lrem !== 'KP-J') && (lrem !== 'BJ-J') && (
         isCivilEng || (
           (wh === '通用仓' || wh === '综合仓') && combined.includes('自取') && !combined.includes('补单')
           && !EXCLUDE_LOCS.has(loc) && !isExcludedGasOrOil(name)
@@ -2620,6 +2646,7 @@
         const rem = `${r[10] || ''} ${r[11] || ''}`.trim();
         const loc = String(r[15] || '').trim();
         if (parseQty(qty) < 0 || isFiveGasItem(name, code)) return;
+        if (!isDeskB && isDeskAExcludedLoc(loc)) return;
         const docNo = String(r[1] || '').trim() || `NO_DOC_${dt}_${dept}_${idx}`;
         pushItem(srcKey, docNo, dt, dept, wh, code, name, qty, unit, loc, rem, resolveInbookCategory(srcKey, r));
       });
@@ -2639,7 +2666,7 @@
         const qty = r[8];
         const rem = `${r[9] || ''} ${r[10] || ''}`.trim();
         const loc = String(r[15] || '').trim();
-        if (parseQty(qty) < 0 || isFiveGasItem(name, code)) return;
+        if (parseQty(qty) < 0 || isFiveGasItem(name, code) || isDeskAExcludedLoc(loc)) return;
         const docNo = String(r[0] || '').trim() || `NO_DOC_${dt}_${dept}_${idx}`;
         pushItem('ost', docNo, dt, dept, wh, code, name, qty, unit, loc, rem, resolveInbookCategory('ost', r));
       });
@@ -2665,6 +2692,7 @@
     const targetOffGroup = isDeskB ? 'kps_bjl_ckm' : 'hjf_ost';
     getMergedOffbookRows().forEach(it => {
       if (it.group !== targetOffGroup || it.isGas) return;
+      if (!isDeskB && isDeskAExcludedLoc(it.loc)) return;
       if (it.isoDate) availDatesSet.add(it.isoDate);
       if (it.qty !== '' && it.qty != null && parseQty(it.qty) < 0) return;
       if (isFiveGasItem(it.name, it.code)) return;

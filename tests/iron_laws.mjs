@@ -1311,6 +1311,9 @@ function walkJs(dir) {
   vm.runInContext([
     `const DELIV_CATS = [{ id:'aux',label:'辅料仓'},{id:'parts',label:'配件仓'},{id:'gen_1',label:'P3'},{id:'gen_2',label:'P7'},{id:'gen_3',label:'P2'},{id:'off_other',label:'不在帐其他'}];`,
     `const CAT_LABEL_MAP = Object.fromEntries(DELIV_CATS.map(c => [c.id, c.label]));`,
+    `const DESK_A_EXCLUDED_LOCS = new Set(['6-07', '6-08', '6K13', '9']);`,
+    grabFn17('normalizeDeskALoc'),
+    grabFn17('isDeskAExcludedLoc'),
     grabFn17('inferOffbookSubComp'),
     grabFn17('normalizeDateFilterObj'),
     grabFn17('isDateFilterAll'),
@@ -1362,5 +1365,119 @@ function walkJs(dir) {
   console.log('[Iron 17/17] Delivery HJF/OST breakdown, multi-day picker & standalone 自取明细 tab PASSED');
 }
 
-console.log('ALL 17 IRON-LAW REGRESSION SUITES PASSED!');
+// 18. A岗（HJF/OST/OST(新)）专属排除货位（6-07 / 6-08 / 6K13 / 9）仅在本模块生效：不入配送/自取、单据整理留空、B岗与其他出库模块零影响
+{
+  const m16 = fs.readFileSync('modules/mod_16col_yellow.js', 'utf8');
+  for (const tok of [
+    "new Set(['6-07', '6-08', '6K13', '9'])",
+    'function normalizeDeskALoc',
+    'function isDeskAExcludedLoc',
+    'const isDeskAExLoc = DESK_A_MODES.includes(mode) && isDeskAExcludedLoc(loc);',
+    'if (DESK_A_MODES.includes(mode) && isDeskAExcludedLoc(loc)) return false;',
+    'if (!isDeskB && isDeskAExcludedLoc(loc)) return;',
+    'if (!isDeskB && isDeskAExcludedLoc(it.loc)) return;'
+  ]) {
+    assert.ok(m16.includes(tok), `mod_16col_yellow.js missing Desk A excluded-loc token: ${tok}`);
+  }
+  for (const other of ['hjf_lab_embed.html', 'ost_lab_embed.html', 'kps_lab_embed.html', 'shared_ledger_engine.js', 'modules/mod_yellow_slip.js', 'modules/mod_photo_check.js']) {
+    const src = fs.readFileSync(other, 'utf8');
+    assert.ok(!src.includes('DESK_A_EXCLUDED_LOCS') && !src.includes("'6K13'"), `${other}: must NOT inherit mod_16col_yellow Desk A excluded locations`);
+  }
+
+  const grabFn18 = (name) => {
+    const start = m16.indexOf(`  function ${name}(`);
+    assert.ok(start >= 0, `cannot find function ${name}`);
+    let depth = 0, end = -1;
+    for (let i = m16.indexOf('{', start); i < m16.length; i++) {
+      if (m16[i] === '{') depth++;
+      else if (m16[i] === '}') {
+        depth--;
+        if (depth === 0) { end = i + 1; break; }
+      }
+    }
+    return m16.slice(start, end);
+  };
+
+  const ctx18 = vm.createContext({
+    Set, Map, Array, Object, String, Number, Boolean, RegExp, Date, Math,
+    buckets: {
+      hjf: {
+        mainRows: [
+          ['HJF', 'CK-EX-1', '2026-12-30', '综合仓', '', '电炉一车间', 'C1', '物资A', '件', 1, '', '', '是', '', '', '6-07'],
+          ['HJF', 'CK-EX-2', '2026-12-30', '综合仓', '', '电炉一车间', 'C2', '物资B', '件', 1, '', '', '是', '', '', '6－08'],
+          ['HJF', 'CK-EX-3', '2026-12-30', '综合仓', '', '电炉一车间', 'C3', '物资C', '件', 1, '', '', '是', '', '', '6k13'],
+          ['HJF', 'CK-EX-4', '2026-12-30', '综合仓', '', '电炉一车间', 'C4', '物资D', '件', 1, '', '', '是', '', '', "'9"],
+          ['HJF', 'CK-OK-1', '2026-12-30', '综合仓', '', '电炉一车间', 'C5', '物资E', '件', 1, '', '', '是', '', '', '9-01'],
+          ['HJF', 'CK-OK-2', '2026-12-30', '综合仓', '', '电炉一车间', 'C6', '物资F', '件', 1, '', '', '是', '', '', '6-070']
+        ],
+        selfRows: [
+          ['HJF', 'CK-S-EX', '2026-12-30', '综合仓', '', '施工管理部', 'S1', '物资S', '件', 1, '自取', '', '', '', '', '6-08'],
+          ['HJF', 'CK-S-EX9', '2026-12-30', '综合仓', '', '施工管理部', 'S2', '物资S2', '件', 1, '自取', '', '', '', '', '9'],
+          ['HJF', 'CK-S-OK', '2026-12-30', '综合仓', '', '施工管理部', 'S3', '物资S3', '件', 1, '自取', '', '', '', '', 'A1']
+        ]
+      },
+      ost: { mainRows: [['CK-OST-EX', '2026-12-30', '综合仓', '', 'HSE', 'O1', '物资O', '件', 1, '', '', '是', '', '', '', '6K13']], selfRows: [['CK-OST-S-EX', '2026-12-30', '综合仓', '', 'HSE', 'O2', '物资O2', '件', 1, '自取', '', '', '', '', '', '6-07']] },
+      ost_vnext: { mainRows: [], selfRows: [] },
+      kps: { mainRows: [['CK-KPS-KEEP', '2026-12-30', '综合仓', '', '电炉一车间', 'K1', '物资K', '件', 1, '', '是', '', '', '6-08']], selfRows: [['CK-KPS-S-KEEP', '2026-12-30', '综合仓', '', '施工管理部', 'K2', '物资K2', '件', 1, '自取', '', '', '', '9']] },
+      bjl: { mainRows: [], selfRows: [] },
+      ckm: { mainRows: [], selfRows: [] }
+    },
+    DESK_A_MODES: ['hjf', 'ost', 'ost_vnext'],
+    EXCLUDE_LOCS: new Set(['6104CD-C1', '6105-1']),
+    DELIV_CATS: [{ id: 'aux', label: '辅料仓' }, { id: 'off_other', label: '不在帐其他' }],
+    CAT_LABEL_MAP: { aux: '辅料仓', off_other: '不在帐其他' },
+    rebuildStockLocIndex: () => {},
+    normIsoDateAny: (v) => String(v || '').trim(),
+    parseQty: (v) => Number(v) || 0,
+    isCivilEngDept: (d) => String(d || '').includes('施工管理部'),
+    isExcludedGasOrOil: () => false,
+    isFiveGasItem: () => false,
+    resolveInbookCategory: () => ({ catId: 'aux', source: '规则', matchedLoc: '' }),
+    getMergedOffbookRows: () => [
+      { group: 'hjf_ost', isGas: false, isDelivery: true, isSelfPickup: false, isoDate: '2026-12-30', company: 'HJF', deptPerson: '电炉一车间', name: '不在帐排除', qty: 1, loc: '6-07', remark: '' },
+      { group: 'kps_bjl_ckm', isGas: false, isDelivery: true, isSelfPickup: false, isoDate: '2026-12-30', company: 'KPS', deptPerson: '电炉一车间', name: '不在帐B岗保留', qty: 1, loc: '6-07', remark: '' }
+    ],
+    isOffbookSelfPickup: () => false,
+    resolveOffbookCategory: () => ({ catId: 'off_other', source: '规则', matchedLoc: '' }),
+    inferOffbookSubComp: (it, isDeskB) => isDeskB ? 'kps' : 'hjf',
+    normalizeOffbookDeptKey: (v) => String(v || '').trim()
+  });
+  vm.runInContext([
+    `const DESK_A_EXCLUDED_LOCS = new Set(['6-07', '6-08', '6K13', '9']);`,
+    grabFn18('normalizeDeskALoc'),
+    grabFn18('isDeskAExcludedLoc'),
+    grabFn18('isSelfPickupRowByMode'),
+    grabFn18('collectRawDeliveryDocs'),
+    grabFn18('collectRawSelfDocs'),
+    `this.api = { isDeskAExcludedLoc, isSelfPickupRowByMode, collectRawDeliveryDocs, collectRawSelfDocs };`
+  ].join('\n'), ctx18);
+
+  assert.strictEqual(ctx18.api.isDeskAExcludedLoc('6-07'), true);
+  assert.strictEqual(ctx18.api.isDeskAExcludedLoc('6－08'), true);
+  assert.strictEqual(ctx18.api.isDeskAExcludedLoc(' 6k13 '), true);
+  assert.strictEqual(ctx18.api.isDeskAExcludedLoc("'9"), true);
+  assert.strictEqual(ctx18.api.isDeskAExcludedLoc(9), true);
+  assert.strictEqual(ctx18.api.isDeskAExcludedLoc('9-01'), false);
+  assert.strictEqual(ctx18.api.isDeskAExcludedLoc('6-070'), false);
+  assert.strictEqual(ctx18.api.isDeskAExcludedLoc('19'), false);
+
+  assert.strictEqual(ctx18.api.isSelfPickupRowByMode(ctx18.buckets.hjf.selfRows[0], 'hjf'), false, 'Desk A excluded loc must block even 施工管理部 self-pickup derivation');
+  assert.strictEqual(ctx18.api.isSelfPickupRowByMode(ctx18.buckets.kps.selfRows[0], 'kps'), true, 'Desk B must keep 9 as self-pickup');
+
+  const dA = ctx18.api.collectRawDeliveryDocs('hjf_ost');
+  assert.strictEqual(Array.from(dA.allDocMap.values()).map(d => d.docNo).sort().join(','), 'CK-OK-1,CK-OK-2', 'Desk A delivery must exclude 6-07/6-08/6K13/9 and keep 9-01/6-070');
+  assert.strictEqual(Array.from(dA.selfItems, x => x.docNo).join(','), 'CK-S-OK', 'Desk A delivery selfItems must exclude 6-08/9');
+  const sA = ctx18.api.collectRawSelfDocs('hjf_ost');
+  assert.strictEqual(Array.from(sA.allDocMap.values()).map(d => d.docNo).join(','), 'CK-S-OK', 'Desk A self-pickup tab must exclude 6-07/6-08/9');
+
+  const dB = ctx18.api.collectRawDeliveryDocs('kps_bjl_ckm');
+  assert.strictEqual(dB.allDocMap.size, 2, 'Desk B delivery must NOT filter 6-07/6-08');
+  assert.strictEqual(Array.from(dB.selfItems, x => x.docNo).join(','), 'CK-KPS-S-KEEP', 'Desk B selfItems must NOT filter 9');
+  const sB = ctx18.api.collectRawSelfDocs('kps_bjl_ckm');
+  assert.strictEqual(Array.from(sB.allDocMap.values()).map(d => d.docNo).join(','), 'CK-KPS-S-KEEP', 'Desk B self-pickup tab must NOT filter 9');
+
+  console.log('[Iron 18/18] Desk A excluded locs (6-07/6-08/6K13/9) strictly isolated in mod_16col_yellow PASSED');
+}
+
+console.log('ALL 18 IRON-LAW REGRESSION SUITES PASSED!');
 
