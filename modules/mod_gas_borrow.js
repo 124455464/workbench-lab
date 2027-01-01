@@ -189,7 +189,8 @@
       loc: 'kps氧气站',
       remark: '空瓶换满瓶1瓶',
       code: '',
-      indo: ''
+      indo: '',
+      editingLedgerId: ''
     },
     offForm: {
       company: 'HJF',
@@ -198,7 +199,7 @@
       person: '',
       addCC: true, // true = 不在帐（名字下方加CC）, false = 在账（不加CC）
       items: [makeBlankOffRow(), makeBlankOffRow(), makeBlankOffRow()],
-      sourceQueueIds: []
+      editingLedgerId: ''
     },
     printShortCode: (() => { try { return localStorage.getItem('wb_gb_print_shortcode_v1') !== '0'; } catch { return true; } })(),
     _hydrated: false
@@ -692,28 +693,38 @@
       }
       const today = todayStr();
       if (saved.gasForm && typeof saved.gasForm === 'object') {
-        state.gasForm = { company: 'HJF', ...state.gasForm, ...saved.gasForm, date: today };
+        const gasEditId = saved.gasForm.editingLedgerId && state.records.some(r => r && r.id === saved.gasForm.editingLedgerId && r.inLedger && r.kind === 'gas')
+          ? saved.gasForm.editingLedgerId
+          : '';
+        state.gasForm = {
+          company: 'HJF',
+          ...state.gasForm,
+          ...saved.gasForm,
+          editingLedgerId: gasEditId,
+          date: gasEditId && saved.gasForm.date ? normIsoDate(saved.gasForm.date) : today
+        };
       } else {
         state.gasForm.date = today;
+        state.gasForm.editingLedgerId = '';
       }
       if (saved.offForm && typeof saved.offForm === 'object') {
-        const pendingIdSet = new Set(state.records.filter(r => r && !r.inLedger && r.kind === 'offbook').map(r => r.id));
-        const keptMergedIds = Array.isArray(saved.offForm.sourceQueueIds)
-          ? Array.from(new Set(saved.offForm.sourceQueueIds.filter(id => pendingIdSet.has(id))))
-          : [];
+        const offEditId = saved.offForm.editingLedgerId && state.records.some(r => r && r.id === saved.offForm.editingLedgerId && r.inLedger && r.kind !== 'gas')
+          ? saved.offForm.editingLedgerId
+          : '';
         state.offForm = {
           company: 'HJF',
           ...state.offForm,
           ...saved.offForm,
-          date: keptMergedIds.length && saved.offForm.date ? normIsoDate(saved.offForm.date) : today,
-          sourceQueueIds: keptMergedIds,
+          date: offEditId && saved.offForm.date ? normIsoDate(saved.offForm.date) : today,
+          editingLedgerId: offEditId,
           items: Array.isArray(saved.offForm.items) && saved.offForm.items.length
             ? saved.offForm.items.map(x => ({ ...makeBlankOffRow(), ...x }))
             : [makeBlankOffRow(), makeBlankOffRow(), makeBlankOffRow()]
         };
+        delete state.offForm.sourceQueueIds;
       } else {
         state.offForm.date = today;
-        state.offForm.sourceQueueIds = [];
+        state.offForm.editingLedgerId = '';
       }
     } else {
       const today = todayStr();
@@ -856,8 +867,10 @@
       if (found) return found;
     }
     if (state.activeTab === 'offbook') {
+      const editRec = getActiveEditingLedgerRecord('offbook');
       const built = buildOffbookRecords({
         id: '__preview__',
+        slipNo: editRec ? editRec.slipNo : '',
         company: state.offForm.company || 'HJF',
         dept: state.offForm.dept,
         date: state.offForm.date,
@@ -866,16 +879,18 @@
         items: state.offForm.items
       });
       return built[0] || {
-        id: '__preview__', kind: 'offbook', company: state.offForm.company || 'HJF', addCC: state.offForm.addCC !== false,
+        id: '__preview__', slipNo: editRec ? editRec.slipNo : '', kind: 'offbook', company: state.offForm.company || 'HJF', addCC: state.offForm.addCC !== false,
         dept: state.offForm.dept, date: state.offForm.date, person: state.offForm.person, items: []
       };
     }
     const f = state.gasForm;
+    const editRec = getActiveEditingLedgerRecord('gas');
     const bottles = f.inputUnit === '升'
       ? Math.max(1, Math.round(parseQty(f.inputQty) / 40))
       : (parseQty(f.inputQty) || 1);
     return buildGasRecord({
       id: '__preview__',
+      slipNo: editRec ? editRec.slipNo : '',
       company: f.company || 'HJF',
       gasType: f.gasType, dept: f.dept, date: f.date, person: f.person,
       bottles, loc: f.loc, remark: f.remark || `空瓶换满瓶${bottles}瓶`,
@@ -1196,30 +1211,100 @@
     `;
   }
 
-  function getActiveMergedQueueIds() {
-    const raw = Array.isArray(state.offForm && state.offForm.sourceQueueIds) ? state.offForm.sourceQueueIds : [];
-    if (!raw.length) return [];
-    const pendingSet = new Set(state.records.filter(r => r && !r.inLedger && r.kind === 'offbook').map(r => r.id));
-    return Array.from(new Set(raw.filter(id => pendingSet.has(id))));
+  let _persistTimer = 0;
+  function schedulePersist() {
+    if (_persistTimer) clearTimeout(_persistTimer);
+    _persistTimer = setTimeout(() => { _persistTimer = 0; persistState(); }, 220);
   }
 
-  function consumeMergedSourceQueueIds() {
-    const ids = getActiveMergedQueueIds();
-    if (ids.length) {
-      const rmSet = new Set(ids);
-      state.records = state.records.filter(r => !rmSet.has(r.id));
-      state.checkedIds = state.checkedIds.filter(id => !rmSet.has(id));
+  function getActiveEditingLedgerRecord(kind) {
+    const form = kind === 'gas' ? state.gasForm : state.offForm;
+    const id = form && form.editingLedgerId;
+    if (!id) return null;
+    const hit = state.records.find(r => r && r.id === id && r.inLedger && (kind === 'gas' ? r.kind === 'gas' : r.kind !== 'gas'));
+    if (!hit) {
+      form.editingLedgerId = '';
+      return null;
     }
-    state.offForm.sourceQueueIds = [];
-    return ids.length;
+    return hit;
   }
 
-  /** 直接将当前「气体」或「不在帐」表单记入总账（不弹窗打印） */
+  function syncEditingLedgerFromForm(kind, doPersist = false) {
+    const rec = getActiveEditingLedgerRecord(kind);
+    if (!rec) return null;
+    if (kind === 'offbook') {
+      const comp = normCompany(state.offForm.company);
+      const dept = String(state.offForm.dept || '').trim();
+      const date = normIsoDate(state.offForm.date) || todayStr();
+      const person = stripDeptPrefix(state.offForm.person, comp, dept);
+      const cleaned = (Array.isArray(state.offForm.items) ? state.offForm.items : [])
+        .filter(it => it && (it.name || it.code || it.model || it.qty || it.loc || it.remark))
+        .map(it => ({
+          code: String(it.code || '').trim(),
+          name: String(it.name || '').trim(),
+          indo: String(it.indo || '').trim(),
+          model: String(it.model || '').trim(),
+          unit: String(it.unit || '').trim(),
+          qty: it.qty === '' || it.qty == null ? '' : String(it.qty).trim(),
+          loc: String(it.loc || '').trim(),
+          extra1: String(it.extra1 || '').trim(),
+          extra2: String(it.extra2 || '').trim(),
+          remark: String(it.remark || '').trim()
+        }));
+      rec.company = comp;
+      rec.dept = dept;
+      rec.date = date;
+      rec.person = person;
+      rec.addCC = state.offForm.addCC !== false;
+      rec.items = cleaned.length ? cleaned : [makeBlankOffRow()];
+      rec.loc = cleaned[0] ? cleaned[0].loc : '';
+      rec.remark = cleaned[0] ? (cleaned[0].remark || cleaned[0].model) : '';
+      rec.deptPersonOverride = null;
+    } else {
+      const f = state.gasForm;
+      const comp = normCompany(f.company);
+      const dept = String(f.dept || '').trim();
+      const date = normIsoDate(f.date) || todayStr();
+      const person = stripDeptPrefix(f.person, comp, dept);
+      const gasType = GAS_DEFAULTS[f.gasType] ? f.gasType : '氧气';
+      const cfg = GAS_DEFAULTS[gasType] || GAS_DEFAULTS['氧气'];
+      const bottles = f.inputUnit === '升' ? Math.max(1, Math.round(parseQty(f.inputQty) / 40)) : (parseQty(f.inputQty) || 1);
+      const loc = String(f.loc || '').trim() || cfg.loc;
+      const remark = String(f.remark || '').trim() || `空瓶换满瓶${bottles}瓶`;
+      rec.company = comp;
+      rec.gasType = gasType;
+      rec.dept = dept;
+      rec.date = date;
+      rec.person = person;
+      rec.bottles = bottles;
+      rec.loc = loc;
+      rec.remark = remark;
+      rec.items = [
+        { code: String(f.code || '').trim(), name: gasType, indo: String(f.indo || '').trim(), model: '', unit: '瓶', qty: bottles, loc, extra1: '', extra2: '', remark },
+        { code: '', name: '', indo: '', model: remark, unit: '', qty: '', loc: person, extra1: '', extra2: '', remark: '', _isGasNoteRow: true }
+      ];
+      rec.deptPersonOverride = null;
+    }
+    if (doPersist) persistState();
+    else schedulePersist();
+    return rec;
+  }
+
+  /** 直接将当前「气体」或「不在帐」表单记入总账（若已关联总账单则原位更新防重） */
   function commitCurrentFormToLedger(root) {
     const nowTs = Date.now();
     if (state.activeTab === 'offbook') {
       const comp = normCompany(state.offForm.company);
       learnDeptPersonOverride(comp, state.offForm.dept, state.offForm.person);
+      const editingRec = getActiveEditingLedgerRecord('offbook');
+      if (editingRec) {
+        const hasAny = (state.offForm.items || []).some(it => it && (it.name || it.code || it.model || it.qty || it.loc || it.remark));
+        if (!hasAny) return U.toast('请先填写物资', 'warn');
+        syncEditingLedgerFromForm('offbook', true);
+        if (root) renderModule(root);
+        U.toast(`已更新总账单 ${editingRec.slipNo || ''}（${editingRec.items.length} 行物资）`, 'success');
+        return [editingRec];
+      }
       const createdList = buildOffbookRecords({
         company: comp,
         dept: state.offForm.dept,
@@ -1233,18 +1318,24 @@
         source: 'manual'
       });
       if (!createdList.length) return U.toast('请先填写物资', 'warn');
-      const mergedCnt = consumeMergedSourceQueueIds();
       createdList.forEach(c => state.records.push(c));
       if (createdList[0]) state.selectedRecordId = createdList[0].id;
       persistState();
       if (root) renderModule(root);
       const itemCnt = createdList.reduce((s, r) => s + (Array.isArray(r.items) ? r.items.length : 0), 0);
-      U.toast(mergedCnt ? `已合并 ${mergedCnt} 条待打并入总账（${createdList.length} 张 / ${itemCnt} 行物资）` : `已加入总账（${itemCnt} 行物资）`, 'success');
+      U.toast(`已加入总账（${itemCnt} 行物资）`, 'success');
       return createdList;
     }
     const f = state.gasForm;
     const comp = normCompany(f.company);
     learnDeptPersonOverride(comp, f.dept, f.person);
+    const editingGas = getActiveEditingLedgerRecord('gas');
+    if (editingGas) {
+      syncEditingLedgerFromForm('gas', true);
+      if (root) renderModule(root);
+      U.toast(`已更新总账单 ${editingGas.slipNo || ''}（${editingGas.gasType} ${editingGas.bottles}瓶）`, 'success');
+      return [editingGas];
+    }
     const bottles = f.inputUnit === '升' ? Math.max(1, Math.round(parseQty(f.inputQty) / 40)) : (parseQty(f.inputQty) || 1);
     const created = buildGasRecord({
       company: comp,
@@ -1283,19 +1374,36 @@
         if (state.activeTab === 'offbook') {
           const comp = normCompany(state.offForm.company);
           learnDeptPersonOverride(comp, state.offForm.dept, state.offForm.person);
+          const editingRec = getActiveEditingLedgerRecord('offbook');
+          if (editingRec) {
+            const hasAny = (state.offForm.items || []).some(it => it && (it.name || it.code || it.model || it.qty || it.loc || it.remark));
+            if (!hasAny) return;
+            syncEditingLedgerFromForm('offbook', false);
+            if (!editingRec.slipNo) editingRec.slipNo = allocateSlipNo(editingRec.kind, editingRec.date);
+            editingRec.printedAt = nowStr;
+            finalPrintList.push(editingRec);
+            return;
+          }
           const createdList = buildOffbookRecords({
             company: comp,
             dept: state.offForm.dept, date: state.offForm.date, person: state.offForm.person,
             addCC: state.offForm.addCC !== false,
             items: state.offForm.items, inLedger: true, printedAt: nowStr, createdAt: nowTs + idx, source: 'manual'
           });
-          if (createdList.length) consumeMergedSourceQueueIds();
           createdList.forEach(c => { state.records.push(c); finalPrintList.push(c); newlyAdded++; });
           if (createdList[0]) state.selectedRecordId = createdList[0].id;
         } else {
           const f = state.gasForm;
           const comp = normCompany(f.company);
           learnDeptPersonOverride(comp, f.dept, f.person);
+          const editingGas = getActiveEditingLedgerRecord('gas');
+          if (editingGas) {
+            syncEditingLedgerFromForm('gas', false);
+            if (!editingGas.slipNo) editingGas.slipNo = allocateSlipNo(editingGas.kind, editingGas.date);
+            editingGas.printedAt = nowStr;
+            finalPrintList.push(editingGas);
+            return;
+          }
           const bottles = f.inputUnit === '升' ? Math.max(1, Math.round(parseQty(f.inputQty) / 40)) : (parseQty(f.inputQty) || 1);
           const created = buildGasRecord({
             company: comp,
@@ -1588,6 +1696,15 @@
     const rec = state.records.find(r => r.id === recId);
     if (!rec) return false;
     const comp = inferRecordCompany(rec);
+    const fromQueue = !rec.inLedger;
+    if (fromQueue) {
+      if (!rec.slipNo) rec.slipNo = allocateSlipNo(rec.kind, rec.date);
+      rec.inLedger = true;
+      rec.ledgerSeq = Date.now();
+      state.checkedIds = state.checkedIds.filter(id => id !== rec.id);
+    }
+    const targetDate = fromQueue ? (normIsoDate(rec.date) || todayStr()) : todayStr();
+    const editId = fromQueue ? rec.id : '';
     if (rec.kind === 'gas') {
       const first = (rec.items && rec.items[0]) || {};
       const bottles = parseQty(rec.bottles || first.qty) || 1;
@@ -1595,7 +1712,7 @@
         ...state.gasForm,
         company: comp,
         dept: rec.dept || '',
-        date: todayStr(),
+        date: targetDate,
         person: rec.person || '',
         gasType: GAS_DEFAULTS[rec.gasType] ? rec.gasType : (detectGasType(first.name) || '氧气'),
         inputQty: bottles,
@@ -1603,7 +1720,8 @@
         loc: rec.loc || first.loc || '',
         remark: rec.remark || first.remark || `空瓶换满瓶${bottles}瓶`,
         code: first.code || '',
-        indo: first.indo || ''
+        indo: first.indo || '',
+        editingLedgerId: editId
       };
       state.activeTab = 'gas';
     } else {
@@ -1625,23 +1743,23 @@
       state.offForm = {
         company: comp,
         dept: rec.dept || '',
-        date: todayStr(),
+        date: targetDate,
         person: rec.person || '',
         addCC: rec.addCC !== false,
         items,
-        sourceQueueIds: []
+        editingLedgerId: editId
       };
       state.activeTab = 'offbook';
     }
     state.selectedRecordId = '';
     historyModalOpen = false;
     persistState();
-    U.toast('已复制，改完直接打印', 'success');
+    U.toast(fromQueue ? `已入总账并打开表单（${rec.slipNo || ''}），修改自动同步总账` : '已复制，改完直接打印', 'success');
     if (root) renderModule(root);
     return true;
   }
 
-  /** 将「待打」勾选的多条不在帐/在账单据合并进入编辑器，改完打印或入总账即算一张 */
+  /** 将「待打」勾选的多条不在帐/在账单据立即合并入总账并打开编辑，改完自动同步且打印仍算一张 */
   function mergeQueueRecordsToEditor(root) {
     const selSet = new Set(state.checkedIds);
     const selected = getQueueRecords().filter(r => r && selSet.has(r.id));
@@ -1689,29 +1807,50 @@
       return false;
     }
     const validCount = items.length;
-    while (items.length < 3) items.push(makeBlankOffRow());
     const person = selected.map(r => stripDeptPrefix(r.person, firstComp, firstDept)).find(Boolean) || '';
     const maxPerSlip = person ? 10 : 11;
 
-    state.offForm = {
+    // 立即合并记入总账（移除原待打行，防重复计数）
+    const rmSet = new Set(selected.map(r => r.id));
+    state.records = state.records.filter(r => !rmSet.has(r.id));
+    state.checkedIds = state.checkedIds.filter(id => !rmSet.has(id));
+    const createdList = buildOffbookRecords({
       company: firstComp,
       dept: firstDept,
       date: firstDate,
       person,
       addCC: firstAddCC,
       items,
-      sourceQueueIds: selected.map(r => r.id)
+      inLedger: true,
+      printedAt: '',
+      createdAt: Date.now(),
+      source: 'merged'
+    });
+    createdList.forEach(c => state.records.push(c));
+    const linkedId = createdList.length === 1 ? createdList[0].id : '';
+    const linkedSlip = createdList.length === 1 ? createdList[0].slipNo : '';
+
+    const editorItems = items.slice();
+    while (editorItems.length < 3) editorItems.push(makeBlankOffRow());
+    state.offForm = {
+      company: firstComp,
+      dept: firstDept,
+      date: firstDate,
+      person,
+      addCC: firstAddCC,
+      items: editorItems,
+      editingLedgerId: linkedId
     };
     state.activeTab = 'offbook';
     state.selectedRecordId = '';
     historyModalOpen = false;
     persistState();
     if (validCount > maxPerSlip) {
-      U.toast(`已合并 ${selected.length} 条（共 ${validCount} 行），超单张上限 ${maxPerSlip} 行将自动分联`, 'warn');
+      U.toast(`已合并 ${selected.length} 条入总账（超单张上限 ${maxPerSlip} 行，已拆为 ${createdList.length} 张）`, 'warn');
     } else if (diffs.length) {
-      U.toast(`已合并 ${selected.length} 条待打（「${diffs.join('、')}」不一致，已按首条填入，可修改或点 × 取消关联）`, 'warn');
+      U.toast(`已合并 ${selected.length} 条入总账 ${linkedSlip}（「${diffs.join('、')}」不一致，已按首条填入）`, 'warn');
     } else {
-      U.toast(`已合并 ${selected.length} 条待打（${validCount} 行），改完打印/入总账即算一张`, 'success');
+      U.toast(`已合并 ${selected.length} 条入总账 ${linkedSlip}（${validCount} 行），修改自动同步`, 'success');
     }
     if (root) renderModule(root);
     return true;
@@ -1870,7 +2009,7 @@
       person: sp.person,
       addCC: first.addCC !== false,
       items,
-      sourceQueueIds: []
+      editingLedgerId: ''
     };
     state.activeTab = 'offbook';
     state.selectedRecordId = '';
@@ -2028,7 +2167,8 @@
     const totalLedgerCount = state.records.filter(r => r.inLedger).length;
     const queueRecords = getQueueRecords();
     const checkedSet = new Set(state.checkedIds.filter(id => queueRecords.some(r => r.id === id)));
-    const activeMergedIds = getActiveMergedQueueIds();
+    const editingGasRec = getActiveEditingLedgerRecord('gas');
+    const editingOffRec = getActiveEditingLedgerRecord('offbook');
     const filteredGasBottles = ledgerRows.filter(r => r.kind === 'gas').reduce((s, r) => s + parseQty(r.cols[6]), 0);
     const autoValidRows = getValidAutoRows();
     const autoDisplayRows = state.autoRows.length ? state.autoRows : Array.from({ length: 8 }, () => makeBlankAutoRow());
@@ -2227,6 +2367,14 @@
                     <input id="gb-gas-remark" value="${esc(state.gasForm.remark)}"/>
                   </div>
                 </div>
+                ${editingGasRec ? `
+                  <div style="display:flex;gap:6px;align-items:center;margin-top:8px;">
+                    <span id="gb-gas-editing-badge" style="display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 9px;border-radius:6px;background:#ecfdf5;border:1px solid #10b981;color:#065f46;font-size:12px;font-weight:700;">
+                      已入总账 ${esc(editingGasRec.slipNo || '')}
+                      <button type="button" id="gb-gas-detach-edit" title="解除关联（新建下一单）" style="border:none;background:none;color:#047857;cursor:pointer;font-weight:800;padding:0 2px;line-height:1;">×</button>
+                    </span>
+                  </div>
+                ` : ''}
               ` : `
                 <div class="gb-grid2" data-wb-drag-group="off_fields">
                   <div class="gb-f" data-wb-drag-item="dept">
@@ -2258,10 +2406,10 @@
                   <button class="gb-btn-sub" id="gb-off-history" style="height:28px;padding:0 10px;font-size:12px;">📂 历史</button>
                   <button class="gb-btn-sub" id="gb-off-addrow" style="height:28px;padding:0 10px;font-size:12px;">+ 加行</button>
                   <button class="gb-btn-sub" id="gb-off-clear" style="height:28px;padding:0 10px;font-size:12px;color:#e11d48;">清空</button>
-                  ${activeMergedIds.length ? `
-                    <span id="gb-off-merged-badge" style="display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 9px;border-radius:6px;background:#fef3c7;border:1px solid #f59e0b;color:#92400e;font-size:12px;font-weight:700;">
-                      已合并 ${activeMergedIds.length} 条待打
-                      <button type="button" id="gb-off-detach-merge" title="取消关联待打单据" style="border:none;background:none;color:#b45309;cursor:pointer;font-weight:800;padding:0 2px;line-height:1;">×</button>
+                  ${editingOffRec ? `
+                    <span id="gb-off-editing-badge" style="display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 9px;border-radius:6px;background:#ecfdf5;border:1px solid #10b981;color:#065f46;font-size:12px;font-weight:700;">
+                      已入总账 ${esc(editingOffRec.slipNo || '')}
+                      <button type="button" id="gb-off-detach-edit" title="解除关联（新建下一单）" style="border:none;background:none;color:#047857;cursor:pointer;font-weight:800;padding:0 2px;line-height:1;">×</button>
                     </span>
                   ` : ''}
                 </div>
@@ -2755,9 +2903,19 @@
     if (state.activeTab === 'gas') {
       const syncPreview = () => {
         state.selectedRecordId = '';
+        if (state.gasForm.editingLedgerId) syncEditingLedgerFromForm('gas', false);
         const el = root.querySelector('.gb-sheet');
         if (el) { const rec = getActivePreviewRecord(); el.innerHTML = renderSingleSlipHtml(rec) + renderSingleSlipHtml(rec) + renderPageCornerCodeHtml(rec); }
       };
+      const gasDetachBtn = root.querySelector('#gb-gas-detach-edit');
+      if (gasDetachBtn) {
+        gasDetachBtn.onclick = () => {
+          state.gasForm.editingLedgerId = '';
+          persistState();
+          U.toast('已解除关联，可继续新建气体单', 'info');
+          renderModule(root);
+        };
+      }
       const gasTypeEl = root.querySelector('#gb-gas-type');
       const locEl = root.querySelector('#gb-gas-loc');
       const qtyEl = root.querySelector('#gb-gas-qty');
@@ -2790,6 +2948,7 @@
     } else if (state.activeTab === 'offbook') {
       const syncPreview = () => {
         state.selectedRecordId = '';
+        if (state.offForm.editingLedgerId) syncEditingLedgerFromForm('offbook', false);
         const el = root.querySelector('.gb-sheet');
         if (el) { const rec = getActivePreviewRecord(); el.innerHTML = renderSingleSlipHtml(rec) + renderSingleSlipHtml(rec) + renderPageCornerCodeHtml(rec); }
       };
@@ -2821,16 +2980,16 @@
           });
         }
         state.offForm.items = [makeBlankOffRow(), makeBlankOffRow(), makeBlankOffRow()];
-        state.offForm.sourceQueueIds = [];
+        state.offForm.editingLedgerId = '';
         persistState();
         renderModule(root);
       };
-      const detachMergeBtn = root.querySelector('#gb-off-detach-merge');
-      if (detachMergeBtn) {
-        detachMergeBtn.onclick = () => {
-          state.offForm.sourceQueueIds = [];
+      const detachEditBtn = root.querySelector('#gb-off-detach-edit');
+      if (detachEditBtn) {
+        detachEditBtn.onclick = () => {
+          state.offForm.editingLedgerId = '';
           persistState();
-          U.toast('已取消关联待打单据', 'info');
+          U.toast('已解除关联，可继续新建单据', 'info');
           renderModule(root);
         };
       }
@@ -2874,9 +3033,11 @@
           }
           if (!state.offForm.items.length) {
             state.offForm.items.push(makeBlankOffRow());
+            if (state.offForm.editingLedgerId) syncEditingLedgerFromForm('offbook', true);
             renderModule(root);
             return;
           }
+          if (state.offForm.editingLedgerId) syncEditingLedgerFromForm('offbook', true);
           const tr = btn.closest('tr');
           const tbody = tr && tr.parentElement;
           if (tr) tr.remove();
@@ -3227,6 +3388,8 @@
         state.records = state.records.filter(r => r.id !== id);
         state.checkedIds = state.checkedIds.filter(x => x !== id);
         if (state.selectedRecordId === id) state.selectedRecordId = '';
+        if (state.gasForm.editingLedgerId === id) state.gasForm.editingLedgerId = '';
+        if (state.offForm.editingLedgerId === id) state.offForm.editingLedgerId = '';
         persistState();
         removeRecRowsInPlace([id], state.activeTab === 'ledger' ? 14 : 10, state.activeTab === 'ledger' ? '暂无记录' : '暂无待打单据');
       };
@@ -3292,17 +3455,18 @@
     async mount(container) {
       _gbMountedRoot = container;
       await hydrateState();
-      state.gasForm.date = todayStr();
-      if (!getActiveMergedQueueIds().length) state.offForm.date = todayStr();
+      if (!getActiveEditingLedgerRecord('gas')) state.gasForm.date = todayStr();
+      if (!getActiveEditingLedgerRecord('offbook')) state.offForm.date = todayStr();
       consumeInboxIfAny(false);
       renderModule(container);
     },
     onShow() {
       const today = todayStr();
-      const hasMerged = getActiveMergedQueueIds().length > 0;
-      const changed = normIsoDate(state.gasForm.date) !== today || (!hasMerged && normIsoDate(state.offForm.date) !== today);
-      state.gasForm.date = today;
-      if (!hasMerged) state.offForm.date = today;
+      const hasGasEdit = Boolean(getActiveEditingLedgerRecord('gas'));
+      const hasOffEdit = Boolean(getActiveEditingLedgerRecord('offbook'));
+      const changed = (!hasGasEdit && normIsoDate(state.gasForm.date) !== today) || (!hasOffEdit && normIsoDate(state.offForm.date) !== today);
+      if (!hasGasEdit) state.gasForm.date = today;
+      if (!hasOffEdit) state.offForm.date = today;
       if (changed && _gbMountedRoot) renderModule(_gbMountedRoot);
     },
     async receiveGasItems(items) {
