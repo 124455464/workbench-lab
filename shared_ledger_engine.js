@@ -1245,8 +1245,6 @@ async function addManualProcItem() {
   const dept = kText(document.getElementById("manualProcDept")?.value || "");
   const procDept = kText(document.getElementById("manualProcAskDept")?.value || "");
   const status = document.getElementById("manualProcType")?.value === "unopened" ? "unopened" : "pending";
-  const rawResDate = kText(document.getElementById("manualProcResolvedDate")?.value || "");
-  const resolvedDate = /^\d{4}-\d{2}-\d{2}$/.test(rawResDate) ? rawResDate : "";
 
   if (!name) return showToast("请先填写「物资名称」（或直接粘贴截图自动识别）");
 
@@ -1277,7 +1275,7 @@ async function addManualProcItem() {
     sig,
     procDept: procDept || (status === "unopened" ? "未开单（之后开）" : ""),
     status,
-    resolvedDate,
+    resolvedDate: "",
     preApproved: false,
     createdAt: nowStr,
     updatedAt: nowStr,
@@ -1288,8 +1286,6 @@ async function addManualProcItem() {
   // 清空本次物资名/数量与截图临时缓存，保留领用车间和请购部门方便连录
   document.getElementById("manualProcName").value = "";
   document.getElementById("manualProcQty").value = "";
-  const resDateEl = document.getElementById("manualProcResolvedDate");
-  if (resDateEl) resDateEl.value = "";
   _ocrExtraMeta = { code: "", warehouse: "", unit: "", remark: "" };
   const statusEl = document.getElementById("procOcrStatus");
   if (statusEl) statusEl.textContent = "";
@@ -1300,10 +1296,22 @@ async function addManualProcItem() {
     procFilterStatus = status;
   }
   await persistProcApprovals();
-  showToast(`✅ 已添加「${name}」至「${status === "unopened" ? "📌 未开单" : "⏳ 待同意"}」${procDept ? `【${procDept}】` : ""}${resolvedDate ? ` · 同意日期 ${resolvedDate}` : ""}`);
+  showToast(`✅ 已添加「${name}」至「${status === "unopened" ? "📌 未开单" : "⏳ 待同意"}」${procDept ? `【${procDept}】` : ""}`);
   document.getElementById("manualProcName")?.focus();
 }
 window.addManualProcItem = addManualProcItem;
+
+function getProcResolvedDateDisplay(p) {
+  if (!p) return "";
+  const raw = String(p.resolvedDate || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  if (p.status === "approved" || p.status === "rejected") {
+    const m = String(p.updatedAt || "").trim().match(/^(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})/);
+    if (m) return `${m[1]}-${String(m[2]).padStart(2, "0")}-${String(m[3]).padStart(2, "0")}`;
+  }
+  return "";
+}
+window.getProcResolvedDateDisplay = getProcResolvedDateDisplay;
 
 async function updateProcResolvedDate(id, rawDate) {
   const item = procApprovals.find(p => p.id === id);

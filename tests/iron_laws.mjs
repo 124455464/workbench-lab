@@ -883,7 +883,7 @@ function walkJs(dir) {
 
   for (const file of ['hjf_lab_embed.html', 'kps_lab_embed.html', 'ost_lab_embed.html']) {
     const src = fs.readFileSync(file, 'utf8');
-    assert.ok(src.includes('shared_ledger_engine.js?v=20270101b'), `${file}: must reference shared_ledger_engine.js?v=20270101b`);
+    assert.ok(src.includes('shared_ledger_engine.js?v=20270101c'), `${file}: must reference shared_ledger_engine.js?v=20270101c`);
     assert.ok(src.includes('existingSteelWeightKeys') && src.includes('keepOrigMeta'), `${file}: must support steel conversion dedup & merge metadata preservation`);
 
     // 模拟 runAudit 建键 + auditSingleSheet 判重
@@ -1495,8 +1495,8 @@ function walkJs(dir) {
   assert.ok(/g_daily_billing[\s\S]*?'mod_aux_outbound'/.test(idxHtml), 'BILLING_GROUPS g_daily_billing must include mod_aux_outbound');
   assert.ok(hjfHtml.includes("e.data.type === 'wb-aux-ledger-reload'"), 'hjf_lab_embed.html must handle wb-aux-ledger-reload');
   assert.ok(kpsHtml.includes("e.data.type === 'wb-aux-ledger-reload'"), 'kps_lab_embed.html must handle wb-aux-ledger-reload');
-  assert.ok(hjfEmb.includes('hjf_lab_embed.html?v=20270101b'), 'mod_hjf_embed.js must bump hjf_lab_embed.html version');
-  assert.ok(kpsEmb.includes('kps_lab_embed.html?v=20270101b'), 'mod_kps_embed.js must bump kps_lab_embed.html version');
+  assert.ok(hjfEmb.includes('hjf_lab_embed.html?v=20270101c'), 'mod_hjf_embed.js must bump hjf_lab_embed.html version');
+  assert.ok(kpsEmb.includes('kps_lab_embed.html?v=20270101c'), 'mod_kps_embed.js must bump kps_lab_embed.html version');
   assert.ok(auxSrc.includes("WB.Undo.register('mod_aux_outbound'"), 'mod_aux_outbound must use verified WB.Undo.register API');
   assert.ok(auxSrc.includes("U.wireToolsTrigger(root, '#aux-btn-more', '#aux-tools-vault'"), 'mod_aux_outbound must use verified 5-arg wireToolsTrigger');
 
@@ -2305,17 +2305,31 @@ function walkJs(dir) {
   assert.strictEqual(merged[0].status, 'pending', 'newer revert must override stale remote approved status');
   assert.strictEqual(merged[0].resolvedDate, '', 'reverted resolvedDate="" must wipe stale remote date');
 
-  // 3.请购「同意日期」三公司一致 + shared_ledger_engine updateProcResolvedDate
+  // 3.请购「同意日期」三公司一致 + 严禁混入 +新增 栏 + 历史记录 updatedAt 回显兜底
   assert.ok(engineSrc.includes('async function updateProcResolvedDate(id, rawDate)'), 'shared_ledger_engine must define updateProcResolvedDate');
-  assert.ok(engineSrc.includes('manualProcResolvedDate'), 'addManualProcItem must read manualProcResolvedDate');
+  assert.ok(engineSrc.includes('function getProcResolvedDateDisplay(p)'), 'shared_ledger_engine must define getProcResolvedDateDisplay');
+  assert.ok(!engineSrc.includes('manualProcResolvedDate'), 'addManualProcItem must NOT read manualProcResolvedDate');
   for (const fname of ['hjf_lab_embed.html', 'kps_lab_embed.html', 'ost_lab_embed.html']) {
     const src = fs.readFileSync(fname, 'utf8');
-    assert.ok(src.includes('id="manualProcResolvedDate"'), `${fname} +新增 must expose manualProcResolvedDate`);
+    assert.ok(!src.includes('manualProcResolvedDate'), `${fname} +新增 must NOT contain manualProcResolvedDate`);
     assert.ok(src.includes('>同意日期</th>'), `${fname} must display 同意日期 column in card and table views`);
+    assert.ok((src.match(/getProcResolvedDateDisplay\(/g) || []).length >= 3, `${fname} must use getProcResolvedDateDisplay in slip header, card rows, and table rows`);
+    assert.ok(src.includes('同意 ${escapeHtml(slipResDates.join("/"))}'), `${fname} slip header must show compact 同意 date pill`);
     assert.ok((src.match(/updateProcResolvedDate\(/g) || []).length >= 2, `${fname} must wire editable updateProcResolvedDate in both card and table views`);
     assert.ok(src.includes('item.resolvedDate = "";'), `${fname} revertProcItem must clear resolvedDate`);
     assert.ok(src.includes('const useResolved = overrideValid || existingValid || intakeDay;'), `${fname} commitProcItemsToApproved must preserve manual resolvedDate`);
   }
+
+  // 行为测试：getProcResolvedDateDisplay 兼容历史已同意记录 updatedAt 回显
+  const dispMatch = engineSrc.match(/function getProcResolvedDateDisplay\(p\) \{[\s\S]*?\n\}/);
+  assert.ok(dispMatch, 'getProcResolvedDateDisplay must be extractable');
+  const dCtx = { String, RegExp };
+  vm.runInNewContext(dispMatch[0], dCtx);
+  assert.strictEqual(dCtx.getProcResolvedDateDisplay({ status: 'approved', resolvedDate: '2026-12-28', updatedAt: '2026/12/23 09:05:00' }), '2026-12-28', 'explicit resolvedDate wins');
+  assert.strictEqual(dCtx.getProcResolvedDateDisplay({ status: 'approved', updatedAt: '2026/12/23 09:05:00' }), '2026-12-23', 'legacy approved record falls back to updatedAt');
+  assert.strictEqual(dCtx.getProcResolvedDateDisplay({ status: 'pending', updatedAt: '2026/12/23 09:05:00' }), '', 'pending record without resolvedDate stays blank');
+  assert.strictEqual(dCtx.getProcResolvedDateDisplay({ status: 'approved', updatedAt: '2027/1/2 08:00:00' }), '2027-01-02', 'single-digit month/day must zero-pad');
+  assert.strictEqual(dCtx.getProcResolvedDateDisplay({ status: 'rejected', updatedAt: '2026-12-29T06:10:00Z' }), '2026-12-29', 'legacy rejected ISO updatedAt supported');
 
   // 行为测试：updateProcResolvedDate 同步更新 item.resolvedDate 与底表 _intakeDate
   const updMatch = engineSrc.match(/async function updateProcResolvedDate\(id, rawDate\) \{[\s\S]*?\n\}/);
