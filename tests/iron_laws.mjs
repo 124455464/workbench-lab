@@ -1581,6 +1581,14 @@ function walkJs(dir) {
   const tglRows = Array.from(p4Res.rows).filter(r => r.code === '03000003150');
   assert.strictEqual(tglRows.map(r => r.qty).join(','), '4.4,3.3,3.3', '铁沟料 11吨/10包 across 3 furnaces -> [4,3,3] x 1.1 = [4.4,3.3,3.3]');
   assert.ok(tglRows[0].remark.includes('4包 共10包（8包骨料2包粉料）'), 'remark must keep composite breakdown');
+  const ztmRes = A.parseRequisitionMatrix(
+    [['2026.1.1', '李广', '辅料仓', '03000003126', '铸铁模', '铸铁模', '吨', '10', '1.2.4号炉使用 （2托） 本月使用量']],
+    { compId: 'hjf', ws: A.COMPANY_CFG.hjf.workshops[0], date: '2026-01-01', catalog: A.cloneDefaultCatalog() }
+  );
+  assert.strictEqual(ztmRes.rows.length, 3, '铸铁模 10吨 (2托) across 1.2.4号炉 must emit all 3 furnace rows (never drop 4号炉)');
+  assert.strictEqual(ztmRes.rows.map(r => r.line).join(','), '冶炼1号炉,冶炼2号炉,冶炼4号炉');
+  assert.strictEqual(ztmRes.rows.map(r => r.qty).join(','), '4,3,3');
+  assert.ok(ztmRes.rows.every(r => r.remark.includes('共2托')), 'every split row must keep 共2托 pack total');
 
   // 多车间勾选合并生成 + 月初(1~5日)/周一警示自动消退测试
   A.state.compId = 'hjf';

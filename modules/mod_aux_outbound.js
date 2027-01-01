@@ -551,12 +551,20 @@
 
       if (shouldSplit) {
         const useFurnaces = furnaces.length ? furnaces : ws.furnaces;
-        const packAllocs = effectivePackUnit && effectivePackQty > 0
+        const canSplitPacks = Boolean(effectivePackUnit && effectivePackQty >= useFurnaces.length);
+        const packAllocs = canSplitPacks
           ? splitIntoN(effectivePackQty, useFurnaces.length)
           : null;
-        const realAllocs = packAllocs
-          ? allocateByWeights(qty, packAllocs)
-          : splitIntoN(qty, useFurnaces.length);
+        let realAllocs;
+        if (packAllocs) {
+          realAllocs = allocateByWeights(qty, packAllocs);
+        } else if (useFurnaces.length > 1 && qty > 0 && qty < useFurnaces.length && Math.abs(qty - Math.round(qty)) < 1e-9) {
+          const q = Math.round((qty / useFurnaces.length) * 100) / 100;
+          realAllocs = Array(useFurnaces.length - 1).fill(q);
+          realAllocs.push(round6(qty - q * (useFurnaces.length - 1)));
+        } else {
+          realAllocs = splitIntoN(qty, useFurnaces.length);
+        }
 
         useFurnaces.forEach((fNo, idx) => {
           const rq = realAllocs[idx] || 0;
@@ -565,6 +573,8 @@
           const parts = [`${fNo}号炉生产使用`];
           if (effectivePackUnit && pq > 0) {
             parts.push(`${fmtQty(pq)}${effectivePackUnit}`, `共${fmtQty(effectivePackQty)}${effectivePackUnit}${packInfo.detail ? `（${packInfo.detail}）` : ''}`);
+          } else if (effectivePackUnit && effectivePackQty > 0) {
+            parts.push(`共${fmtQty(effectivePackQty)}${effectivePackUnit}${packInfo.detail ? `（${packInfo.detail}）` : ''}`);
           }
           if (extraTag) parts.push(extraTag);
           else if (catItem && !remAll.includes('用量')) parts.push(catItem.cycle === 'weekly' ? '周用量' : '月用量');
