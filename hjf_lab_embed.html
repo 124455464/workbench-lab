@@ -1658,6 +1658,9 @@
           <select id="procAskDeptFilter" onchange="setProcDeptFilter(this.value)" class="h-7 px-2.5 border border-slate-300 rounded-lg bg-white text-slate-800" title="按请购部门筛选">
             <option value="ALL">全部部门</option>
           </select>
+          <select id="procDateFilter" onchange="setProcDateFilter(this.value)" class="h-7 px-2.5 border border-slate-300 rounded-lg bg-white text-slate-800 font-mono" title="按日期筛选">
+            <option value="ALL">全部日期</option>
+          </select>
         </div>
         <div class="flex items-center gap-1 bg-white border border-slate-300 rounded-lg p-0.5">
           <button id="procViewCardBtn" onclick="setProcViewMode('card')" class="h-6 px-2.5 rounded-md bg-slate-800 text-white font-bold" title="部门卡片视图">🃏 卡片</button>
@@ -8348,6 +8351,7 @@ let hjfStockMap = new Map(); // code -> { baseQty, name, spec, unit, warehouses 
 let procApprovals = [];      // [{ id, sig, procDept, status: 'pending'|'approved'|'rejected', createdAt, updatedAt, row }]
 let procFilterStatus = "pending";
 let procFilterDept = "ALL";
+let procFilterDate = "ALL";
 let procViewMode = "card";
 let procItemsCache = [];
 const PROC_DEPT_PRESETS = ["机修", "设备", "电厂", "维修", "电仪", "人事", "施工"];
@@ -9479,6 +9483,19 @@ function setProcDeptFilter(dept) {
 }
 window.setProcDeptFilter = setProcDeptFilter;
 
+function getProcFilterDate(p) {
+  if (!p) return "";
+  const res = typeof getProcResolvedDateDisplay === "function" ? getProcResolvedDateDisplay(p) : "";
+  if ((p.status === "approved" || p.status === "rejected") && res) return res;
+  return String(p.row?.date || "").trim();
+}
+
+function setProcDateFilter(dt) {
+  procFilterDate = dt || "ALL";
+  renderProcApprovalTable();
+}
+window.setProcDateFilter = setProcDateFilter;
+
 function setProcViewMode(mode) {
   procViewMode = mode === "table" ? "table" : "card";
   renderProcApprovalTable();
@@ -9555,6 +9572,30 @@ function renderProcApprovalTable(opts = {}) {
     deptSel.value = procFilterDept;
   }
 
+  // 刷新日期筛选下拉（已同意/已拒绝按同意日期，待同意/未开单按业务日期）
+  const statusPool = procApprovals.filter(p => procFilterStatus === "all" || p.status === procFilterStatus);
+  const dateSel = document.getElementById("procDateFilter");
+  if (dateSel) {
+    const dateCntMap = new Map();
+    let hasEmptyDate = false;
+    statusPool.forEach(p => {
+      const dt = getProcFilterDate(p);
+      if (dt) dateCntMap.set(dt, (dateCntMap.get(dt) || 0) + 1);
+      else hasEmptyDate = true;
+    });
+    const dOpts = [`<option value="ALL">全部日期</option>`];
+    Array.from(dateCntMap.keys()).sort((a, b) => b.localeCompare(a)).forEach(dt => {
+      dOpts.push(`<option value="${escapeHtml(dt)}">${escapeHtml(dt)} (${dateCntMap.get(dt)})</option>`);
+    });
+    if (hasEmptyDate) dOpts.push(`<option value="__EMPTY__">无日期</option>`);
+    dateSel.innerHTML = dOpts.join("");
+    if (procFilterDate !== "ALL" && procFilterDate !== "__EMPTY__" && !dateCntMap.has(procFilterDate)) {
+      procFilterDate = "ALL";
+    }
+    if (procFilterDate === "__EMPTY__" && !hasEmptyDate) procFilterDate = "ALL";
+    dateSel.value = procFilterDate;
+  }
+
   // 切换卡片 / 表格视图按钮高亮
   const cardWrap = document.getElementById("procApprovalCardWrap");
   const tableWrap = document.getElementById("procApprovalTableWrap");
@@ -9573,11 +9614,14 @@ function renderProcApprovalTable(opts = {}) {
     tableWrap.classList.toggle("hidden", procViewMode !== "table");
   }
 
-  const list = procApprovals.filter(p => {
-    if (procFilterStatus !== "all" && p.status !== procFilterStatus) return false;
+  const list = statusPool.filter(p => {
     const d = String(p.procDept || "").trim();
-    if (procFilterDept === "__EMPTY__") return !d;
-    if (procFilterDept !== "ALL") return d === procFilterDept;
+    if (procFilterDept === "__EMPTY__" && d) return false;
+    if (procFilterDept !== "ALL" && procFilterDept !== "__EMPTY__" && d !== procFilterDept) return false;
+    if (procFilterDate !== "ALL") {
+      const dt = getProcFilterDate(p);
+      if (procFilterDate === "__EMPTY__" ? Boolean(dt) : dt !== procFilterDate) return false;
+    }
     return true;
   });
 

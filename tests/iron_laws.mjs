@@ -1495,8 +1495,8 @@ function walkJs(dir) {
   assert.ok(/g_daily_billing[\s\S]*?'mod_aux_outbound'/.test(idxHtml), 'BILLING_GROUPS g_daily_billing must include mod_aux_outbound');
   assert.ok(hjfHtml.includes("e.data.type === 'wb-aux-ledger-reload'"), 'hjf_lab_embed.html must handle wb-aux-ledger-reload');
   assert.ok(kpsHtml.includes("e.data.type === 'wb-aux-ledger-reload'"), 'kps_lab_embed.html must handle wb-aux-ledger-reload');
-  assert.ok(hjfEmb.includes('hjf_lab_embed.html?v=20270101c'), 'mod_hjf_embed.js must bump hjf_lab_embed.html version');
-  assert.ok(kpsEmb.includes('kps_lab_embed.html?v=20270101c'), 'mod_kps_embed.js must bump kps_lab_embed.html version');
+  assert.ok(hjfEmb.includes('hjf_lab_embed.html?v=20270101d'), 'mod_hjf_embed.js must bump hjf_lab_embed.html version');
+  assert.ok(kpsEmb.includes('kps_lab_embed.html?v=20270101d'), 'mod_kps_embed.js must bump kps_lab_embed.html version');
   assert.ok(auxSrc.includes("WB.Undo.register('mod_aux_outbound'"), 'mod_aux_outbound must use verified WB.Undo.register API');
   assert.ok(auxSrc.includes("U.wireToolsTrigger(root, '#aux-btn-more', '#aux-tools-vault'"), 'mod_aux_outbound must use verified 5-arg wireToolsTrigger');
 
@@ -2317,6 +2317,9 @@ function walkJs(dir) {
     assert.ok(src.includes('同意 ${escapeHtml(slipResDates.join("/"))}'), `${fname} slip header must show compact 同意 date pill`);
     assert.ok((src.match(/updateProcResolvedDate\(/g) || []).length >= 2, `${fname} must wire editable updateProcResolvedDate in both card and table views`);
     assert.ok(src.includes('item.resolvedDate = "";'), `${fname} revertProcItem must clear resolvedDate`);
+    assert.ok(src.includes('id="procDateFilter"'), `${fname} must expose procDateFilter select in filter bar`);
+    assert.ok(src.includes('function setProcDateFilter(dt)'), `${fname} must define setProcDateFilter`);
+    assert.ok(src.includes('function getProcFilterDate(p)'), `${fname} must define getProcFilterDate`);
     assert.ok(src.includes('const useResolved = overrideValid || existingValid || intakeDay;'), `${fname} commitProcItemsToApproved must preserve manual resolvedDate`);
   }
 
