@@ -883,7 +883,7 @@ function walkJs(dir) {
 
   for (const file of ['hjf_lab_embed.html', 'kps_lab_embed.html', 'ost_lab_embed.html']) {
     const src = fs.readFileSync(file, 'utf8');
-    assert.ok(src.includes('shared_ledger_engine.js?v=20261230f'), `${file}: must reference shared_ledger_engine.js?v=20261230f`);
+    assert.ok(src.includes('shared_ledger_engine.js?v=20270101a'), `${file}: must reference shared_ledger_engine.js?v=20270101a`);
     assert.ok(src.includes('existingSteelWeightKeys') && src.includes('keepOrigMeta'), `${file}: must support steel conversion dedup & merge metadata preservation`);
 
     // 模拟 runAudit 建键 + auditSingleSheet 判重
@@ -1494,8 +1494,8 @@ function walkJs(dir) {
   assert.ok(/g_daily_billing[\s\S]*?'mod_aux_outbound'/.test(idxHtml), 'BILLING_GROUPS g_daily_billing must include mod_aux_outbound');
   assert.ok(hjfHtml.includes("e.data.type === 'wb-aux-ledger-reload'"), 'hjf_lab_embed.html must handle wb-aux-ledger-reload');
   assert.ok(kpsHtml.includes("e.data.type === 'wb-aux-ledger-reload'"), 'kps_lab_embed.html must handle wb-aux-ledger-reload');
-  assert.ok(hjfEmb.includes('hjf_lab_embed.html?v=20261231e'), 'mod_hjf_embed.js must bump hjf_lab_embed.html version');
-  assert.ok(kpsEmb.includes('kps_lab_embed.html?v=20261231e'), 'mod_kps_embed.js must bump kps_lab_embed.html version');
+  assert.ok(hjfEmb.includes('hjf_lab_embed.html?v=20270101a'), 'mod_hjf_embed.js must bump hjf_lab_embed.html version');
+  assert.ok(kpsEmb.includes('kps_lab_embed.html?v=20270101a'), 'mod_kps_embed.js must bump kps_lab_embed.html version');
   assert.ok(auxSrc.includes("WB.Undo.register('mod_aux_outbound'"), 'mod_aux_outbound must use verified WB.Undo.register API');
   assert.ok(auxSrc.includes("U.wireToolsTrigger(root, '#aux-btn-more', '#aux-tools-vault'"), 'mod_aux_outbound must use verified 5-arg wireToolsTrigger');
 
@@ -1955,5 +1955,112 @@ function walkJs(dir) {
   console.log(`[Iron 24/24] Global zero-leftover guard PASSED (${uiFiles.length} UI files verified)`);
 }
 
-console.log('ALL 24 IRON-LAW REGRESSION SUITES PASSED!');
+// 25. 多分表钢材单重表一次性导入解析守卫（复合文本格式 / 印尼逗号小数 / 跳过瓷砖与无表头草稿表）
+{
+  const engineSrc = fs.readFileSync('shared_ledger_engine.js', 'utf8');
+  const parseFnMatch = engineSrc.match(/function parseSteelWeightCell\([\s\S]*?\n\}/);
+  const impFnMatch = engineSrc.match(/async function importSteelWeightExcel\(evt\) \{[\s\S]*?\n\}/);
+  assert.ok(parseFnMatch && impFnMatch, 'parseSteelWeightCell and importSteelWeightExcel must be extractable from shared_ledger_engine.js');
+
+  const kText = v => String(v ?? '').trim();
+  const parseQtyValue = v => {
+    const s = String(v ?? '').trim().replace(/,/g, '.');
+    const m = s.match(/^(\d+(?:\.\d+)?)\s*(?:kg|千克|公斤)?$/i);
+    return m ? Number(m[1]) : null;
+  };
+  const steelCtx = {
+    kText, parseQtyValue, Array, RegExp, Math, parseFloat, console,
+    normalizeMaterialCode: c => String(c ?? '').replace(/^'/, '').trim(),
+    mergeNameAndSpec: (n, s) => s && !n.includes(s) ? `${n} ${s}`.trim() : n
+  };
+  vm.runInNewContext(parseFnMatch[0], steelCtx);
+
+  const cases = [
+    ['30/根', '', '千克', 30, 0],
+    ['238KG/根', '', '千克', 238, 0],
+    ['6米/根 40千克/根', '', '千克', 40, 6],
+    ['2800kg/捆、23kg/根', '', '千克', 23, 0],
+    ['11.300千克/根', '', '千克', 11.3, 0],
+    ['11,300千克/根', '', '千克', 11.3, 0],
+    ['6米/根', '', '米', null, 6],
+    ['6米/根、理论重量2kg/根', '', '千克', 2, 6],
+    ['6米/根、理论重量5.635kg/根', '', '千克', 5.635, 6],
+    ['7.32KG/根、6米/根', '', '千克', 7.32, 6],
+    ['34kg/根', '', '公斤', 34, 0],
+    ['21kg/根', '', '公斤', 21, 0],
+    ['6米/根/95千克/根', '', '公斤', 95, 6],
+    ['10.9千克/根', '', '千克', 10.9, 0],
+    ['211.95/张', '', '千克', 211.95, 0],
+    ['2800kg/捆', '', '千克', null, 0],
+    ['', '圆钢 Φ20mm 6米/根 14.8kg/根', '千克', 14.8, 6],
+  ];
+  for (const [raw, spec, unit, expW, expLen] of cases) {
+    const got = steelCtx.parseSteelWeightCell(raw, spec, unit);
+    assert.strictEqual(got.unitWeight, expW, `parseSteelWeightCell("${raw}", "${spec}", "${unit}") weight expected ${expW}, got ${got.unitWeight}`);
+    assert.strictEqual(got.barLen, expLen, `parseSteelWeightCell("${raw}", "${spec}", "${unit}") barLen expected ${expLen}, got ${got.barLen}`);
+  }
+
+  // 端到端模拟多分表工作簿（HJF圆钢 + HJF钢板[单位重量在主单位前] + HJF瓷砖 + Sheet4 + Sheet1）
+  const stored = new Map();
+  const toasts = [];
+  const sheets = {
+    'HJF圆钢': [
+      ['物料编码 Kode Material', '物料名称 Nama Material', '长描述', '主单位', '单位重量 Spesifikasi / Berat'],
+      ['05000136387', '不锈钢方钢', '', '千克', '30/根'],
+      ['05000106543', '不锈钢圆钢', '', '千克', '6米/根 40千克/根'],
+      ['05000110977', '碳素圆钢', '', '千克', '2800kg/捆、23kg/根'],
+      ['05000136385', '圆钢', '', '千克', '11,300千克/根'],
+      ['05000073259', '[停用]圆钢', '', '米', '6米/根'],
+      ['05000090791', '不锈钢圆钢', '', '千克', '6米/根、理论重量5.635kg/根'],
+      ['05000097800', '不锈钢圆钢', '', '千克', '7.32KG/根、6米/根'],
+      ['05000023829', '碳素圆钢', '', '公斤', '6米/根/95千克/根'],
+    ],
+    'HJF钢板': [
+      ['物料编码', '物料名称', '单位重量 Spesifikasi / Berat', '主单位'],
+      ['05000063197', '钢板', '211.95kg/张', '千克'],
+    ],
+    'HJF瓷砖': [
+      ['物料编码', '物料名称', '主单位', '单位重量 Spesifikasi / Berat'],
+      ['06000000001', '瓷砖600x600', '箱', '30kg/箱'],
+    ],
+    'Sheet4': [
+      ['09000000001', '草稿杂项', '99'],
+    ],
+    'Sheet1': [
+      ['09000000002', '临时笔记', '88'],
+    ],
+  };
+  const impCtx = {
+    ...steelCtx,
+    Promise, Set, Map,
+    readWorkbookSafe: async () => ({ SheetNames: Object.keys(sheets), Sheets: sheets }),
+    XLSX: { utils: { sheet_to_json: (ws) => ws } },
+    hjfSteelWeightMap: stored,
+    steelCalcRows: [],
+    upsertSteelWeightMemory: (code, name, unitWeight, mainUnit, barLen) => {
+      stored.set(code, { code, name, unitWeight, mainUnit, barLen });
+      return true;
+    },
+    persistSteelWeights: async () => {},
+    renderSteelCalcTable: () => {},
+    inferSteelOutUnit: () => 'kg',
+    showToast: (m) => toasts.push(m),
+    document: { getElementById: () => null },
+  };
+  vm.runInNewContext(`${parseFnMatch[0]}\n${impFnMatch[0]}`, impCtx);
+  await impCtx.importSteelWeightExcel({ target: { files: [{ name: 'steel.xlsx' }], value: 'x' } });
+
+  assert.strictEqual(stored.size, 9, `expected 9 steel rows across HJF圆钢+HJF钢板, got ${stored.size}`);
+  assert.strictEqual(stored.get('05000136385')?.unitWeight, 11.3);
+  assert.strictEqual(stored.get('05000110977')?.unitWeight, 23);
+  assert.strictEqual(stored.get('05000073259')?.unitWeight, 0);
+  assert.strictEqual(stored.get('05000073259')?.barLen, 6);
+  assert.strictEqual(stored.get('05000063197')?.unitWeight, 211.95, 'weight col before 主单位 must still parse');
+  assert.ok(!stored.has('06000000001'), 'HJF瓷砖 must be skipped');
+  assert.ok(!stored.has('09000000001') && !stored.has('09000000002'), 'headerless Sheet4/Sheet1 must be skipped when standard tabs exist');
+  assert.ok(toasts.some(t => t.includes('2 个分表') && t.includes('9 条') && t.includes('HJF瓷砖') && t.includes('Sheet4') && t.includes('Sheet1')), `unexpected toast: ${toasts.join(' | ')}`);
+  console.log('[Iron 25/25] Multi-sheet steel weight text parser & tile/scratch tab skip guard PASSED');
+}
+
+console.log('ALL 25 IRON-LAW REGRESSION SUITES PASSED!');
 

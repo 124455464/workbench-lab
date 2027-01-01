@@ -487,13 +487,73 @@ function renderSteelCalcTable() {
 }
 
 /* -------------------- 钢材单重库 Excel 导入与维护弹窗 -------------------- */
+function parseSteelWeightCell(rawVal, specText = "", mainUnit = "") {
+  const combined = [kText(rawVal), kText(specText)].filter(Boolean).join(" ");
+  let unitWeight = null;
+  let barLen = 0;
+
+  // 1) 提取单根米数（如 6米/根、6m/根、6MTR/根）
+  const lenM = combined.match(/(\d+(?:\.\d+)?)\s*(?:米|m|mtr)\s*\/\s*(?:根|支|条)/i);
+  if (lenM) {
+    const lv = parseFloat(lenM[1]);
+    if (lv >= 1 && lv <= 24) barLen = Math.round(lv * 100) / 100;
+  }
+
+  const rawStr = kText(rawVal)
+    .replace(/[，、；;]/g, " ")
+    .replace(/(\d),(\d{1,3})(?=\s*(?:kg|千克|公斤|\/))/ig, "$1.$2");
+  const extractPerPieceKg = (text) => {
+    if (!text) return null;
+    // 优先匹配带重量单位的每根/支/张重量（排除 2800kg/捆 等整捆重）
+    const matches = Array.from(text.matchAll(/(\d+(?:\.\d+)?)\s*(?:kg|千克|公斤)\s*\/\s*(?:根|支|张|块|条|件|pcs?)/ig));
+    if (matches.length) {
+      const val = parseFloat(matches[matches.length - 1][1]);
+      if (val > 0) return val;
+    }
+    return null;
+  };
+
+  unitWeight = extractPerPieceKg(rawStr);
+
+  // 2) 支持 "30/根" 这种省略 kg 的写法（仅当主单位不是米时）
+  const isMeterUnit = /^(米|m|mtr)/i.test(kText(mainUnit));
+  if (!(unitWeight > 0) && !isMeterUnit && rawStr) {
+    const bareM = rawStr.match(/(?:^|[^\d.])(\d+(?:\.\d+)?)\s*\/\s*(?:根|支|张|块|条|件|pcs?)/i);
+    if (bareM) {
+      const val = parseFloat(bareM[1]);
+      if (val > 0) unitWeight = val;
+    }
+  }
+
+  // 3) 纯数字或 "11.300千克" 单值单元格（避免误抓 "6米/根" 里的 6 或 "2800kg/捆" 里的 2800）
+  if (!(unitWeight > 0) && rawStr && !/(?:米|m|mtr)\s*\/|\/\s*捆|捆/i.test(rawStr)) {
+    const plain = parseQtyValue(rawStr);
+    if (plain !== null && plain > 0) unitWeight = plain;
+  }
+
+  // 4) 若单位重量列未提取出单重，再从长描述/规格列兜底抓一次 xxkg/根
+  if (!(unitWeight > 0) && specText) {
+    unitWeight = extractPerPieceKg(kText(specText).replace(/[，、；;]/g, " ").replace(/(\d),(\d{1,3})(?=\s*(?:kg|千克|公斤|\/))/ig, "$1.$2"));
+  }
+
+  return { unitWeight: unitWeight > 0 ? unitWeight : null, barLen };
+}
+
 async function importSteelWeightExcel(evt) {
   const file = evt?.target?.files?.[0];
   if (!file) return;
   try {
     const wb = await readWorkbookSafe(file, { cellDates: false });
     let imported = 0;
+    let importedSheets = 0;
+    const skippedSheets = [];
+    const headerlessCandidates = [];
+
     for (const sName of wb.SheetNames) {
+      if (/(瓷砖|目录|说明|使用说明|填写说明|汇总目录)/.test(sName)) {
+        skippedSheets.push(sName);
+        continue;
+      }
       const ws = wb.Sheets[sName];
       const mat = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "", raw: false });
       if (!mat.length) continue;
@@ -507,46 +567,81 @@ async function importSteelWeightExcel(evt) {
           if (tc < 0 && /(物料编码|物资编码|存货编码|编码|代码)/.test(s)) tc = ci;
           else if (tn < 0 && /(物资名称|物料名称|存货名称|品名|名称)/.test(s)) tn = ci;
           else if (ts < 0 && /(长描述|规格|型号)/.test(s)) ts = ci;
-          else if (tu < 0 && /(主单位|计量单位|单位)/.test(s)) tu = ci;
           else if (tcal < 0 && /(计算口径|口径)/.test(s)) tcal = ci;
           else if (/(单根数量|计算重量|每根重|单根重|单重|实际重)/.test(s)) twPrio = ci;
           else if (/(理论重)/.test(s)) { tth = ci; if (twFallback < 0) twFallback = ci; }
-          else if (/(重量|kg|千克)/i.test(s) && twFallback < 0) twFallback = ci;
+          else if (/(单位重量|重量|berat|kg|千克)/i.test(s) && twFallback < 0) twFallback = ci;
+          else if (tu < 0 && /(主单位|计量单位|单位)/.test(s)) tu = ci;
         });
         const tw = twPrio >= 0 ? twPrio : twFallback;
         if (tc >= 0 && tw >= 0) { hRow = r; cCode = tc; cName = tn; cSpec = ts; cUnit = tu; cTheory = tth; cCaliber = tcal; cWeight = tw; break; }
       }
-      const startR = hRow >= 0 ? hRow + 1 : 0;
-      for (let r = startR; r < mat.length; r++) {
+      if (hRow < 0) {
+        headerlessCandidates.push({ sName, mat });
+        continue;
+      }
+      let sheetImported = 0;
+      for (let r = hRow + 1; r < mat.length; r++) {
         const row = mat[r] || [];
-        let code = cCode >= 0 ? normalizeMaterialCode(row[cCode]) : "";
-        let weight = cWeight >= 0 ? parseQtyValue(row[cWeight]) : null;
+        const code = cCode >= 0 ? normalizeMaterialCode(row[cCode]) : "";
+        if (!code || !/^0?\d{7,13}$/.test(code)) continue;
+        const specRaw = cSpec >= 0 ? kText(row[cSpec]) : "";
         let name = cName >= 0 ? kText(row[cName]) : "";
-        if (cSpec >= 0 && kText(row[cSpec])) name = mergeNameAndSpec(name, kText(row[cSpec]));
+        if (specRaw) name = mergeNameAndSpec(name, specRaw);
         const mainUnit = cUnit >= 0 ? kText(row[cUnit]) : "";
         const caliber = cCaliber >= 0 ? kText(row[cCaliber]) : "";
         const theoryW = cTheory >= 0 ? parseQtyValue(row[cTheory]) : null;
+        const parsedW = parseSteelWeightCell(cWeight >= 0 ? row[cWeight] : "", specRaw, mainUnit);
+        let weight = parsedW.unitWeight;
+        let barLen = parsedW.barLen > 0 ? parsedW.barLen : 6;
         // 若为 kg/m 口径且同时有理论重量(kg/m)与计算重量(kg/根)，反推单根米数（通常为 6m）
-        let barLen = 6;
         if (/\/m/i.test(caliber) && weight > 0 && theoryW > 0) {
           const ratio = weight / theoryW;
           if (ratio >= 1 && ratio <= 24) barLen = Math.round(ratio * 100) / 100;
         }
-        if (hRow < 0) {
-          const ci = row.findIndex(x => /^0?\d{7,13}$/.test(kText(x).replace(/^'/, "")));
-          if (ci < 0) continue;
-          code = normalizeMaterialCode(kText(row[ci]).replace(/^'/, ""));
-          for (let k = row.length - 1; k > ci; k--) {
-            const pv = parseQtyValue(row[k]);
-            if (pv !== null && pv > 0) { weight = pv; break; }
+        if ((weight !== null && weight > 0) || (mainUnit && /^(米|m|mtr)/i.test(mainUnit))) {
+          if (upsertSteelWeightMemory(code, name, weight || 0, mainUnit, barLen)) {
+            imported++;
+            sheetImported++;
           }
-          if (!name && row[ci + 1]) name = kText(row[ci + 1]);
-        }
-        if (code && ((weight !== null && weight > 0) || (mainUnit && /米|m/i.test(mainUnit)))) {
-          if (upsertSteelWeightMemory(code, name, weight || 0, mainUnit, barLen)) imported++;
         }
       }
+      if (sheetImported > 0) importedSheets++;
     }
+
+    // 仅当整个工作簿没有任何带标准表头的分表时，才启用无表头兜底解析（防 Sheet1/Sheet4 草稿表污染单重库）
+    if (importedSheets === 0 && headerlessCandidates.length) {
+      for (const { sName, mat } of headerlessCandidates) {
+        let sheetImported = 0;
+        for (let r = 0; r < mat.length; r++) {
+          const row = mat[r] || [];
+          const ci = row.findIndex(x => /^0?\d{7,13}$/.test(kText(x).replace(/^'/, "")));
+          if (ci < 0) continue;
+          const code = normalizeMaterialCode(kText(row[ci]).replace(/^'/, ""));
+          let weight = null;
+          let barLen = 6;
+          for (let k = row.length - 1; k > ci; k--) {
+            const pw = parseSteelWeightCell(row[k], "", "");
+            if (pw.unitWeight !== null && pw.unitWeight > 0) {
+              weight = pw.unitWeight;
+              if (pw.barLen > 0) barLen = pw.barLen;
+              break;
+            }
+          }
+          const name = row[ci + 1] ? kText(row[ci + 1]) : "";
+          if (code && weight !== null && weight > 0) {
+            if (upsertSteelWeightMemory(code, name, weight, "", barLen)) {
+              imported++;
+              sheetImported++;
+            }
+          }
+        }
+        if (sheetImported > 0) importedSheets++;
+      }
+    } else if (headerlessCandidates.length) {
+      headerlessCandidates.forEach(h => skippedSheets.push(h.sName));
+    }
+
     await persistSteelWeights();
     // 顺带把当前换算表里空单重的行自动补齐单重与默认单位
     steelCalcRows.forEach(r => {
@@ -558,7 +653,8 @@ async function importSteelWeightExcel(evt) {
       }
     });
     renderSteelCalcTable();
-    showToast(`✅ 已导入 ${imported} 条钢材单重记录（已识别 千克/吨/米 单位），当前单重库共 ${hjfSteelWeightMap.size} 条`);
+    const skipTip = skippedSheets.length ? `（已跳过 ${skippedSheets.join("/")}）` : "";
+    showToast(`✅ 已从 ${importedSheets} 个分表一次导入 ${imported} 条钢材单重${skipTip}，当前单重库共 ${hjfSteelWeightMap.size} 条`);
   } catch (err) {
     console.error(err);
     showToast("导入钢材单重表失败：" + err.message);
