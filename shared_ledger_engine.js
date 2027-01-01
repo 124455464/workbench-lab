@@ -1245,6 +1245,8 @@ async function addManualProcItem() {
   const dept = kText(document.getElementById("manualProcDept")?.value || "");
   const procDept = kText(document.getElementById("manualProcAskDept")?.value || "");
   const status = document.getElementById("manualProcType")?.value === "unopened" ? "unopened" : "pending";
+  const rawResDate = kText(document.getElementById("manualProcResolvedDate")?.value || "");
+  const resolvedDate = /^\d{4}-\d{2}-\d{2}$/.test(rawResDate) ? rawResDate : "";
 
   if (!name) return showToast("请先填写「物资名称」（或直接粘贴截图自动识别）");
 
@@ -1275,15 +1277,19 @@ async function addManualProcItem() {
     sig,
     procDept: procDept || (status === "unopened" ? "未开单（之后开）" : ""),
     status,
+    resolvedDate,
     preApproved: false,
     createdAt: nowStr,
     updatedAt: nowStr,
+    updatedTs: Date.now(),
     row: rowObj
   });
 
   // 清空本次物资名/数量与截图临时缓存，保留领用车间和请购部门方便连录
   document.getElementById("manualProcName").value = "";
   document.getElementById("manualProcQty").value = "";
+  const resDateEl = document.getElementById("manualProcResolvedDate");
+  if (resDateEl) resDateEl.value = "";
   _ocrExtraMeta = { code: "", warehouse: "", unit: "", remark: "" };
   const statusEl = document.getElementById("procOcrStatus");
   if (statusEl) statusEl.textContent = "";
@@ -1294,10 +1300,33 @@ async function addManualProcItem() {
     procFilterStatus = status;
   }
   await persistProcApprovals();
-  showToast(`✅ 已添加「${name}」至「${status === "unopened" ? "📌 未开单" : "⏳ 待同意"}」${procDept ? `【${procDept}】` : ""}`);
+  showToast(`✅ 已添加「${name}」至「${status === "unopened" ? "📌 未开单" : "⏳ 待同意"}」${procDept ? `【${procDept}】` : ""}${resolvedDate ? ` · 同意日期 ${resolvedDate}` : ""}`);
   document.getElementById("manualProcName")?.focus();
 }
 window.addManualProcItem = addManualProcItem;
+
+async function updateProcResolvedDate(id, rawDate) {
+  const item = procApprovals.find(p => p.id === id);
+  if (!item) return;
+  const val = kText(rawDate || "");
+  if (val && !/^\d{4}-\d{2}-\d{2}$/.test(val)) {
+    return showToast("日期格式须为 YYYY-MM-DD");
+  }
+  item.resolvedDate = val;
+  item.updatedAt = new Date().toLocaleString("zh-CN", { hour12: false });
+  item.updatedTs = Date.now();
+  if (item.status === "approved" && item.row && Array.isArray(masterRecords)) {
+    const r = item.row;
+    const hit = masterRecords.find(m => m && (m._id && r._id ? m._id === r._id : (m.date === r.date && m.dept === r.dept && String(m.code || "").trim() === String(r.code || "").trim() && String(m.qty || "").trim() === String(r.qty || "").trim())));
+    if (hit) {
+      hit._intakeDate = val || getLocalTodayDateStr();
+      if (typeof persistAllState === "function") persistAllState(true);
+    }
+  }
+  await persistProcApprovals();
+  showToast(val ? `✅ 已更新同意日期：${val}` : "已清空同意日期");
+}
+window.updateProcResolvedDate = updateProcResolvedDate;
 
 // =========================================================================
 // 16. 全页任意位置拖入领料单自动识别 & 一键核算（无需回滚到顶部）

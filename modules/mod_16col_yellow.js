@@ -180,8 +180,8 @@
     items: { hjf: [], ost_vnext: [], kps: [] },
     loaded: { hjf: false, ost_vnext: false, kps: false },
     byDesk: {
-      hjf_ost: { manualBinds: {}, manualUnbinds: {}, heldDocs: {} },
-      kps_bjl_ckm: { manualBinds: {}, manualUnbinds: {}, heldDocs: {} }
+      hjf_ost: { manualBinds: {}, manualUnbinds: {}, heldDocs: {}, recentActions: [] },
+      kps_bjl_ckm: { manualBinds: {}, manualUnbinds: {}, heldDocs: {}, recentActions: [] }
     },
     lastSyncedAt: ''
   };
@@ -850,7 +850,8 @@
         prState.byDesk[desk] = {
           manualBinds: (saved.manualBinds && typeof saved.manualBinds === 'object') ? saved.manualBinds : {},
           manualUnbinds: (saved.manualUnbinds && typeof saved.manualUnbinds === 'object') ? saved.manualUnbinds : {},
-          heldDocs: (saved.heldDocs && typeof saved.heldDocs === 'object') ? saved.heldDocs : {}
+          heldDocs: (saved.heldDocs && typeof saved.heldDocs === 'object') ? saved.heldDocs : {},
+          recentActions: Array.isArray(saved.recentActions) ? saved.recentActions.slice(0, 20) : []
         };
       }
     } catch {}
@@ -860,6 +861,14 @@
     const key = PR_HOLD_KEYS[desk];
     if (!key) return;
     WB.Store.save(key, prState.byDesk[desk]);
+  }
+
+  function pushPrRecentAction(desk, entry) {
+    const store = prState.byDesk[desk];
+    if (!store || !entry || !entry.prKey) return;
+    const prev = Array.isArray(store.recentActions) ? store.recentActions : [];
+    store.recentActions = [entry, ...prev.filter(x => x && x.prKey !== entry.prKey)].slice(0, 20);
+    persistPrHoldDesk(desk);
   }
 
   function buildPrLookup(deskGroup) {
@@ -1405,6 +1414,18 @@
       U.toast('未找到对应请购记录', 'warn');
       return;
     }
+    const prevStatus = target.status || 'pending';
+    const prevResolvedDate = target.resolvedDate || '';
+    const store = prState.byDesk[cfg.desk];
+    let hitDocNo = '';
+    if (store && store.heldDocs) {
+      for (const h of Object.values(store.heldDocs)) {
+        if (h && Array.isArray(h.prBindings) && h.prBindings.some(b => b && b.prKey === prKey)) {
+          hitDocNo = h.docNo || '';
+          break;
+        }
+      }
+    }
     target.status = newStatus;
     target.preApproved = false;
     target.updatedAt = nowStr;
@@ -1426,7 +1447,7 @@
         const dup = nextMaster.some(m => m && (m._id && target.row._id ? m._id === target.row._id : (m.date === target.row.date && m.dept === target.row.dept && String(m.code || '').trim() === String(target.row.code || '').trim() && String(m.qty || '').trim() === String(target.row.qty || '').trim())));
         if (!dup) nextMaster.push({ ...target.row, _intakeDate: resolvedIso });
       } else if (newStatus === 'rejected' && target.row) {
-        nextMaster = nextMaster.filter(m => !(m && m.date === target.row.date && m.dept === target.row.dept && String(m.code || '').trim() === String(target.row.code || '').trim() && String(m.qty || '').trim() === String(target.row.qty || '').trim()));
+        nextMaster = nextMaster.filter(m => !(m && (m._id && target.row._id ? m._id === target.row._id : (m.date === target.row.date && m.dept === target.row.dept && String(m.code || '').trim() === String(target.row.code || '').trim() && String(m.qty || '').trim() === String(target.row.qty || '').trim()))));
       }
       await new Promise((resolve, reject) => {
         const tx = db.transaction('kv', 'readwrite');
@@ -1444,6 +1465,18 @@
 
     prState.items[src] = localList;
     prState.loaded[src] = true;
+    pushPrRecentAction(cfg.desk, {
+      type: 'resolve',
+      src,
+      prKey,
+      prevStatus,
+      prevResolvedDate,
+      nextStatus: newStatus,
+      resolvedDate: resolvedIso,
+      docNo: hitDocNo,
+      name: (target.row && target.row.name) || '',
+      ts: Date.now()
+    });
     reconcilePrHolds(cfg.desk);
     // 同步通知已挂载的公司 iframe
     try {
@@ -1465,7 +1498,78 @@
     U.toast(newStatus === 'approved' ? `已同意「${(target.row && target.row.name) || ''}」` : `已拒绝「${(target.row && target.row.name) || ''}」`, 'success');
   }
 
-  function bindPrManual(deskGroup, prKey, docRef) {
+  async function revertPrItem(src, prKey) {
+    const cfg = PR_SRC_CFG.find(c => c.src === src);
+    if (!cfg) return;
+    const nowStr = new Date().toLocaleString('zh-CN', { hour12: false });
+    const rawId = prKey.slice(src.length + 1);
+    const localList = (await readPrApprovalsFromIdb(cfg)) || prState.items[src] || [];
+    const target = localList.find(p => p && (p.id === rawId || p.sig === rawId));
+    if (!target) {
+      U.toast('未找到对应请购记录', 'warn');
+      return;
+    }
+    const nextStatus = (target.procDept && target.procDept.includes('未开单')) ? 'unopened' : 'pending';
+    target.status = nextStatus;
+    target.preApproved = false;
+    target.resolvedDate = ''; // 显式置空，确保 mergePrLists 覆盖云端旧同意日期
+    target.updatedAt = nowStr;
+    target.updatedTs = Date.now();
+
+    let nextMaster = null;
+    try {
+      const db = await prOpenKv(cfg.db);
+      const curMaster = await new Promise(resolve => {
+        const tx = db.transaction('kv', 'readonly');
+        const rq = tx.objectStore('kv').get(cfg.masterKey);
+        rq.onsuccess = () => resolve(Array.isArray(rq.result) ? rq.result : []);
+        rq.onerror = () => resolve([]);
+      });
+      nextMaster = target.row
+        ? curMaster.filter(m => !(m && (m._id && target.row._id ? m._id === target.row._id : (m.date === target.row.date && m.dept === target.row.dept && String(m.code || '').trim() === String(target.row.code || '').trim() && String(m.qty || '').trim() === String(target.row.qty || '').trim()))))
+        : curMaster.slice();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction('kv', 'readwrite');
+        const st = tx.objectStore('kv');
+        st.put(localList, cfg.key);
+        st.put(nextMaster, cfg.masterKey);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      try { db.close(); } catch {}
+    } catch (err) {
+      U.toast('撤回写入失败：' + (err && err.message || err), 'error');
+      return;
+    }
+
+    prState.items[src] = localList;
+    prState.loaded[src] = true;
+    const store = prState.byDesk[cfg.desk];
+    if (store) {
+      delete store.manualUnbinds[prKey];
+      store.recentActions = (store.recentActions || []).filter(x => x && x.prKey !== prKey);
+      persistPrHoldDesk(cfg.desk);
+    }
+    reconcilePrHolds(cfg.desk);
+    try {
+      const iframe = document.getElementById(cfg.iframeId);
+      if (iframe && iframe.contentWindow) iframe.contentWindow.postMessage({ type: 'wb-proc-reload' }, '*');
+    } catch {}
+    (async () => {
+      try {
+        const r = await fetch(`/api/data/${cfg.d1}`, { credentials: 'same-origin' });
+        if (!r.ok) return;
+        const j = await r.json();
+        if (!j || !j.ok || !j.exists || !j.data) return;
+        const mergedPr = mergePrLists(j.data.procApprovals, localList);
+        const payload = { ...j.data, procApprovals: mergedPr, ...(nextMaster ? { masterRecords: nextMaster } : {}), updatedAt: new Date().toISOString() };
+        await fetch(`/api/data/${cfg.d1}`, { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+      } catch {}
+    })();
+    U.toast(`↩ 已撤回「${(target.row && target.row.name) || ''}」为${nextStatus === 'unopened' ? '未开单' : '待回复'}`, 'info');
+  }
+
+  function bindPrManual(deskGroup, prKey, docRef, skipLog = false) {
     const store = prState.byDesk[deskGroup];
     if (!store || !prKey || !docRef) return;
     const sep = docRef.indexOf('|');
@@ -1475,22 +1579,69 @@
     delete store.manualUnbinds[prKey];
     store.manualBinds[prKey] = { src, docNo };
     reconcilePrHolds(deskGroup);
-    persistPrHoldDesk(deskGroup);
+    if (!skipLog) {
+      const pr = buildPrLookup(deskGroup).byKey.get(prKey);
+      pushPrRecentAction(deskGroup, {
+        type: 'bind', src, prKey, docKey: docRef, docNo, name: (pr && pr.name) || '', ts: Date.now()
+      });
+    } else {
+      persistPrHoldDesk(deskGroup);
+    }
     U.toast(`已绑定单据 ${docNo}`, 'success');
   }
 
-  function unbindPrManual(deskGroup, docKey, prKey) {
+  function unbindPrManual(deskGroup, docKey, prKey, skipLog = false) {
     const store = prState.byDesk[deskGroup];
     if (!store) return;
+    const h = store.heldDocs[docKey];
+    const binding = (h && Array.isArray(h.prBindings)) ? h.prBindings.find(b => b && b.prKey === prKey) : null;
+    const src = (binding && binding.src) || String(prKey || '').split('|')[0] || '';
+    const docNo = (h && h.docNo) || String(docKey || '').split('|')[1] || '';
     delete store.manualBinds[prKey];
     store.manualUnbinds[prKey] = true;
-    const h = store.heldDocs[docKey];
     if (h && Array.isArray(h.prBindings)) {
       h.prBindings = h.prBindings.filter(b => b.prKey !== prKey);
       if (!h.prBindings.length) delete store.heldDocs[docKey];
     }
-    persistPrHoldDesk(deskGroup);
+    if (!skipLog) {
+      pushPrRecentAction(deskGroup, {
+        type: 'unbind', src, prKey, docKey, docNo, name: (binding && binding.name) || '', ts: Date.now()
+      });
+    } else {
+      persistPrHoldDesk(deskGroup);
+    }
     U.toast('已解绑，单据已恢复正常计算', 'info');
+  }
+
+  async function undoRecentPrAction(deskGroup, prKey) {
+    const store = prState.byDesk[deskGroup];
+    if (!store) return;
+    const entry = (store.recentActions || []).find(x => x && x.prKey === prKey);
+    if (!entry) return;
+    if (entry.type === 'resolve') {
+      await revertPrItem(entry.src, entry.prKey);
+      return;
+    }
+    if (entry.type === 'unbind') {
+      delete store.manualUnbinds[prKey];
+      const sep = String(entry.docKey || '').indexOf('|');
+      if (sep > 0) {
+        store.manualBinds[prKey] = { src: entry.docKey.slice(0, sep), docNo: entry.docKey.slice(sep + 1) };
+      }
+      store.recentActions = (store.recentActions || []).filter(x => x && x.prKey !== prKey);
+      reconcilePrHolds(deskGroup);
+      persistPrHoldDesk(deskGroup);
+      U.toast(`↩ 已恢复绑定 ${entry.docNo || ''}`, 'info');
+      return;
+    }
+    if (entry.type === 'bind') {
+      unbindPrManual(deskGroup, entry.docKey, prKey, true);
+      delete store.manualUnbinds[prKey];
+      store.recentActions = (store.recentActions || []).filter(x => x && x.prKey !== prKey);
+      reconcilePrHolds(deskGroup);
+      persistPrHoldDesk(deskGroup);
+      U.toast(`↩ 已撤回绑定 ${entry.docNo || ''}`, 'info');
+    }
   }
 
   async function processStockLocExcel(file) {
@@ -2310,7 +2461,12 @@
           docNo: h.docNo,
           origDate,
           dept,
-          rejectedItems: rejectedItems.length ? rejectedItems : baseItems
+          rejectedItems: rejectedItems.length ? rejectedItems : baseItems,
+          bindings: rejectedBindings.map(rb => ({
+            src: rb.binding.src,
+            prKey: rb.binding.prKey,
+            name: ((rb.pr || rb.binding).name || '')
+          }))
         });
         return;
       }
@@ -3037,7 +3193,8 @@
         d.items.length,
         d.items.map(x => `${x.name || x.code}×${x.qty}${x.unit || ''}`).join('；')
       ]);
-      const showPrPanel = sum.heldDocs.length || sum.unmatchedPendingPrs.length || sum.rejectedDropped.length || sum.otherHeldCount;
+      const recentPrActions = ((prState.byDesk[delivState.deskGroup] || {}).recentActions || []).slice(0, 6);
+      const showPrPanel = sum.heldDocs.length || sum.unmatchedPendingPrs.length || sum.rejectedDropped.length || sum.otherHeldCount || recentPrActions.length;
       const cellActStyle = (catId, sKey) => (delivState.activeCat === catId && delivState.activeSrc === sKey)
         ? 'background:#dbeafe;font-weight:800;box-shadow:inset 0 0 0 1.5px #2563eb;'
         : '';
@@ -3241,7 +3398,31 @@
               </div>
             ` : ''}
             ${sum.rejectedDropped.length ? `
-              <div style="margin-top:6px;font-size:12px;color:#64748b;">已拒剔除：${sum.rejectedDropped.map(r => `[${U.escHtml(r.src.toUpperCase())}] ${U.escHtml(r.docNo)}`).join('、')}</div>
+              <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px;color:#64748b;">
+                <span>已拒剔除：</span>
+                ${sum.rejectedDropped.map(r => `
+                  <span style="display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:6px;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;">
+                    <span>[${U.escHtml(r.src.toUpperCase())}] ${U.escHtml(r.docNo)}</span>
+                    ${(r.bindings || []).map(b => `<button type="button" class="btn d-pr-revert" data-src="${U.escHtml(b.src)}" data-prkey="${U.escHtml(b.prKey)}" style="font-size:11px;padding:0 6px;height:20px;">↩ 撤回</button>`).join('')}
+                  </span>
+                `).join('')}
+              </div>
+            ` : ''}
+            ${recentPrActions.length ? `
+              <div style="margin-top:8px;padding-top:8px;border-top:1px dashed #fcd34d;display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px;">
+                <span style="font-weight:700;color:#92400e;">最近操作：</span>
+                ${recentPrActions.map(a => {
+                  const tag = a.type === 'unbind' ? '已解绑' : (a.type === 'bind' ? '已绑定' : (a.nextStatus === 'rejected' ? '已拒绝' : `已同意${a.resolvedDate ? `(${a.resolvedDate.slice(5)})` : ''}`));
+                  const bg = a.nextStatus === 'rejected' ? '#fef2f2' : (a.type === 'unbind' ? '#f1f5f9' : '#ecfdf5');
+                  const bd = a.nextStatus === 'rejected' ? '#fecaca' : (a.type === 'unbind' ? '#cbd5e1' : '#a7f3d0');
+                  const fg = a.nextStatus === 'rejected' ? '#991b1b' : (a.type === 'unbind' ? '#334155' : '#065f46');
+                  return `<span style="display:inline-flex;align-items:center;gap:5px;padding:2px 7px;border-radius:6px;background:${bg};border:1px solid ${bd};color:${fg};">
+                    <span>${U.escHtml(a.docNo || a.src.toUpperCase())} ${U.escHtml(a.name || '')} · <b>${U.escHtml(tag)}</b></span>
+                    <button type="button" class="btn d-pr-undo" data-prkey="${U.escHtml(a.prKey)}" style="font-size:11px;padding:0 6px;height:20px;background:#fff;border-color:${bd};color:#1e293b;font-weight:700;">↩ 撤回</button>
+                  </span>`;
+                }).join('')}
+                <button type="button" id="d-pr-clear-recent" class="btn" style="font-size:11px;padding:0 7px;height:22px;margin-left:auto;">清空记录</button>
+              </div>
             ` : ''}
           </div>
         ` : ''}
@@ -3358,6 +3539,31 @@
           renderModule(root);
         };
       });
+      root.querySelectorAll('.d-pr-revert').forEach(btn => {
+        btn.onclick = async () => {
+          btn.disabled = true;
+          await revertPrItem(btn.dataset.src, btn.dataset.prkey);
+          renderModule(root);
+        };
+      });
+      root.querySelectorAll('.d-pr-undo').forEach(btn => {
+        btn.onclick = async () => {
+          btn.disabled = true;
+          await undoRecentPrAction(delivState.deskGroup, btn.dataset.prkey);
+          renderModule(root);
+        };
+      });
+      const dPrClearRecent = root.querySelector('#d-pr-clear-recent');
+      if (dPrClearRecent) {
+        dPrClearRecent.onclick = () => {
+          const store = prState.byDesk[delivState.deskGroup];
+          if (store) {
+            store.recentActions = [];
+            persistPrHoldDesk(delivState.deskGroup);
+          }
+          renderModule(root);
+        };
+      }
 
       if (sum.conflicts.length) {
         const cRows = [];

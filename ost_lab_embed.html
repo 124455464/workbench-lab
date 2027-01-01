@@ -1684,6 +1684,7 @@
           <option value="pending">⏳ 待同意</option>
           <option value="unopened">📌 未开单</option>
         </select>
+        <input type="date" id="manualProcResolvedDate" title="同意日期" class="h-8 px-2 border border-slate-300 rounded-lg bg-white text-slate-700 font-mono" />
         <button type="button" onclick="addManualProcItem()" class="h-8 px-4 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg shadow-xs whitespace-nowrap">➕ 添加</button>
       </div>
     </div>
@@ -1709,11 +1710,12 @@
             <th class="px-2.5 py-2.5 text-center whitespace-nowrap">单位</th>
             <th class="px-2.5 py-2.5 text-left min-w-[140px]">用途/备注</th>
             <th class="px-2.5 py-2.5 text-center whitespace-nowrap">状态</th>
+            <th class="px-2.5 py-2.5 text-center whitespace-nowrap">同意日期</th>
             <th class="px-2.5 py-2.5 text-center whitespace-nowrap">操作</th>
           </tr>
         </thead>
         <tbody id="procApprovalTbody">
-          <tr><td colspan="14" class="text-center py-8 text-slate-400">暂无记录</td></tr>
+          <tr><td colspan="15" class="text-center py-8 text-slate-400">暂无记录</td></tr>
         </tbody>
       </table>
     </div>
@@ -9259,14 +9261,17 @@ async function commitProcItemsToApproved(items, tipLabel = "", overrideResolvedD
   if (!items || !items.length) return;
   const nowStr = new Date().toLocaleString("zh-CN", { hour12: false });
   const intakeDay = getLocalTodayDateStr();
-  const useResolved = /^\d{4}-\d{2}-\d{2}$/.test(String(overrideResolvedDate || "").trim())
+  const overrideValid = /^\d{4}-\d{2}-\d{2}$/.test(String(overrideResolvedDate || "").trim())
     ? String(overrideResolvedDate).trim()
-    : intakeDay;
+    : "";
   const toAdd = [];
   items.forEach(p => {
+    const existingValid = /^\d{4}-\d{2}-\d{2}$/.test(String(p.resolvedDate || "").trim()) ? String(p.resolvedDate).trim() : "";
+    const useResolved = overrideValid || existingValid || intakeDay;
     p.status = "approved";
     p.preApproved = false;
     p.updatedAt = nowStr;
+    p.updatedTs = Date.now();
     p.resolvedDate = useResolved;
     toAdd.push({ ...p.row, _intakeDate: useResolved });
   });
@@ -9433,6 +9438,7 @@ async function rejectProcItem(id) {
   item.status = "rejected";
   item.preApproved = false;
   item.updatedAt = new Date().toLocaleString("zh-CN", { hour12: false });
+  item.updatedTs = Date.now();
   item.resolvedDate = getLocalTodayDateStr();
   // 拒绝后确保不在历史出库底表，也不扣减现存量
   removeMatchingFromMaster(item.row);
@@ -9456,7 +9462,9 @@ async function revertProcItem(id) {
   if (!item) return;
   item.status = (item.procDept && item.procDept.includes("未开单")) ? "unopened" : "pending";
   item.preApproved = false;
+  item.resolvedDate = "";
   item.updatedAt = new Date().toLocaleString("zh-CN", { hour12: false });
+  item.updatedTs = Date.now();
   removeMatchingFromMaster(item.row);
   await persistProcApprovals();
   showToast(`↩ 已撤回为「${item.status === "unopened" ? "📌 未开单" : "⏳ 待同意"}」（已从底表撤出，现存量已还原）`);
@@ -9728,6 +9736,7 @@ function renderProcApprovalTable(opts = {}) {
                 <td class="px-2.5 py-2 text-right whitespace-nowrap">${stHtml}</td>
                 <td class="px-2.5 py-2 text-center text-slate-700 whitespace-nowrap">${escapeHtml(r.unit || "")}</td>
                 <td class="px-2.5 py-2 text-center whitespace-nowrap">${makeStatusBadge(p, true)}</td>
+                <td class="px-2.5 py-2 text-center whitespace-nowrap"><input type="date" value="${escapeHtml(p.resolvedDate || "")}" onchange="updateProcResolvedDate('${p.id}', this.value)" class="h-6 px-1.5 border border-slate-300 rounded bg-white text-slate-700 font-mono text-[11px]" /></td>
                 <td class="px-2.5 py-2 text-center whitespace-nowrap">${makeRowActions(p, slipIdsCsv, true)}</td>
               </tr>
             `;
@@ -9779,6 +9788,7 @@ function renderProcApprovalTable(opts = {}) {
                       <th class="px-2.5 py-1.5 text-right whitespace-nowrap w-20">实时现存量</th>
                       <th class="px-2.5 py-1.5 text-center whitespace-nowrap w-14">单位</th>
                       <th class="px-2.5 py-1.5 text-center whitespace-nowrap w-28">状态区分</th>
+                      <th class="px-2.5 py-1.5 text-center whitespace-nowrap w-32">同意日期</th>
                       <th class="px-2.5 py-1.5 text-center whitespace-nowrap w-52">操作</th>
                     </tr>
                   </thead>
@@ -9814,7 +9824,7 @@ function renderProcApprovalTable(opts = {}) {
   const tbody = document.getElementById("procApprovalTbody");
   if (!tbody) { _restoreProcScroll(); return; }
   if (!list.length) {
-    tbody.innerHTML = `<tr><td colspan="14" class="text-center py-8 text-slate-400">当前筛选下暂无记录</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="15" class="text-center py-8 text-slate-400">当前筛选下暂无记录</td></tr>`;
     _restoreProcScroll();
     return;
   }
@@ -9848,6 +9858,7 @@ function renderProcApprovalTable(opts = {}) {
         <td class="px-2.5 py-2 text-center whitespace-nowrap">${escapeHtml(r.unit || "")}</td>
         <td class="px-2.5 py-2 text-left whitespace-normal break-words leading-snug">${escapeHtml(r.remark || "")}</td>
         <td class="px-2.5 py-2 text-center whitespace-nowrap">${statusBadge}</td>
+        <td class="px-2.5 py-2 text-center whitespace-nowrap"><input type="date" value="${escapeHtml(p.resolvedDate || "")}" onchange="updateProcResolvedDate('${p.id}', this.value)" class="h-6 px-1.5 border border-slate-300 rounded bg-white text-slate-700 font-mono text-[11px]" /></td>
         <td class="px-2.5 py-2 text-center whitespace-nowrap">${actions}</td>
       </tr>
     `;
@@ -10688,6 +10699,6 @@ window.autoLoadSteelAndGasFromWorktable = autoLoadSteelAndGasFromWorktable;
 
 window.__LEDGER_CFG__ = { module: "ost_vnext", label: "OST", steelWeightsKey: "ost_vnext_steel_weights_v1" };
 </script>
-<script src="./shared_ledger_engine.js?v=20270101a"></script>
+<script src="./shared_ledger_engine.js?v=20270101b"></script>
 </body>
 </html>

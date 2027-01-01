@@ -883,7 +883,7 @@ function walkJs(dir) {
 
   for (const file of ['hjf_lab_embed.html', 'kps_lab_embed.html', 'ost_lab_embed.html']) {
     const src = fs.readFileSync(file, 'utf8');
-    assert.ok(src.includes('shared_ledger_engine.js?v=20270101a'), `${file}: must reference shared_ledger_engine.js?v=20270101a`);
+    assert.ok(src.includes('shared_ledger_engine.js?v=20270101b'), `${file}: must reference shared_ledger_engine.js?v=20270101b`);
     assert.ok(src.includes('existingSteelWeightKeys') && src.includes('keepOrigMeta'), `${file}: must support steel conversion dedup & merge metadata preservation`);
 
     // 模拟 runAudit 建键 + auditSingleSheet 判重
@@ -993,6 +993,7 @@ function walkJs(dir) {
     grabFn('matchesDateFilter'),
     grabFn('formatDateFilterLabel'),
     grabFn('reconcilePrHolds'),
+    grabFn('pushPrRecentAction'),
     grabFn('bindPrManual'),
     grabFn('computeDeliverySummary'),
     grabFn('fmtRegPlusCarryText'),
@@ -1005,8 +1006,8 @@ function walkJs(dir) {
       items: { hjf: prList, ost_vnext: [], kps: [] },
       loaded: { hjf: true, ost_vnext: true, kps: true },
       byDesk: {
-        hjf_ost: { manualBinds: {}, manualUnbinds: {}, heldDocs: {} },
-        kps_bjl_ckm: { manualBinds: {}, manualUnbinds: {}, heldDocs: {} }
+        hjf_ost: { manualBinds: {}, manualUnbinds: {}, heldDocs: {}, recentActions: [] },
+        kps_bjl_ckm: { manualBinds: {}, manualUnbinds: {}, heldDocs: {}, recentActions: [] }
       }
     };
     const rawState = { docs: docsByDate };
@@ -1494,8 +1495,8 @@ function walkJs(dir) {
   assert.ok(/g_daily_billing[\s\S]*?'mod_aux_outbound'/.test(idxHtml), 'BILLING_GROUPS g_daily_billing must include mod_aux_outbound');
   assert.ok(hjfHtml.includes("e.data.type === 'wb-aux-ledger-reload'"), 'hjf_lab_embed.html must handle wb-aux-ledger-reload');
   assert.ok(kpsHtml.includes("e.data.type === 'wb-aux-ledger-reload'"), 'kps_lab_embed.html must handle wb-aux-ledger-reload');
-  assert.ok(hjfEmb.includes('hjf_lab_embed.html?v=20270101a'), 'mod_hjf_embed.js must bump hjf_lab_embed.html version');
-  assert.ok(kpsEmb.includes('kps_lab_embed.html?v=20270101a'), 'mod_kps_embed.js must bump kps_lab_embed.html version');
+  assert.ok(hjfEmb.includes('hjf_lab_embed.html?v=20270101b'), 'mod_hjf_embed.js must bump hjf_lab_embed.html version');
+  assert.ok(kpsEmb.includes('kps_lab_embed.html?v=20270101b'), 'mod_kps_embed.js must bump kps_lab_embed.html version');
   assert.ok(auxSrc.includes("WB.Undo.register('mod_aux_outbound'"), 'mod_aux_outbound must use verified WB.Undo.register API');
   assert.ok(auxSrc.includes("U.wireToolsTrigger(root, '#aux-btn-more', '#aux-tools-vault'"), 'mod_aux_outbound must use verified 5-arg wireToolsTrigger');
 
@@ -2270,5 +2271,79 @@ function walkJs(dir) {
   console.log('[Iron 27/27] OST P9 ledger 3-row redesign & stock code matcher PASSED');
 }
 
-console.log('ALL 27 IRON-LAW REGRESSION SUITES PASSED!');
+// 28. 配送明细「请购暂存」一键撤回（同意/算MM-DD/拒绝/解绑/绑定 + 已拒剔除撤回）+ 3.请购「同意日期」全链路（新增/卡片/表格/底表 _intakeDate 同步）
+{
+  const m16 = fs.readFileSync('modules/mod_16col_yellow.js', 'utf8');
+  const idxHtml = fs.readFileSync('index.html', 'utf8');
+  const engineSrc = fs.readFileSync('shared_ledger_engine.js', 'utf8');
+  assert.ok(idxHtml.includes('mod_16col_yellow.js?v=20270101a'), 'index.html must bump mod_16col_yellow.js to 20270101a');
+
+  for (const tok of [
+    'recentActions: []',
+    'function pushPrRecentAction',
+    'async function revertPrItem',
+    'async function undoRecentPrAction',
+    "target.resolvedDate = '';",
+    'd-pr-revert',
+    'd-pr-undo',
+    'd-pr-clear-recent',
+    'recentPrActions.length'
+  ]) {
+    assert.ok(m16.includes(tok), `mod_16col_yellow.js missing PR undo token: ${tok}`);
+  }
+
+  // 验证 mergePrLists 下撤回（resolvedDate: '' 且 updatedTs 更大）能覆盖云端旧同意状态
+  const parsePrTsMatch = m16.match(/function parsePrTs\(p\) \{[\s\S]*?\n  \}/);
+  const mergePrMatch = m16.match(/function mergePrLists\(localArr, remoteArr\) \{[\s\S]*?\n  \}/);
+  assert.ok(parsePrTsMatch && mergePrMatch, 'parsePrTs and mergePrLists must be extractable');
+  const prCtx = { Map, Array, Object, String, Number, Date };
+  vm.runInNewContext(`${parsePrTsMatch[0]}\n${mergePrMatch[0]}`, prCtx);
+  const merged = prCtx.mergePrLists(
+    [{ id: 'p1', status: 'pending', resolvedDate: '', updatedTs: 2000 }],
+    [{ id: 'p1', status: 'approved', resolvedDate: '2027-01-01', updatedTs: 1000 }]
+  );
+  assert.strictEqual(merged[0].status, 'pending', 'newer revert must override stale remote approved status');
+  assert.strictEqual(merged[0].resolvedDate, '', 'reverted resolvedDate="" must wipe stale remote date');
+
+  // 3.请购「同意日期」三公司一致 + shared_ledger_engine updateProcResolvedDate
+  assert.ok(engineSrc.includes('async function updateProcResolvedDate(id, rawDate)'), 'shared_ledger_engine must define updateProcResolvedDate');
+  assert.ok(engineSrc.includes('manualProcResolvedDate'), 'addManualProcItem must read manualProcResolvedDate');
+  for (const fname of ['hjf_lab_embed.html', 'kps_lab_embed.html', 'ost_lab_embed.html']) {
+    const src = fs.readFileSync(fname, 'utf8');
+    assert.ok(src.includes('id="manualProcResolvedDate"'), `${fname} +新增 must expose manualProcResolvedDate`);
+    assert.ok(src.includes('>同意日期</th>'), `${fname} must display 同意日期 column in card and table views`);
+    assert.ok((src.match(/updateProcResolvedDate\(/g) || []).length >= 2, `${fname} must wire editable updateProcResolvedDate in both card and table views`);
+    assert.ok(src.includes('item.resolvedDate = "";'), `${fname} revertProcItem must clear resolvedDate`);
+    assert.ok(src.includes('const useResolved = overrideValid || existingValid || intakeDay;'), `${fname} commitProcItemsToApproved must preserve manual resolvedDate`);
+  }
+
+  // 行为测试：updateProcResolvedDate 同步更新 item.resolvedDate 与底表 _intakeDate
+  const updMatch = engineSrc.match(/async function updateProcResolvedDate\(id, rawDate\) \{[\s\S]*?\n\}/);
+  assert.ok(updMatch, 'updateProcResolvedDate must be extractable');
+  let savedFlag = false;
+  let persistedProc = false;
+  const master = [{ _id: 'r1', date: '2026-12-23', dept: '安全部', code: '050001', qty: '2', _intakeDate: '2027-01-01' }];
+  const proc = [{ id: 'p1', status: 'approved', resolvedDate: '2027-01-01', row: { _id: 'r1', date: '2026-12-23', dept: '安全部', code: '050001', qty: '2' } }];
+  const uCtx = {
+    window: {},
+    Date, String, Array, RegExp,
+    kText: s => String(s ?? '').trim(),
+    procApprovals: proc,
+    masterRecords: master,
+    getLocalTodayDateStr: () => '2027-01-02',
+    persistAllState: () => { savedFlag = true; },
+    persistProcApprovals: async () => { persistedProc = true; },
+    showToast: () => {}
+  };
+  vm.runInNewContext(updMatch[0], uCtx);
+  await uCtx.updateProcResolvedDate('p1', '2026-12-30');
+  assert.strictEqual(proc[0].resolvedDate, '2026-12-30');
+  assert.strictEqual(master[0]._intakeDate, '2026-12-30');
+  assert.strictEqual(savedFlag, true);
+  assert.strictEqual(persistedProc, true);
+
+  console.log('[Iron 28/28] 配送明细 PR undo & 3.请购 同意日期 full-chain guard PASSED');
+}
+
+console.log('ALL 28 IRON-LAW REGRESSION SUITES PASSED!');
 
