@@ -144,6 +144,7 @@
     steelCodes: new Set(), // 6104CD 钢材类物料编码
     oilCodes: new Set(), // 6105 / GD1-YZ 油脂类物料编码
     codeLocMap: new Map(), // 编码 -> 命中的货位原文
+    rawLocsByCode: new Map(), // 编码 -> 全部已知货位数组（用于 A岗 6-07/6-08/6K13/9 排除判定）
     lastSyncedAt: ''
   };
 
@@ -180,8 +181,8 @@
     items: { hjf: [], ost_vnext: [], kps: [] },
     loaded: { hjf: false, ost_vnext: false, kps: false },
     byDesk: {
-      hjf_ost: { manualBinds: {}, manualUnbinds: {}, heldDocs: {}, recentActions: [] },
-      kps_bjl_ckm: { manualBinds: {}, manualUnbinds: {}, heldDocs: {}, recentActions: [] }
+      hjf_ost: { manualBinds: {}, manualUnbinds: {}, heldDocs: {}, splitSlips: {}, recentActions: [] },
+      kps_bjl_ckm: { manualBinds: {}, manualUnbinds: {}, heldDocs: {}, splitSlips: {}, recentActions: [] }
     },
     lastSyncedAt: ''
   };
@@ -561,6 +562,7 @@
     const steelCodes = new Set();
     const oilCodes = new Set();
     const codeLocMap = new Map();
+    const rawLocsByCode = new Map();
     const registerEntry = (codeRaw, locRaw) => {
       const code = normP4Compact(codeRaw);
       if (!code || code.length < 3 || P4_GENERIC_CODES.has(code)) return;
@@ -568,7 +570,10 @@
       if (!locStr) return;
       const parts = locStr.split(/[\/|,;；]+/).map(s => s.trim()).filter(Boolean);
       const candidates = parts.length ? parts : [locStr];
+      if (!rawLocsByCode.has(code)) rawLocsByCode.set(code, new Set());
+      const rawSet = rawLocsByCode.get(code);
       for (const lp of candidates) {
+        if (lp) rawSet.add(lp);
         const hit = matchLocSteelOrOil(lp);
         if (hit === 'gen_1') {
           steelCodes.add(code);
@@ -597,6 +602,7 @@
     stockLocState.steelCodes = steelCodes;
     stockLocState.oilCodes = oilCodes;
     stockLocState.codeLocMap = codeLocMap;
+    stockLocState.rawLocsByCode = rawLocsByCode;
   }
 
   function lookupStockLocCategory(codeRaw) {
@@ -609,6 +615,18 @@
       return { catId: 'gen_2', source: '现存量', matchedLoc: stockLocState.codeLocMap.get(code) || '6105' };
     }
     return null;
+  }
+
+  function isPrExcludedForDeskA(codeRaw, rawWh, rawLoc) {
+    if (rawLoc && isDeskAExcludedLoc(rawLoc)) return true;
+    const whParen = String(rawWh || '').match(/[（(]([^（）()]+)[）)]/);
+    if (whParen && isDeskAExcludedLoc(whParen[1])) return true;
+    const code = normP4Compact(codeRaw);
+    if (code && stockLocState.rawLocsByCode && stockLocState.rawLocsByCode.has(code)) {
+      const locs = Array.from(stockLocState.rawLocsByCode.get(code));
+      if (locs.length > 0 && locs.every(lp => isDeskAExcludedLoc(lp))) return true;
+    }
+    return false;
   }
 
   async function hydrateStockLocManual() {
@@ -851,6 +869,7 @@
           manualBinds: (saved.manualBinds && typeof saved.manualBinds === 'object') ? saved.manualBinds : {},
           manualUnbinds: (saved.manualUnbinds && typeof saved.manualUnbinds === 'object') ? saved.manualUnbinds : {},
           heldDocs: (saved.heldDocs && typeof saved.heldDocs === 'object') ? saved.heldDocs : {},
+          splitSlips: (saved.splitSlips && typeof saved.splitSlips === 'object') ? saved.splitSlips : {},
           recentActions: Array.isArray(saved.recentActions) ? saved.recentActions.slice(0, 20) : []
         };
       }
@@ -1101,7 +1120,7 @@
     const offSelfByDate = new Map();
     const stockHitByDate = new Map();
 
-    const pushItem = (src, docNo, date, dept, wh, code, name, qty, unit, loc, rem, res, subComp = '') => {
+    const pushItem = (src, docNo, date, dept, wh, code, name, qty, unit, loc, rem, res, subComp = '', remark = '', lineRemark = '') => {
       if (date) availDatesSet.add(date);
       const catId = (res && typeof res === 'object') ? res.catId : res;
       const catSource = (res && typeof res === 'object') ? (res.source || '') : '';
@@ -1115,7 +1134,9 @@
       }
       const d = allDocMap.get(key);
       d.cats.add(catId);
-      d.items.push({ catId, catLabel: CAT_LABEL_MAP[catId] || catId, catSource, matchedLoc, dept, wh, code, name, qty, unit, loc, rem });
+      const rmk = String(remark || '').trim();
+      const lrmk = String(lineRemark || '').trim();
+      d.items.push({ catId, catLabel: CAT_LABEL_MAP[catId] || catId, catSource, matchedLoc, dept, wh, code, name, qty, unit, loc, rem, remark: rmk, lineRemark: lrmk });
     };
 
     const selfItems = [];
@@ -1126,6 +1147,8 @@
         const name = String(r[7] || '').trim();
         const code = String(r[6] || '').trim();
         const loc = String(r[15] || '').trim();
+        const remark = String(r[10] || '').trim();
+        const lineRemark = String(r[11] || '').trim();
         if (parseQty(qty) < 0 || isFiveGasItem(name, code)) return;
         if (!isDeskB && isDeskAExcludedLoc(loc)) return;
         if (dt) availDatesSet.add(dt);
@@ -1137,7 +1160,9 @@
           code, name, qty,
           unit: String(r[8] || '').trim(),
           loc,
-          rem: `${r[10] || ''} ${r[11] || ''}`.trim()
+          rem: `${remark} ${lineRemark}`.trim(),
+          remark,
+          lineRemark
         });
       });
     };
@@ -1152,7 +1177,9 @@
         const name = String(r[7] || '').trim();
         const unit = String(r[8] || '').trim();
         const qty = r[9];
-        const rem = `${r[10] || ''} ${r[11] || ''}`.trim();
+        const remark = String(r[10] || '').trim();
+        const lineRemark = String(r[11] || '').trim();
+        const rem = `${remark} ${lineRemark}`.trim();
         const deliv = String(r[12] || '').trim();
         const loc = String(r[15] || '').trim();
         if (!docNo || deliv !== '是' || parseQty(qty) < 0) return;
@@ -1160,7 +1187,7 @@
         if (!isDeskB && isDeskAExcludedLoc(loc)) return;
         if (/自取|补单/.test(rem)) return;
         if (isFiveGasItem(name, code)) return;
-        pushItem(srcKey, docNo, dt, dept, wh, code, name, qty, unit, loc, rem, resolveInbookCategory(srcKey, r));
+        pushItem(srcKey, docNo, dt, dept, wh, code, name, qty, unit, loc, rem, resolveInbookCategory(srcKey, r), '', remark, lineRemark);
       });
     };
 
@@ -1179,7 +1206,9 @@
         const name = String(r[6] || '').trim();
         const unit = String(r[7] || '').trim();
         const qty = r[8];
-        const rem = `${r[9] || ''} ${r[10] || ''}`.trim();
+        const remark = String(r[9] || '').trim();
+        const lineRemark = String(r[10] || '').trim();
+        const rem = `${remark} ${lineRemark}`.trim();
         const deliv = String(r[11] || '').trim();
         const loc = String(r[15] || '').trim();
         if (!docNo || wh !== '综合仓' || deliv !== '是' || parseQty(qty) < 0) return;
@@ -1187,7 +1216,7 @@
         if (isDeskAExcludedLoc(loc)) return;
         if (/自取|补单/.test(rem)) return;
         if (isFiveGasItem(name, code)) return;
-        pushItem('ost', docNo, dt, dept, wh, code, name, qty, unit, loc, rem, resolveInbookCategory('ost', r));
+        pushItem('ost', docNo, dt, dept, wh, code, name, qty, unit, loc, rem, resolveInbookCategory('ost', r), '', remark, lineRemark);
       });
       (buckets.ost.selfRows || []).forEach(rawRow => {
         const r = (Array.isArray(rawRow) && rawRow.length === 17) ? rawRow.slice(1) : rawRow;
@@ -1196,6 +1225,8 @@
         const name = String(r[6] || '').trim();
         const code = String(r[5] || '').trim();
         const loc = String(r[15] || '').trim();
+        const remark = String(r[9] || '').trim();
+        const lineRemark = String(r[10] || '').trim();
         if (parseQty(qty) < 0 || isFiveGasItem(name, code) || isDeskAExcludedLoc(loc)) return;
         if (dt) availDatesSet.add(dt);
         selfItems.push({
@@ -1206,7 +1237,9 @@
           code, name, qty,
           unit: String(r[7] || '').trim(),
           loc,
-          rem: `${r[9] || ''} ${r[10] || ''}`.trim()
+          rem: `${remark} ${lineRemark}`.trim(),
+          remark,
+          lineRemark
         });
       });
     } else {
@@ -1219,20 +1252,24 @@
         const name = String(r[6] || '').trim();
         const unit = String(r[7] || '').trim();
         const qty = r[8];
-        const rem = `${r[9] || ''} ${r[12] || ''}`.trim();
+        const lineRemark = String(r[9] || '').trim();
+        const remark = String(r[12] || '').trim();
+        const rem = `${lineRemark} ${remark}`.trim();
         const deliv = String(r[10] || '').trim();
         const loc = String(r[13] || '').trim();
         if (!docNo || deliv !== '是' || parseQty(qty) < 0) return;
         if (wh === '自制材料仓' || isCivilEngDept(dept) || r[9] === 'KP-J' || r[9] === 'BJ-J') return;
         if (/自取|补单/.test(rem)) return;
         if (isFiveGasItem(name, code)) return;
-        pushItem('kps', docNo, dt, dept, wh, code, name, qty, unit, loc, rem, resolveInbookCategory('kps', r));
+        pushItem('kps', docNo, dt, dept, wh, code, name, qty, unit, loc, rem, resolveInbookCategory('kps', r), '', remark, lineRemark);
       });
       (buckets.kps.selfRows || []).forEach(r => {
         const dt = normIsoDateAny(r[1]);
         const qty = r[8];
         const name = String(r[6] || '').trim();
         const code = String(r[5] || '').trim();
+        const lineRemark = String(r[9] || '').trim();
+        const remark = String(r[12] || '').trim();
         if (parseQty(qty) < 0 || isFiveGasItem(name, code)) return;
         if (dt) availDatesSet.add(dt);
         selfItems.push({
@@ -1243,7 +1280,9 @@
           code, name, qty,
           unit: String(r[7] || '').trim(),
           loc: String(r[13] || '').trim(),
-          rem: `${r[9] || ''} ${r[12] || ''}`.trim()
+          rem: `${lineRemark} ${remark}`.trim(),
+          remark,
+          lineRemark
         });
       });
       feedHjf16Bucket('bjl');
@@ -1261,6 +1300,7 @@
       if (isFiveGasItem(it.name, it.code)) return;
       const isSelf = Boolean(it.isSelfPickup) || isOffbookSelfPickup([it.remark, it.model, it.extra1, it.extra2, it.deptPerson, it.loc, it.name], '');
       const subComp = inferOffbookSubComp(it, isDeskB);
+      const offRemark = String(it.remark || '').trim();
       if (isSelf || !it.isDelivery) {
         if (isSelf) {
           offSelfByDate.set(it.isoDate || '', (offSelfByDate.get(it.isoDate || '') || 0) + 1);
@@ -1269,7 +1309,8 @@
             docNo: '-', wh: '不在帐',
             dept: normalizeOffbookDeptKey(it.deptPerson),
             code: it.code || '', name: it.name || '', qty: it.qty ?? '',
-            unit: it.unit || '', loc: it.loc || '', rem: it.remark || '自取'
+            unit: it.unit || '', loc: it.loc || '', rem: offRemark || '自取',
+            remark: offRemark || '自取', lineRemark: ''
           });
         }
         return;
@@ -1277,7 +1318,7 @@
       const res = resolveOffbookCategory(it);
       const deptKey = normalizeOffbookDeptKey(it.deptPerson);
       const groupDocKey = `${it.isoDate}|${subComp}|${deptKey}|${res.catId}`;
-      pushItem('offbook', groupDocKey, it.isoDate, deptKey, '不在帐', it.code, it.name, it.qty, it.unit, it.loc, it.remark, res, subComp);
+      pushItem('offbook', groupDocKey, it.isoDate, deptKey, '不在帐', it.code, it.name, it.qty, it.unit, it.loc, offRemark, res, subComp, offRemark, '');
     });
 
     return { allDocMap, availDatesSet, offSelfByDate, stockHitByDate, selfItems };
@@ -2385,125 +2426,231 @@
     });
   }
 
-  /**
-   * 整合计算 HJF + OST + 不在帐(HJF+OST) 的配送单据计数
-   * - 严格按出库单号去重（同一单号只计 1 单）
-   * - 若同一单号出现 >=2 种分类，直接报错进入 conflicts，且不计入任何正常分类
-   */
-  function computeDeliverySummary(dateFilter = 'ALL', deskGroup = 'hjf_ost') {
-    const store = prState.byDesk[deskGroup] || { manualBinds: {}, manualUnbinds: {}, heldDocs: {} };
-    const { allDocMap, availDatesSet, offSelfByDate, stockHitByDate, selfItems: rawSelfItems = [] } = collectRawDeliveryDocs(deskGroup);
+  function classifyPrItemWhCat(pr, isDeskB = false) {
+    if (!pr || !pr.raw || pr.status === 'unopened') return null;
+    if (pr.status !== 'pending' && pr.status !== 'approved') return null;
+    const row = pr.raw.row || {};
+    const code = String(pr.code || row.code || '').trim();
+    const name = String(pr.name || row.name || '').trim();
+    const rawWh = String(row.warehouse || '').trim();
+    const rawLoc = String(row.loc || '').trim();
+    if (typeof isFiveGasItem === 'function' && isFiveGasItem(name, code)) return null;
+    if (!isDeskB && typeof isPrExcludedForDeskA === 'function' && isPrExcludedForDeskA(code, rawWh, rawLoc)) return null;
+    const baseWh = rawWh
+      .replace(/\s*[（(][^（）()]*[）)]\s*$/g, '')
+      .trim()
+      .replace(/^GD1.*/i, 'GD1')
+      .replace(/^P3.*/i, 'P3')
+      .replace(/^P4.*/i, 'P4') || '未填仓库';
+    let catId = 'gen_3';
+    if (rawWh.includes('配件仓') || baseWh === 'P4') {
+      catId = 'parts';
+    } else if (rawWh.includes('辅料仓')) {
+      catId = 'aux';
+    } else if (rawWh.includes('通用仓') || rawWh.includes('综合仓') || baseWh === 'P3' || baseWh === 'GD1') {
+      const directHit = typeof matchLocSteelOrOil === 'function' ? matchLocSteelOrOil(`${rawWh} ${rawLoc}`) : '';
+      if (directHit) {
+        catId = directHit;
+      } else {
+        const stockHit = typeof lookupStockLocCategory === 'function' ? lookupStockLocCategory(code) : null;
+        catId = stockHit ? stockHit.catId : 'gen_3';
+      }
+    } else if (typeof resolveOffbookCategory === 'function') {
+      catId = resolveOffbookCategory({ loc: `${rawWh} ${rawLoc}`, code, name, model: '', remark: '' }).catId;
+    }
+    return { baseWh, catId, catLabel: CAT_LABEL_MAP[catId] || catId };
+  }
+
+  function buildPrSlipGroups(deskGroup) {
+    const isDeskB = deskGroup === 'kps_bjl_ckm';
+    const store = prState.byDesk[deskGroup] || { splitSlips: {} };
+    const splitMap = (store && store.splitSlips && typeof store.splitSlips === 'object') ? store.splitSlips : {};
     const lookup = buildPrLookup(deskGroup);
+    const slipMap = new Map();
 
-    const handledDocKeys = new Set();
-    const boundPrKeys = new Set();
-    const heldDocsAll = [];
-    const rejectedDroppedAll = [];
-    const resolvedDocsToEmit = [];
-
-    // 评估所有已暂存/关联请购的单据（含跨日快照：哪怕第二天出库单不含前一天数据也能自动补送）
-    Object.entries(store.heldDocs || {}).forEach(([dk, h]) => {
-      if (!h || !Array.isArray(h.prBindings) || !h.prBindings.length) return;
-      const liveDoc = allDocMap.get(dk);
-      const baseItems = liveDoc ? liveDoc.items : (Array.isArray(h.items) ? h.items : []);
-      const origDate = (liveDoc && liveDoc.date) || h.origDate || h.heldDate || '';
-      const dept = (liveDoc && liveDoc.dept) || h.dept || '';
-      if (origDate) availDatesSet.add(origDate);
-
-      const resolvedBindings = h.prBindings.map(b => {
-        boundPrKeys.add(b.prKey);
-        const livePr = resolvePrBinding(lookup, b);
-        if (!livePr) {
-          return { binding: b, pr: null, status: prState.loaded[b.src] ? 'missing' : 'pending', resolvedDate: '' };
-        }
-        return { binding: b, pr: livePr, status: livePr.status, resolvedDate: livePr.resolvedDate || '' };
-      }).filter(x => x.status !== 'missing');
-
-      if (!resolvedBindings.length) return;
-      handledDocKeys.add(dk);
-
-      const anyPending = resolvedBindings.some(x => x.status === 'pending');
-      if (anyPending) {
-        const cats = new Set(baseItems.map(it => it.catId));
-        const catId = cats.size === 1 ? Array.from(cats)[0] : (h.catId || '');
-        heldDocsAll.push({
-          docKey: dk,
-          src: h.src,
-          docNo: h.docNo,
-          origDate,
+    lookup.byKey.forEach(pr => {
+      if (!pr || (pr.status !== 'pending' && pr.status !== 'approved')) return;
+      const cls = classifyPrItemWhCat(pr, isDeskB);
+      if (!cls) return;
+      const dept = String(pr.dept || '').trim() || '未填部门';
+      const deptKey = normPrDeptCore(dept) || dept;
+      const prDate = pr.prDate || '';
+      const slipKey = `${prDate}|${pr.src}|${deptKey}|${cls.baseWh}|${cls.catId}`;
+      if (!slipMap.has(slipKey)) {
+        slipMap.set(slipKey, {
+          slipKey,
+          src: pr.src,
+          srcLabel: pr.label || String(pr.src || '').toUpperCase(),
+          prDate,
           dept,
-          catId,
-          catLabel: CAT_LABEL_MAP[catId] || (cats.size > 1 ? '混类异常' : (h.catLabel || '')),
-          items: baseItems,
-          bindings: resolvedBindings
+          baseWh: cls.baseWh,
+          catId: cls.catId,
+          catLabel: cls.catLabel,
+          items: []
         });
-        return;
       }
-
-      // 全部请购项已回复（agreed / rejected）：剔除被拒绝的请购物资，其余正常物资照常配送
-      const rejectedBindings = resolvedBindings.filter(x => x.status === 'rejected');
-      const rejectedItems = [];
-      const deliverItems = [];
-      baseItems.forEach(it => {
-        const isRej = rejectedBindings.some(rb => {
-          const meta = rb.pr || rb.binding;
-          return doesPrMatchItem(meta, it, dept, true);
-        });
-        if (isRej) rejectedItems.push(it);
-        else deliverItems.push(it);
-      });
-
-      // 若整单只有被拒绝的请购物资（无其他正常物资），整单直接去掉
-      if (deliverItems.length === 0) {
-        rejectedDroppedAll.push({
-          docKey: dk,
-          src: h.src,
-          docNo: h.docNo,
-          origDate,
-          dept,
-          rejectedItems: rejectedItems.length ? rejectedItems : baseItems,
-          bindings: rejectedBindings.map(rb => ({
-            src: rb.binding.src,
-            prKey: rb.binding.prKey,
-            name: ((rb.pr || rb.binding).name || '')
-          }))
-        });
-        return;
-      }
-
-      const maxResolved = resolvedBindings
-        .map(x => x.resolvedDate)
-        .filter(d => /^20\d{2}-\d{2}-\d{2}$/.test(d || ''))
-        .sort()
-        .pop() || origDate;
-      const isCarryover = Boolean(origDate && maxResolved && maxResolved > origDate);
-      const effectiveDate = isCarryover ? maxResolved : origDate;
-      if (effectiveDate) availDatesSet.add(effectiveDate);
-      resolvedDocsToEmit.push({
-        docKey: dk,
-        src: h.src,
-        docNo: h.docNo,
-        date: effectiveDate,
-        origDate,
-        isCarryover,
-        carryFromDate: isCarryover ? origDate : '',
-        dept,
-        cats: new Set(deliverItems.map(it => it.catId)),
-        items: deliverItems,
-        rejectedItems
-      });
+      slipMap.get(slipKey).items.push(pr);
     });
 
-    // 统计分类表
+    const holdEvents = [];
+    const carryEvents = [];
+    const splitPendingSlips = [];
+    const allDates = new Set();
+
+    slipMap.forEach(s => {
+      const pendingItems = s.items.filter(x => x.status === 'pending');
+      const approvedItems = s.items.filter(x => x.status === 'approved');
+      const isSplit = Boolean(splitMap[s.slipKey]);
+      if (s.prDate) allDates.add(s.prDate);
+
+      if (pendingItems.length > 0 && !isSplit) {
+        holdEvents.push({
+          ...s,
+          status: 'held',
+          isSplit: false,
+          canSplit: approvedItems.length > 0,
+          pendingItems,
+          approvedItems,
+          deferredToDate: ''
+        });
+        return;
+      }
+
+      if (pendingItems.length > 0 && isSplit) {
+        splitPendingSlips.push({
+          ...s,
+          status: 'split_pending',
+          isSplit: true,
+          pendingItems,
+          approvedItems
+        });
+        const laterByDate = new Map();
+        approvedItems.forEach(it => {
+          const rd = /^20\d{2}-\d{2}-\d{2}$/.test(it.resolvedDate || '') ? it.resolvedDate : s.prDate;
+          if (rd && s.prDate && rd > s.prDate) {
+            if (!laterByDate.has(rd)) laterByDate.set(rd, []);
+            laterByDate.get(rd).push(it);
+          }
+        });
+        laterByDate.forEach((its, rd) => {
+          allDates.add(rd);
+          carryEvents.push({
+            ...s,
+            slipKey: `${s.slipKey}::split::${rd}`,
+            baseSlipKey: s.slipKey,
+            effectiveDate: rd,
+            carryFromDate: s.prDate,
+            isSplitCarry: true,
+            approvedItems: its,
+            pendingItems: []
+          });
+        });
+        return;
+      }
+
+      if (!approvedItems.length) return;
+      if (isSplit) {
+        const laterByDate = new Map();
+        approvedItems.forEach(it => {
+          const rd = /^20\d{2}-\d{2}-\d{2}$/.test(it.resolvedDate || '') ? it.resolvedDate : s.prDate;
+          if (rd && s.prDate && rd > s.prDate) {
+            if (!laterByDate.has(rd)) laterByDate.set(rd, []);
+            laterByDate.get(rd).push(it);
+          }
+        });
+        laterByDate.forEach((its, rd) => {
+          allDates.add(rd);
+          carryEvents.push({
+            ...s,
+            slipKey: `${s.slipKey}::split::${rd}`,
+            baseSlipKey: s.slipKey,
+            effectiveDate: rd,
+            carryFromDate: s.prDate,
+            isSplitCarry: true,
+            approvedItems: its,
+            pendingItems: []
+          });
+        });
+        return;
+      }
+
+      const maxResolved = approvedItems
+        .map(it => it.resolvedDate)
+        .filter(d => /^20\d{2}-\d{2}-\d{2}$/.test(d || ''))
+        .sort()
+        .pop() || s.prDate;
+      if (s.prDate && maxResolved && maxResolved > s.prDate) {
+        allDates.add(maxResolved);
+        holdEvents.push({
+          ...s,
+          status: 'deferred',
+          isSplit: false,
+          canSplit: false,
+          pendingItems: [],
+          approvedItems,
+          deferredToDate: maxResolved
+        });
+        carryEvents.push({
+          ...s,
+          effectiveDate: maxResolved,
+          carryFromDate: s.prDate,
+          isSplitCarry: false,
+          approvedItems,
+          pendingItems: []
+        });
+      }
+    });
+
+    return { holdEvents, carryEvents, splitPendingSlips, allDates };
+  }
+
+  function toggleSplitPrSlip(deskGroup, slipKey, splitOn) {
+    const store = prState.byDesk[deskGroup];
+    if (!store || !slipKey) return;
+    if (!store.splitSlips || typeof store.splitSlips !== 'object') store.splitSlips = {};
+    if (splitOn) {
+      store.splitSlips[slipKey] = true;
+      U.toast('已分开配送：已同意部分不扣原日期，待回复项通过后补送 +1', 'success');
+    } else {
+      delete store.splitSlips[slipKey];
+      U.toast('已合并回整单暂扣', 'info');
+    }
+    persistPrHoldDesk(deskGroup);
+  }
+
+  async function resolvePrSlipAll(deskGroup, items, newStatus, opts = {}) {
+    if (!Array.isArray(items) || !items.length) return;
+    for (const it of items) {
+      await quickResolvePrItem(it.src, it.prKey, newStatus, opts);
+    }
+  }
+
+  /**
+   * 整合计算 A岗（HJF+OST+OST(新)+不在帐）或 B岗（KPS+BJL+CKM+不在帐）的配送单据计数
+   * - 严格按出库单号去重（同一单号只计 1 单）
+   * - 请购扣减（方案B增强）：按「业务日期 + 来源 + 领用部门 + 基础仓 + 货位分类」合单（模仿 HJF 空行分单）
+   * - 只要单上有任一物资未同意即整单 −1（除非手动点击「分开配送」）；跨日同意为 原日−1 / 同意日+1；未开单不计入
+   */
+  function computeDeliverySummary(dateFilter = 'ALL', deskGroup = 'hjf_ost') {
+    const { allDocMap, availDatesSet, offSelfByDate, stockHitByDate, selfItems: rawSelfItems = [] } = collectRawDeliveryDocs(deskGroup);
+    const { holdEvents, carryEvents, splitPendingSlips, allDates: prDates } = buildPrSlipGroups(deskGroup);
+    prDates.forEach(d => { if (d) availDatesSet.add(d); });
+
     const isDeskB = deskGroup === 'kps_bjl_ckm';
     const isAllDates = isDateFilterAll(dateFilter);
     const upperDate = getDateFilterUpperBound(dateFilter);
+    const SRC_KEYS = ['hjf', 'ost', 'ost_vnext', 'kps', 'bjl', 'ckm', 'offbook'];
+
     const stats = {};
     DELIV_CATS.forEach(c => {
       stats[c.id] = {
         hjf: 0, ost: 0, ost_vnext: 0, kps: 0, bjl: 0, ckm: 0, offbook: 0,
+        rawBySrc: { hjf: 0, ost: 0, ost_vnext: 0, kps: 0, bjl: 0, ckm: 0, offbook: 0 },
+        prHoldBySrc: { hjf: 0, ost: 0, ost_vnext: 0, kps: 0, bjl: 0, ckm: 0, offbook: 0 },
         offByComp: { hjf: 0, ost: 0, kps: 0, bjl: 0, ckm: 0 },
         carryBySrc: { hjf: 0, ost: 0, ost_vnext: 0, kps: 0, bjl: 0, ckm: 0, offbook: 0 },
+        rawTotal: 0,
+        prHold: 0,
         carryover: 0,
         carryDates: [],
         total: 0,
@@ -2514,7 +2661,7 @@
     const validDocs = [];
     const dateDocCounts = new Map();
 
-    const emitDoc = (doc) => {
+    allDocMap.forEach(doc => {
       if (doc.date) dateDocCounts.set(doc.date, (dateDocCounts.get(doc.date) || 0) + 1);
       if (!isAllDates && !matchesDateFilter(doc.date, dateFilter)) return;
       if (doc.cats.size > 1) {
@@ -2532,78 +2679,91 @@
       const catId = Array.from(doc.cats)[0];
       const bucket = stats[catId];
       if (!bucket) return;
-      bucket[doc.src] = (bucket[doc.src] || 0) + 1;
+      bucket.rawBySrc[doc.src] = (bucket.rawBySrc[doc.src] || 0) + 1;
+      bucket.rawTotal++;
       if (doc.src === 'offbook') {
         const sc = doc.subComp || (isDeskB ? 'kps' : 'hjf');
         bucket.offByComp[sc] = (bucket.offByComp[sc] || 0) + 1;
       }
-      if (doc.isCarryover) {
-        bucket.carryover++;
-        bucket.carryBySrc[doc.src] = (bucket.carryBySrc[doc.src] || 0) + 1;
-        if (doc.carryFromDate && !bucket.carryDates.includes(doc.carryFromDate)) bucket.carryDates.push(doc.carryFromDate);
-      }
-      bucket.total++;
-      const record = { ...doc, subComp: doc.subComp || doc.src, catId, catLabel: CAT_LABEL_MAP[catId] || catId };
+      const record = { ...doc, origDate: doc.date, isCarryover: false, carryFromDate: '', rejectedItems: [], subComp: doc.subComp || doc.src, catId, catLabel: CAT_LABEL_MAP[catId] || catId };
       bucket.docs.push(record);
       validDocs.push(record);
-    };
-
-    allDocMap.forEach((doc, dk) => {
-      if (handledDocKeys.has(dk)) return;
-      emitDoc({ ...doc, origDate: doc.date, isCarryover: false, carryFromDate: '', rejectedItems: [] });
     });
-    resolvedDocsToEmit.forEach(emitDoc);
+
+    const prHeldSlips = [];
+    const prOverduePendingSlips = [];
+    holdEvents.forEach(h => {
+      const hitCur = isAllDates || (h.prDate && matchesDateFilter(h.prDate, dateFilter));
+      if (hitCur) {
+        const bucket = stats[h.catId];
+        if (bucket) {
+          bucket.prHoldBySrc[h.src] = (bucket.prHoldBySrc[h.src] || 0) + 1;
+          bucket.prHold++;
+        }
+        prHeldSlips.push(h);
+      } else if (h.status === 'held' && !isAllDates && upperDate && h.prDate && h.prDate < upperDate) {
+        prOverduePendingSlips.push(h);
+      }
+    });
+
+    const prCarrySlips = [];
+    carryEvents.forEach(ev => {
+      const hitCur = isAllDates || (ev.effectiveDate && matchesDateFilter(ev.effectiveDate, dateFilter));
+      if (!hitCur) return;
+      const bucket = stats[ev.catId];
+      if (bucket) {
+        bucket.carryBySrc[ev.src] = (bucket.carryBySrc[ev.src] || 0) + 1;
+        bucket.carryover++;
+        if (ev.carryFromDate && !bucket.carryDates.includes(ev.carryFromDate)) {
+          bucket.carryDates.push(ev.carryFromDate);
+        }
+      }
+      prCarrySlips.push(ev);
+    });
+
+    // 净配送 = max(0, 原始总单 - 当日暂扣) + 往期今日补送
+    DELIV_CATS.forEach(c => {
+      const s = stats[c.id];
+      let catNetTotal = 0;
+      SRC_KEYS.forEach(k => {
+        const raw = s.rawBySrc[k] || 0;
+        const hold = s.prHoldBySrc[k] || 0;
+        const carry = s.carryBySrc[k] || 0;
+        s[k] = Math.max(0, raw - hold) + carry;
+        catNetTotal += s[k];
+      });
+      s.total = catNetTotal;
+    });
 
     const totals = DELIV_CATS.reduce((acc, c) => {
       const s = stats[c.id];
-      acc.hjf += s.hjf;
-      acc.ost += s.ost;
-      acc.ost_vnext += s.ost_vnext;
-      acc.kps += s.kps;
-      acc.bjl += s.bjl;
-      acc.ckm += s.ckm;
-      acc.offbook += s.offbook;
+      SRC_KEYS.forEach(k => {
+        acc[k] += (s[k] || 0);
+        acc.rawBySrc[k] += (s.rawBySrc[k] || 0);
+        acc.prHoldBySrc[k] += (s.prHoldBySrc[k] || 0);
+        acc.carryBySrc[k] += (s.carryBySrc[k] || 0);
+      });
       ['hjf', 'ost', 'kps', 'bjl', 'ckm'].forEach(k => {
         acc.offByComp[k] += (s.offByComp[k] || 0);
       });
+      acc.rawTotal += s.rawTotal;
+      acc.prHold += s.prHold;
       acc.carryover += s.carryover;
-      ['hjf', 'ost', 'ost_vnext', 'kps', 'bjl', 'ckm', 'offbook'].forEach(k => {
-        acc.carryBySrc[k] += (s.carryBySrc[k] || 0);
-      });
       acc.total += s.total;
       return acc;
-    }, { hjf: 0, ost: 0, ost_vnext: 0, kps: 0, bjl: 0, ckm: 0, offbook: 0, offByComp: { hjf: 0, ost: 0, kps: 0, bjl: 0, ckm: 0 }, carryover: 0, carryBySrc: { hjf: 0, ost: 0, ost_vnext: 0, kps: 0, bjl: 0, ckm: 0, offbook: 0 }, total: 0 });
+    }, {
+      hjf: 0, ost: 0, ost_vnext: 0, kps: 0, bjl: 0, ckm: 0, offbook: 0,
+      rawBySrc: { hjf: 0, ost: 0, ost_vnext: 0, kps: 0, bjl: 0, ckm: 0, offbook: 0 },
+      prHoldBySrc: { hjf: 0, ost: 0, ost_vnext: 0, kps: 0, bjl: 0, ckm: 0, offbook: 0 },
+      offByComp: { hjf: 0, ost: 0, kps: 0, bjl: 0, ckm: 0 },
+      carryBySrc: { hjf: 0, ost: 0, ost_vnext: 0, kps: 0, bjl: 0, ckm: 0, offbook: 0 },
+      rawTotal: 0, prHold: 0, carryover: 0, total: 0
+    });
 
     const offSelfCount = Array.from(offSelfByDate.entries())
       .reduce((s, [dt, n]) => s + (isAllDates || matchesDateFilter(dt, dateFilter) ? n : 0), 0);
     const stockHitCount = Array.from(stockHitByDate.entries())
       .reduce((s, [dt, n]) => s + (isAllDates || matchesDateFilter(dt, dateFilter) ? n : 0), 0);
-
-    // 过滤当前日期视图的暂存与拒绝移除清单（早先仍未回复的暂存单直接同屏显示，避免来回切日期）
-    const heldDocs = isAllDates ? heldDocsAll : heldDocsAll.filter(h => !h.origDate || !upperDate || h.origDate <= upperDate);
-    const otherHeldCount = heldDocsAll.length - heldDocs.length;
-    const rejectedDropped = isAllDates ? rejectedDroppedAll : rejectedDroppedAll.filter(h => matchesDateFilter(h.origDate, dateFilter));
-
-    // 未自动命中的 pending 请购：优先列出近 3 天候选单据，其次全部日期候选供手动绑定
-    const allDocArr = Array.from(allDocMap.values());
-    const unmatchedPendingPrs = lookup.pendingList
-      .filter(pr => !boundPrKeys.has(pr.prKey) && !store.manualUnbinds[pr.prKey])
-      .filter(pr => isAllDates || !pr.prDate || matchesDateFilter(pr.prDate, dateFilter) || (upperDate && daysBetweenIso(pr.prDate, upperDate) <= 3))
-      .map(pr => {
-        const cands = allDocArr
-          .filter(d => d.src === pr.src)
-          .map(d => {
-            const deptHit = normPrDeptCore(pr.dept) && normPrDeptCore(pr.dept) === normPrDeptCore(d.dept) ? 1 : 0;
-            const matHit = d.items.some(it => doesPrMatchItem(pr, it, d.dept)) ? 1 : 0;
-            const diff = daysBetweenIso(pr.prDate, d.date);
-            return { doc: d, score: matHit * 100 + deptHit * 30 + (diff === 0 ? 20 : (diff <= 3 ? 10 - diff : 0)), diff };
-          })
-          .filter(x => x.score > 0 || x.diff <= 3)
-          .sort((a, b) => b.score - a.score || a.diff - b.diff || String(b.doc.date).localeCompare(String(a.doc.date)))
-          .slice(0, 12)
-          .map(x => x.doc);
-        return { pr, candidates: cands };
-      });
 
     return {
       deskGroup,
@@ -2611,11 +2771,15 @@
       totals,
       conflicts,
       validDocs,
-      heldDocs,
-      allHeldCount: heldDocsAll.length,
-      otherHeldCount,
-      rejectedDropped,
-      unmatchedPendingPrs,
+      prHeldSlips: prHeldSlips.sort((a, b) => String(b.prDate || '').localeCompare(String(a.prDate || '')) || String(a.catId).localeCompare(String(b.catId))),
+      prCarrySlips: prCarrySlips.sort((a, b) => String(b.effectiveDate || '').localeCompare(String(a.effectiveDate || ''))),
+      prOverduePendingSlips: prOverduePendingSlips.sort((a, b) => String(a.prDate || '').localeCompare(String(b.prDate || ''))),
+      prSplitPendingSlips: splitPendingSlips.sort((a, b) => String(b.prDate || '').localeCompare(String(a.prDate || ''))),
+      heldDocs: prHeldSlips,
+      allHeldCount: holdEvents.length,
+      otherHeldCount: prOverduePendingSlips.length,
+      rejectedDropped: [],
+      unmatchedPendingPrs: [],
       offSelfCount,
       stockHitCount,
       selfItems: rawSelfItems
@@ -2635,7 +2799,11 @@
     const isDeskB = sum.deskGroup === 'kps_bjl_ckm';
     const deskLabel = isDeskB ? 'B岗·KPS+BJL+CKM' : 'A岗·HJF+OST';
     const lines = [`【配送单据汇总（${deskLabel}）· ${dtLabel}】`];
-    const fmtSrc = (s, k) => fmtRegPlusCarryText(s[k] || 0, (s.carryBySrc && s.carryBySrc[k]) || 0);
+    const fmtSrc = (s, k) => {
+      const base = fmtRegPlusCarryText(s[k] || 0, (s.carryBySrc && s.carryBySrc[k]) || 0);
+      const h = (s.prHoldBySrc && s.prHoldBySrc[k]) || 0;
+      return h > 0 ? `${base}(暂-${h})` : base;
+    };
     const fmtOff = (s) => {
       if (!s.offbook) return '不在帐 0';
       const oc = s.offByComp || {};
@@ -2645,26 +2813,33 @@
     };
     DELIV_CATS.forEach(c => {
       const s = sum.stats[c.id];
-      const carryNote = s.carryover > 0 ? `含+${s.carryover}补送${s.carryDates.length ? `:${s.carryDates.map(d => d.slice(5)).join('/')}` : ''} ｜ ` : '';
+      const modParts = [];
+      if (s.prHold > 0) modParts.push(`原${s.rawTotal}−暂${s.prHold}`);
+      if (s.carryover > 0) modParts.push(`+补${s.carryover}${s.carryDates.length ? `:${s.carryDates.map(d => d.slice(5)).join('/')}` : ''}`);
+      const modNote = modParts.length ? `${modParts.join(' ')} ｜ ` : '';
       if (isDeskB) {
-        lines.push(`${c.label}：${s.total} 单（${carryNote}KPS ${fmtSrc(s, 'kps')} / BJL ${fmtSrc(s, 'bjl')} / CKM ${fmtSrc(s, 'ckm')} / ${fmtOff(s)}）`);
+        lines.push(`${c.label}：${s.total} 单（${modNote}KPS ${fmtSrc(s, 'kps')} / BJL ${fmtSrc(s, 'bjl')} / CKM ${fmtSrc(s, 'ckm')} / ${fmtOff(s)}）`);
       } else {
-        lines.push(`${c.label}：${s.total} 单（${carryNote}HJF ${fmtSrc(s, 'hjf')} / OST ${fmtSrc(s, 'ost')}${s.ost_vnext ? ` / OST(新) ${fmtSrc(s, 'ost_vnext')}` : ''} / ${fmtOff(s)}）`);
+        lines.push(`${c.label}：${s.total} 单（${modNote}HJF ${fmtSrc(s, 'hjf')} / OST ${fmtSrc(s, 'ost')}${s.ost_vnext ? ` / OST(新) ${fmtSrc(s, 'ost_vnext')}` : ''} / ${fmtOff(s)}）`);
       }
     });
-    const totCarryNote = sum.totals.carryover > 0 ? `常规 ${sum.totals.total - sum.totals.carryover} + 补送 ${sum.totals.carryover} ｜ ` : '';
+    const totParts = [];
+    if (sum.totals.prHold > 0) totParts.push(`原${sum.totals.rawTotal} − 暂${sum.totals.prHold}`);
+    if (sum.totals.carryover > 0) totParts.push(`补送+${sum.totals.carryover}`);
+    const totNote = totParts.length ? `${totParts.join(' ｜ ')} ｜ ` : '';
     if (isDeskB) {
-      lines.push(`合计：${sum.totals.total} 单（${totCarryNote}KPS ${fmtSrc(sum.totals, 'kps')} / BJL ${fmtSrc(sum.totals, 'bjl')} / CKM ${fmtSrc(sum.totals, 'ckm')} / ${fmtOff(sum.totals)}）`);
+      lines.push(`合计：${sum.totals.total} 单（${totNote}KPS ${fmtSrc(sum.totals, 'kps')} / BJL ${fmtSrc(sum.totals, 'bjl')} / CKM ${fmtSrc(sum.totals, 'ckm')} / ${fmtOff(sum.totals)}）`);
     } else {
-      lines.push(`合计：${sum.totals.total} 单（${totCarryNote}HJF ${fmtSrc(sum.totals, 'hjf')} / OST ${fmtSrc(sum.totals, 'ost')}${sum.totals.ost_vnext ? ` / OST(新) ${fmtSrc(sum.totals, 'ost_vnext')}` : ''} / ${fmtOff(sum.totals)}）`);
+      lines.push(`合计：${sum.totals.total} 单（${totNote}HJF ${fmtSrc(sum.totals, 'hjf')} / OST ${fmtSrc(sum.totals, 'ost')}${sum.totals.ost_vnext ? ` / OST(新) ${fmtSrc(sum.totals, 'ost_vnext')}` : ''} / ${fmtOff(sum.totals)}）`);
     }
-    if (sum.heldDocs && sum.heldDocs.length > 0) {
+    const activeHolds = sum.prHeldSlips || sum.heldDocs || [];
+    if (activeHolds.length > 0) {
       const byCat = {};
-      sum.heldDocs.forEach(h => {
+      activeHolds.forEach(h => {
         const lbl = h.catLabel || '未分类';
         byCat[lbl] = (byCat[lbl] || 0) + 1;
       });
-      lines.push(`请购暂存（不配送）：${sum.heldDocs.length} 单（${Object.entries(byCat).map(([k, v]) => `${k} ${v}`).join(' / ')}）`);
+      lines.push(`请购暂扣（不配送）：${activeHolds.length} 单（${Object.entries(byCat).map(([k, v]) => `${k} ${v}`).join(' / ')}）`);
     }
     if (sum.selfItems && sum.selfItems.length > 0) {
       const byLbl = {};
@@ -2707,21 +2882,22 @@
       const s = sum.stats[c.id];
       const oc = s.offByComp || {};
       return isDeskB
-        ? [c.label, (s.kps || 0) - (s.carryBySrc.kps || 0), (s.bjl || 0) - (s.carryBySrc.bjl || 0), (s.ckm || 0) - (s.carryBySrc.ckm || 0), oc.kps || 0, oc.bjl || 0, oc.ckm || 0, s.carryover, s.total]
-        : [c.label, s.hjf - (s.carryBySrc.hjf || 0), s.ost - (s.carryBySrc.ost || 0), (s.ost_vnext || 0) - (s.carryBySrc.ost_vnext || 0), oc.hjf || 0, oc.ost || 0, s.carryover, s.total];
+        ? [c.label, (s.kps || 0) - (s.carryBySrc.kps || 0), (s.bjl || 0) - (s.carryBySrc.bjl || 0), (s.ckm || 0) - (s.carryBySrc.ckm || 0), oc.kps || 0, oc.bjl || 0, oc.ckm || 0, s.rawTotal || 0, s.prHold || 0, s.carryover || 0, s.total]
+        : [c.label, s.hjf - (s.carryBySrc.hjf || 0), s.ost - (s.carryBySrc.ost || 0), (s.ost_vnext || 0) - (s.carryBySrc.ost_vnext || 0), oc.hjf || 0, oc.ost || 0, s.rawTotal || 0, s.prHold || 0, s.carryover || 0, s.total];
     });
     const toc = sum.totals.offByComp || {};
     sumRows.push(isDeskB
-      ? ['合计', (sum.totals.kps || 0) - (sum.totals.carryBySrc.kps || 0), (sum.totals.bjl || 0) - (sum.totals.carryBySrc.bjl || 0), (sum.totals.ckm || 0) - (sum.totals.carryBySrc.ckm || 0), toc.kps || 0, toc.bjl || 0, toc.ckm || 0, sum.totals.carryover, sum.totals.total]
-      : ['合计', sum.totals.hjf - (sum.totals.carryBySrc.hjf || 0), sum.totals.ost - (sum.totals.carryBySrc.ost || 0), (sum.totals.ost_vnext || 0) - (sum.totals.carryBySrc.ost_vnext || 0), toc.hjf || 0, toc.ost || 0, sum.totals.carryover, sum.totals.total]);
+      ? ['合计', (sum.totals.kps || 0) - (sum.totals.carryBySrc.kps || 0), (sum.totals.bjl || 0) - (sum.totals.carryBySrc.bjl || 0), (sum.totals.ckm || 0) - (sum.totals.carryBySrc.ckm || 0), toc.kps || 0, toc.bjl || 0, toc.ckm || 0, sum.totals.rawTotal || 0, sum.totals.prHold || 0, sum.totals.carryover || 0, sum.totals.total]
+      : ['合计', sum.totals.hjf - (sum.totals.carryBySrc.hjf || 0), sum.totals.ost - (sum.totals.carryBySrc.ost || 0), (sum.totals.ost_vnext || 0) - (sum.totals.carryBySrc.ost_vnext || 0), toc.hjf || 0, toc.ost || 0, sum.totals.rawTotal || 0, sum.totals.prHold || 0, sum.totals.carryover || 0, sum.totals.total]);
 
+    const uniqJoin = (arr, fn) => Array.from(new Set(arr.map(fn).map(v => String(v || '').trim()).filter(Boolean))).join(' / ');
     const detailRows = [];
     sum.validDocs.forEach(d => {
-      const names = d.items.map(x => `${x.name || x.code}×${x.qty}${x.unit || ''}`).join('；')
-        + (d.rejectedItems && d.rejectedItems.length ? ` [已剔除拒绝:${d.rejectedItems.map(x => x.name || x.code).join('、')}]` : '');
-      const locs = Array.from(new Set(d.items.map(x => x.loc).filter(Boolean))).join(' / ');
-      const mark = d.isCarryover ? `+补送(${d.carryFromDate || ''})` : '常规';
-      detailRows.push([d.date, formatDocSourceLabel(d), d.catLabel, mark, d.docNo, d.dept, locs, d.items.length, names]);
+      const names = d.items.map(x => `${x.name || x.code}×${x.qty}${x.unit || ''}`).join('；');
+      const locs = uniqJoin(d.items, x => x.loc);
+      const remarks = uniqJoin(d.items, x => x.remark !== undefined ? x.remark : x.rem);
+      const lineRemarks = uniqJoin(d.items, x => x.lineRemark);
+      detailRows.push([d.date, formatDocSourceLabel(d), d.catLabel, d.docNo, d.dept, locs, d.items.length, names, remarks, lineRemarks]);
     });
 
     const conflictRows = [];
@@ -2731,14 +2907,18 @@
       });
     });
 
-    const heldRows = (sum.heldDocs || []).map(h => [
-      h.origDate, formatDocSourceLabel(h), h.catLabel, h.docNo, h.dept,
-      h.bindings.map(b => `${(b.pr || b.binding).name || (b.pr || b.binding).code}`).join('、'),
-      h.items.length
+    const heldRows = (sum.prHeldSlips || []).map(h => [
+      h.prDate,
+      h.srcLabel || String(h.src || '').toUpperCase(),
+      h.baseWh,
+      h.catLabel,
+      h.dept,
+      h.status === 'deferred' ? `已延至${h.deferredToDate}` : '待同意(暂扣-1)',
+      h.items.map(x => `${x.name || x.code}×${x.qty}${x.unit || ''}`).join('；')
     ]);
 
     const selfDetailRows = (sum.selfItems || []).map(x => [
-      x.date, formatDocSourceLabel(x), x.docNo, x.wh, x.dept, x.code, x.name, x.qty, x.unit, x.loc, x.rem
+      x.date, formatDocSourceLabel(x), x.docNo, x.wh, x.dept, x.code, x.name, x.qty, x.unit, x.loc, x.remark !== undefined ? x.remark : x.rem, x.lineRemark || ''
     ]);
 
     const tag = formatDateFilterFileTag(dateFilter);
@@ -2746,24 +2926,24 @@
       ? `配送单据统计（KPS+BJL+CKM+不在帐）_${tag}.xlsx`
       : `配送单据统计（HJF+OST+不在帐）_${tag}.xlsx`;
     const sumHeaders = isDeskB
-      ? ['分类', 'KPS', 'BJL', 'CKM', '不在帐-KPS', '不在帐-BJL', '不在帐-CKM', '补送(+)', '合计']
-      : ['分类', 'HJF', 'OST', 'OST(新)', '不在帐-HJF', '不在帐-OST', '补送(+)', '合计'];
+      ? ['分类', 'KPS', 'BJL', 'CKM', '不在帐-KPS', '不在帐-BJL', '不在帐-CKM', '原始总单', '请购暂扣(-)', '补送(+)', '净配送']
+      : ['分类', 'HJF', 'OST', 'OST(新)', '不在帐-HJF', '不在帐-OST', '原始总单', '请购暂扣(-)', '补送(+)', '净配送'];
     const sheets = [
-      { name: '配送汇总', headers: sumHeaders, rows: sumRows, numCols: isDeskB ? [1, 2, 3, 4, 5, 6, 7, 8] : [1, 2, 3, 4, 5, 6, 7], colWidths: isDeskB ? [22, 9, 9, 9, 12, 12, 12, 10, 10] : [22, 9, 9, 11, 12, 12, 10, 10] },
-      { name: '配送明细', headers: ['日期', '来源', '分类', '类型', '单据号', '部门/领料人', '货位', '行数', '物资摘要'], rows: detailRows, textCols: [0, 4], numCols: [7], colWidths: [12, 13, 14, 16, 22, 20, 18, 8, 42] }
+      { name: '配送汇总', headers: sumHeaders, rows: sumRows, numCols: isDeskB ? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] : [1, 2, 3, 4, 5, 6, 7, 8, 9], colWidths: isDeskB ? [22, 9, 9, 9, 12, 12, 12, 10, 11, 10, 10] : [22, 9, 9, 11, 12, 12, 10, 11, 10, 10] },
+      { name: '配送明细', headers: ['日期', '来源', '分类', '单据号', '部门/领料人', '货位', '行数', '物资摘要', '备注', '行备注'], rows: detailRows, textCols: [0, 3], numCols: [6], colWidths: [12, 13, 12, 22, 20, 18, 8, 38, 24, 24] }
     ];
     if (selfDetailRows.length) {
       sheets.push({
         name: '自取明细',
-        headers: ['日期', '来源', '单据号', '仓库', '部门/领料人', '编码', '物资名称', '数量', '单位', '货位', '备注'],
-        rows: selfDetailRows, textCols: [0, 2, 5], numCols: [7], colWidths: [12, 12, 20, 12, 18, 14, 24, 9, 7, 14, 26]
+        headers: ['日期', '来源', '单据号', '仓库', '部门/领料人', '编码', '物资名称', '数量', '单位', '货位', '备注', '行备注'],
+        rows: selfDetailRows, textCols: [0, 2, 5], numCols: [7], colWidths: [12, 12, 20, 12, 18, 14, 24, 9, 7, 14, 22, 22]
       });
     }
     if (heldRows.length) {
       sheets.push({
-        name: '请购暂存(不配送)',
-        headers: ['原日期', '来源', '分类', '单据号', '部门', '待回复请购物资', '整单行数'],
-        rows: heldRows, textCols: [0, 3], numCols: [6], colWidths: [12, 12, 14, 22, 18, 32, 10]
+        name: '请购暂扣(不配送)',
+        headers: ['原日期', '来源', '仓库', '分类', '领用部门', '状态', '物资明细'],
+        rows: heldRows, textCols: [0], colWidths: [12, 12, 12, 10, 18, 16, 40]
       });
     }
     if (conflictRows.length) {
@@ -2784,7 +2964,7 @@
     const allDocMap = new Map();
     const stockHitByDate = new Map();
 
-    const pushItem = (src, docNo, date, dept, wh, code, name, qty, unit, loc, rem, res, subComp = '') => {
+    const pushItem = (src, docNo, date, dept, wh, code, name, qty, unit, loc, rem, res, subComp = '', remark = '', lineRemark = '') => {
       if (date) availDatesSet.add(date);
       const catId = (res && typeof res === 'object') ? res.catId : res;
       const catSource = (res && typeof res === 'object') ? (res.source || '') : '';
@@ -2798,7 +2978,9 @@
       }
       const d = allDocMap.get(key);
       d.cats.add(catId);
-      d.items.push({ catId, catLabel: CAT_LABEL_MAP[catId] || catId, catSource, matchedLoc, dept, wh, code, name, qty, unit, loc, rem });
+      const rmk = String(remark || '').trim();
+      const lrmk = String(lineRemark || '').trim();
+      d.items.push({ catId, catLabel: CAT_LABEL_MAP[catId] || catId, catSource, matchedLoc, dept, wh, code, name, qty, unit, loc, rem, remark: rmk, lineRemark: lrmk });
     };
 
     const feedHjf16Self = (srcKey) => {
@@ -2810,12 +2992,14 @@
         const name = String(r[7] || '').trim();
         const unit = String(r[8] || '').trim();
         const qty = r[9];
-        const rem = `${r[10] || ''} ${r[11] || ''}`.trim();
+        const remark = String(r[10] || '').trim();
+        const lineRemark = String(r[11] || '').trim();
+        const rem = `${remark} ${lineRemark}`.trim();
         const loc = String(r[15] || '').trim();
         if (parseQty(qty) < 0 || isFiveGasItem(name, code)) return;
         if (!isDeskB && isDeskAExcludedLoc(loc)) return;
         const docNo = String(r[1] || '').trim() || `NO_DOC_${dt}_${dept}_${idx}`;
-        pushItem(srcKey, docNo, dt, dept, wh, code, name, qty, unit, loc, rem, resolveInbookCategory(srcKey, r));
+        pushItem(srcKey, docNo, dt, dept, wh, code, name, qty, unit, loc, rem, resolveInbookCategory(srcKey, r), '', remark, lineRemark);
       });
     };
 
@@ -2831,11 +3015,13 @@
         const name = String(r[6] || '').trim();
         const unit = String(r[7] || '').trim();
         const qty = r[8];
-        const rem = `${r[9] || ''} ${r[10] || ''}`.trim();
+        const remark = String(r[9] || '').trim();
+        const lineRemark = String(r[10] || '').trim();
+        const rem = `${remark} ${lineRemark}`.trim();
         const loc = String(r[15] || '').trim();
         if (parseQty(qty) < 0 || isFiveGasItem(name, code) || isDeskAExcludedLoc(loc)) return;
         const docNo = String(r[0] || '').trim() || `NO_DOC_${dt}_${dept}_${idx}`;
-        pushItem('ost', docNo, dt, dept, wh, code, name, qty, unit, loc, rem, resolveInbookCategory('ost', r));
+        pushItem('ost', docNo, dt, dept, wh, code, name, qty, unit, loc, rem, resolveInbookCategory('ost', r), '', remark, lineRemark);
       });
     } else {
       (buckets.kps.selfRows || []).forEach((r, idx) => {
@@ -2846,11 +3032,13 @@
         const name = String(r[6] || '').trim();
         const unit = String(r[7] || '').trim();
         const qty = r[8];
-        const rem = `${r[9] || ''} ${r[12] || ''}`.trim();
+        const lineRemark = String(r[9] || '').trim();
+        const remark = String(r[12] || '').trim();
+        const rem = `${lineRemark} ${remark}`.trim();
         const loc = String(r[13] || '').trim();
         if (parseQty(qty) < 0 || isFiveGasItem(name, code)) return;
         const docNo = String(r[0] || '').trim() || `NO_DOC_${dt}_${dept}_${idx}`;
-        pushItem('kps', docNo, dt, dept, wh, code, name, qty, unit, loc, rem, resolveInbookCategory('kps', r));
+        pushItem('kps', docNo, dt, dept, wh, code, name, qty, unit, loc, rem, resolveInbookCategory('kps', r), '', remark, lineRemark);
       });
       feedHjf16Self('bjl');
       feedHjf16Self('ckm');
@@ -2869,7 +3057,8 @@
       const subComp = inferOffbookSubComp(it, isDeskB);
       const deptKey = normalizeOffbookDeptKey(it.deptPerson);
       const groupDocKey = `${it.isoDate}|${subComp}|${deptKey}|${res.catId}`;
-      pushItem('offbook', groupDocKey, it.isoDate, deptKey, '不在帐', it.code, it.name, it.qty, it.unit, it.loc, it.remark || '自取', res, subComp);
+      const offRemark = String(it.remark || '').trim() || '自取';
+      pushItem('offbook', groupDocKey, it.isoDate, deptKey, '不在帐', it.code, it.name, it.qty, it.unit, it.loc, offRemark, res, subComp, offRemark, '');
     });
 
     return { allDocMap, availDatesSet, stockHitByDate };
@@ -2993,11 +3182,14 @@
       ? ['合计', sum.totals.kps || 0, sum.totals.bjl || 0, sum.totals.ckm || 0, toc.kps || 0, toc.bjl || 0, toc.ckm || 0, sum.totals.total]
       : ['合计', sum.totals.hjf, sum.totals.ost, sum.totals.ost_vnext || 0, toc.hjf || 0, toc.ost || 0, sum.totals.total]);
 
+    const uniqJoin = (arr, fn) => Array.from(new Set(arr.map(fn).map(v => String(v || '').trim()).filter(Boolean))).join(' / ');
     const detailRows = [];
     sum.validDocs.forEach(d => {
       const names = d.items.map(x => `${x.name || x.code}×${x.qty}${x.unit || ''}`).join('；');
-      const locs = Array.from(new Set(d.items.map(x => x.loc).filter(Boolean))).join(' / ');
-      detailRows.push([d.date, formatDocSourceLabel(d), d.catLabel, d.docNo, d.dept, locs, d.items.length, names]);
+      const locs = uniqJoin(d.items, x => x.loc);
+      const remarks = uniqJoin(d.items, x => x.remark !== undefined ? x.remark : x.rem);
+      const lineRemarks = uniqJoin(d.items, x => x.lineRemark);
+      detailRows.push([d.date, formatDocSourceLabel(d), d.catLabel, d.docNo, d.dept, locs, d.items.length, names, remarks, lineRemarks]);
     });
 
     const conflictRows = [];
@@ -3016,7 +3208,7 @@
       : ['分类', 'HJF', 'OST', 'OST(新)', '不在帐-HJF', '不在帐-OST', '合计'];
     const sheets = [
       { name: '自取汇总', headers: sumHeaders, rows: sumRows, numCols: isDeskB ? [1, 2, 3, 4, 5, 6, 7] : [1, 2, 3, 4, 5, 6], colWidths: isDeskB ? [22, 9, 9, 9, 12, 12, 12, 10] : [22, 9, 9, 11, 12, 12, 10] },
-      { name: '自取明细', headers: ['日期', '来源', '分类', '单据号', '部门/领料人', '货位', '行数', '物资摘要'], rows: detailRows, textCols: [0, 3], numCols: [6], colWidths: [12, 13, 14, 22, 20, 18, 8, 42] }
+      { name: '自取明细', headers: ['日期', '来源', '分类', '单据号', '部门/领料人', '货位', '行数', '物资摘要', '备注', '行备注'], rows: detailRows, textCols: [0, 3], numCols: [6], colWidths: [12, 13, 12, 22, 20, 18, 8, 38, 24, 24] }
     ];
     if (conflictRows.length) {
       sheets.push({
@@ -3177,11 +3369,12 @@
           { k: 'off_ost', lbl: '不在帐-OST' }
         ];
       const qLower = (delivState.searchQ || '').trim().toLowerCase();
+      const uniqJoin = (arr, fn) => Array.from(new Set(arr.map(fn).map(v => String(v || '').trim()).filter(Boolean))).join(' / ');
       const filteredDocs = catDocsBase
         .filter(d => docMatchesSrc(d, delivState.activeSrc))
         .filter(d => {
           if (!qLower) return true;
-          return `${formatDocSourceLabel(d)} ${d.docNo} ${d.dept} ${d.catLabel} ${d.items.map(x => `${x.code} ${x.name} ${x.loc}`).join(' ')}`.toLowerCase().includes(qLower);
+          return `${formatDocSourceLabel(d)} ${d.docNo} ${d.dept} ${d.catLabel} ${d.items.map(x => `${x.code} ${x.name} ${x.loc} ${x.remark || ''} ${x.lineRemark || ''}`).join(' ')}`.toLowerCase().includes(qLower);
         });
       const docRows = filteredDocs.map(d => [
         d.date,
@@ -3189,12 +3382,23 @@
         d.catLabel,
         d.docNo,
         d.dept,
-        Array.from(new Set(d.items.map(x => x.catSource === '现存量' ? `${x.loc || '-'}[现存量→${x.matchedLoc}]` : x.loc).filter(Boolean))).join(' / '),
+        uniqJoin(d.items, x => x.catSource === '现存量' ? `${x.loc || '-'}[现存量→${x.matchedLoc}]` : x.loc),
         d.items.length,
-        d.items.map(x => `${x.name || x.code}×${x.qty}${x.unit || ''}`).join('；')
+        d.items.map(x => `${x.name || x.code}×${x.qty}${x.unit || ''}`).join('；'),
+        uniqJoin(d.items, x => x.remark !== undefined ? x.remark : x.rem),
+        uniqJoin(d.items, x => x.lineRemark)
       ]);
+      const fmtCellNet = (netVal, carryVal, holdVal) => {
+        let h = fmtRegPlusCarryHtml(netVal || 0, carryVal || 0);
+        if (holdVal > 0) h += `<span style="margin-left:3px;font-size:10.5px;color:#b45309;font-weight:700;">−${holdVal}</span>`;
+        return h;
+      };
+      const prHeldSlips = sum.prHeldSlips || [];
+      const prCarrySlips = sum.prCarrySlips || [];
+      const prOverdueSlips = sum.prOverduePendingSlips || [];
+      const prSplitSlips = sum.prSplitPendingSlips || [];
       const recentPrActions = ((prState.byDesk[delivState.deskGroup] || {}).recentActions || []).slice(0, 6);
-      const showPrPanel = sum.heldDocs.length || sum.unmatchedPendingPrs.length || sum.rejectedDropped.length || sum.otherHeldCount || recentPrActions.length;
+      const showPrPanel = prHeldSlips.length || prCarrySlips.length || prOverdueSlips.length || prSplitSlips.length || recentPrActions.length;
       const cellActStyle = (catId, sKey) => (delivState.activeCat === catId && delivState.activeSrc === sKey)
         ? 'background:#dbeafe;font-weight:800;box-shadow:inset 0 0 0 1.5px #2563eb;'
         : '';
@@ -3202,8 +3406,28 @@
       const activeSrcLabelMap = {
         hjf_all: 'HJF合计', ost_all: 'OST合计', kps_all: 'KPS合计', bjl_all: 'BJL合计', ckm_all: 'CKM合计', offbook: '不在帐合计'
       };
+      const prSlipMapByKey = new Map();
+      [...prHeldSlips, ...prOverdueSlips, ...prSplitSlips].forEach(s => { if (s && s.slipKey) prSlipMapByKey.set(s.slipKey, s); });
+      const renderSlipItemChips = (items, showStatus = true) => items.map(it => {
+        const isApp = it.status === 'approved';
+        const bg = isApp ? '#ecfdf5' : '#fef3c7';
+        const bd = isApp ? '#a7f3d0' : '#fcd34d';
+        const fg = isApp ? '#065f46' : '#92400e';
+        const tag = showStatus ? (isApp ? '已同意' : '待同意') : '';
+        return `<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin:2px 0;">
+          ${tag ? `<span style="padding:0 5px;border-radius:4px;background:${bg};border:1px solid ${bd};color:${fg};font-size:10.5px;font-weight:700;">${tag}</span>` : ''}
+          <span style="font-weight:600;">${U.escHtml(it.code || '')} ${U.escHtml(it.name || '')}</span>
+          ${it.qty ? `<span style="color:#64748b;">×${U.escHtml(it.qty)}${U.escHtml(it.unit || '')}</span>` : ''}
+          ${!isApp ? `<button type="button" class="btn btn-success d-pr-approve" data-src="${U.escHtml(it.src)}" data-prkey="${U.escHtml(it.prKey)}" style="font-size:10.5px;padding:0 6px;height:20px;">✔ 同意</button><button type="button" class="btn btn-danger d-pr-reject" data-src="${U.escHtml(it.src)}" data-prkey="${U.escHtml(it.prKey)}" style="font-size:10.5px;padding:0 6px;height:20px;">✕ 拒绝</button>` : ''}
+        </div>`;
+      }).join('');
 
       root.innerHTML = `
+        <style>
+          .m1-detail-tbl { overflow-x: auto; }
+          .m1-detail-tbl table { width: 100%; font-size: 12px; table-layout: auto; }
+          .m1-detail-tbl th, .m1-detail-tbl td { padding: 5px 7px; vertical-align: top; }
+        </style>
         <div class="panel">
           <div class="panel-title">
             ${tabsHtml}
@@ -3232,9 +3456,9 @@
           ` : ''}
 
           <div class="kpi-grid">
-            <div class="kpi-card blue" data-dkpi-src="ALL" style="cursor:pointer;"><div class="kpi-label">${isDeskB ? 'B岗总配送单数' : 'A岗总配送单数'}</div><div class="kpi-val">${fmtRegPlusCarryHtml(sum.totals.total, sum.totals.carryover)}${sum.heldDocs.length ? `<span style="font-size:12px;color:#b45309;font-weight:700;margin-left:6px;">暂存 ${sum.heldDocs.length}</span>` : ''}</div></div>
-            <div class="kpi-card" data-dkpi-src="${isDeskB ? 'kps_all' : 'hjf_all'}" style="cursor:pointer;${(delivState.activeSrc === (isDeskB ? 'kps_all' : 'hjf_all')) ? 'box-shadow:inset 0 0 0 2px #2563eb;' : ''}"><div class="kpi-label">${isDeskB ? 'KPS (在账 / 不在帐)' : 'HJF (在账 / 不在帐)'}</div><div class="kpi-val">${isDeskB ? `${fmtRegPlusCarryHtml(sum.totals.kps || 0, sum.totals.carryBySrc.kps || 0)} / ${toc.kps || 0}` : `${fmtRegPlusCarryHtml(sum.totals.hjf, sum.totals.carryBySrc.hjf || 0)} / ${toc.hjf || 0}`}</div></div>
-            <div class="kpi-card green" data-dkpi-src="${isDeskB ? 'bjl_all' : 'ost_all'}" style="cursor:pointer;${(delivState.activeSrc === (isDeskB ? 'bjl_all' : 'ost_all')) ? 'box-shadow:inset 0 0 0 2px #16a34a;' : ''}"><div class="kpi-label">${isDeskB ? 'BJL / CKM (在账 / 不在帐)' : 'OST (在账 / 新 / 不在帐)'}</div><div class="kpi-val">${isDeskB ? `${(sum.totals.bjl || 0) + (sum.totals.ckm || 0)} / ${(toc.bjl || 0) + (toc.ckm || 0)}` : `${fmtRegPlusCarryHtml(sum.totals.ost, sum.totals.carryBySrc.ost || 0)} / ${fmtRegPlusCarryHtml(sum.totals.ost_vnext || 0, sum.totals.carryBySrc.ost_vnext || 0)} / ${toc.ost || 0}`}</div></div>
+            <div class="kpi-card blue" data-dkpi-src="ALL" style="cursor:pointer;"><div class="kpi-label">${isDeskB ? 'B岗总配送单数' : 'A岗总配送单数'}</div><div class="kpi-val">${fmtRegPlusCarryHtml(sum.totals.total, sum.totals.carryover)}${sum.totals.prHold ? `<span style="font-size:11.5px;color:#b45309;font-weight:700;margin-left:6px;">原${sum.totals.rawTotal} −${sum.totals.prHold}</span>` : ''}</div></div>
+            <div class="kpi-card" data-dkpi-src="${isDeskB ? 'kps_all' : 'hjf_all'}" style="cursor:pointer;${(delivState.activeSrc === (isDeskB ? 'kps_all' : 'hjf_all')) ? 'box-shadow:inset 0 0 0 2px #2563eb;' : ''}"><div class="kpi-label">${isDeskB ? 'KPS (在账 / 不在帐)' : 'HJF (在账 / 不在帐)'}</div><div class="kpi-val">${isDeskB ? `${fmtCellNet(sum.totals.kps, sum.totals.carryBySrc.kps, sum.totals.prHoldBySrc.kps)} / ${toc.kps || 0}` : `${fmtCellNet(sum.totals.hjf, sum.totals.carryBySrc.hjf, sum.totals.prHoldBySrc.hjf)} / ${toc.hjf || 0}`}</div></div>
+            <div class="kpi-card green" data-dkpi-src="${isDeskB ? 'bjl_all' : 'ost_all'}" style="cursor:pointer;${(delivState.activeSrc === (isDeskB ? 'bjl_all' : 'ost_all')) ? 'box-shadow:inset 0 0 0 2px #16a34a;' : ''}"><div class="kpi-label">${isDeskB ? 'BJL / CKM (在账 / 不在帐)' : 'OST (在账 / 新 / 不在帐)'}</div><div class="kpi-val">${isDeskB ? `${(sum.totals.bjl || 0) + (sum.totals.ckm || 0)} / ${(toc.bjl || 0) + (toc.ckm || 0)}` : `${fmtRegPlusCarryHtml(sum.totals.ost, sum.totals.carryBySrc.ost || 0)} / ${fmtCellNet(sum.totals.ost_vnext, sum.totals.carryBySrc.ost_vnext, sum.totals.prHoldBySrc.ost_vnext)} / ${toc.ost || 0}`}</div></div>
             <div class="kpi-card ${sum.conflicts.length ? 'red' : ''}" data-dkpi-src="offbook" style="cursor:pointer;${delivState.activeSrc === 'offbook' ? 'box-shadow:inset 0 0 0 2px #d97706;' : ''}"><div class="kpi-label">不在帐单 / 自取</div><div class="kpi-val">${sum.totals.offbook} / <span id="d-jump-self" style="color:#0f766e;text-decoration:underline;cursor:pointer;">${(sum.selfItems || []).length}</span>${sum.conflicts.length ? ` ⚠️${sum.conflicts.length}` : ''}</div></div>
           </div>
 
@@ -3244,20 +3468,20 @@
                 <tr>
                   <th style="text-align:left;cursor:pointer;" data-dcat="ALL" data-dsrc="ALL">分类</th>
                   ${isDeskB ? `
-                    <th style="width:76px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="kps">KPS</th>
-                    <th style="width:76px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="bjl">BJL</th>
-                    <th style="width:76px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="ckm">CKM</th>
-                    <th style="width:94px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="off_kps">不在帐-KPS</th>
-                    <th style="width:94px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="off_bjl">不在帐-BJL</th>
-                    <th style="width:94px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="off_ckm">不在帐-CKM</th>
+                    <th style="width:86px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="kps">KPS</th>
+                    <th style="width:72px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="bjl">BJL</th>
+                    <th style="width:72px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="ckm">CKM</th>
+                    <th style="width:92px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="off_kps">不在帐-KPS</th>
+                    <th style="width:92px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="off_bjl">不在帐-BJL</th>
+                    <th style="width:92px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="off_ckm">不在帐-CKM</th>
                   ` : `
-                    <th style="width:82px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="hjf">HJF</th>
-                    <th style="width:82px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="ost">OST</th>
-                    <th style="width:86px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="ost_vnext">OST(新)</th>
-                    <th style="width:96px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="off_hjf">不在帐-HJF</th>
-                    <th style="width:96px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="off_ost">不在帐-OST</th>
+                    <th style="width:92px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="hjf">HJF</th>
+                    <th style="width:78px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="ost">OST</th>
+                    <th style="width:92px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="ost_vnext">OST(新)</th>
+                    <th style="width:94px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="off_hjf">不在帐-HJF</th>
+                    <th style="width:94px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="off_ost">不在帐-OST</th>
                   `}
-                  <th style="width:84px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="ALL">合计</th>
+                  <th style="width:96px;text-align:center;cursor:pointer;" data-dcat="ALL" data-dsrc="ALL">合计</th>
                 </tr>
               </thead>
               <tbody>
@@ -3268,39 +3492,39 @@
                   return `<tr style="${active ? 'background:#eff6ff;font-weight:700;' : ''}">
                     <td data-dcat="${c.id}" data-dsrc="ALL" style="cursor:pointer;">${U.escHtml(c.label)}</td>
                     ${isDeskB ? `
-                      <td data-dcat="${c.id}" data-dsrc="kps" style="text-align:center;cursor:pointer;${cellActStyle(c.id, 'kps')}">${fmtRegPlusCarryHtml(s.kps || 0, s.carryBySrc.kps || 0)}</td>
+                      <td data-dcat="${c.id}" data-dsrc="kps" style="text-align:center;cursor:pointer;${cellActStyle(c.id, 'kps')}">${fmtCellNet(s.kps, s.carryBySrc.kps, s.prHoldBySrc.kps)}</td>
                       <td data-dcat="${c.id}" data-dsrc="bjl" style="text-align:center;cursor:pointer;${cellActStyle(c.id, 'bjl')}">${fmtRegPlusCarryHtml(s.bjl || 0, s.carryBySrc.bjl || 0)}</td>
                       <td data-dcat="${c.id}" data-dsrc="ckm" style="text-align:center;cursor:pointer;${cellActStyle(c.id, 'ckm')}">${fmtRegPlusCarryHtml(s.ckm || 0, s.carryBySrc.ckm || 0)}</td>
                       <td data-dcat="${c.id}" data-dsrc="off_kps" style="text-align:center;cursor:pointer;${cellActStyle(c.id, 'off_kps')}">${oc.kps || 0}</td>
                       <td data-dcat="${c.id}" data-dsrc="off_bjl" style="text-align:center;cursor:pointer;${cellActStyle(c.id, 'off_bjl')}">${oc.bjl || 0}</td>
                       <td data-dcat="${c.id}" data-dsrc="off_ckm" style="text-align:center;cursor:pointer;${cellActStyle(c.id, 'off_ckm')}">${oc.ckm || 0}</td>
                     ` : `
-                      <td data-dcat="${c.id}" data-dsrc="hjf" style="text-align:center;cursor:pointer;${cellActStyle(c.id, 'hjf')}">${fmtRegPlusCarryHtml(s.hjf, s.carryBySrc.hjf || 0)}</td>
+                      <td data-dcat="${c.id}" data-dsrc="hjf" style="text-align:center;cursor:pointer;${cellActStyle(c.id, 'hjf')}">${fmtCellNet(s.hjf, s.carryBySrc.hjf, s.prHoldBySrc.hjf)}</td>
                       <td data-dcat="${c.id}" data-dsrc="ost" style="text-align:center;cursor:pointer;${cellActStyle(c.id, 'ost')}">${fmtRegPlusCarryHtml(s.ost, s.carryBySrc.ost || 0)}</td>
-                      <td data-dcat="${c.id}" data-dsrc="ost_vnext" style="text-align:center;cursor:pointer;${cellActStyle(c.id, 'ost_vnext')}">${fmtRegPlusCarryHtml(s.ost_vnext || 0, s.carryBySrc.ost_vnext || 0)}</td>
+                      <td data-dcat="${c.id}" data-dsrc="ost_vnext" style="text-align:center;cursor:pointer;${cellActStyle(c.id, 'ost_vnext')}">${fmtCellNet(s.ost_vnext, s.carryBySrc.ost_vnext, s.prHoldBySrc.ost_vnext)}</td>
                       <td data-dcat="${c.id}" data-dsrc="off_hjf" style="text-align:center;cursor:pointer;${cellActStyle(c.id, 'off_hjf')}">${oc.hjf || 0}</td>
                       <td data-dcat="${c.id}" data-dsrc="off_ost" style="text-align:center;cursor:pointer;${cellActStyle(c.id, 'off_ost')}">${oc.ost || 0}</td>
                     `}
-                    <td data-dcat="${c.id}" data-dsrc="ALL" style="text-align:center;font-weight:700;color:#1d4ed8;cursor:pointer;${cellActStyle(c.id, 'ALL')}">${fmtRegPlusCarryHtml(s.total, s.carryover)}</td>
+                    <td data-dcat="${c.id}" data-dsrc="ALL" style="text-align:center;font-weight:700;color:#1d4ed8;cursor:pointer;${cellActStyle(c.id, 'ALL')}">${fmtCellNet(s.total, s.carryover, s.prHold)}</td>
                   </tr>`;
                 }).join('')}
                 <tr style="background:#f8fafc;font-weight:800;">
-                  <td data-dcat="ALL" data-dsrc="ALL" style="cursor:pointer;">合计（去重单据号）</td>
+                  <td data-dcat="ALL" data-dsrc="ALL" style="cursor:pointer;">合计（净配送）</td>
                   ${isDeskB ? `
-                    <td data-dcat="ALL" data-dsrc="kps" style="text-align:center;cursor:pointer;${cellActStyle('ALL', 'kps')}">${fmtRegPlusCarryHtml(sum.totals.kps || 0, sum.totals.carryBySrc.kps || 0)}</td>
+                    <td data-dcat="ALL" data-dsrc="kps" style="text-align:center;cursor:pointer;${cellActStyle('ALL', 'kps')}">${fmtCellNet(sum.totals.kps, sum.totals.carryBySrc.kps, sum.totals.prHoldBySrc.kps)}</td>
                     <td data-dcat="ALL" data-dsrc="bjl" style="text-align:center;cursor:pointer;${cellActStyle('ALL', 'bjl')}">${fmtRegPlusCarryHtml(sum.totals.bjl || 0, sum.totals.carryBySrc.bjl || 0)}</td>
                     <td data-dcat="ALL" data-dsrc="ckm" style="text-align:center;cursor:pointer;${cellActStyle('ALL', 'ckm')}">${fmtRegPlusCarryHtml(sum.totals.ckm || 0, sum.totals.carryBySrc.ckm || 0)}</td>
                     <td data-dcat="ALL" data-dsrc="off_kps" style="text-align:center;cursor:pointer;${cellActStyle('ALL', 'off_kps')}">${toc.kps || 0}</td>
                     <td data-dcat="ALL" data-dsrc="off_bjl" style="text-align:center;cursor:pointer;${cellActStyle('ALL', 'off_bjl')}">${toc.bjl || 0}</td>
                     <td data-dcat="ALL" data-dsrc="off_ckm" style="text-align:center;cursor:pointer;${cellActStyle('ALL', 'off_ckm')}">${toc.ckm || 0}</td>
                   ` : `
-                    <td data-dcat="ALL" data-dsrc="hjf" style="text-align:center;cursor:pointer;${cellActStyle('ALL', 'hjf')}">${fmtRegPlusCarryHtml(sum.totals.hjf, sum.totals.carryBySrc.hjf || 0)}</td>
+                    <td data-dcat="ALL" data-dsrc="hjf" style="text-align:center;cursor:pointer;${cellActStyle('ALL', 'hjf')}">${fmtCellNet(sum.totals.hjf, sum.totals.carryBySrc.hjf, sum.totals.prHoldBySrc.hjf)}</td>
                     <td data-dcat="ALL" data-dsrc="ost" style="text-align:center;cursor:pointer;${cellActStyle('ALL', 'ost')}">${fmtRegPlusCarryHtml(sum.totals.ost, sum.totals.carryBySrc.ost || 0)}</td>
-                    <td data-dcat="ALL" data-dsrc="ost_vnext" style="text-align:center;cursor:pointer;${cellActStyle('ALL', 'ost_vnext')}">${fmtRegPlusCarryHtml(sum.totals.ost_vnext || 0, sum.totals.carryBySrc.ost_vnext || 0)}</td>
+                    <td data-dcat="ALL" data-dsrc="ost_vnext" style="text-align:center;cursor:pointer;${cellActStyle('ALL', 'ost_vnext')}">${fmtCellNet(sum.totals.ost_vnext, sum.totals.carryBySrc.ost_vnext, sum.totals.prHoldBySrc.ost_vnext)}</td>
                     <td data-dcat="ALL" data-dsrc="off_hjf" style="text-align:center;cursor:pointer;${cellActStyle('ALL', 'off_hjf')}">${toc.hjf || 0}</td>
                     <td data-dcat="ALL" data-dsrc="off_ost" style="text-align:center;cursor:pointer;${cellActStyle('ALL', 'off_ost')}">${toc.ost || 0}</td>
                   `}
-                  <td data-dcat="ALL" data-dsrc="ALL" style="text-align:center;color:#0f766e;cursor:pointer;${cellActStyle('ALL', 'ALL')}">${fmtRegPlusCarryHtml(sum.totals.total, sum.totals.carryover)}</td>
+                  <td data-dcat="ALL" data-dsrc="ALL" style="text-align:center;color:#0f766e;cursor:pointer;${cellActStyle('ALL', 'ALL')}">${fmtCellNet(sum.totals.total, sum.totals.carryover, sum.totals.prHold)}</td>
                 </tr>
               </tbody>
             </table>
@@ -3310,44 +3534,39 @@
         ${showPrPanel ? `
           <div class="panel" style="border:1.5px solid #fcd34d;background:#fffbeb;">
             <div class="panel-title" style="color:#92400e;">
-              <span>⏸️ 请购暂存（当天不配送）· ${sum.heldDocs.length} 单</span>
-              ${sum.otherHeldCount > 0 ? `<button class="btn" id="d-pr-show-all" style="font-size:11.5px;padding:2px 8px;">其它日期暂存 ${sum.otherHeldCount} 单</button>` : ''}
+              <span>⏸️ 请购暂扣（仓+货位）· 当日 −${prHeldSlips.length}${prCarrySlips.length ? ` ｜ 补送 +${prCarrySlips.length}` : ''}</span>
+              ${prOverdueSlips.length > 0 ? `<button type="button" class="btn" id="d-pr-show-all" style="font-size:11.5px;padding:2px 8px;">查看全部日期</button>` : ''}
             </div>
-            ${sum.heldDocs.length ? `
+            ${prHeldSlips.length ? `
               <div style="overflow-x:auto;">
                 <table class="data-table" style="width:100%;font-size:12px;background:#fff;">
                   <thead>
                     <tr>
-                      <th style="width:90px;">原日期</th>
-                      <th style="width:76px;">来源</th>
-                      <th style="width:76px;">分类</th>
-                      <th style="width:140px;">单据号</th>
-                      <th style="width:110px;">部门</th>
-                      <th style="text-align:left;">待回复请购物资</th>
+                      <th style="width:88px;">业务日期</th>
+                      <th style="width:72px;">来源</th>
+                      <th style="width:118px;">仓库 · 分类</th>
+                      <th style="width:112px;">领用部门</th>
+                      <th style="text-align:left;">物资明细</th>
+                      <th style="width:205px;">操作</th>
                     </tr>
                   </thead>
                   <tbody>
-                    ${sum.heldDocs.map(h => {
-                      const pendings = h.bindings.filter(b => b.status === 'pending');
-                      const isCrossDay = /^\d{4}-\d{2}-\d{2}$/.test(h.origDate || '') && h.origDate < getLocalTodayIso();
+                    ${prHeldSlips.map(h => {
+                      const isCross = /^\d{4}-\d{2}-\d{2}$/.test(h.prDate || '') && h.prDate < getLocalTodayIso();
                       return `<tr>
-                        <td style="text-align:center;">${U.escHtml(h.origDate)}</td>
-                        <td style="text-align:center;">${U.escHtml(h.src.toUpperCase())}</td>
-                        <td style="text-align:center;">${U.escHtml(h.catLabel || '-')}</td>
-                        <td style="font-weight:700;">${U.escHtml(h.docNo)}</td>
-                        <td>${U.escHtml(h.dept)}</td>
-                        <td>
-                          ${pendings.map(b => {
-                            const meta = b.pr || b.binding;
-                            return `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:2px 0;">
-                              <span style="font-weight:600;">${U.escHtml(meta.code || '')} ${U.escHtml(meta.name || '')}</span>
-                              ${meta.qty ? `<span style="color:#64748b;">×${U.escHtml(meta.qty)}${U.escHtml(meta.unit || '')}</span>` : ''}
-                              ${isCrossDay ? `<button class="btn d-pr-approve" data-src="${U.escHtml(b.binding.src)}" data-prkey="${U.escHtml(b.binding.prKey)}" data-rdate="${U.escHtml(h.origDate)}" style="font-size:11px;padding:1px 7px;background:#d97706;color:#fff;border-color:#d97706;">✔ 算${U.escHtml(h.origDate.slice(5))}</button>` : ''}
-                              <button class="btn btn-success d-pr-approve" data-src="${U.escHtml(b.binding.src)}" data-prkey="${U.escHtml(b.binding.prKey)}" style="font-size:11px;padding:1px 7px;">✔ 同意</button>
-                              <button class="btn btn-danger d-pr-reject" data-src="${U.escHtml(b.binding.src)}" data-prkey="${U.escHtml(b.binding.prKey)}" style="font-size:11px;padding:1px 7px;">✕ 拒绝</button>
-                              <button class="btn d-pr-unbind" data-dockey="${U.escHtml(h.docKey)}" data-prkey="${U.escHtml(b.binding.prKey)}" style="font-size:11px;padding:1px 7px;">解绑</button>
-                            </div>`;
-                          }).join('')}
+                        <td style="text-align:center;font-family:monospace;">${U.escHtml(h.prDate || '-')}</td>
+                        <td style="text-align:center;">${U.escHtml(h.srcLabel || h.src.toUpperCase())}</td>
+                        <td style="text-align:center;font-weight:700;color:#1d4ed8;">${U.escHtml(`${h.baseWh} · ${h.catLabel}`)}</td>
+                        <td style="font-weight:600;">${U.escHtml(h.dept)}</td>
+                        <td>${renderSlipItemChips(h.items, true)}</td>
+                        <td style="white-space:nowrap;">
+                          ${h.status === 'deferred'
+                            ? `<span style="padding:2px 6px;border-radius:5px;background:#fef3c7;color:#92400e;font-size:11px;font-weight:700;">已延至 ${U.escHtml((h.deferredToDate || '').slice(5))}</span> ${h.approvedItems.map(it => `<button type="button" class="btn d-pr-revert" data-src="${U.escHtml(it.src)}" data-prkey="${U.escHtml(it.prKey)}" style="font-size:10.5px;padding:0 6px;height:20px;">↩ 撤回</button>`).join('')}`
+                            : `<div style="display:flex;gap:4px;flex-wrap:wrap;">
+                                ${isCross ? `<button type="button" class="btn d-pr-approve-slip" data-slip="${U.escHtml(h.slipKey)}" data-rdate="${U.escHtml(h.prDate)}" style="font-size:10.5px;padding:0 6px;height:22px;background:#d97706;color:#fff;border-color:#d97706;">✔ 算${U.escHtml(h.prDate.slice(5))}</button>` : ''}
+                                ${h.pendingItems.length > 1 ? `<button type="button" class="btn btn-success d-pr-approve-slip" data-slip="${U.escHtml(h.slipKey)}" style="font-size:10.5px;padding:0 6px;height:22px;">✔ 整单同意</button>` : ''}
+                                ${h.canSplit ? `<button type="button" class="btn d-pr-split" data-slip="${U.escHtml(h.slipKey)}" style="font-size:10.5px;padding:0 6px;height:22px;border-color:#2563eb;color:#1d4ed8;">✂ 分开配送</button>` : ''}
+                              </div>`}
                         </td>
                       </tr>`;
                     }).join('')}
@@ -3355,57 +3574,59 @@
                 </table>
               </div>
             ` : ''}
-            ${sum.unmatchedPendingPrs.length ? `
-              <div style="margin-top:8px;">
-                <div style="font-weight:700;font-size:12px;color:#92400e;margin-bottom:4px;">待关联请购 · ${sum.unmatchedPendingPrs.length} 项</div>
+            ${prCarrySlips.length ? `
+              <div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px;">
+                <span style="font-weight:700;color:#065f46;">当日补送 (+${prCarrySlips.length})：</span>
+                ${prCarrySlips.map(ev => `<span style="display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:6px;background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;">
+                  <span>${U.escHtml(ev.srcLabel)} · ${U.escHtml(ev.baseWh)}·${U.escHtml(ev.catLabel)} · ${U.escHtml(ev.dept)} (${U.escHtml((ev.carryFromDate || '').slice(5))}→${U.escHtml((ev.effectiveDate || '').slice(5))})</span>
+                  ${ev.approvedItems.slice(0, 1).map(it => `<button type="button" class="btn d-pr-revert" data-src="${U.escHtml(it.src)}" data-prkey="${U.escHtml(it.prKey)}" style="font-size:10.5px;padding:0 5px;height:19px;">↩ 撤回</button>`).join('')}
+                </span>`).join('')}
+              </div>
+            ` : ''}
+            ${prOverdueSlips.length ? `
+              <div style="margin-top:8px;padding-top:8px;border-top:1px dashed #fcd34d;">
+                <div style="font-weight:700;font-size:12px;color:#92400e;margin-bottom:4px;">往期未回复（不扣当前日期）· ${prOverdueSlips.length} 单</div>
                 <div style="overflow-x:auto;">
                   <table class="data-table" style="width:100%;font-size:12px;background:#fff;">
-                    <thead>
-                      <tr>
-                        <th style="width:90px;">请购日期</th>
-                        <th style="width:76px;">来源</th>
-                        <th style="width:110px;">部门</th>
-                        <th style="width:110px;">编码</th>
-                        <th style="text-align:left;">物资名称</th>
-                        <th style="width:320px;text-align:left;">候选单据</th>
-                        <th style="width:230px;">操作</th>
-                      </tr>
-                    </thead>
                     <tbody>
-                      ${sum.unmatchedPendingPrs.map(({ pr, candidates }) => {
-                        const isPrCross = /^\d{4}-\d{2}-\d{2}$/.test(pr.prDate || '') && pr.prDate < getLocalTodayIso();
-                        return `<tr>
-                        <td style="text-align:center;">${U.escHtml(pr.prDate || '-')}</td>
-                        <td style="text-align:center;">${U.escHtml(pr.src.toUpperCase())}</td>
-                        <td>${U.escHtml(pr.dept)}</td>
-                        <td>${U.escHtml(pr.code || '-')}</td>
-                        <td>${U.escHtml(pr.name)}</td>
-                        <td>
-                          ${candidates.length ? `<select class="d-pr-cand" data-prkey="${U.escHtml(pr.prKey)}" style="height:26px;max-width:300px;border:1px solid #cbd5e1;border-radius:6px;padding:0 6px;font-size:11.5px;">
-                            ${candidates.map(d => `<option value="${U.escHtml(`${d.src}|${d.docNo}`)}">${U.escHtml(`${d.date} | ${d.docNo} | ${d.dept} | ${d.items.length}行`)}</option>`).join('')}
-                          </select>` : '<span style="color:#94a3b8;">无候选</span>'}
+                      ${prOverdueSlips.map(h => `<tr>
+                        <td style="width:88px;text-align:center;font-family:monospace;">${U.escHtml(h.prDate || '-')}</td>
+                        <td style="width:72px;text-align:center;">${U.escHtml(h.srcLabel || h.src.toUpperCase())}</td>
+                        <td style="width:118px;text-align:center;font-weight:700;color:#1d4ed8;">${U.escHtml(`${h.baseWh} · ${h.catLabel}`)}</td>
+                        <td style="width:112px;font-weight:600;">${U.escHtml(h.dept)}</td>
+                        <td>${renderSlipItemChips(h.items, true)}</td>
+                        <td style="width:195px;white-space:nowrap;">
+                          <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                            <button type="button" class="btn d-pr-approve-slip" data-slip="${U.escHtml(h.slipKey)}" data-rdate="${U.escHtml(h.prDate)}" style="font-size:10.5px;padding:0 6px;height:22px;background:#d97706;color:#fff;border-color:#d97706;">✔ 算${U.escHtml((h.prDate || '').slice(5))}</button>
+                            <button type="button" class="btn btn-success d-pr-approve-slip" data-slip="${U.escHtml(h.slipKey)}" style="font-size:10.5px;padding:0 6px;height:22px;">✔ 今天同意</button>
+                            ${h.canSplit ? `<button type="button" class="btn d-pr-split" data-slip="${U.escHtml(h.slipKey)}" style="font-size:10.5px;padding:0 6px;height:22px;border-color:#2563eb;color:#1d4ed8;">✂ 分开配送</button>` : ''}
+                          </div>
                         </td>
-                        <td style="white-space:nowrap;">
-                          ${candidates.length ? `<button class="btn btn-primary d-pr-bind" data-prkey="${U.escHtml(pr.prKey)}" style="font-size:11px;padding:1px 7px;">🔗 绑定</button>` : ''}
-                          ${isPrCross ? `<button class="btn d-pr-approve" data-src="${U.escHtml(pr.src)}" data-prkey="${U.escHtml(pr.prKey)}" data-rdate="${U.escHtml(pr.prDate)}" style="font-size:11px;padding:1px 7px;background:#d97706;color:#fff;border-color:#d97706;">✔ 算${U.escHtml(pr.prDate.slice(5))}</button>` : ''}
-                          <button class="btn btn-success d-pr-approve" data-src="${U.escHtml(pr.src)}" data-prkey="${U.escHtml(pr.prKey)}" style="font-size:11px;padding:1px 7px;">✔ 同意</button>
-                          <button class="btn btn-danger d-pr-reject" data-src="${U.escHtml(pr.src)}" data-prkey="${U.escHtml(pr.prKey)}" style="font-size:11px;padding:1px 7px;">✕ 拒绝</button>
-                        </td>
-                      </tr>`; }).join('')}
+                      </tr>`).join('')}
                     </tbody>
                   </table>
                 </div>
               </div>
             ` : ''}
-            ${sum.rejectedDropped.length ? `
-              <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px;color:#64748b;">
-                <span>已拒剔除：</span>
-                ${sum.rejectedDropped.map(r => `
-                  <span style="display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:6px;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;">
-                    <span>[${U.escHtml(r.src.toUpperCase())}] ${U.escHtml(r.docNo)}</span>
-                    ${(r.bindings || []).map(b => `<button type="button" class="btn d-pr-revert" data-src="${U.escHtml(b.src)}" data-prkey="${U.escHtml(b.prKey)}" style="font-size:11px;padding:0 6px;height:20px;">↩ 撤回</button>`).join('')}
-                  </span>
-                `).join('')}
+            ${prSplitSlips.length ? `
+              <div style="margin-top:8px;padding-top:8px;border-top:1px dashed #93c5fd;">
+                <div style="font-weight:700;font-size:12px;color:#1e40af;margin-bottom:4px;">已分开配送（待回复项不扣原日期）· ${prSplitSlips.length} 单</div>
+                <div style="overflow-x:auto;">
+                  <table class="data-table" style="width:100%;font-size:12px;background:#fff;">
+                    <tbody>
+                      ${prSplitSlips.map(h => `<tr>
+                        <td style="width:88px;text-align:center;font-family:monospace;">${U.escHtml(h.prDate || '-')}</td>
+                        <td style="width:72px;text-align:center;">${U.escHtml(h.srcLabel || h.src.toUpperCase())}</td>
+                        <td style="width:118px;text-align:center;font-weight:700;color:#1d4ed8;">${U.escHtml(`${h.baseWh} · ${h.catLabel}`)}</td>
+                        <td style="width:112px;font-weight:600;">${U.escHtml(h.dept)}</td>
+                        <td>${renderSlipItemChips(h.items, true)}</td>
+                        <td style="width:120px;white-space:nowrap;">
+                          <button type="button" class="btn d-pr-unsplit" data-slip="${U.escHtml(h.slipKey)}" style="font-size:10.5px;padding:0 6px;height:22px;">↩ 合并回暂扣</button>
+                        </td>
+                      </tr>`).join('')}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             ` : ''}
             ${recentPrActions.length ? `
@@ -3446,9 +3667,9 @@
                 }).join('')}
               </div>
             </div>
-            <input id="d-search" value="${U.escHtml(delivState.searchQ)}" placeholder="搜索单号/部门/名称/货位..." style="height:28px;width:210px;border:1px solid #cbd5e1;border-radius:6px;padding:0 8px;font-size:12px;" />
+            <input id="d-search" value="${U.escHtml(delivState.searchQ)}" placeholder="搜索单号/部门/名称/货位/备注..." style="height:28px;width:225px;border:1px solid #cbd5e1;border-radius:6px;padding:0 8px;font-size:12px;" />
           </div>
-          <div id="d-table-box"></div>
+          <div id="d-table-box" class="m1-detail-tbl"></div>
         </div>
       `;
 
@@ -3509,6 +3730,28 @@
       root.querySelector('#d-search').oninput = e => { delivState.searchQ = e.target.value; delivState.page = 1; renderModule(root); };
       const dPrShowAll = root.querySelector('#d-pr-show-all');
       if (dPrShowAll) dPrShowAll.onclick = () => { delivState.dateFilter = { dates: [], start: '', end: '' }; delivState.page = 1; renderModule(root); };
+      root.querySelectorAll('.d-pr-approve-slip').forEach(btn => {
+        btn.onclick = async () => {
+          const slip = prSlipMapByKey.get(btn.dataset.slip);
+          if (!slip || !slip.pendingItems.length) return;
+          btn.disabled = true;
+          const opts = btn.dataset.rdate ? { resolvedDate: btn.dataset.rdate } : undefined;
+          await resolvePrSlipAll(delivState.deskGroup, slip.pendingItems, 'approved', opts);
+          renderModule(root);
+        };
+      });
+      root.querySelectorAll('.d-pr-split').forEach(btn => {
+        btn.onclick = () => {
+          toggleSplitPrSlip(delivState.deskGroup, btn.dataset.slip, true);
+          renderModule(root);
+        };
+      });
+      root.querySelectorAll('.d-pr-unsplit').forEach(btn => {
+        btn.onclick = () => {
+          toggleSplitPrSlip(delivState.deskGroup, btn.dataset.slip, false);
+          renderModule(root);
+        };
+      });
       root.querySelectorAll('.d-pr-approve').forEach(btn => {
         btn.onclick = async () => {
           btn.disabled = true;
@@ -3521,21 +3764,6 @@
         btn.onclick = async () => {
           btn.disabled = true;
           await quickResolvePrItem(btn.dataset.src, btn.dataset.prkey, 'rejected');
-          renderModule(root);
-        };
-      });
-      root.querySelectorAll('.d-pr-unbind').forEach(btn => {
-        btn.onclick = () => {
-          unbindPrManual(delivState.deskGroup, btn.dataset.dockey, btn.dataset.prkey);
-          renderModule(root);
-        };
-      });
-      root.querySelectorAll('.d-pr-bind').forEach(btn => {
-        btn.onclick = () => {
-          const pk = btn.dataset.prkey;
-          const sel = Array.from(root.querySelectorAll('.d-pr-cand')).find(s => s.dataset.prkey === pk);
-          if (!sel || !sel.value) return;
-          bindPrManual(delivState.deskGroup, pk, sel.value);
           renderModule(root);
         };
       });
@@ -3580,19 +3808,18 @@
         });
       }
       U.renderPagedTable(root.querySelector('#d-table-box'), {
-        headers: ['日期', '来源', '分类', '单据号', '部门/领料人', '货位', '行数', '物资摘要'],
+        headers: ['日期', '来源', '分类', '单据号', '部门/领料人', '货位', '行数', '物资摘要', '备注', '行备注'],
         rows: docRows,
         page: delivState.page,
         pageSize: 100,
         cellRenderFn: (val, _row, absIdx, origCIdx) => {
-          const d = filteredDocs[absIdx];
-          if (d && origCIdx === 3 && d.isCarryover) {
-            return `${U.escHtml(val)} <span style="margin-left:3px;padding:1px 5px;border-radius:4px;background:#fef3c7;color:#b45309;font-size:10.5px;font-weight:700;">+补送(${U.escHtml((d.carryFromDate || '').slice(5))})</span>`;
+          const esc = U.escHtml(val);
+          if (origCIdx === 7) return `<div style="max-width:260px;white-space:normal;word-break:break-word;line-height:1.35;">${esc}</div>`;
+          if (origCIdx === 8 || origCIdx === 9) {
+            return val ? `<div style="max-width:170px;white-space:normal;word-break:break-word;font-size:11px;line-height:1.3;color:#475569;">${esc}</div>` : '<span style="color:#cbd5e1;">-</span>';
           }
-          if (d && origCIdx === 7 && d.rejectedItems && d.rejectedItems.length) {
-            return `${U.escHtml(val)} <span style="color:#b91c1c;font-size:11px;font-weight:600;">[已剔除拒绝:${U.escHtml(d.rejectedItems.map(x => x.name || x.code).join('、'))}]</span>`;
-          }
-          return U.escHtml(val);
+          if (origCIdx === 5) return `<div style="max-width:130px;white-space:normal;word-break:break-word;font-size:11px;">${esc}</div>`;
+          return esc;
         },
         onPageChange: pg => { delivState.page = pg; renderModule(root); }
       });
@@ -3648,11 +3875,12 @@
           { k: 'off_ost', lbl: '不在帐-OST' }
         ];
       const qLower = (selfPickState.searchQ || '').trim().toLowerCase();
+      const uniqJoin = (arr, fn) => Array.from(new Set(arr.map(fn).map(v => String(v || '').trim()).filter(Boolean))).join(' / ');
       const filteredDocs = catDocsBase
         .filter(d => docMatchesSrc(d, selfPickState.activeSrc))
         .filter(d => {
           if (!qLower) return true;
-          return `${formatDocSourceLabel(d)} ${d.docNo} ${d.dept} ${d.catLabel} ${d.items.map(x => `${x.code} ${x.name} ${x.loc}`).join(' ')}`.toLowerCase().includes(qLower);
+          return `${formatDocSourceLabel(d)} ${d.docNo} ${d.dept} ${d.catLabel} ${d.items.map(x => `${x.code} ${x.name} ${x.loc} ${x.remark || ''} ${x.lineRemark || ''}`).join(' ')}`.toLowerCase().includes(qLower);
         });
       const docRows = filteredDocs.map(d => [
         d.date,
@@ -3660,9 +3888,11 @@
         d.catLabel,
         d.docNo,
         d.dept,
-        Array.from(new Set(d.items.map(x => x.catSource === '现存量' ? `${x.loc || '-'}[现存量→${x.matchedLoc}]` : x.loc).filter(Boolean))).join(' / '),
+        uniqJoin(d.items, x => x.catSource === '现存量' ? `${x.loc || '-'}[现存量→${x.matchedLoc}]` : x.loc),
         d.items.length,
-        d.items.map(x => `${x.name || x.code}×${x.qty}${x.unit || ''}`).join('；')
+        d.items.map(x => `${x.name || x.code}×${x.qty}${x.unit || ''}`).join('；'),
+        uniqJoin(d.items, x => x.remark !== undefined ? x.remark : x.rem),
+        uniqJoin(d.items, x => x.lineRemark)
       ]);
       const cellActStyle = (catId, sKey) => (selfPickState.activeCat === catId && selfPickState.activeSrc === sKey)
         ? 'background:#dbeafe;font-weight:800;box-shadow:inset 0 0 0 1.5px #2563eb;'
@@ -3673,6 +3903,11 @@
       };
 
       root.innerHTML = `
+        <style>
+          .m1-detail-tbl { overflow-x: auto; }
+          .m1-detail-tbl table { width: 100%; font-size: 12px; table-layout: auto; }
+          .m1-detail-tbl th, .m1-detail-tbl td { padding: 5px 7px; vertical-align: top; }
+        </style>
         <div class="panel">
           <div class="panel-title">
             ${tabsHtml}
@@ -3794,9 +4029,9 @@
                 }).join('')}
               </div>
             </div>
-            <input id="s-search" value="${U.escHtml(selfPickState.searchQ)}" placeholder="搜索单号/部门/名称/货位..." style="height:28px;width:210px;border:1px solid #cbd5e1;border-radius:6px;padding:0 8px;font-size:12px;" />
+            <input id="s-search" value="${U.escHtml(selfPickState.searchQ)}" placeholder="搜索单号/部门/名称/货位/备注..." style="height:28px;width:225px;border:1px solid #cbd5e1;border-radius:6px;padding:0 8px;font-size:12px;" />
           </div>
-          <div id="s-table-box"></div>
+          <div id="s-table-box" class="m1-detail-tbl"></div>
         </div>
       `;
 
@@ -3870,10 +4105,19 @@
         });
       }
       U.renderPagedTable(root.querySelector('#s-table-box'), {
-        headers: ['日期', '来源', '分类', '单据号', '部门/领料人', '货位', '行数', '物资摘要'],
+        headers: ['日期', '来源', '分类', '单据号', '部门/领料人', '货位', '行数', '物资摘要', '备注', '行备注'],
         rows: docRows,
         page: selfPickState.page,
         pageSize: 100,
+        cellRenderFn: (val, _row, _absIdx, origCIdx) => {
+          const esc = U.escHtml(val);
+          if (origCIdx === 7) return `<div style="max-width:260px;white-space:normal;word-break:break-word;line-height:1.35;">${esc}</div>`;
+          if (origCIdx === 8 || origCIdx === 9) {
+            return val ? `<div style="max-width:170px;white-space:normal;word-break:break-word;font-size:11px;line-height:1.3;color:#475569;">${esc}</div>` : '<span style="color:#cbd5e1;">-</span>';
+          }
+          if (origCIdx === 5) return `<div style="max-width:130px;white-space:normal;word-break:break-word;font-size:11px;">${esc}</div>`;
+          return esc;
+        },
         onPageChange: pg => { selfPickState.page = pg; renderModule(root); }
       });
       return;

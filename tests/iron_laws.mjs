@@ -921,7 +921,7 @@ function walkJs(dir) {
   console.log('[Iron 14/14] Steel conversion anti-duplicate (snapshot + prefix + legacy kg fallback) PASSED (HJF/KPS/OST)');
 }
 
-// 15. 请购与配送跨日联动铁律（HJF/OST(新)/KPS 三端一致 + 部门防误绑 + 当天同意复原 + 跨日+1补送即使无前日底表 + 拒绝整单/混单剔除）
+// 15. 请购与配送跨日联动铁律（方案B增强：纯仓库+货位空行合单扣减 ｜ A岗/B岗同构 ｜ 未开单忽略 ｜ 半审批整单扣除非分开配送 ｜ 跨日 原日−1 / 同意日+1 ｜ 备注与行备注分离）
 {
   for (const file of ['hjf_lab_embed.html', 'kps_lab_embed.html', 'ost_lab_embed.html']) {
     const src = fs.readFileSync(file, 'utf8');
@@ -936,13 +936,16 @@ function walkJs(dir) {
   const m16 = fs.readFileSync('modules/mod_16col_yellow.js', 'utf8');
   for (const token of [
     'hjf_deliv_pr_hold_v1', 'kps_deliv_pr_hold_v1',
-    'function reconcilePrHolds', 'function quickResolvePrItem',
-    'function bindPrManual', 'function unbindPrManual',
-    'id="d-sync-pr"', 'wb-pr-updated', '请购暂存（当天不配送）',
+    'function classifyPrItemWhCat', 'function buildPrSlipGroups',
+    'function toggleSplitPrSlip', 'async function resolvePrSlipAll',
+    'id="d-sync-pr"', 'wb-pr-updated', '请购暂扣（仓+货位）',
+    'd-pr-split', 'd-pr-unsplit', 'd-pr-approve-slip',
     'await syncProcApprovals(true, false);', 'data-rdate='
   ]) {
     assert.ok(m16.includes(token), `mod_16col_yellow.js missing PR-delivery token: ${token}`);
   }
+  assert.ok(!m16.includes('class="d-pr-cand"'), 'old docNo candidate dropdown must be removed in Scheme B');
+  assert.ok(m16.includes("headers: ['日期', '来源', '分类', '单据号', '部门/领料人', '货位', '行数', '物资摘要', '备注', '行备注']"), 'delivery & self-pickup tables must display 备注 & 行备注');
 
   const grabFn = (name) => {
     const start = m16.indexOf(`  function ${name}(`);
@@ -974,6 +977,10 @@ function walkJs(dir) {
       { src: 'ost_vnext', label: 'OST(新)', desk: 'hjf_ost' },
       { src: 'kps', label: 'KPS', desk: 'kps_bjl_ckm' }
     ];`,
+    `const DESK_A_EXCLUDED_LOCS = new Set(['6-07', '6-08', '6K13', '9']);`,
+    grabFn('normalizeDeskALoc'),
+    grabFn('isDeskAExcludedLoc'),
+    grabFn('matchLocSteelOrOil'),
     grabFn('getLocalTodayIso'),
     grabFn('normPrMatCode'),
     grabFn('normPrDeptCore'),
@@ -983,7 +990,6 @@ function walkJs(dir) {
     grabFn('daysBetweenIso'),
     grabFn('doesPrMatchItem'),
     grabFn('buildPrLookup'),
-    grabFn('resolvePrBinding'),
     grabFn('inferOffbookSubComp'),
     grabFn('getDocSourceKey'),
     grabFn('formatDocSourceLabel'),
@@ -992,22 +998,22 @@ function walkJs(dir) {
     grabFn('getDateFilterUpperBound'),
     grabFn('matchesDateFilter'),
     grabFn('formatDateFilterLabel'),
-    grabFn('reconcilePrHolds'),
-    grabFn('pushPrRecentAction'),
-    grabFn('bindPrManual'),
+    grabFn('classifyPrItemWhCat'),
+    grabFn('buildPrSlipGroups'),
+    grabFn('toggleSplitPrSlip'),
     grabFn('computeDeliverySummary'),
     grabFn('fmtRegPlusCarryText'),
     grabFn('buildDeliveryReportText'),
-    `this.api = { reconcilePrHolds, bindPrManual, computeDeliverySummary, buildDeliveryReportText, inferOffbookSubComp, formatDocSourceLabel, matchesDateFilter };`
+    `this.api = { classifyPrItemWhCat, buildPrSlipGroups, toggleSplitPrSlip, computeDeliverySummary, buildDeliveryReportText };`
   ].join('\n');
 
-  const mkHarness = (docsByDate, prList) => {
+  const mkHarness = (docsByDate, prHjf = [], prKps = [], steelSet = new Set(), excludedMap = new Map()) => {
     const prState = {
-      items: { hjf: prList, ost_vnext: [], kps: [] },
+      items: { hjf: prHjf, ost_vnext: [], kps: prKps },
       loaded: { hjf: true, ost_vnext: true, kps: true },
       byDesk: {
-        hjf_ost: { manualBinds: {}, manualUnbinds: {}, heldDocs: {}, recentActions: [] },
-        kps_bjl_ckm: { manualBinds: {}, manualUnbinds: {}, heldDocs: {}, recentActions: [] }
+        hjf_ost: { manualBinds: {}, manualUnbinds: {}, heldDocs: {}, splitSlips: {}, recentActions: [] },
+        kps_bjl_ckm: { manualBinds: {}, manualUnbinds: {}, heldDocs: {}, splitSlips: {}, recentActions: [] }
       }
     };
     const rawState = { docs: docsByDate };
@@ -1016,6 +1022,14 @@ function walkJs(dir) {
       prState,
       rawState,
       normIsoDateAny: (v) => String(v || '').trim(),
+      isFiveGasItem: (name) => /氧气|乙炔|氩气|二氧化碳|氮气/.test(String(name || '')),
+      isPrExcludedForDeskA: (code, wh, loc) => {
+        if (loc && ['6-07', '6-08', '6K13', '9'].includes(String(loc).trim().toUpperCase())) return true;
+        const arr = excludedMap.get(String(code || '').trim());
+        return Array.isArray(arr) && arr.length > 0 && arr.every(lp => ['6-07', '6-08', '6K13', '9'].includes(lp));
+      },
+      lookupStockLocCategory: (code) => steelSet.has(String(code || '').trim()) ? { catId: 'gen_1', source: '现存量', matchedLoc: '6104CD' } : null,
+      resolveOffbookCategory: () => ({ catId: 'off_other', source: '', matchedLoc: '' }),
       persistPrHoldDesk: () => {},
       U: { toast: () => {} },
       collectRawDeliveryDocs: () => {
@@ -1033,111 +1047,97 @@ function walkJs(dir) {
             items: d.items.map(it => ({ ...it }))
           });
         });
-        return { allDocMap, availDatesSet, offSelfByDate: new Map(), stockHitByDate: new Map() };
+        return { allDocMap, availDatesSet, offSelfByDate: new Map(), stockHitByDate: new Map(), selfItems: [] };
       }
     });
     vm.runInContext(vmCode, ctx);
     return { ctx, prState, rawState, api: ctx.api };
   };
 
-  // 场景 1 & 1b：pending 暂存扣减 + 同编码不同部门绝不误绑
-  const doc1 = {
-    src: 'hjf', docNo: 'CK-001', date: '2026-12-30', dept: '原料一车间',
-    items: [{ catId: 'gen_1', catLabel: 'P3', dept: '原料一车间', wh: '综合仓', code: '05000012345', name: '钢板', qty: 2, unit: '张', loc: '6104CD-A1', rem: '' }]
-  };
-  const docOtherDept = {
-    src: 'hjf', docNo: 'CK-002', date: '2026-12-30', dept: '电炉一车间',
-    items: [{ catId: 'gen_1', catLabel: 'P3', dept: '电炉一车间', wh: '综合仓', code: '05000012345', name: '钢板', qty: 1, unit: '张', loc: '6104CD-A1', rem: '' }]
-  };
-  const pr1 = { id: 'p1', sig: 's1', status: 'pending', row: { date: '2026-12-30', dept: '原料一车间', code: '05000012345', name: '钢板', qty: 2, unit: '张' } };
-  const h1 = mkHarness([doc1, docOtherDept], [pr1]);
-  h1.api.reconcilePrHolds('hjf_ost');
+  // 场景 1：5 张 P3 单据，电厂 P3 + 煤气站 P3 待同意 → 5 - 2 = 3 单
+  const p3Docs = [1, 2, 3, 4, 5].map(i => ({
+    src: 'hjf', docNo: `CK-P3-${i}`, date: '2026-12-30', dept: `部门${i}`,
+    items: [{ catId: 'gen_1', catLabel: 'P3', dept: `部门${i}`, wh: '综合仓', code: `05000${i}`, name: '钢板', qty: 1, unit: '张', loc: '6104CD', rem: '' }]
+  }));
+  const prP3 = [
+    { id: 'p1', sig: 's1', procDept: '设备', status: 'pending', row: { date: '2026-12-30', dept: '电厂', warehouse: '综合仓', code: '050001', name: '钢板', qty: 1 } },
+    { id: 'p2', sig: 's2', procDept: '维修', status: 'pending', row: { date: '2026-12-30', dept: '煤气站一车间', warehouse: '综合仓', code: '050002', name: '槽钢', qty: 2 } }
+  ];
+  const h1 = mkHarness(p3Docs, prP3, [], new Set(['050001', '050002']));
   const s1 = h1.api.computeDeliverySummary('2026-12-30', 'hjf_ost');
-  assert.strictEqual(s1.heldDocs.length, 1, 'pending PR must hold only matching dept slip');
-  assert.strictEqual(s1.heldDocs[0].docNo, 'CK-001', 'must hold CK-001 only');
-  assert.strictEqual(s1.heldDocs[0].catId, 'gen_1', 'held slip must keep stock-location category P3');
-  assert.strictEqual(s1.totals.total, 1, 'CK-002 (different dept) must remain delivering');
-  assert.ok(h1.api.buildDeliveryReportText(s1, '2026-12-30').includes('请购暂存（不配送）：1 单（P3 1）'), 'report must list held summary');
+  assert.strictEqual(s1.stats.gen_1.rawTotal, 5);
+  assert.strictEqual(s1.stats.gen_1.prHold, 2);
+  assert.strictEqual(s1.stats.gen_1.total, 3, '5 P3 docs minus 2 PR slips = 3');
+  assert.ok(h1.api.buildDeliveryReportText(s1, '2026-12-30').includes('原5−暂2') && h1.api.buildDeliveryReportText(s1, '2026-12-30').includes('请购暂扣（不配送）：2 单（P3 2）'));
 
-  // 场景 2：当天同意 → 恢复当天正常计数（无 +1）
-  pr1.status = 'approved';
-  pr1.resolvedDate = '2026-12-30';
-  const s2 = h1.api.computeDeliverySummary('2026-12-30', 'hjf_ost');
-  assert.strictEqual(s2.heldDocs.length, 0, 'same-day approved must leave heldDocs');
-  assert.strictEqual(s2.totals.total, 2, 'same-day approved must restore count');
-  assert.strictEqual(s2.totals.carryover, 0, 'same-day approved must NOT carry over');
+  // 场景 2：同部门+同仓+同货位但不同请购部门（图1 安全部 综合仓）→ 合算 1 单；通用仓 P2 与 综合仓 P2 分算 2 单
+  const p2Docs = [1, 2, 3, 4].map(i => ({
+    src: 'hjf', docNo: `CK-P2-${i}`, date: '2026-12-23', dept: '安全部',
+    items: [{ catId: 'gen_3', catLabel: 'P2', dept: '安全部', wh: '综合仓', code: `05001${i}`, name: '油漆', qty: 1, unit: '桶', loc: 'P2', rem: '' }]
+  }));
+  const prP2 = [
+    { id: 'a1', sig: 'sa1', procDept: '设备', status: 'pending', row: { date: '2026-12-23', dept: '安全部', warehouse: '综合仓', code: '05000145728', name: '面漆', qty: 2 } },
+    { id: 'a2', sig: 'sa2', procDept: '事', status: 'pending', row: { date: '2026-12-23', dept: '安全部', warehouse: '综合仓', code: '05000115078', name: '油漆', qty: 2 } },
+    { id: 'a3', sig: 'sa3', procDept: '设备', status: 'pending', row: { date: '2026-12-23', dept: '安全部', warehouse: '通用仓', code: '05000199999', name: '刷子', qty: 3 } },
+    // 未开单必须完全忽略
+    { id: 'u1', sig: 'su1', procDept: '未开单（之后开）', status: 'unopened', row: { date: '2026-12-23', dept: '煤气站一车间', warehouse: '通用仓', code: '0500018751', name: '滚筒刷头', qty: 30 } },
+    // 五气与 A岗排除货位必须忽略
+    { id: 'g1', sig: 'sg1', procDept: '设备', status: 'pending', row: { date: '2026-12-23', dept: '维修车间', warehouse: '综合仓', code: '05000999', name: '氧气', qty: 2 } },
+    { id: 'x1', sig: 'sx1', procDept: '设备', status: 'pending', row: { date: '2026-12-23', dept: '电厂', warehouse: '综合仓', code: 'EXCL-1', name: '备件X', qty: 1 } }
+  ];
+  const h2 = mkHarness(p2Docs, prP2, [], new Set(), new Map([['EXCL-1', ['6-08']]]));
+  const s2 = h2.api.computeDeliverySummary('2026-12-23', 'hjf_ost');
+  assert.strictEqual(s2.stats.gen_3.prHold, 2, '安全部综合仓(2 items diff procDept)=1 + 通用仓=1, unopened/gas/6-08 ignored');
+  assert.strictEqual(s2.stats.gen_3.total, 2, '4 P2 - 2 = 2');
 
-  // 场景 3：次日同意，且第二天出库单完全不含前一天记录 → 原日仍扣减，次日自动 +1 补送
-  const pr3 = { id: 'p3', sig: 's3', status: 'pending', row: { date: '2026-12-30', dept: '原料一车间', code: '05000012345', name: '钢板', qty: 2, unit: '张' } };
-  const h3 = mkHarness([doc1], [pr3]);
-  h3.api.reconcilePrHolds('hjf_ost');
-  // 模拟次日导入新表：不含 Day 1 任何单据
-  h3.rawState.docs = [];
-  pr3.status = 'approved';
-  pr3.resolvedDate = '2026-12-31';
-  const s3d1 = h3.api.computeDeliverySummary('2026-12-30', 'hjf_ost');
-  const s3d2 = h3.api.computeDeliverySummary('2026-12-31', 'hjf_ost');
-  assert.strictEqual(s3d1.totals.total, 0, 'next-day approved must stay deducted on origDate');
-  assert.strictEqual(s3d2.totals.total, 1, 'next-day approved must appear on resolvedDate even w/o Day 1 rows');
-  assert.strictEqual(s3d2.totals.carryover, 1, 'next-day approved must count as +1 carryover');
-  assert.strictEqual(s3d2.stats.gen_1.carryover, 1, 'carryover must stay under original P3 category');
-  assert.strictEqual(s3d2.validDocs[0].isCarryover, true, 'doc must flag isCarryover');
-  assert.strictEqual(s3d2.validDocs[0].carryFromDate, '2026-12-30', 'doc must keep carryFromDate');
-  const rep3 = h3.api.buildDeliveryReportText(s3d2, '2026-12-31');
-  assert.ok(rep3.includes('含+1补送:12-30') && rep3.includes('HJF 0+1'), `unexpected carryover report: ${rep3}`);
+  // 场景 3：半审批整单暂扣 + 手动点击「分开配送」释放原日期 + 跨日同意补送 +1
+  const prMix = [
+    { id: 'm1', sig: 'sm1', status: 'approved', resolvedDate: '2026-12-30', row: { date: '2026-12-30', dept: '原料一车间', warehouse: '配件仓', code: '090001', name: '托辊', qty: 10 } },
+    { id: 'm2', sig: 'sm2', status: 'pending', row: { date: '2026-12-30', dept: '原料一车间', warehouse: '配件仓', code: '090002', name: '直角尺', qty: 2 } }
+  ];
+  const partDoc = [{ src: 'hjf', docNo: 'CK-PT-1', date: '2026-12-30', dept: '原料一车间', items: [{ catId: 'parts', catLabel: '配件仓', dept: '原料一车间', wh: '配件仓', code: '090001', name: '托辊', qty: 10, unit: '个', loc: 'P4', rem: '' }] }];
+  const h3 = mkHarness(partDoc, prMix);
+  const s3Held = h3.api.computeDeliverySummary('2026-12-30', 'hjf_ost');
+  assert.strictEqual(s3Held.stats.parts.prHold, 1, 'slip with 1 approved + 1 pending must hold whole slip');
+  assert.strictEqual(s3Held.stats.parts.total, 0);
+  assert.strictEqual(s3Held.prHeldSlips[0].canSplit, true, 'mixed approved+pending slip must expose split button');
+  // 切到次日：不扣次日，但进入 prOverduePendingSlips 提醒
+  const s3NextBefore = h3.api.computeDeliverySummary('2026-12-31', 'hjf_ost');
+  assert.strictEqual(s3NextBefore.stats.parts.prHold, 0, 'must NOT deduct earlier pending slip from current date view');
+  assert.strictEqual(s3NextBefore.prOverduePendingSlips.length, 1, 'overdue pending slip must surface inline');
 
-  // 场景 4：仅含请购物资的单据被拒绝 → 整单彻底去掉
-  const pr4 = { id: 'p4', sig: 's4', status: 'pending', row: { date: '2026-12-30', dept: '原料一车间', code: '05000012345', name: '钢板', qty: 2, unit: '张' } };
-  const h4 = mkHarness([doc1], [pr4]);
-  h4.api.reconcilePrHolds('hjf_ost');
-  pr4.status = 'rejected';
-  pr4.resolvedDate = '2026-12-31';
-  const s4d1 = h4.api.computeDeliverySummary('2026-12-30', 'hjf_ost');
-  const s4d2 = h4.api.computeDeliverySummary('2026-12-31', 'hjf_ost');
-  assert.strictEqual(s4d1.validDocs.length, 0, 'rejected PR-only slip must drop on origDate');
-  assert.strictEqual(s4d1.rejectedDropped.length, 1, 'rejected PR-only slip must appear in rejectedDropped');
-  assert.strictEqual(s4d2.validDocs.length, 0, 'rejected PR-only slip must NOT carry over');
+  // 手动「分开配送」→ 原日恢复不扣；次日同意待回复项 → 次日 +1 补送，原日仍不扣
+  h3.api.toggleSplitPrSlip('hjf_ost', s3Held.prHeldSlips[0].slipKey, true);
+  const s3SplitD1 = h3.api.computeDeliverySummary('2026-12-30', 'hjf_ost');
+  assert.strictEqual(s3SplitD1.stats.parts.prHold, 0, 'after split, approved portion releases origDate');
+  assert.strictEqual(s3SplitD1.stats.parts.total, 1);
+  prMix[1].status = 'approved';
+  prMix[1].resolvedDate = '2026-12-31';
+  const s3SplitD1After = h3.api.computeDeliverySummary('2026-12-30', 'hjf_ost');
+  const s3SplitD2After = h3.api.computeDeliverySummary('2026-12-31', 'hjf_ost');
+  assert.strictEqual(s3SplitD1After.stats.parts.total, 1, 'split origDate stays 1 (no retroactive -1)');
+  assert.strictEqual(s3SplitD2After.stats.parts.carryover, 1, 'split pending item approved next day adds +1 carryover');
+  assert.strictEqual(s3SplitD2After.stats.parts.total, 1);
 
-  // 场景 5：混单（1 请购物资 + 1 正常物资）次日拒绝请购物资 → 剔除拒绝项，正常项 +1 补送
-  const docMix = {
-    src: 'hjf', docNo: 'CK-MIX', date: '2026-12-30', dept: '原料一车间',
-    items: [
-      { catId: 'gen_1', catLabel: 'P3', dept: '原料一车间', wh: '综合仓', code: '05000012345', name: '钢板', qty: 2, unit: '张', loc: '6104CD-A1', rem: '' },
-      { catId: 'gen_1', catLabel: 'P3', dept: '原料一车间', wh: '综合仓', code: '05000099999', name: '槽钢', qty: 1, unit: '根', loc: '6104CD-A2', rem: '' }
-    ]
-  };
-  const pr5 = { id: 'p5', sig: 's5', status: 'pending', row: { date: '2026-12-30', dept: '原料一车间', code: '05000012345', name: '钢板', qty: 2, unit: '张' } };
-  const h5 = mkHarness([docMix], [pr5]);
-  h5.api.reconcilePrHolds('hjf_ost');
-  pr5.status = 'rejected';
-  pr5.resolvedDate = '2026-12-31';
-  const s5 = h5.api.computeDeliverySummary('2026-12-31', 'hjf_ost');
-  assert.strictEqual(s5.validDocs.length, 1, 'mixed slip must keep remaining normal item');
-  assert.strictEqual(s5.validDocs[0].isCarryover, true, 'mixed slip resolved next day must carry over as +1');
-  assert.strictEqual(s5.validDocs[0].items.length, 1, 'rejected item must be stripped');
-  assert.strictEqual(s5.validDocs[0].items[0].code, '05000099999', 'remaining item must be the normal item');
-  assert.strictEqual(s5.validDocs[0].rejectedItems.length, 1, 'must record stripped rejected item');
+  // 场景 4：未拆分整单跨日同意 → 原日 −1 / 同意日 +1；点击「算前天」→ 原日 0 / 今天 0
+  const prCross = [{ id: 'c1', sig: 'sc1', status: 'approved', resolvedDate: '2026-12-31', row: { date: '2026-12-30', dept: '原料一车间', warehouse: '配件仓', code: '090009', name: '轴承', qty: 1 } }];
+  const h4 = mkHarness(partDoc, prCross);
+  assert.strictEqual(h4.api.computeDeliverySummary('2026-12-30', 'hjf_ost').stats.parts.total, 0, 'cross-day deferred stays -1 on origDate');
+  assert.strictEqual(h4.api.computeDeliverySummary('2026-12-31', 'hjf_ost').stats.parts.carryover, 1, 'cross-day deferred adds +1 on resolvedDate');
+  prCross[0].resolvedDate = '2026-12-30';
+  assert.strictEqual(h4.api.computeDeliverySummary('2026-12-30', 'hjf_ost').stats.parts.total, 1, '算前天 restores origDate');
+  assert.strictEqual(h4.api.computeDeliverySummary('2026-12-31', 'hjf_ost').stats.parts.carryover, 0, '算前天 does not add +1 next day');
 
-  // 场景 6：跨部门简称手动绑定后拒绝 → ignoreDept 仍正确剔除该请购物资
-  const pr6 = { id: 'p6', sig: 's6', status: 'pending', row: { date: '2026-12-30', dept: '一车间', code: '05000012345', name: '钢板', qty: 2, unit: '张' } };
-  const h6 = mkHarness([docMix], [pr6]);
-  h6.api.bindPrManual('hjf_ost', 'hjf|p6', 'hjf|CK-MIX');
-  pr6.status = 'rejected';
-  pr6.resolvedDate = '2026-12-30';
-  const s6 = h6.api.computeDeliverySummary('2026-12-30', 'hjf_ost');
-  assert.strictEqual(s6.validDocs.length, 1, 'manually bound mixed slip must retain normal item');
-  assert.strictEqual(s6.validDocs[0].items.length, 1, 'manually bound rejected item must still be stripped');
-  assert.strictEqual(s6.validDocs[0].items[0].code, '05000099999', 'remaining item after manual-bind rejection must be 05000099999');
+  // 场景 5：B岗 KPS 同步生效
+  const kpsDocs = [1, 2].map(i => ({ src: 'kps', docNo: `KP-${i}`, date: '2026-12-30', dept: '机修', items: [{ catId: 'parts', catLabel: '配件仓', dept: '机修', wh: '配件仓', code: `K${i}`, name: '螺丝', qty: 5, unit: '套', loc: 'P4', rem: '' }] }));
+  const kpsPr = [{ id: 'kp1', sig: 'skp1', status: 'pending', row: { date: '2026-12-30', dept: '机修', warehouse: '配件仓', code: 'K1', name: '螺丝', qty: 5 } }];
+  const hB = mkHarness(kpsDocs, [], kpsPr);
+  const sB = hB.api.computeDeliverySummary('2026-12-30', 'kps_bjl_ckm');
+  assert.strictEqual(sB.stats.parts.rawTotal, 2);
+  assert.strictEqual(sB.stats.parts.prHold, 1);
+  assert.strictEqual(sB.stats.parts.total, 1, 'Desk B KPS must use identical Scheme B deduction');
 
-  // 场景 7：次日（2026-12-31）视图下，前日（2026-12-30）未回复的 pending 暂存单必须同屏直显，不藏进 otherHeldCount
-  const pr7 = { id: 'p7', sig: 's7', status: 'pending', row: { date: '2026-12-30', dept: '原料一车间', code: '05000012345', name: '钢板', qty: 2, unit: '张' } };
-  const h7 = mkHarness([doc1], [pr7]);
-  h7.api.reconcilePrHolds('hjf_ost');
-  const s7 = h7.api.computeDeliverySummary('2026-12-31', 'hjf_ost');
-  assert.strictEqual(s7.heldDocs.length, 1, 'earlier pending held slip must appear inline on later date view');
-  assert.strictEqual(s7.otherHeldCount, 0, 'earlier pending held slip must not be hidden in otherHeldCount');
-
-  console.log('[Iron 15/15] PR-delivery hold, cross-day +1 carryover, 算MM-DD override & inline pending PASSED (HJF/KPS/OST)');
+  console.log('[Iron 15/15] Scheme B PR-delivery (wh+loc, Desk A/B, unopened ignored, splitSlips, cross-day -1/+1, remarks) PASSED');
 }
 
 // 16. 气体/不在帐总账与待打行内可编辑 + 待打直入总账 + 删除无刷新不重置滚动条/拖拽位置
@@ -1254,6 +1254,8 @@ function walkJs(dir) {
     grabFn17('getDateFilterUpperBound'),
     grabFn17('matchesDateFilter'),
     grabFn17('formatDateFilterLabel'),
+    grabFn17('classifyPrItemWhCat'),
+    grabFn17('buildPrSlipGroups'),
     grabFn17('computeDeliverySummary'),
     grabFn17('fmtRegPlusCarryText'),
     grabFn17('buildDeliveryReportText'),
@@ -2276,7 +2278,7 @@ function walkJs(dir) {
   const m16 = fs.readFileSync('modules/mod_16col_yellow.js', 'utf8');
   const idxHtml = fs.readFileSync('index.html', 'utf8');
   const engineSrc = fs.readFileSync('shared_ledger_engine.js', 'utf8');
-  assert.ok(idxHtml.includes('mod_16col_yellow.js?v=20270101a'), 'index.html must bump mod_16col_yellow.js to 20270101a');
+  assert.ok(idxHtml.includes('mod_16col_yellow.js?v=20270101b'), 'index.html must bump mod_16col_yellow.js to 20270101b');
 
   for (const tok of [
     'recentActions: []',
