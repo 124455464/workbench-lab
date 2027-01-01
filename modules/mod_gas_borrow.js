@@ -197,7 +197,8 @@
       date: todayStr(),
       person: '',
       addCC: true, // true = 不在帐（名字下方加CC）, false = 在账（不加CC）
-      items: [makeBlankOffRow(), makeBlankOffRow(), makeBlankOffRow()]
+      items: [makeBlankOffRow(), makeBlankOffRow(), makeBlankOffRow()],
+      sourceQueueIds: []
     },
     printShortCode: (() => { try { return localStorage.getItem('wb_gb_print_shortcode_v1') !== '0'; } catch { return true; } })(),
     _hydrated: false
@@ -696,17 +697,23 @@
         state.gasForm.date = today;
       }
       if (saved.offForm && typeof saved.offForm === 'object') {
+        const pendingIdSet = new Set(state.records.filter(r => r && !r.inLedger && r.kind === 'offbook').map(r => r.id));
+        const keptMergedIds = Array.isArray(saved.offForm.sourceQueueIds)
+          ? Array.from(new Set(saved.offForm.sourceQueueIds.filter(id => pendingIdSet.has(id))))
+          : [];
         state.offForm = {
           company: 'HJF',
           ...state.offForm,
           ...saved.offForm,
-          date: today,
+          date: keptMergedIds.length && saved.offForm.date ? normIsoDate(saved.offForm.date) : today,
+          sourceQueueIds: keptMergedIds,
           items: Array.isArray(saved.offForm.items) && saved.offForm.items.length
             ? saved.offForm.items.map(x => ({ ...makeBlankOffRow(), ...x }))
             : [makeBlankOffRow(), makeBlankOffRow(), makeBlankOffRow()]
         };
       } else {
         state.offForm.date = today;
+        state.offForm.sourceQueueIds = [];
       }
     } else {
       const today = todayStr();
@@ -1189,6 +1196,24 @@
     `;
   }
 
+  function getActiveMergedQueueIds() {
+    const raw = Array.isArray(state.offForm && state.offForm.sourceQueueIds) ? state.offForm.sourceQueueIds : [];
+    if (!raw.length) return [];
+    const pendingSet = new Set(state.records.filter(r => r && !r.inLedger && r.kind === 'offbook').map(r => r.id));
+    return Array.from(new Set(raw.filter(id => pendingSet.has(id))));
+  }
+
+  function consumeMergedSourceQueueIds() {
+    const ids = getActiveMergedQueueIds();
+    if (ids.length) {
+      const rmSet = new Set(ids);
+      state.records = state.records.filter(r => !rmSet.has(r.id));
+      state.checkedIds = state.checkedIds.filter(id => !rmSet.has(id));
+    }
+    state.offForm.sourceQueueIds = [];
+    return ids.length;
+  }
+
   /** 直接将当前「气体」或「不在帐」表单记入总账（不弹窗打印） */
   function commitCurrentFormToLedger(root) {
     const nowTs = Date.now();
@@ -1208,12 +1233,13 @@
         source: 'manual'
       });
       if (!createdList.length) return U.toast('请先填写物资', 'warn');
+      const mergedCnt = consumeMergedSourceQueueIds();
       createdList.forEach(c => state.records.push(c));
       if (createdList[0]) state.selectedRecordId = createdList[0].id;
       persistState();
       if (root) renderModule(root);
       const itemCnt = createdList.reduce((s, r) => s + (Array.isArray(r.items) ? r.items.length : 0), 0);
-      U.toast(`已加入总账（${itemCnt} 行物资）`, 'success');
+      U.toast(mergedCnt ? `已合并 ${mergedCnt} 条待打并入总账（${createdList.length} 张 / ${itemCnt} 行物资）` : `已加入总账（${itemCnt} 行物资）`, 'success');
       return createdList;
     }
     const f = state.gasForm;
@@ -1263,6 +1289,7 @@
             addCC: state.offForm.addCC !== false,
             items: state.offForm.items, inLedger: true, printedAt: nowStr, createdAt: nowTs + idx, source: 'manual'
           });
+          if (createdList.length) consumeMergedSourceQueueIds();
           createdList.forEach(c => { state.records.push(c); finalPrintList.push(c); newlyAdded++; });
           if (createdList[0]) state.selectedRecordId = createdList[0].id;
         } else {
@@ -1601,7 +1628,8 @@
         date: todayStr(),
         person: rec.person || '',
         addCC: rec.addCC !== false,
-        items
+        items,
+        sourceQueueIds: []
       };
       state.activeTab = 'offbook';
     }
@@ -1609,6 +1637,82 @@
     historyModalOpen = false;
     persistState();
     U.toast('已复制，改完直接打印', 'success');
+    if (root) renderModule(root);
+    return true;
+  }
+
+  /** 将「待打」勾选的多条不在帐/在账单据合并进入编辑器，改完打印或入总账即算一张 */
+  function mergeQueueRecordsToEditor(root) {
+    const selSet = new Set(state.checkedIds);
+    const selected = getQueueRecords().filter(r => r && selSet.has(r.id));
+    if (selected.length < 2) {
+      U.toast('请至少勾选 2 条待打单据', 'warn');
+      return false;
+    }
+    if (selected.some(r => r.kind === 'gas')) {
+      U.toast('气体单请单独打印，暂仅支持合并「不在帐 / 在账」单据', 'warn');
+      return false;
+    }
+    const first = selected[0];
+    const firstComp = normCompany(first.company);
+    const firstDept = String(first.dept || '').trim();
+    const firstDate = normIsoDate(first.date) || todayStr();
+    const firstAddCC = first.addCC !== false;
+
+    const diffs = [];
+    if (new Set(selected.map(r => normCompany(r.company))).size > 1) diffs.push('公司');
+    if (new Set(selected.map(r => String(r.dept || '').trim())).size > 1) diffs.push('部门');
+    if (new Set(selected.map(r => normIsoDate(r.date) || todayStr())).size > 1) diffs.push('日期');
+    if (new Set(selected.map(r => r.addCC !== false)).size > 1) diffs.push('账务');
+
+    const items = [];
+    selected.forEach(rec => {
+      (rec.items || []).forEach(x => {
+        if (!x || x._isPersonRow || x._isCcRow) return;
+        if (!(x.name || x.code || x.model || x.qty || x.loc || x.remark)) return;
+        items.push({
+          code: x.code || '',
+          name: x.name || '',
+          indo: x.indo || '',
+          model: x.model || '',
+          unit: x.unit || '',
+          qty: x.qty ?? '',
+          loc: x.loc || '',
+          extra1: x.extra1 || '',
+          extra2: x.extra2 || '',
+          remark: x.remark || ''
+        });
+      });
+    });
+    if (!items.length) {
+      U.toast('所选单据暂无可合并物资', 'warn');
+      return false;
+    }
+    const validCount = items.length;
+    while (items.length < 3) items.push(makeBlankOffRow());
+    const person = selected.map(r => stripDeptPrefix(r.person, firstComp, firstDept)).find(Boolean) || '';
+    const maxPerSlip = person ? 10 : 11;
+
+    state.offForm = {
+      company: firstComp,
+      dept: firstDept,
+      date: firstDate,
+      person,
+      addCC: firstAddCC,
+      items,
+      sourceQueueIds: selected.map(r => r.id)
+    };
+    state.activeTab = 'offbook';
+    state.selectedRecordId = '';
+    historyModalOpen = false;
+    persistState();
+    if (validCount > maxPerSlip) {
+      U.toast(`已合并 ${selected.length} 条（共 ${validCount} 行），超单张上限 ${maxPerSlip} 行将自动分联`, 'warn');
+    } else if (diffs.length) {
+      U.toast(`已合并 ${selected.length} 条待打（「${diffs.join('、')}」不一致，已按首条填入，可修改或点 × 取消关联）`, 'warn');
+    } else {
+      U.toast(`已合并 ${selected.length} 条待打（${validCount} 行），改完打印/入总账即算一张`, 'success');
+    }
     if (root) renderModule(root);
     return true;
   }
@@ -1765,7 +1869,8 @@
       date: normIsoDate(first.date, todayStr()),
       person: sp.person,
       addCC: first.addCC !== false,
-      items
+      items,
+      sourceQueueIds: []
     };
     state.activeTab = 'offbook';
     state.selectedRecordId = '';
@@ -1923,6 +2028,7 @@
     const totalLedgerCount = state.records.filter(r => r.inLedger).length;
     const queueRecords = getQueueRecords();
     const checkedSet = new Set(state.checkedIds.filter(id => queueRecords.some(r => r.id === id)));
+    const activeMergedIds = getActiveMergedQueueIds();
     const filteredGasBottles = ledgerRows.filter(r => r.kind === 'gas').reduce((s, r) => s + parseQty(r.cols[6]), 0);
     const autoValidRows = getValidAutoRows();
     const autoDisplayRows = state.autoRows.length ? state.autoRows : Array.from({ length: 8 }, () => makeBlankAutoRow());
@@ -2053,6 +2159,7 @@
             <button class="gb-btn-main" id="gb-auto-print" ${autoValidRows.length ? '' : 'disabled'}>🖨️ 打印</button>
             <button class="gb-btn-sub" id="gb-auto-clear" style="color:#e11d48;">清空</button>
           ` : state.activeTab === 'queue' ? `
+            <button class="gb-btn-sub" id="gb-merge-edit-batch" ${checkedSet.size >= 2 ? '' : 'disabled'} title="将勾选单据合并为一张编辑修改">🧩 合并编辑 (${checkedSet.size})</button>
             <button class="gb-btn-sub" id="gb-ledger-batch" ${checkedSet.size ? '' : 'disabled'}>📒 入总账 (${checkedSet.size})</button>
             <button class="gb-btn-main" id="gb-print-batch" ${checkedSet.size ? '' : 'disabled'}>🖨️ 打印 (${checkedSet.size})</button>
             <button class="gb-btn-sub" id="gb-exp-batch" ${checkedSet.size ? '' : 'disabled'}>📥 导出 (${checkedSet.size})</button>
@@ -2147,10 +2254,16 @@
                     </select>
                   </div>
                 </div>
-                <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px;">
+                <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px;">
                   <button class="gb-btn-sub" id="gb-off-history" style="height:28px;padding:0 10px;font-size:12px;">📂 历史</button>
                   <button class="gb-btn-sub" id="gb-off-addrow" style="height:28px;padding:0 10px;font-size:12px;">+ 加行</button>
                   <button class="gb-btn-sub" id="gb-off-clear" style="height:28px;padding:0 10px;font-size:12px;color:#e11d48;">清空</button>
+                  ${activeMergedIds.length ? `
+                    <span id="gb-off-merged-badge" style="display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 9px;border-radius:6px;background:#fef3c7;border:1px solid #f59e0b;color:#92400e;font-size:12px;font-weight:700;">
+                      已合并 ${activeMergedIds.length} 条待打
+                      <button type="button" id="gb-off-detach-merge" title="取消关联待打单据" style="border:none;background:none;color:#b45309;cursor:pointer;font-weight:800;padding:0 2px;line-height:1;">×</button>
+                    </span>
+                  ` : ''}
                 </div>
                 ${recentOffChips.length ? `
                   <div class="gb-chips">
@@ -2504,6 +2617,8 @@
         const bottles = rows.filter(r => r.kind === 'gas').reduce((s, r) => s + parseQty(r.cols[6]), 0);
         statEl.innerHTML = `共 <b>${rows.length}</b> 行 · 气体 <b>${bottles}</b> 瓶`;
       }
+      const bMrg = root.querySelector('#gb-merge-edit-batch');
+      if (bMrg) { bMrg.textContent = `🧩 合并编辑 (${cCnt})`; bMrg.disabled = cCnt < 2; }
       const bLed = root.querySelector('#gb-ledger-batch');
       if (bLed) { bLed.textContent = `📒 入总账 (${cCnt})`; bLed.disabled = !cCnt; }
       const bPrt = root.querySelector('#gb-print-batch');
@@ -2550,6 +2665,8 @@
       U.toast(`已入总账 ${moved.length} 单`, 'success');
     };
 
+    const btnMergeEditBatch = root.querySelector('#gb-merge-edit-batch');
+    if (btnMergeEditBatch) btnMergeEditBatch.onclick = () => mergeQueueRecordsToEditor(root);
     const btnLedgerBatch = root.querySelector('#gb-ledger-batch');
     if (btnLedgerBatch) btnLedgerBatch.onclick = () => {
       const selSet = new Set(state.checkedIds);
@@ -2704,8 +2821,19 @@
           });
         }
         state.offForm.items = [makeBlankOffRow(), makeBlankOffRow(), makeBlankOffRow()];
+        state.offForm.sourceQueueIds = [];
+        persistState();
         renderModule(root);
       };
+      const detachMergeBtn = root.querySelector('#gb-off-detach-merge');
+      if (detachMergeBtn) {
+        detachMergeBtn.onclick = () => {
+          state.offForm.sourceQueueIds = [];
+          persistState();
+          U.toast('已取消关联待打单据', 'info');
+          renderModule(root);
+        };
+      }
       root.querySelectorAll('[data-off-idx]').forEach(inp => {
         const cIdx = Number(inp.dataset.offCol), k = inp.dataset.offK;
         inp.oninput = () => {
@@ -3165,15 +3293,16 @@
       _gbMountedRoot = container;
       await hydrateState();
       state.gasForm.date = todayStr();
-      state.offForm.date = todayStr();
+      if (!getActiveMergedQueueIds().length) state.offForm.date = todayStr();
       consumeInboxIfAny(false);
       renderModule(container);
     },
     onShow() {
       const today = todayStr();
-      const changed = normIsoDate(state.gasForm.date) !== today || normIsoDate(state.offForm.date) !== today;
+      const hasMerged = getActiveMergedQueueIds().length > 0;
+      const changed = normIsoDate(state.gasForm.date) !== today || (!hasMerged && normIsoDate(state.offForm.date) !== today);
       state.gasForm.date = today;
-      state.offForm.date = today;
+      if (!hasMerged) state.offForm.date = today;
       if (changed && _gbMountedRoot) renderModule(_gbMountedRoot);
     },
     async receiveGasItems(items) {

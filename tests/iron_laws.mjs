@@ -2062,5 +2062,122 @@ function walkJs(dir) {
   console.log('[Iron 25/25] Multi-sheet steel weight text parser & tile/scratch tab skip guard PASSED');
 }
 
-console.log('ALL 25 IRON-LAW REGRESSION SUITES PASSED!');
+// 26. 气体/不在帐「待打」勾选合并编辑（两单合并改完入总账/打印即算 1 张，不残留旧待打）
+{
+  const gbSrc = fs.readFileSync('modules/mod_gas_borrow.js', 'utf8');
+  const idxHtml = fs.readFileSync('index.html', 'utf8');
+  assert.ok(idxHtml.includes('mod_gas_borrow.js?v=20270101a'), 'index.html must bump mod_gas_borrow.js version to 20270101a');
+  assert.ok(gbSrc.includes('id="gb-merge-edit-batch"'), 'queue toolbar must expose merge-edit batch button');
+  assert.ok(gbSrc.includes('id="gb-off-merged-badge"') && gbSrc.includes('id="gb-off-detach-merge"'), 'offbook editor must show merged-queue badge with detach button');
+
+  const toasts = [];
+  let confirmAns = false;
+  let confirmCalls = 0;
+  const gbCtx = {
+    console, Math, Date, Set, Map, Array, Object, String, Number, Boolean, RegExp, JSON,
+    setTimeout: () => 0,
+    confirm: () => { confirmCalls++; return confirmAns; },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    document: { getElementById: () => null, querySelector: () => null, createElement: () => ({ style: {}, contentDocument: null, remove() {} }), body: { appendChild() {} } },
+    window: {},
+    WB: {
+      Store: { load: async () => null, save: async () => {} },
+      Trash: { registerRestorer() {}, push() {} },
+      Utils: {
+        toast: (m, t) => toasts.push({ m, t }),
+        cleanStr: s => String(s ?? '').trim(),
+        escHtml: s => String(s ?? '')
+      },
+      register() {}
+    }
+  };
+  gbCtx.window = gbCtx;
+  vm.createContext(gbCtx);
+  const inst = gbSrc.replace(
+    'WB.register({',
+    'window.__GB_MERGE__ = { state, mergeQueueRecordsToEditor, commitCurrentFormToLedger, getActivePreviewRecord, printRecordsAndRecordLedger, buildSlipRenderRows, getActiveMergedQueueIds }; WB.register({'
+  );
+  vm.runInContext(inst, gbCtx, { filename: 'modules/mod_gas_borrow.js' });
+  const M = gbCtx.window.__GB_MERGE__;
+
+  const r1 = {
+    id: 'q1', slipNo: 'NB270101-01', kind: 'offbook', company: 'HJF', addCC: true,
+    dept: '回转窑二车间', date: '2027-01-01', person: '蒋洪建', loc: '不在账', inLedger: false,
+    items: [{ code: '手工单', name: '风镐\\G10', unit: '个', qty: '4', loc: '不在账', remark: '车间检修耐材使用' }]
+  };
+  const r2 = {
+    id: 'q2', slipNo: 'NB270101-02', kind: 'offbook', company: 'HJF', addCC: true,
+    dept: '回转窑二车间', date: '2027-01-01', person: '蒋洪建', loc: 'K13', inLedger: false,
+    items: [{ code: '手工单', name: '工字钢 150mm×100mm', unit: '根', qty: '2', loc: 'K13', remark: '平台加固' }]
+  };
+  const rGas = {
+    id: 'qg', slipNo: 'QT270101-01', kind: 'gas', company: 'HJF',
+    dept: '回转窑二车间', date: '2027-01-01', person: '蒋洪建', gasType: '氧气', bottles: 1, loc: 'Q1', inLedger: false,
+    items: [{ name: '氧气', qty: 1, unit: '瓶', loc: 'Q1' }]
+  };
+  const rOtherDept = {
+    id: 'q3', slipNo: 'NB270101-03', kind: 'offbook', company: 'HJF', addCC: true,
+    dept: '原料一车间', date: '2027-01-01', person: '张三', loc: '不在账', inLedger: false,
+    items: [{ code: '手工单', name: '扳手', unit: '把', qty: '1', loc: '不在账', remark: '' }]
+  };
+
+  // 1) 混入气体必须拦截
+  M.state.records = [r1, rGas];
+  M.state.checkedIds = ['q1', 'qg'];
+  assert.strictEqual(M.mergeQueueRecordsToEditor(null), false, 'mixing gas with offbook must be blocked');
+  assert.strictEqual(M.state.offForm.sourceQueueIds.length, 0);
+
+  // 2) 跨车间不弹原生 confirm，改走 warn toast 提示不一致（零数据丢失，可点 × 取消关联）
+  M.state.records = [r1, rOtherDept];
+  M.state.checkedIds = ['q1', 'q3'];
+  toasts.length = 0;
+  confirmCalls = 0;
+  assert.strictEqual(M.mergeQueueRecordsToEditor(null), true, 'cross-dept merge loads into editor with warning toast');
+  assert.strictEqual(confirmCalls, 0, 'must NOT call native confirm()');
+  assert.ok(toasts.some(t => t.t === 'warn' && t.m.includes('部门')), `expected warn toast for dept mismatch, got: ${JSON.stringify(toasts)}`);
+
+  // 3) 同车间同日期两条不在帐直接合并（success toast）并验证预览排布 + 入总账只算 1 张且清空旧待打
+  M.state.records = [r1, r2];
+  M.state.checkedIds = ['q1', 'q2'];
+  toasts.length = 0;
+  confirmCalls = 0;
+  assert.strictEqual(M.mergeQueueRecordsToEditor(null), true, 'same-dept pending offbook rows must merge cleanly');
+  assert.strictEqual(confirmCalls, 0, 'matching dept/date/company/cc must NOT pop confirm');
+  assert.ok(toasts.some(t => t.t === 'success'), 'matching merge should show success toast');
+  assert.strictEqual(M.state.activeTab, 'offbook');
+  assert.strictEqual(M.state.offForm.date, '2027-01-01', 'must preserve queue date');
+  assert.strictEqual(M.getActiveMergedQueueIds().join(','), 'q1,q2');
+
+  const prev = M.getActivePreviewRecord();
+  assert.strictEqual(prev.items.length, 2, 'merged slip preview must contain both items');
+  const slipRows = M.buildSlipRenderRows(prev);
+  assert.strictEqual(slipRows[0].name, '风镐\\G10');
+  assert.strictEqual(slipRows[1].name, '工字钢 150mm×100mm');
+  assert.strictEqual(slipRows[2].model, '车间检修耐材使用');
+  assert.strictEqual(slipRows[3].model, '平台加固');
+  assert.strictEqual(slipRows[2].loc, '蒋洪建');
+  assert.strictEqual(slipRows[3].loc, 'CC');
+
+  // 模拟编辑后直接入总账：旧 q1/q2 被替换消耗，总账新增唯一 1 张单据
+  M.state.offForm.items[0].qty = '5';
+  const committed = M.commitCurrentFormToLedger(null);
+  assert.strictEqual(committed.length, 1, 'merged slip must commit as 1 single ledger record');
+  assert.strictEqual(M.state.records.filter(r => !r.inLedger).length, 0, 'source pending queue rows must be consumed');
+  assert.strictEqual(M.state.records.filter(r => r.inLedger).length, 1, 'ledger must contain exactly 1 merged record');
+  assert.strictEqual(M.state.records[0].items[0].qty, '5', 'edited quantity must persist');
+  assert.strictEqual(M.state.offForm.sourceQueueIds.length, 0, 'sourceQueueIds must clear after commit');
+
+  // 4) 模拟合并后直接点打印：同样消耗旧待打行并生成唯一 1 张已入总账记录
+  M.state.records = [{ ...r1 }, { ...r2 }];
+  M.state.checkedIds = ['q1', 'q2'];
+  assert.strictEqual(M.mergeQueueRecordsToEditor(null), true);
+  M.printRecordsAndRecordLedger([M.getActivePreviewRecord()]);
+  assert.strictEqual(M.state.records.filter(r => !r.inLedger).length, 0, 'print must consume merged pending queue rows');
+  assert.strictEqual(M.state.records.filter(r => r.inLedger).length, 1, 'print must produce exactly 1 merged ledger record');
+  assert.strictEqual(M.state.offForm.sourceQueueIds.length, 0, 'sourceQueueIds must clear after print');
+
+  console.log('[Iron 26/26] Pending queue merge-edit into single offbook slip PASSED');
+}
+
+console.log('ALL 26 IRON-LAW REGRESSION SUITES PASSED!');
 
