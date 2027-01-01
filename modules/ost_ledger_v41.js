@@ -76,6 +76,7 @@
     suppRows: 0,
     partialRows: 0,
     manualRows: 0,
+    noCodeRows: 0,
     issueRows: 0,
     lastSyncSummary: '',   // 最近一次材料出库单自动补单结果提示
     lastUpdatedAt: 0
@@ -523,7 +524,7 @@
     const restockedItems = [];
     const restockedDocIds = new Set();
     let detailSeq = 1;
-    let sysNormalRows = 0, pendingCkRows = 0, suppRows = 0, partialRows = 0, partialBoxRows = 0, manualRows = 0, restockedRows = 0, issueRows = 0;
+    let sysNormalRows = 0, pendingCkRows = 0, suppRows = 0, partialRows = 0, partialBoxRows = 0, manualRows = 0, restockedRows = 0, noCodeRows = 0, issueRows = 0;
     const liveStockMap = (typeof window !== 'undefined' && window.__wbOstStockMap instanceof Map) ? window.__wbOstStockMap : null;
 
     bundles.forEach((bundle, bIdx) => {
@@ -534,7 +535,7 @@
       if (bIdx > 0 && items.length > 0) {
         detailRows.push({
           cells: new Array(HEADERS.details.length).fill(''),
-          meta: { isSep: true, docId: doc.id, itemUid: '', statusColor: '', remarkColor: '', issueColor: '', dateColor: '', isLegacyDoc: false, hasIssue: false, isPartialBox: false, isPendingCk: false, isRestocked: false }
+          meta: { isSep: true, docId: doc.id, itemUid: '', statusColor: '', remarkColor: '', issueColor: '', dateColor: '', isLegacyDoc: false, hasIssue: false, isPartialBox: false, isPendingCk: false, isRestocked: false, isNoCode: false }
         });
       }
 
@@ -672,6 +673,7 @@
           issues.push('无物料编码');
           setIssueColor('purple');
           docNoCode++;
+          noCodeRows++;
         } else if (/[\u4e00-\u9fa5]/.test(it.materialCode)) {
           issues.push('编码含中文疑似填反');
           setIssueColor('red');
@@ -722,7 +724,7 @@
             isSep: false, docId: doc.id, itemUid: it.uid,
             statusColor, remarkColor: (isPartialBox || remarkText.includes('部分出库')) ? 'orange' : '', issueColor,
             dateColor: earlierThanFile.length > 0 ? 'blue' : '',
-            isLegacyDoc, hasIssue: issues.length > 0, isPartialBox, isPendingCk, isRestocked, liveStockQty
+            isLegacyDoc, hasIssue: issues.length > 0, isPartialBox, isPendingCk, isRestocked, isNoCode: !it.materialCode, liveStockQty
           }
         });
       }
@@ -776,7 +778,7 @@
           isSep: false, docId: doc.id,
           statusColor: docStatusColor, issueColor: docIssueColor,
           dateColor: docEarlierDates.length > 0 ? 'blue' : '',
-          isLegacyDoc, hasIssue: docIssues.length > 0, isPartialBox: docHasPartialBox, isPendingCk: docPendingCk > 0, isRestocked: docRestocked > 0
+          isLegacyDoc, hasIssue: docIssues.length > 0, isPartialBox: docHasPartialBox, isPendingCk: docPendingCk > 0, isRestocked: docRestocked > 0, isNoCode: docNoCode > 0, noCodeCount: docNoCode
         }
       });
     });
@@ -795,6 +797,7 @@
     state.restockedRows = restockedRows;
     state.restockedDocCount = restockedDocIds.size;
     state.restockedItems = restockedItems;
+    state.noCodeRows = noCodeRows;
     state.issueRows = issueRows;
     state.healthAlerts = runLedgerHealthAudit();
   }
@@ -910,8 +913,8 @@
       alerts.push({
         level: 'warn', code: 'NO_CODE', count: noCodeList.length,
         title: `有 ${noCodeList.length} 行缺少物料编码`,
-        detail: `无编码无法被《材料出库单》自动补单匹配：${noCodeList.slice(0, 4).join('、')}${noCodeList.length > 4 ? ' 等' : ''}，可双击编码格补齐。`,
-        filter: 'ISSUE'
+        detail: `${noCodeList.slice(0, 4).join('、')}${noCodeList.length > 4 ? ' 等' : ''}`,
+        filter: 'NO_CODE', action: 'fill_code'
       });
     }
     if (noDateDocs.length) {
@@ -2457,6 +2460,405 @@
     U.toast(warnMsg || `✅ 已修改「${HEADERS.details[colIdx]}」并自动保存`, warnMsg ? 'warn' : 'success');
   }
 
+  // =========================================================================
+  // 8b. 缺失物料编码智能匹配引擎（从已载入的 ERP 现存量索引匹配候选并一键填入）
+  // =========================================================================
+  function normMatchText(s) {
+    return cleanStr(s)
+      .replace(/[\[【(（]\s*停用\s*[\]】)）]/g, '')
+      .toLowerCase()
+      .replace(/[×✕*]/g, 'x')
+      .replace(/[Φφ⌀]/g, 'f')
+      .replace(/[\\/,，、；;：:。！？!?（）()\[\]{}·—–－\-\s]+/g, '');
+  }
+
+  function extractMatchTokens(s) {
+    const raw = cleanStr(s)
+      .replace(/[\[【(（]\s*停用\s*[\]】)）]/g, '')
+      .toLowerCase()
+      .replace(/[×✕]/g, 'x')
+      .replace(/[Φφ⌀]/g, 'f');
+    const toks = raw.match(/[\u4e00-\u9fa5]{2,}|[a-z0-9]{2,}(?:x[a-z0-9]+)*/g) || [];
+    return [...new Set(toks.filter(t => t.length >= 2))];
+  }
+
+  function buildStockSearchIndex(stockMapOverride) {
+    const sMap = stockMapOverride instanceof Map
+      ? stockMapOverride
+      : ((typeof window !== 'undefined' && window.__wbOstStockMap instanceof Map) ? window.__wbOstStockMap : null);
+    if (!sMap || !sMap.size) return [];
+    const list = [];
+    for (const [rawCode, hits] of sMap.entries()) {
+      const code = normalizeCode(rawCode);
+      if (!code || !Array.isArray(hits) || !hits.length) continue;
+      const sample = hits.find(h => h && (h.name || h.spec)) || hits[0] || {};
+      const name = cleanStr(sample.name || '');
+      const spec = cleanStr(sample.spec || '');
+      const totalQty = Math.round(hits.reduce((s, h) => s + Math.max(0, Number(h && h.qty) || 0), 0) * 1e6) / 1e6;
+      const p9Qty = Math.round(hits.filter(h => /P9|2105/i.test(`${(h && h.wh) || ''} ${(h && h.loc) || ''} ${(h && h.locName) || ''}`)).reduce((s, h) => s + Math.max(0, Number(h && h.qty) || 0), 0) * 1e6) / 1e6;
+      const normName = normMatchText(name);
+      const normSpec = normMatchText(spec);
+      const normFull = normMatchText(`${name} ${spec}`);
+      list.push({
+        code, name, spec, normName, normSpec, normFull,
+        tokens: new Set(extractMatchTokens(`${name} ${spec}`)),
+        totalQty, p9Qty
+      });
+    }
+    return list;
+  }
+
+  function matchStockCandidates(item, stockIndex) {
+    if (!item || !Array.isArray(stockIndex) || !stockIndex.length) return [];
+    const name = cleanStr(item.materialName || item.name || '');
+    const spec = cleanStr(item.spec || '');
+    const nName = normMatchText(name);
+    const nSpec = normMatchText(spec);
+    const nFull = normMatchText(`${name} ${spec}`);
+    if (!nName && !nSpec) return [];
+    const reqTokens = extractMatchTokens(`${name} ${spec}`);
+    const scored = [];
+    for (const entry of stockIndex) {
+      let score = 0;
+      let level = '';
+      if (nName && entry.normName && nName === entry.normName) {
+        if ((nSpec && entry.normSpec && nSpec === entry.normSpec) || (!nSpec && !entry.normSpec)) {
+          score = 100; level = 'exact';
+        } else if (nSpec && entry.normSpec && (entry.normSpec.includes(nSpec) || nSpec.includes(entry.normSpec))) {
+          score = 85; level = 'spec_sub';
+        } else {
+          score = 70; level = 'name_only';
+        }
+      } else if (nFull.length >= 3 && entry.normFull && nFull === entry.normFull) {
+        score = 100; level = 'exact';
+      } else if (nName.length >= 2 && entry.normName && (entry.normName.includes(nName) || nName.includes(entry.normName))) {
+        score = 50; level = 'fuzzy';
+      } else if (reqTokens.length >= 2) {
+        let overlap = 0;
+        for (const t of reqTokens) { if (entry.tokens.has(t)) overlap++; }
+        if (overlap >= 2) { score = 40 + Math.min(20, overlap * 5); level = 'fuzzy'; }
+      }
+      if (score > 0) scored.push({ entry, score, level });
+    }
+    scored.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      if ((b.entry.p9Qty > 0 ? 1 : 0) !== (a.entry.p9Qty > 0 ? 1 : 0)) return (b.entry.p9Qty > 0 ? 1 : 0) - (a.entry.p9Qty > 0 ? 1 : 0);
+      if (b.entry.totalQty !== a.entry.totalQty) return b.entry.totalQty - a.entry.totalQty;
+      return a.entry.code.localeCompare(b.entry.code);
+    });
+    return scored.slice(0, 5);
+  }
+
+  function openStockCodePicker(stockIndex, initQuery, onPick) {
+    const old = document.getElementById('ost-stock-picker-modal');
+    if (old) old.remove();
+    const ov = document.createElement('div');
+    ov.id = 'ost-stock-picker-modal';
+    ov.className = 'modal-overlay';
+    ov.style.zIndex = '10060';
+    ov.innerHTML = `
+      <div class="modal-box" style="max-width:740px;width:94vw;padding:0;overflow:hidden;">
+        <div style="padding:11px 16px;background:#0f172a;color:#fff;display:flex;justify-content:space-between;align-items:center;">
+          <h3 style="margin:0;font-size:14px;color:#fff;">🔎 查库存选编码</h3>
+          <button type="button" id="osp-close" class="btn-sm" style="background:rgba(255,255,255,.15);color:#fff;border-color:rgba(255,255,255,.3);">✕</button>
+        </div>
+        <div style="padding:12px 14px;display:flex;flex-direction:column;gap:10px;font-size:12.5px;">
+          <input id="osp-q" type="text" value="${U.escHtml(initQuery || '')}" placeholder="输入编码 / 名称 / 规格" style="height:34px;padding:0 10px;border:1.5px solid #2563eb;border-radius:8px;width:100%;" />
+          <div id="osp-list" style="max-height:54vh;overflow:auto;border:1px solid #e2e8f0;border-radius:8px;"></div>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(ov);
+    const close = () => ov.remove();
+    ov.querySelector('#osp-close').onclick = close;
+    ov.onclick = e => { if (e.target === ov) close(); };
+    const qIn = ov.querySelector('#osp-q');
+    const listEl = ov.querySelector('#osp-list');
+
+    const renderList = () => {
+      const qRaw = cleanStr(qIn.value).toLowerCase();
+      const qNorm = normMatchText(qRaw);
+      const hits = !qRaw
+        ? stockIndex.slice(0, 60)
+        : stockIndex.filter(e => e.code.toLowerCase().includes(qRaw) || e.name.toLowerCase().includes(qRaw) || e.spec.toLowerCase().includes(qRaw) || (qNorm && e.normFull.includes(qNorm))).slice(0, 80);
+      if (!hits.length) {
+        listEl.innerHTML = `<div style="padding:24px;text-align:center;color:#94a3b8;">无匹配记录</div>`;
+        return;
+      }
+      listEl.innerHTML = `<table style="width:100%;border-collapse:collapse;font-size:12px;">
+        <thead><tr style="background:#f8fafc;position:sticky;top:0;text-align:left;border-bottom:1px solid #e2e8f0;">
+          <th style="padding:7px 9px;">编码</th><th style="padding:7px 9px;">名称</th><th style="padding:7px 9px;">规格</th><th style="padding:7px 9px;text-align:right;">现存量</th><th style="padding:7px 9px;width:62px;"></th>
+        </tr></thead>
+        <tbody>${hits.map((e, i) => `<tr style="border-bottom:1px solid #f1f5f9;">
+          <td style="padding:6px 9px;font-family:monospace;font-weight:700;color:#1d4ed8;">${U.escHtml(e.code)}</td>
+          <td style="padding:6px 9px;">${U.escHtml(e.name)}</td>
+          <td style="padding:6px 9px;color:#475569;">${U.escHtml(e.spec)}</td>
+          <td style="padding:6px 9px;text-align:right;font-family:monospace;color:${e.totalQty > 0 ? '#166534' : '#94a3b8'};">${fmtNum(e.totalQty)}${e.p9Qty > 0 ? ` <span style="font-size:10.5px;color:#0369a1;">(P9:${fmtNum(e.p9Qty)})</span>` : ''}</td>
+          <td style="padding:6px 9px;text-align:center;"><button type="button" class="btn-sm btn-primary osp-pick" data-i="${i}">选用</button></td>
+        </tr>`).join('')}</tbody>
+      </table>`;
+      listEl.querySelectorAll('.osp-pick').forEach(btn => {
+        btn.onclick = () => {
+          const entry = hits[Number(btn.dataset.i)];
+          close();
+          if (entry && typeof onPick === 'function') onPick(entry);
+        };
+      });
+    };
+    qIn.oninput = renderList;
+    renderList();
+    setTimeout(() => { qIn.focus(); qIn.select(); }, 30);
+  }
+
+  function openAutoCodeModal(container, docIdFilter = '') {
+    const stockIndex = buildStockSearchIndex();
+    if (!stockIndex.length) {
+      U.toast('请先导入 OST 现存量表', 'warn');
+      return;
+    }
+    const old = document.getElementById('ost-auto-code-modal');
+    if (old) old.remove();
+
+    const rowsData = [];
+    const byCode = new Map(stockIndex.map(e => [e.code, e]));
+    for (const doc of state.docs) {
+      for (const it of (doc.items || [])) {
+        if (it.materialCode) continue;
+        const cands = matchStockCandidates(it, stockIndex);
+        const top = cands[0] || null;
+        const isUniqueHigh = Boolean(top && (top.score === 100 || (top.score === 85 && (cands.length === 1 || cands[1].score < 85))));
+        rowsData.push({
+          docId: doc.id,
+          itemUid: it.uid,
+          sourceFile: doc.sourceFile || '',
+          reqDate: doc.reqDate || '',
+          name: it.materialName || '',
+          spec: it.spec || '',
+          unit: it.unit || '',
+          qty: Number(it.qty) || 0,
+          cands,
+          chosenCode: top ? top.entry.code : '',
+          level: top ? top.level : 'none',
+          score: top ? top.score : 0,
+          stockQty: top ? top.entry.totalQty : 0,
+          p9Qty: top ? top.entry.p9Qty : 0,
+          checked: isUniqueHigh,
+          setSys: Boolean(top && top.entry.totalQty > 0)
+        });
+      }
+    }
+    if (!rowsData.length) {
+      U.toast('当前没有缺编码行', 'info');
+      return;
+    }
+
+    let filterMode = 'ALL'; // ALL | HIGH | MATCHED | NONE
+    let selDocId = docIdFilter || '';
+    let modalQ = '';
+    const docOpts = [...new Map(rowsData.map(r => [r.docId, r.sourceFile])).entries()];
+
+    const ov = document.createElement('div');
+    ov.id = 'ost-auto-code-modal';
+    ov.className = 'modal-overlay';
+    ov.style.zIndex = '10050';
+    ov.innerHTML = `
+      <div class="modal-box" style="max-width:1080px;width:96vw;padding:0;overflow:hidden;display:flex;flex-direction:column;max-height:88vh;">
+        <div style="padding:12px 16px;background:linear-gradient(135deg,#0f172a,#1e3a8a);color:#fff;display:flex;justify-content:space-between;align-items:center;">
+          <h3 style="margin:0;font-size:14.5px;color:#fff;">🔎 匹配物料编码</h3>
+          <button type="button" id="oac-close" class="btn-sm" style="background:rgba(255,255,255,.15);color:#fff;border-color:rgba(255,255,255,.3);">✕</button>
+        </div>
+        <div style="padding:10px 14px;background:#f8fafc;border-bottom:1px solid #e2e8f0;display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12px;">
+          <select id="oac-doc" style="height:30px;max-width:240px;">
+            <option value="">全部文件 (${rowsData.length} 行)</option>
+            ${docOpts.map(([did, fn]) => `<option value="${U.escHtml(did)}" ${did === selDocId ? 'selected' : ''}>${U.escHtml(fn)}</option>`).join('')}
+          </select>
+          <div id="oac-filters" style="display:flex;gap:4px;flex-wrap:wrap;"></div>
+          <input id="oac-q" type="text" placeholder="搜物资 / 规格 / 编码" style="height:30px;padding:0 9px;border:1px solid #cbd5e1;border-radius:7px;flex:1;min-width:160px;max-width:240px;" />
+          <button type="button" id="oac-chk-high" class="btn-sm">勾选精确/推荐</button>
+          <button type="button" id="oac-chk-none" class="btn-sm">全不选</button>
+        </div>
+        <div id="oac-body" style="flex:1;overflow:auto;padding:0;"></div>
+        <div style="padding:11px 16px;background:#f8fafc;border-top:1px solid #e2e8f0;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <span id="oac-stat" style="font-size:12.5px;color:#334155;font-weight:600;"></span>
+          <div style="display:flex;gap:8px;">
+            <button type="button" id="oac-cancel" class="btn">取消</button>
+            <button type="button" id="oac-apply" class="btn btn-primary" style="font-weight:700;"></button>
+          </div>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(ov);
+    const close = () => ov.remove();
+    ov.querySelector('#oac-close').onclick = close;
+    ov.querySelector('#oac-cancel').onclick = close;
+    ov.onclick = e => { if (e.target === ov) close(); };
+
+    const getVisible = () => {
+      const q = cleanStr(modalQ).toLowerCase();
+      return rowsData.filter(r => {
+        if (selDocId && r.docId !== selDocId) return false;
+        if (filterMode === 'HIGH' && r.score < 85) return false;
+        if (filterMode === 'MATCHED' && !r.cands.length) return false;
+        if (filterMode === 'NONE' && r.cands.length > 0) return false;
+        if (q && !`${r.name} ${r.spec} ${r.chosenCode} ${r.sourceFile}`.toLowerCase().includes(q)) return false;
+        return true;
+      });
+    };
+
+    const badgeFor = r => {
+      if (r.score === 100) return `<span style="padding:1px 6px;border-radius:4px;background:#dcfce7;color:#166534;font-weight:700;font-size:11px;">精确</span>`;
+      if (r.score >= 85) return `<span style="padding:1px 6px;border-radius:4px;background:#dbeafe;color:#1e40af;font-weight:700;font-size:11px;">推荐</span>`;
+      if (r.score >= 70) return `<span style="padding:1px 6px;border-radius:4px;background:#fef9c3;color:#854d0e;font-weight:700;font-size:11px;">同名</span>`;
+      if (r.cands.length) return `<span style="padding:1px 6px;border-radius:4px;background:#f1f5f9;color:#475569;font-weight:700;font-size:11px;">候选</span>`;
+      return `<span style="padding:1px 6px;border-radius:4px;background:#f8fafc;color:#94a3b8;font-size:11px;">未匹配</span>`;
+    };
+
+    const updateFooter = () => {
+      const checkedRows = rowsData.filter(r => r.checked && normalizeCode(r.chosenCode));
+      const sysCnt = checkedRows.filter(r => r.setSys && r.stockQty > 0).length;
+      ov.querySelector('#oac-stat').textContent = `无编码 ${rowsData.length} 行 · 库存库 ${stockIndex.length} 编码 · 已选 ${checkedRows.length} 行${sysCnt ? `（转系统单 ${sysCnt}）` : ''}`;
+      const apBtn = ov.querySelector('#oac-apply');
+      apBtn.textContent = `✅ 一键填入 (${checkedRows.length})`;
+      apBtn.disabled = !checkedRows.length;
+    };
+
+    const renderBody = () => {
+      const scoped = rowsData.filter(r => !selDocId || r.docId === selDocId);
+      const highCnt = scoped.filter(r => r.score >= 85).length;
+      const matCnt = scoped.filter(r => r.cands.length > 0).length;
+      const noneCnt = scoped.length - matCnt;
+      const fBar = ov.querySelector('#oac-filters');
+      const fBtn = (k, lbl) => `<button type="button" class="btn-sm oac-f" data-f="${k}" style="border-radius:999px;${filterMode === k ? 'background:#1d4ed8;color:#fff;border-color:#1d4ed8;font-weight:700;' : ''}">${lbl}</button>`;
+      fBar.innerHTML = [
+        fBtn('ALL', `全部 ${scoped.length}`),
+        fBtn('HIGH', `精确/推荐 ${highCnt}`),
+        fBtn('MATCHED', `有候选 ${matCnt}`),
+        fBtn('NONE', `未匹配 ${noneCnt}`)
+      ].join('');
+      fBar.querySelectorAll('.oac-f').forEach(b => { b.onclick = () => { filterMode = b.dataset.f; renderBody(); }; });
+
+      const visible = getVisible();
+      const body = ov.querySelector('#oac-body');
+      if (!visible.length) {
+        body.innerHTML = `<div style="padding:36px;text-align:center;color:#94a3b8;">无匹配记录</div>`;
+        updateFooter();
+        return;
+      }
+      const cap = visible.slice(0, 260);
+      body.innerHTML = `<table style="width:100%;border-collapse:collapse;font-size:12px;">
+        <thead><tr style="background:#f1f5f9;position:sticky;top:0;z-index:2;border-bottom:1px solid #cbd5e1;text-align:left;">
+          <th style="padding:7px 8px;width:32px;text-align:center;">选</th>
+          <th style="padding:7px 8px;width:140px;">来源 / 日期</th>
+          <th style="padding:7px 8px;">清单物资</th>
+          <th style="padding:7px 8px;width:270px;">填入编码</th>
+          <th style="padding:7px 8px;width:128px;">匹配 / 库存</th>
+          <th style="padding:7px 8px;width:66px;text-align:center;">转系统单</th>
+        </tr></thead>
+        <tbody>${cap.map(r => {
+          const gIdx = rowsData.indexOf(r);
+          return `<tr style="border-bottom:1px solid #eef2f7;${r.checked ? 'background:#f0fdf4;' : ''}">
+            <td style="padding:6px 8px;text-align:center;"><input type="checkbox" class="oac-chk" data-gi="${gIdx}" ${r.checked ? 'checked' : ''} /></td>
+            <td style="padding:6px 8px;color:#475569;font-size:11.5px;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${U.escHtml(r.sourceFile)}">${U.escHtml(r.reqDate || '-')}<br/><span style="color:#64748b;">${U.escHtml(r.sourceFile)}</span></td>
+            <td style="padding:6px 8px;"><b>${U.escHtml(r.name)}</b>${r.spec ? `<div style="color:#475569;font-size:11px;">${U.escHtml(r.spec)}</div>` : ''}<div style="color:#64748b;font-size:11px;">${fmtNum(r.qty)} ${U.escHtml(r.unit)}</div></td>
+            <td style="padding:6px 8px;">
+              <div style="display:flex;gap:4px;align-items:center;">
+                <input type="text" class="oac-code" data-gi="${gIdx}" value="${U.escHtml(r.chosenCode)}" placeholder="输入编码" style="flex:1;min-width:120px;height:28px;padding:0 7px;border:1px solid #cbd5e1;border-radius:6px;font-family:monospace;font-size:12px;" />
+                <button type="button" class="btn-sm oac-pick" data-gi="${gIdx}" title="查库选码" style="height:28px;padding:0 7px;">🔎</button>
+              </div>
+              ${r.cands.length > 1 ? `<select class="oac-cand-sel" data-gi="${gIdx}" style="margin-top:3px;width:100%;height:24px;font-size:11px;border:1px solid #e2e8f0;border-radius:5px;">
+                ${r.cands.map(c => `<option value="${U.escHtml(c.entry.code)}" ${c.entry.code === r.chosenCode ? 'selected' : ''}>${U.escHtml(c.entry.code)} | ${U.escHtml(c.entry.name)} ${U.escHtml(c.entry.spec)} (${fmtNum(c.entry.totalQty)})</option>`).join('')}
+              </select>` : (r.cands.length === 1 ? `<div style="font-size:10.5px;color:#64748b;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${U.escHtml(r.cands[0].entry.name + ' ' + r.cands[0].entry.spec)}">${U.escHtml(r.cands[0].entry.name)} ${U.escHtml(r.cands[0].entry.spec)}</div>` : '')}
+            </td>
+            <td style="padding:6px 8px;white-space:nowrap;">${badgeFor(r)}<div style="font-size:11px;font-family:monospace;color:${r.stockQty > 0 ? '#166534' : '#94a3b8'};margin-top:2px;">存 ${fmtNum(r.stockQty)}${r.p9Qty > 0 ? ` · P9:${fmtNum(r.p9Qty)}` : ''}</div></td>
+            <td style="padding:6px 8px;text-align:center;"><input type="checkbox" class="oac-sys" data-gi="${gIdx}" ${r.setSys ? 'checked' : ''} ${r.stockQty > 0 ? '' : 'disabled'} /></td>
+          </tr>`;
+        }).join('')}</tbody>
+      </table>${visible.length > cap.length ? `<div style="padding:8px;text-align:center;color:#64748b;font-size:11.5px;">已显示前 ${cap.length} / ${visible.length} 行</div>` : ''}`;
+
+      body.querySelectorAll('.oac-chk').forEach(cb => {
+        cb.onchange = () => {
+          const r = rowsData[Number(cb.dataset.gi)];
+          r.checked = Boolean(cb.checked);
+          cb.closest('tr').style.background = r.checked ? '#f0fdf4' : '';
+          updateFooter();
+        };
+      });
+      body.querySelectorAll('.oac-sys').forEach(cb => {
+        cb.onchange = () => { rowsData[Number(cb.dataset.gi)].setSys = Boolean(cb.checked); updateFooter(); };
+      });
+      const syncCodeMeta = (r, rawCode) => {
+        const nc = normalizeCode(rawCode);
+        r.chosenCode = nc;
+        const hit = nc ? byCode.get(nc) : null;
+        r.stockQty = hit ? hit.totalQty : 0;
+        r.p9Qty = hit ? hit.p9Qty : 0;
+        r.setSys = Boolean(hit && hit.totalQty > 0);
+        if (nc) r.checked = true;
+      };
+      body.querySelectorAll('.oac-code').forEach(inp => {
+        inp.onchange = () => {
+          const r = rowsData[Number(inp.dataset.gi)];
+          syncCodeMeta(r, inp.value);
+          renderBody();
+        };
+      });
+      body.querySelectorAll('.oac-cand-sel').forEach(sel => {
+        sel.onchange = () => {
+          const r = rowsData[Number(sel.dataset.gi)];
+          syncCodeMeta(r, sel.value);
+          renderBody();
+        };
+      });
+      body.querySelectorAll('.oac-pick').forEach(btn => {
+        btn.onclick = () => {
+          const r = rowsData[Number(btn.dataset.gi)];
+          openStockCodePicker(stockIndex, r.name || r.spec, entry => {
+            syncCodeMeta(r, entry.code);
+            renderBody();
+          });
+        };
+      });
+      updateFooter();
+    };
+
+    ov.querySelector('#oac-doc').onchange = e => { selDocId = e.target.value; renderBody(); };
+    ov.querySelector('#oac-q').oninput = e => { modalQ = e.target.value; renderBody(); };
+    ov.querySelector('#oac-chk-high').onclick = () => {
+      getVisible().forEach(r => { if (r.score >= 85 && normalizeCode(r.chosenCode)) r.checked = true; });
+      renderBody();
+    };
+    ov.querySelector('#oac-chk-none').onclick = () => {
+      getVisible().forEach(r => { r.checked = false; });
+      renderBody();
+    };
+    ov.querySelector('#oac-apply').onclick = () => {
+      const picked = rowsData.filter(r => r.checked && normalizeCode(r.chosenCode));
+      if (!picked.length) return;
+      let filled = 0, upgraded = 0;
+      for (const r of picked) {
+        const doc = state.docs.find(d => d.id === r.docId);
+        const it = doc && (doc.items || []).find(x => x.uid === r.itemUid);
+        if (!doc || !it) continue;
+        it.materialCode = normalizeCode(r.chosenCode);
+        if (r.setSys && r.stockQty > 0 && (Number(it.allocated) || 0) <= 0) {
+          it.allocated = Number(it.qty) || 0;
+          it.hasStockOnScreen = true;
+          if (!Array.isArray(it.sysDates) || !it.sysDates.length) it.sysDates = [doc.reqDate || U.localTodayStr()];
+          upgraded++;
+        }
+        it.manualOverride = true;
+        filled++;
+      }
+      rebuildViews();
+      persistLedger();
+      close();
+      if (container) renderPanel(container);
+      U.toast(`✅ 已填入 ${filled} 条编码${upgraded ? `（转系统单 ${upgraded} 条）` : ''}`, 'success');
+    };
+
+    renderBody();
+  }
+
   function openEditRowModal(docId, itemUid, container) {
     const doc = state.docs.find(d => d.id === docId);
     const it = doc && (doc.items || []).find(x => x.uid === itemUid);
@@ -2487,7 +2889,10 @@
             </label>
             <label style="display:flex;flex-direction:column;gap:3px;">
               <span style="font-weight:700;">物料编码</span>
-              <input id="oer-code" type="text" value="${U.escHtml(it.materialCode || '')}" style="height:33px;padding:0 9px;border:1px solid #cbd5e1;border-radius:7px;font-family:monospace;" />
+              <div style="display:flex;gap:5px;align-items:center;">
+                <input id="oer-code" type="text" value="${U.escHtml(it.materialCode || '')}" style="flex:1;height:33px;padding:0 9px;border:1px solid #cbd5e1;border-radius:7px;font-family:monospace;" />
+                <button type="button" id="oer-pick-code" class="btn-sm" title="查库选码" style="height:33px;padding:0 9px;">🔎</button>
+              </div>
             </label>
             <label style="display:flex;flex-direction:column;gap:3px;">
               <span style="font-weight:700;">物料名称</span>
@@ -2559,6 +2964,20 @@
     };
     overlay.querySelector('#oer-set-manual').onclick = () => {
       allocIn.value = '0'; ckIn.value = ''; dtIn.value = '';
+    };
+    overlay.querySelector('#oer-pick-code').onclick = () => {
+      const idx = buildStockSearchIndex();
+      if (!idx.length) return U.toast('请先导入 OST 现存量表', 'warn');
+      const nameVal = overlay.querySelector('#oer-name').value || overlay.querySelector('#oer-spec').value;
+      openStockCodePicker(idx, nameVal, entry => {
+        overlay.querySelector('#oer-code').value = entry.code;
+        if (!overlay.querySelector('#oer-name').value.trim() && entry.name) overlay.querySelector('#oer-name').value = entry.name;
+        if (!overlay.querySelector('#oer-spec').value.trim() && entry.spec) overlay.querySelector('#oer-spec').value = entry.spec;
+        if (entry.totalQty > 0 && !(parseNumber(allocIn.value) > 0)) {
+          allocIn.value = qtyIn.value || fmtNum(it.qty);
+          if (!dtIn.value.trim()) dtIn.value = doc.reqDate || U.localTodayStr();
+        }
+      });
     };
     overlay.querySelector('#oer-del').onclick = () => {
       close();
@@ -3008,6 +3427,7 @@
         if (natureFilter === 'ORANGE' && (!meta || meta.statusColor !== 'orange')) return false;
         if (natureFilter === 'RED' && (!meta || meta.statusColor !== 'red')) return false;
         if (natureFilter === 'RESTOCKED' && (!meta || !meta.isRestocked)) return false;
+        if (natureFilter === 'NO_CODE' && (!meta || !meta.isNoCode)) return false;
         if (natureFilter === 'PARTIAL_BOX' && (!meta || !meta.isPartialBox)) return false;
         if (natureFilter === 'ISSUE' && (!meta || !meta.hasIssue)) return false;
       }
@@ -3024,9 +3444,18 @@
     const blocked = strictMode && state.errors.length > 0;
     const hasData = state.docs.length > 0;
 
-    const pillBtn = (key, label) => {
+    const segChip = (key, label, count, dotColor = '', accent = '') => {
       const active = natureFilter === key;
-      return `<button type="button" class="btn-sm ol-filter-pill" data-filter="${key}" style="border-radius:999px;${active ? 'background:#1d4ed8;color:#fff;border-color:#1d4ed8;font-weight:700;' : 'background:#fff;color:#334155;border-color:#cbd5e1;'}">${label}</button>`;
+      const numStr = count === null || count === undefined ? '' : ` <b style="font-variant-numeric:tabular-nums;">${count}</b>`;
+      const baseStyle = active
+        ? 'background:#1e293b;color:#fff;border-color:#1e293b;font-weight:700;'
+        : (accent === 'blue' && count > 0
+            ? 'background:#eff6ff;color:#1d4ed8;border-color:#93c5fd;font-weight:600;'
+            : (accent === 'amber' && count > 0
+                ? 'background:#fffbeb;color:#92400e;border-color:#fcd34d;font-weight:600;'
+                : 'background:#fff;color:#334155;border-color:#e2e8f0;'));
+      const dot = dotColor ? `<i style="display:inline-block;width:7px;height:7px;border-radius:999px;background:${active ? '#fff' : dotColor};"></i>` : '';
+      return `<button type="button" class="ol-seg-chip ol-filter-pill" data-filter="${key}" style="${baseStyle}">${dot}<span>${label}</span>${numStr}</button>`;
     };
 
     const alerts = state.healthAlerts || [];
@@ -3034,33 +3463,44 @@
     const warnAlerts = alerts.filter(a => a.level === 'warn');
 
     container.innerHTML = `
+      <style>
+        #ol-main-panel { padding: 12px 14px !important; }
+        .ol-head-row { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; padding-bottom:10px; border-bottom:1px solid #e2e8f0; }
+        .ol-nav-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:10px; }
+        .ol-strip { display:flex; align-items:center; gap:5px; flex-wrap:wrap; margin:8px 0 10px; padding:6px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:9px; }
+        .ol-seg-chip { display:inline-flex; align-items:center; gap:5px; height:27px; padding:0 10px; border-radius:7px; border:1px solid #e2e8f0; font-size:12px; cursor:pointer; white-space:nowrap; transition:background .12s,border-color .12s; }
+        .ol-seg-chip:hover { border-color:#94a3b8; }
+        .ol-row-acts { display:inline-flex; align-items:center; gap:3px; }
+        .ol-row-acts button { opacity:.68; border:1px solid #cbd5e1; background:#fff; border-radius:4px; padding:0 3px; font-size:10.5px; cursor:pointer; line-height:1.35; }
+        #ol-table-box tr:hover .ol-row-acts button { opacity:1; }
+        .ol-nocode-pill { display:inline-block; padding:1px 7px; border-radius:4px; border:1px dashed #f59e0b; background:#fffbeb; color:#b45309; font-size:11px; font-weight:600; }
+      </style>
       <div class="panel" id="ol-main-panel">
-        <div class="panel-title">
+        <!-- 第 1 行：标题 + 单行核心操作栏 -->
+        <div class="ol-head-row">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span>📒 OST 永久总账</span>
-            <span class="pill pill-blue">${state.docs.length} 单 / ${state.realDetailCount} 行</span>
+            <span style="font-size:15px;font-weight:800;color:#0f172a;">📒 OST 永久总账</span>
+            <span class="pill pill-blue" style="font-size:11.5px;">${state.docs.length} 单 · ${state.realDetailCount} 行</span>
           </div>
-          <span class="pill pill-green" style="font-size:11.5px;">☁️ 自动云端保存</span>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn-sm" id="ol-pick-req-files">📂 导入清单</button>
+            <button type="button" class="btn-sm" id="ol-pick-sys-files">🔄 导入出库单</button>
+            <button type="button" class="btn-sm" id="ol-auto-code" ${!hasData ? 'disabled' : ''} style="${state.noCodeRows ? 'background:#fffbeb;color:#92400e;border-color:#f59e0b;font-weight:700;' : ''}">🔎 补编码${state.noCodeRows ? ` (${state.noCodeRows})` : ''}</button>
+            <button type="button" class="btn-sm" id="ol-fill-ck" ${!hasData ? 'disabled' : ''} style="${state.pendingCkRows ? 'background:#2563eb;color:#fff;border-color:#2563eb;font-weight:700;' : ''}">✏️ 填单号${state.pendingCkRows ? ` (${state.pendingCkRows})` : ''}</button>
+            <button type="button" class="btn-sm btn-success" id="ol-exp-xlsx" ${!hasData || blocked ? 'disabled' : ''}>💾 导出</button>
+            <button type="button" class="btn-sm" id="ol-tools-btn">⚙️ 更多</button>
+            <input type="file" id="ol-in-sys-files" multiple accept=".xlsx,.xls,.csv" class="hidden-input" />
+            <input type="file" id="ol-in-req-files" multiple accept=".xlsx,.xls,.csv" class="hidden-input" />
+            <input type="file" id="ol-in-req-folder" webkitdirectory directory multiple class="hidden-input" />
+          </div>
         </div>
 
-        <!-- 单行精简主操作栏（支持直接将出库单/领料单拖入整个面板） -->
-        <div class="toolbar">
-          <button type="button" class="btn btn-primary" id="ol-pick-sys-files" title="导入 ERP《材料出库单》自动回填 CK 单号与手工单补单（也可直接拖入本面板）">🔄 导入出库单补单</button>
-          <button type="button" class="btn" id="ol-fill-ck" ${!hasData ? 'disabled' : ''} style="background:#eff6ff;color:#1d4ed8;border-color:#93c5fd;font-weight:700;" title="按文件手动填写系统出库单号">✏️ 填单号${state.pendingCkRows ? ` (${state.pendingCkRows})` : ''}</button>
-          <button type="button" class="btn" id="ol-pick-req-files" title="批量追加历史领料单文件（混入出库单自动分流补单）">📂 追加领料单</button>
-          <span style="flex:1"></span>
-          <button type="button" class="btn btn-success" id="ol-exp-xlsx" ${!hasData || blocked ? 'disabled' : ''} title="导出 6 色《OST领料总账.xlsx》">💾 导出总账</button>
-          <button type="button" class="btn" id="ol-tools-btn" title="追加文件夹、新增一行、复制、CSV、严格校验、颜色图例与清空总账">⚙️ 更多</button>
-          <input type="file" id="ol-in-sys-files" multiple accept=".xlsx,.xls,.csv" class="hidden-input" />
-          <input type="file" id="ol-in-req-files" multiple accept=".xlsx,.xls,.csv" class="hidden-input" />
-          <input type="file" id="ol-in-req-folder" webkitdirectory directory multiple class="hidden-input" />
-        </div>
-
-        <!-- ⚙️ 更多工具箱（收纳低频操作、严格校验、清空总账与 6 色图例） -->
+        <!-- ⚙️ 更多工具箱 -->
         <div id="ol-tools-vault" style="display:none;flex-direction:column;gap:10px;width:100%;">
           <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
             <button type="button" class="btn" id="ol-pick-req-folder">📁 追加文件夹</button>
             <button type="button" class="btn" id="ol-add-row" style="background:#f0fdf4;color:#047857;border-color:#86efac;font-weight:700;">➕ 新增一行</button>
+            ${state.restockedRows ? `<button type="button" class="btn ol-alert-copy-restocked" style="background:#eff6ff;color:#1d4ed8;border-color:#93c5fd;font-weight:700;">📋 复制可补清单 (${state.restockedRows})</button>` : ''}
             <button type="button" class="btn" id="ol-copy-cur" ${!dataCount ? 'disabled' : ''}>📋 复制表格</button>
             <button type="button" class="btn" id="ol-exp-csv" ${!dataCount ? 'disabled' : ''}>📄 导出 CSV</button>
             <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#475569;cursor:pointer;padding:6px 10px;border:1px solid #cbd5e1;border-radius:8px;background:#f8fafc;">
@@ -3070,7 +3510,7 @@
             ${hasData ? `<button type="button" class="btn btn-danger" id="ol-clear-all" style="margin-left:auto;">🗑️ 清空总账</button>` : ''}
           </div>
           <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:8px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:11.5px;color:#475569;">
-            <b>颜色图例：</b>
+            <b>图例：</b>
             <span><i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#dcfce7;border:1px solid #86efac;margin-right:3px;"></i>系统出库单</span>
             <span><i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#e0f2fe;border:1px solid #7dd3fc;margin-right:3px;"></i>待填单号</span>
             <span><i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#fef9c3;border:1px solid #fde047;margin-right:3px;"></i>手工单已补单</span>
@@ -3082,90 +3522,74 @@
         </div>
 
         ${state.lastSyncSummary ? `
-          <div style="margin-bottom:12px;padding:8px 12px;border-radius:8px;border:1px solid #bbf7d0;background:#ecfdf5;color:#065f46;font-size:12px;font-weight:600;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <div style="margin-top:8px;padding:6px 10px;border-radius:7px;border:1px solid #bbf7d0;background:#ecfdf5;color:#065f46;font-size:12px;font-weight:600;display:flex;justify-content:space-between;align-items:center;gap:8px;">
             <span>${U.escHtml(state.lastSyncSummary)}</span>
-            <button type="button" id="ol-dismiss-sync" class="btn-sm" style="border:none;background:none;color:#065f46;font-weight:700;">×</button>
+            <button type="button" id="ol-dismiss-sync" style="border:none;background:none;color:#065f46;font-weight:800;cursor:pointer;padding:0 4px;">×</button>
           </div>
         ` : ''}
 
         ${state.errors.length > 0 ? `
-          <div style="margin-bottom:12px;padding:8px 12px;border-radius:8px;border:1px solid #fca5a5;background:#fee2e2;color:#991b1b;font-size:12px;font-weight:600;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-            <span>${blocked ? `⛔ 发现 ${state.errors.length} 处格式报错（已拦截导出）` : `⚠️ 发现 ${state.errors.length} 处格式报错`}</span>
+          <div style="margin-top:8px;padding:6px 10px;border-radius:7px;border:1px solid #fca5a5;background:#fee2e2;color:#991b1b;font-size:12px;font-weight:600;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+            <span>${blocked ? `⛔ 格式报错 ${state.errors.length} 处` : `⚠️ 格式报错 ${state.errors.length} 处`}</span>
             <div style="display:flex;gap:6px;">
               <button type="button" class="btn-sm" id="ol-jump-err" style="background:#dc2626;color:#fff;border-color:#dc2626;">查看报错</button>
-              <button type="button" class="btn-sm" id="ol-clr-err">清空报错</button>
+              <button type="button" class="btn-sm" id="ol-clr-err">清空</button>
             </div>
           </div>
         ` : ''}
 
-        ${hasData && alerts.length > 0 ? (() => {
+        <!-- 第 2 行：视图切换 + 搜索 + 折叠待办入口 -->
+        <div class="ol-nav-row">
+          <div id="ol-view-tabs" class="wb-flip-tabs" style="display:inline-flex;gap:4px;flex-wrap:wrap;">
+            <button type="button" class="btn-sm ${activeTab === 'details' ? 'btn-primary' : ''}" id="ol-tab-details" data-tab="details">总账明细</button>
+            <button type="button" class="btn-sm ${activeTab === 'fileSummary' ? 'btn-primary' : ''}" id="ol-tab-summary" data-tab="fileSummary">按文件汇总 (${state.docs.length})</button>
+            ${state.errors.length ? `<button type="button" class="btn-sm ${activeTab === 'errors' ? 'btn-primary' : ''}" id="ol-tab-errors" data-tab="errors" style="${activeTab !== 'errors' ? 'background:#fee2e2;color:#991b1b;border-color:#fca5a5;' : ''}">报错 (${state.errors.length})</button>` : ''}
+          </div>
+          <input type="text" id="ol-search" value="${U.escHtml(searchQuery)}" placeholder="搜日期 / 单位 / 领料人 / 单号 / 编码" style="height:30px;padding:0 10px;min-width:200px;flex:1;max-width:340px;border:1px solid #cbd5e1;border-radius:7px;font-size:12.5px;" />
+          <div style="margin-left:auto;display:inline-flex;align-items:center;gap:8px;font-size:12px;color:#64748b;">
+            <span>共 <b>${dataCount}</b> 条</span>
+            ${hasData && alerts.length > 0 ? `<button type="button" class="btn-sm" id="ol-alerts-toggle" style="height:26px;padding:0 9px;border-color:${errAlerts.length ? '#fca5a5' : '#fcd34d'};background:${errAlerts.length ? '#fef2f2' : '#fffbeb'};color:${errAlerts.length ? '#991b1b' : '#92400e'};font-weight:700;">⚠️ 待办 ${alerts.length}${alertsExpanded ? ' ▴' : ' ▾'}</button>` : ''}
+          </div>
+        </div>
+
+        ${hasData && alerts.length > 0 && alertsExpanded ? (() => {
           const borderCol = errAlerts.length ? '#fca5a5' : (warnAlerts.length ? '#fcd34d' : '#93c5fd');
           const bgCol = errAlerts.length ? '#fef2f2' : (warnAlerts.length ? '#fffbeb' : '#eff6ff');
-          const headCol = errAlerts.length ? '#991b1b' : (warnAlerts.length ? '#92400e' : '#1e40af');
-          return `<div style="margin-bottom:12px;padding:9px 13px;border-radius:10px;border:1px solid ${borderCol};background:${bgCol};font-size:12px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-              <button type="button" id="ol-alerts-toggle" style="border:none;background:transparent;padding:0;cursor:pointer;display:inline-flex;align-items:center;gap:6px;color:${headCol};font-weight:700;font-size:12.5px;" title="点击展开或收起详细待办清单">
-                <span>⚠️ 待办提醒（${alerts.length} 项）${alertsExpanded ? '▴' : '▾'}</span>
-              </button>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-                ${state.restockedRows ? `<button type="button" class="btn-sm ol-alert-copy-restocked" style="background:#0f766e;color:#fff;border-color:#0f766e;font-weight:700;">📋 复制可补清单 (${state.restockedRows})</button>` : ''}
-                ${state.pendingCkRows ? `<button type="button" class="btn-sm ol-alert-fill-ck" style="background:#2563eb;color:#fff;border-color:#2563eb;font-weight:700;">✏️ 填单号 (${state.pendingCkRows})</button>` : ''}
-              </div>
-            </div>
-            ${alertsExpanded ? `
-              <div style="display:flex;flex-direction:column;gap:6px;margin-top:8px;padding-top:8px;border-top:1px dashed ${borderCol};">
-                ${alerts.map((a, idx) => {
-                  const icon = a.level === 'error' ? '🔴' : (a.level === 'warn' ? '🟠' : '🔵');
-                  const txtCol = a.level === 'error' ? '#991b1b' : (a.level === 'warn' ? '#92400e' : '#1e40af');
-                  return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 10px;border-radius:7px;background:rgba(255,255,255,.9);border:1px solid rgba(148,163,184,.28);">
-                    <div style="flex:1;min-width:220px;line-height:1.45;">
-                      <b style="color:${txtCol};">${icon} ${U.escHtml(a.title)}</b>
-                      <span style="color:#475569;margin-left:6px;">${U.escHtml(a.detail)}</span>
-                    </div>
-                    <div style="display:flex;gap:6px;flex-shrink:0;">
-                      ${a.action === 'fill_ck' ? `<button type="button" class="btn-sm ol-alert-fill-ck" style="background:#2563eb;color:#fff;border-color:#2563eb;font-weight:700;">填单号</button>` : ''}
-                      ${a.action === 'copy_restocked' ? `<button type="button" class="btn-sm ol-alert-copy-restocked" style="background:#0f766e;color:#fff;border-color:#0f766e;font-weight:700;">复制清单</button>` : ''}
-                      <button type="button" class="btn-sm ol-alert-locate" data-idx="${idx}" style="background:#fff;color:#1e293b;border-color:#cbd5e1;">查看</button>
-                    </div>
-                  </div>`;
-                }).join('')}
-              </div>
-            ` : ''}
+          return `<div style="margin-top:8px;padding:8px 10px;border-radius:8px;border:1px solid ${borderCol};background:${bgCol};display:flex;flex-direction:column;gap:6px;font-size:12px;">
+            ${alerts.map((a, idx) => {
+              const icon = a.level === 'error' ? '🔴' : (a.level === 'warn' ? '🟠' : '🔵');
+              const txtCol = a.level === 'error' ? '#991b1b' : (a.level === 'warn' ? '#92400e' : '#1e40af');
+              return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:5px 9px;border-radius:6px;background:rgba(255,255,255,.92);border:1px solid rgba(148,163,184,.25);">
+                <div style="flex:1;min-width:200px;line-height:1.4;">
+                  <b style="color:${txtCol};">${icon} ${U.escHtml(a.title)}</b>
+                  <span style="color:#475569;margin-left:6px;">${U.escHtml(a.detail)}</span>
+                </div>
+                <div style="display:flex;gap:5px;flex-shrink:0;">
+                  ${a.action === 'fill_code' ? `<button type="button" class="btn-sm ol-alert-fill-code" style="background:#d97706;color:#fff;border-color:#d97706;font-weight:700;">补编码</button>` : ''}
+                  ${a.action === 'fill_ck' ? `<button type="button" class="btn-sm ol-alert-fill-ck" style="background:#2563eb;color:#fff;border-color:#2563eb;font-weight:700;">填单号</button>` : ''}
+                  ${a.action === 'copy_restocked' ? `<button type="button" class="btn-sm ol-alert-copy-restocked" style="background:#0f766e;color:#fff;border-color:#0f766e;font-weight:700;">复制清单</button>` : ''}
+                  <button type="button" class="btn-sm ol-alert-locate" data-idx="${idx}" style="background:#fff;color:#1e293b;border-color:#cbd5e1;">筛选</button>
+                </div>
+              </div>`;
+            }).join('')}
           </div>`;
         })() : ''}
 
-        <!-- 4 项精简 KPI 看板 -->
-        <div class="kpi-grid">
-          <div class="kpi-card green"><div class="kpi-label">系统出库单</div><div class="kpi-val">${state.sysNormalRows}${state.pendingCkRows ? ` <span style="font-size:12px;color:#0369a1;">(待填${state.pendingCkRows})</span>` : ''}</div></div>
-          <div class="kpi-card orange"><div class="kpi-label">补单 / 部分出库</div><div class="kpi-val">${state.suppRows} / ${state.partialRows}</div></div>
-          <div class="kpi-card red"><div class="kpi-label">手工单</div><div class="kpi-val">${state.manualRows}</div></div>
-          <div class="kpi-card blue" id="ol-kpi-restocked" style="cursor:pointer;${state.restockedRows ? 'border-color:#3b82f6;background:#eff6ff;' : ''}" title="点击只看现已有库存可补系统单的历史手工单"><div class="kpi-label">💡 可补系统单</div><div class="kpi-val" style="${state.restockedRows ? 'color:#1d4ed8;' : ''}">${state.restockedRows || 0}</div></div>
-        </div>
-
-        <!-- 视图切换 + 搜索筛选 -->
-        <div class="toolbar">
-          <div id="ol-view-tabs" class="wb-flip-tabs" style="display:inline-flex;gap:6px;flex-wrap:wrap;">
-            <button type="button" class="btn ${activeTab === 'details' ? 'btn-primary' : ''}" id="ol-tab-details" data-tab="details">总账明细 (${state.realDetailCount})</button>
-            <button type="button" class="btn ${activeTab === 'fileSummary' ? 'btn-primary' : ''}" id="ol-tab-summary" data-tab="fileSummary">按文件汇总 (${state.docs.length})</button>
-            ${state.errors.length ? `<button type="button" class="btn ${activeTab === 'errors' ? 'btn-primary' : ''}" id="ol-tab-errors" data-tab="errors" style="${activeTab !== 'errors' ? 'background:#fee2e2;color:#991b1b;border-color:#fca5a5;' : ''}">格式报错 (${state.errors.length})</button>` : ''}
-          </div>
-          <input type="text" id="ol-search" value="${U.escHtml(searchQuery)}" placeholder="🔍 搜日期 / 单位 / 领料人 / 单号 / 编码..." style="min-width:220px;flex:1;max-width:320px;" />
-          <span style="font-size:12px;color:#64748b;margin-left:auto;">显示 <b>${dataCount}</b> 条</span>
-        </div>
-
+        <!-- 第 3 行：合并后的单行统计 + 状态筛选条（每个数字仅出现 1 次） -->
         ${activeTab !== 'errors' ? `
-          <div class="toolbar" style="margin-bottom:12px;gap:6px;">
-            ${pillBtn('ALL', '全部')}
-            ${pillBtn('GREEN', '系统单')}
-            ${pillBtn('PENDING_CK', `待填单号 (${state.pendingCkRows})`)}
-            ${pillBtn('YELLOW', '已补单')}
-            ${pillBtn('ORANGE', '部分出库')}
-            ${pillBtn('RED', '手工单')}
-            ${pillBtn('RESTOCKED', `💡 可补 (${state.restockedRows || 0})`)}
-            ${pillBtn('PARTIAL_BOX', `混合箱 (${state.partialBoxRows || 0})`)}
-            ${pillBtn('ISSUE', '异常')}
+          <div class="ol-strip">
+            ${segChip('ALL', '全部', state.realDetailCount)}
+            ${segChip('GREEN', '系统单', state.sysNormalRows, '#16a34a')}
+            ${segChip('PENDING_CK', '待填单号', state.pendingCkRows, '#0284c7', state.pendingCkRows ? 'blue' : '')}
+            ${segChip('YELLOW', '已补单', state.suppRows, '#ca8a04')}
+            ${segChip('ORANGE', '部分出库', state.partialRows, '#ea580c')}
+            ${segChip('RED', '手工单', state.manualRows, '#dc2626')}
+            ${segChip('RESTOCKED', '可补', state.restockedRows || 0, '#2563eb', 'blue')}
+            ${segChip('NO_CODE', '无编码', state.noCodeRows || 0, '#d97706', 'amber')}
+            ${segChip('PARTIAL_BOX', '混合箱', state.partialBoxRows || 0, '#f97316')}
+            ${segChip('ISSUE', '异常', state.issueRows || 0, '#9333ea')}
           </div>
-        ` : ''}
+        ` : '<div style="height:8px;"></div>'}
 
         <div id="ol-table-box"></div>
       </div>
@@ -3179,6 +3603,7 @@
     const mainPanel = container.querySelector('#ol-main-panel');
 
     container.querySelector('#ol-pick-sys-files').onclick = e => { e.stopPropagation(); inSys.click(); };
+    container.querySelector('#ol-auto-code').onclick = e => { e.stopPropagation(); openAutoCodeModal(container, ''); };
     container.querySelector('#ol-fill-ck').onclick = e => { e.stopPropagation(); openFillDocCkModal('', container); };
     container.querySelector('#ol-pick-req-files').onclick = e => { e.stopPropagation(); inReq.click(); };
     container.querySelector('#ol-pick-req-folder').onclick = e => { e.stopPropagation(); inFolder.click(); };
@@ -3222,6 +3647,9 @@
     const btnJumpErr = container.querySelector('#ol-jump-err');
     if (btnJumpErr) btnJumpErr.onclick = () => { activeTab = 'errors'; curPage = 1; renderPanel(container); };
 
+    container.querySelectorAll('.ol-alert-fill-code').forEach(btn => {
+      btn.onclick = () => openAutoCodeModal(container, '');
+    });
     container.querySelectorAll('.ol-alert-fill-ck').forEach(btn => {
       btn.onclick = () => openFillDocCkModal('', container);
     });
@@ -3250,8 +3678,6 @@
       U.toast('🗑️ 已清空永久领料总账', 'info');
     };
 
-    const kpiRestocked = container.querySelector('#ol-kpi-restocked');
-    if (kpiRestocked) kpiRestocked.onclick = () => { activeTab = 'details'; natureFilter = 'RESTOCKED'; curPage = 1; renderPanel(container); };
     container.querySelector('#ol-strict').onchange = e => { strictMode = !!e.target.checked; persistLedger(); renderPanel(container); };
     container.querySelector('#ol-tab-details').onclick = () => { activeTab = 'details'; curPage = 1; renderPanel(container); };
     container.querySelector('#ol-tab-summary').onclick = () => { activeTab = 'fileSummary'; curPage = 1; renderPanel(container); };
@@ -3329,17 +3755,17 @@
           ? `<span style="display:inline-block;padding:1px 7px;border-radius:4px;font-size:11.5px;font-weight:700;background:${COLOR_MAP[ck].bg};color:${COLOR_MAP[ck].fg};">${text}</span>`
           : text;
 
-        // 明细表行首「序号」列附带 ✏️ 编整行 / 🗑️ 删行 快捷按钮
+        // 明细表仅在行首「序号」列保留 1 组 ✏️ 编整行 / 🗑️ 删行（去掉「出库单号」列重复的 ✏️ 图标）
         if (tabSnap === 'details' && colIdx === 0 && meta && meta.docId && meta.itemUid) {
-          return `<span style="display:inline-flex;align-items:center;gap:3px;"><span>${text}</span><button type="button" class="ol-edit-row-btn" data-doc="${U.escHtml(meta.docId)}" data-uid="${U.escHtml(meta.itemUid)}" title="编辑本行全部字段" style="border:1px solid #cbd5e1;background:#fff;color:#1d4ed8;border-radius:4px;padding:0 3px;font-size:11px;cursor:pointer;line-height:1.35;">✏️</button><button type="button" class="ol-del-row-btn" data-doc="${U.escHtml(meta.docId)}" data-uid="${U.escHtml(meta.itemUid)}" title="删除此行" style="border:1px solid #fecaca;background:#fef2f2;color:#b91c1c;border-radius:4px;padding:0 3px;font-size:11px;cursor:pointer;line-height:1.35;">🗑️</button></span>`;
+          return `<span class="ol-row-acts"><span>${text}</span><button type="button" class="ol-edit-row-btn" data-doc="${U.escHtml(meta.docId)}" data-uid="${U.escHtml(meta.itemUid)}" title="编辑本行">✏️</button><button type="button" class="ol-del-row-btn" data-doc="${U.escHtml(meta.docId)}" data-uid="${U.escHtml(meta.itemUid)}" title="删除此行" style="border-color:#fecaca;background:#fef2f2;color:#b91c1c;">🗑️</button></span>`;
         }
-        // 明细表「出库单号」列也保留 ✏️ 单行快编按钮
-        if (tabSnap === 'details' && colIdx === 5 && meta && meta.docId && meta.itemUid) {
-          return `<span style="display:inline-flex;align-items:center;gap:4px;">${badgeHtml}<button type="button" class="ol-edit-row-btn" data-doc="${U.escHtml(meta.docId)}" data-uid="${U.escHtml(meta.itemUid)}" title="编辑本行出库单号 / 全部字段" style="border:1px solid #cbd5e1;background:#fff;color:#475569;border-radius:4px;padding:0 4px;font-size:11px;cursor:pointer;line-height:1.4;">✏️</button></span>`;
+        // 明细表空物料编码直观标记为「待补」
+        if (tabSnap === 'details' && colIdx === 6 && !String(val || '').trim()) {
+          return `<span class="ol-nocode-pill">待补</span>`;
         }
-        // 按文件汇总「来源文件」列附带 ✏️ 填单号 & 🗑️ 删此单按钮
+        // 按文件汇总「来源文件」列附带 🔎补码（若有无编码）+ ✏️填单号 + 🗑️删单
         if (tabSnap === 'fileSummary' && colIdx === 13 && meta && meta.docId) {
-          return `<span style="display:inline-flex;align-items:center;gap:5px;"><span>${text}</span><button type="button" class="ol-doc-ck-btn" data-doc="${U.escHtml(meta.docId)}" title="为此文件批量填 CK 单号" style="border:1px solid #93c5fd;background:#eff6ff;color:#1d4ed8;border-radius:4px;padding:0 5px;font-size:11px;cursor:pointer;">✏️填单号</button><button type="button" class="ol-doc-del-btn" data-doc="${U.escHtml(meta.docId)}" title="从总账移除此文件" style="border:1px solid #fecaca;background:#fef2f2;color:#b91c1c;border-radius:4px;padding:0 5px;font-size:11px;cursor:pointer;">🗑️</button></span>`;
+          return `<span style="display:inline-flex;align-items:center;gap:4px;"><span>${text}</span>${meta.noCodeCount > 0 ? `<button type="button" class="ol-doc-code-btn" data-doc="${U.escHtml(meta.docId)}" title="匹配本单编码" style="border:1px solid #fcd34d;background:#fffbeb;color:#92400e;border-radius:4px;padding:0 5px;font-size:11px;cursor:pointer;">🔎补码</button>` : ''}<button type="button" class="ol-doc-ck-btn" data-doc="${U.escHtml(meta.docId)}" title="填写本单 CK 单号" style="border:1px solid #93c5fd;background:#eff6ff;color:#1d4ed8;border-radius:4px;padding:0 5px;font-size:11px;cursor:pointer;">✏️单号</button><button type="button" class="ol-doc-del-btn" data-doc="${U.escHtml(meta.docId)}" title="移除此文件" style="border:1px solid #fecaca;background:#fef2f2;color:#b91c1c;border-radius:4px;padding:0 5px;font-size:11px;cursor:pointer;">🗑️</button></span>`;
         }
         return badgeHtml;
       },
@@ -3357,6 +3783,12 @@
       if (delBtn) {
         e.stopPropagation();
         deleteItemRow(delBtn.dataset.doc, delBtn.dataset.uid, container);
+        return;
+      }
+      const docCodeBtn = e.target.closest('.ol-doc-code-btn');
+      if (docCodeBtn) {
+        e.stopPropagation();
+        openAutoCodeModal(container, docCodeBtn.dataset.doc);
         return;
       }
       const docCkBtn = e.target.closest('.ol-doc-ck-btn');
@@ -3393,6 +3825,9 @@
       await ingestFilesIntoLedger(files, allSys ? 'sys_backfill' : 'req_append', targetBox);
     },
     openP9SaveModal,
+    openAutoCodeModal,
+    buildStockSearchIndex,
+    matchStockCandidates,
     syncP9PayloadAuto,
     updateDocCkRealtime,
     getDocStatus,
@@ -3411,6 +3846,7 @@
         detailCount: state.realDetailCount,
         pendingCkRows: state.pendingCkRows,
         manualRows: state.manualRows,
+        noCodeRows: state.noCodeRows || 0,
         restockedRows: state.restockedRows || 0,
         restockedDocCount: state.restockedDocCount || 0,
         issueRows: state.issueRows,

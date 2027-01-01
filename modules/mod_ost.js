@@ -2215,26 +2215,26 @@
       : null;
 
     root.innerHTML = `
-      <div class="panel">
-        <div class="panel-title">
-          <span>⚡ OST 物资工作台</span>
+      <div class="panel" style="padding:10px 14px;">
+        <div class="panel-title" style="margin-bottom:8px;">
+          <span style="font-size:15px;">⚡ OST 物资工作台</span>
           <div id="ost-subtab-bar" class="wb-flip-tabs" style="display:flex;gap:6px;flex-wrap:wrap;">
-            <button class="btn ${state.subTab === 'daily' ? 'btn-primary' : ''}" id="ost-sub-daily" data-tab="daily" title="OST 每日物资筛选">📅 每日筛选</button>
-            <button class="btn ${state.subTab === 'p9' ? 'btn-primary' : ''}" id="ost-sub-p9" data-tab="p9" title="OST P9 领料核对">🔍 P9核对</button>
-            <button class="btn ${state.subTab === 'ledger' ? 'btn-primary' : ''}" id="ost-sub-ledger" data-tab="ledger" title="OST 永久领料总账">📒 总账</button>
+            <button class="btn-sm ${state.subTab === 'daily' ? 'btn-primary' : ''}" id="ost-sub-daily" data-tab="daily" title="OST 每日物资筛选">📅 每日筛选</button>
+            <button class="btn-sm ${state.subTab === 'p9' ? 'btn-primary' : ''}" id="ost-sub-p9" data-tab="p9" title="OST P9 领料核对">🔍 P9核对</button>
+            <button class="btn-sm ${state.subTab === 'ledger' ? 'btn-primary' : ''}" id="ost-sub-ledger" data-tab="ledger" title="OST 永久领料总账">📒 总账</button>
           </div>
         </div>
-        <div class="toolbar" style="margin-bottom:0;">
-          <button class="btn" id="o-up-stock" title="导入 OST 现存量表 (.xls/.xlsx)">📚 导入库存</button>
+        <div class="toolbar" style="margin-bottom:0;gap:6px;">
+          <button class="btn-sm" id="o-up-stock" title="导入 OST 现存量表 (.xls/.xlsx)">📚 导入库存</button>
           <input type="file" id="o-in-stock" accept=".xls,.xlsx,.csv" class="hidden-input" />
-          <button class="btn" id="o-search-stock" ${!state.stockMap.size ? 'disabled' : ''} style="background:#eff6ff;color:#1d4ed8;border-color:#93c5fd;font-weight:700;" title="打开 OST 现存量实时搜索窗口（搜编码/名称/规格/仓库/货位）">🔍 查询库存</button>
-          <button class="btn" id="o-dept-persons" style="background:#f8fafc;color:#334155;border-color:#cbd5e1;font-weight:700;" title="维护 OST 车间与领料人对应关系（安环为 HSE (SAFETY)，与劳保面板共用缓存）">👥 领料人维护${ostDeptPersonStore.list().length ? ` (${ostDeptPersonStore.list().length})` : ''}</button>
-          <span id="o-stock-pill" class="pill ${state.stockMap.size ? 'pill-green' : 'pill-orange'}" style="display:inline-flex;align-items:center;gap:5px;${state.stockMap.size ? 'cursor:pointer;' : ''}" title="${state.stockMap.size ? '点击直接打开 OST 现存量查询窗口' : ''}">
-            ${state.stockMap.size ? `现存量：${state.stockCount} 条 / ${state.stockMap.size} 编码 <button id="o-clr-stock" type="button" title="清空现存量" style="border:none;background:none;color:inherit;cursor:pointer;font-weight:700;padding:0 2px;font-size:13px;">×</button>` : '未导入现存量'}
+          <button class="btn-sm" id="o-search-stock" ${!state.stockMap.size ? 'disabled' : ''} style="background:#eff6ff;color:#1d4ed8;border-color:#93c5fd;font-weight:700;" title="查询 OST 现存量">🔍 查询库存</button>
+          <button class="btn-sm" id="o-dept-persons" style="background:#f8fafc;color:#334155;border-color:#cbd5e1;font-weight:600;" title="维护 OST 车间与领料人">👥 领料人维护${ostDeptPersonStore.list().length ? ` (${ostDeptPersonStore.list().length})` : ''}</button>
+          <span id="o-stock-pill" class="pill ${state.stockMap.size ? 'pill-green' : 'pill-orange'}" style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;${state.stockMap.size ? 'cursor:pointer;' : ''}">
+            ${state.stockMap.size ? `现存量 ${state.stockCount} 条 / ${state.stockMap.size} 码 <button id="o-clr-stock" type="button" title="清空现存量" style="border:none;background:none;color:inherit;cursor:pointer;font-weight:700;padding:0 2px;font-size:13px;">×</button>` : '未导入现存量'}
           </span>
-          ${restock ? `
-            <button type="button" class="btn" id="o-restock-pill" style="background:linear-gradient(135deg,#fef3c7,#dbeafe);color:#1e3a8a;border:1.5px solid #2563eb;font-weight:800;" title="点击打开 P9 现存量补单提示清单（可一键复制/导出）">
-              💡 P9补单提示 <b>${restock.count}</b> 项
+          ${restock && state.subTab !== 'ledger' ? `
+            <button type="button" class="btn-sm" id="o-restock-pill" style="background:#eff6ff;color:#1d4ed8;border:1px solid #93c5fd;font-weight:700;">
+              💡 可补单 <b>${restock.count}</b> 项
             </button>
           ` : ''}
         </div>

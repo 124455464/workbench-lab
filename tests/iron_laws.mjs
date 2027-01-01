@@ -2201,5 +2201,74 @@ function walkJs(dir) {
   console.log('[Iron 26/26] Pending queue 打开表单/合并编辑 instant ledger sync & zero-duplicate guard PASSED');
 }
 
-console.log('ALL 26 IRON-LAW REGRESSION SUITES PASSED!');
+// 27. OST 永久总账极简 3 行重排 + 缺失物料编码智能匹配引擎（防误覆盖、去重复计数、无原生弹窗增量）
+{
+  const olSrc = fs.readFileSync('modules/ost_ledger_v41.js', 'utf8');
+  const ostSrc = fs.readFileSync('modules/mod_ost.js', 'utf8');
+  const idxHtml = fs.readFileSync('index.html', 'utf8');
+  assert.ok(idxHtml.includes('ost_ledger_v41.js?v=20270101a'), 'index.html must bump ost_ledger_v41.js to 20270101a');
+  assert.ok(idxHtml.includes('mod_ost.js?v=20270101a'), 'index.html must bump mod_ost.js to 20270101a');
+  assert.ok(ostSrc.includes("restock && state.subTab !== 'ledger'"), 'mod_ost must hide duplicate restock pill on ledger tab');
+
+  assert.ok(olSrc.includes('class="ol-head-row"') && olSrc.includes('class="ol-nav-row"') && olSrc.includes('class="ol-strip"'), 'ost_ledger_v41 must use unified 3-row layout');
+  assert.ok(!olSrc.includes('id="ol-kpi-restocked"'), 'redundant giant KPI cards must be removed');
+  assert.ok(!olSrc.includes("tabSnap === 'details' && colIdx === 5"), 'duplicate edit icon in 出库单号 col must be removed');
+  assert.ok(olSrc.includes('id="ol-auto-code"') && olSrc.includes('id="oer-pick-code"') && olSrc.includes('ol-doc-code-btn'), 'must expose auto-code matcher in header, row editor, and file summary');
+  assert.ok(olSrc.includes("natureFilter === 'NO_CODE'") && olSrc.includes('ol-nocode-pill'), 'must support NO_CODE filter and empty code pill');
+
+  // 行为测试：加载 OstLedgerV41 测试 buildStockSearchIndex + matchStockCandidates
+  const mockStock = new Map([
+    ['05000012345', [{ code: '05000012345', name: '[停用]六角螺栓', spec: 'M16×60mm', wh: 'P9仓库', loc: '2105', qty: 20 }]],
+    ['05000099999', [{ code: '05000099999', name: '六角螺栓', spec: 'M16x60mm 8.8级', wh: '综合仓', loc: 'A1', qty: 100 }]],
+    ['05000011111', [{ code: '05000011111', name: '六角螺栓', spec: 'M20×80mm', wh: '综合仓', loc: 'A2', qty: 5 }]],
+    ['05000022222', [{ code: '05000022222', name: '不锈钢弯头', spec: 'DN50', wh: 'P9仓库', loc: '2105', qty: 8 }]],
+    ['05000033333', [{ code: '05000033333', name: '不锈钢弯头', spec: 'DN50', wh: '综合仓', loc: 'B1', qty: 30 }]],
+  ]);
+  const olCtx = {
+    console, Math, Date, Set, Map, Array, Object, String, Number, Boolean, RegExp, JSON, Promise,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    window: { __wbOstStockMap: mockStock },
+    document: { getElementById: () => null, querySelector: () => null },
+    WB: {
+      Store: { load: async () => null, save: async () => {} },
+      Utils: {
+        cleanStr: s => String(s ?? '').trim(),
+        escHtml: s => String(s ?? ''),
+        parseNum: v => Number(v),
+        fmtNum: v => String(v),
+        localTodayStr: () => '2027-01-01',
+        toast: () => {},
+        wireToolsTrigger: () => {},
+        attachFlipTabs: () => {},
+        renderPagedTable: () => {}
+      }
+    }
+  };
+  olCtx.window.WB = olCtx.WB;
+  vm.createContext(olCtx);
+  vm.runInContext(olSrc, olCtx, { filename: 'modules/ost_ledger_v41.js' });
+  const OL = olCtx.window.OstLedgerV41;
+  const idx = OL.buildStockSearchIndex(mockStock);
+  assert.strictEqual(idx.length, 5);
+
+  const exactHits = OL.matchStockCandidates({ materialName: '六角螺栓', spec: 'M16x60mm' }, idx);
+  assert.strictEqual(exactHits[0].entry.code, '05000012345', '[停用] and × vs x must normalize to exact match');
+  assert.strictEqual(exactHits[0].score, 100);
+  assert.strictEqual(exactHits[1].entry.code, '05000099999', 'spec substring must rank second');
+  assert.strictEqual(exactHits[1].score, 85);
+
+  const p9Pref = OL.matchStockCandidates({ materialName: '不锈钢弯头', spec: 'DN50' }, idx);
+  assert.strictEqual(p9Pref[0].entry.code, '05000022222', 'tie score must prefer P9(2105) stock');
+
+  const fuzzyHits = OL.matchStockCandidates({ materialName: '弯头', spec: '' }, idx);
+  assert.ok(fuzzyHits.length >= 1 && fuzzyHits[0].score === 50, 'partial name must return fuzzy candidates');
+
+  const noneHits = OL.matchStockCandidates({ materialName: '完全不存在的神秘设备', spec: 'XYZ999' }, idx);
+  assert.strictEqual(noneHits.length, 0, 'unrelated item must return empty candidates');
+
+  console.log('[Iron 27/27] OST P9 ledger 3-row redesign & stock code matcher PASSED');
+}
+
+console.log('ALL 27 IRON-LAW REGRESSION SUITES PASSED!');
 
