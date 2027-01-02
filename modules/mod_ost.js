@@ -2594,32 +2594,45 @@
       ` : (state.subTab === 'ledger' ? `
         <div id="o-ledger-root"></div>
       ` : `
-        <div class="panel" id="o-p9-panel" style="padding:12px 14px;">
+        <div class="panel" id="o-p9-panel" style="padding:10px 12px;">
           <style>
-            .p9-head-row { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding-bottom:9px; border-bottom:1px solid #e2e8f0; }
+            .p9-head-row { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding-bottom:8px; border-bottom:1px solid #e2e8f0; }
             .p9-meta-in { height:28px; padding:0 7px; border:1px solid #cbd5e1; border-radius:6px; font-size:12px; background:#f8fafc; color:#0f172a; }
             .p9-meta-in:focus { outline:none; border-color:#2563eb; background:#fff; }
-            .p9-strip { display:flex; align-items:center; gap:5px; flex-wrap:wrap; margin:8px 0; padding:6px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:9px; }
-            .p9-chip { display:inline-flex; align-items:center; gap:4px; height:26px; padding:0 9px; border-radius:7px; border:1px solid #e2e8f0; font-size:12px; cursor:pointer; white-space:nowrap; background:#fff; color:#334155; }
+            .p9-strip { display:flex; align-items:center; gap:5px; flex-wrap:wrap; margin:7px 0; padding:5px 6px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; }
+            .p9-chip { display:inline-flex; align-items:center; gap:4px; height:25px; padding:0 9px; border-radius:6px; border:1px solid #e2e8f0; font-size:12px; cursor:pointer; white-space:nowrap; background:#fff; color:#334155; }
             .p9-chip:hover { border-color:#94a3b8; }
             .p9-chip.act { background:#1e293b; color:#fff; border-color:#1e293b; font-weight:700; }
-            .p9-batch-bar { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:8px; padding:6px 10px; border-radius:8px; background:#eff6ff; border:1px solid #93c5fd; font-size:12px; }
-            .p9-stage-wrap { overflow-x:auto; border:1px solid #e2e8f0; border-radius:8px; max-height:66vh; overflow-y:auto; }
-            .p9-tbl { width:100%; border-collapse:collapse; font-size:12px; min-width:1060px; }
-            .p9-tbl thead th { position:sticky; top:0; z-index:2; background:#f1f5f9; color:#334155; font-weight:700; padding:7px 6px; border-bottom:1.5px solid #cbd5e1; text-align:left; white-space:nowrap; }
-            .p9-tbl tbody td { padding:3px 4px; border-bottom:1px solid #eef2f6; vertical-align:middle; }
-            .p9-tbl tbody tr:hover td { background:#f8fafc; }
-            .p9-box-hdr td { background:#f1f5f9 !important; border-top:1.5px solid #cbd5e1; border-bottom:1px solid #cbd5e1; padding:6px 8px !important; font-size:12px; }
-            .p9-cell-in { width:100%; height:26px; padding:0 5px; border:1px solid transparent; border-radius:4px; background:transparent; font-size:12px; color:#0f172a; box-sizing:border-box; }
-            .p9-cell-in:hover { border-color:#cbd5e1; background:#fff; }
-            .p9-cell-in:focus { outline:none; border-color:#2563eb; background:#fff; }
-            .p9-cell-in.mono { font-family:ui-monospace,monospace; }
-            .p9-cell-in.warn-empty { border:1px dashed #f59e0b; background:#fffbeb; }
-            .p9-st-sel { height:26px; width:100%; padding:0 4px; border-radius:5px; font-size:11.5px; font-weight:700; cursor:pointer; }
-            .p9-row-del { border:none; background:transparent; color:#94a3b8; cursor:pointer; padding:2px 5px; border-radius:4px; font-size:12px; }
-            .p9-row-del:hover { color:#dc2626; background:#fee2e2; }
-            .p9-code-pick { border:1px solid #cbd5e1; background:#fff; border-radius:4px; padding:0 4px; height:24px; cursor:pointer; font-size:11px; flex:0 0 auto; }
-            .p9-code-pick:hover { border-color:#2563eb; background:#eff6ff; }
+            .p9-bulk-bar { display:flex; align-items:center; gap:5px; flex-wrap:wrap; margin:0 0 7px; padding:6px 9px; border-radius:8px; background:#eff6ff; border:1px solid #bfdbfe; font-size:12px; }
+            .p9-bulk-bar.has-sel { background:#dbeafe; border-color:#60a5fa; }
+            .p9-bulk-in { height:26px; padding:0 7px; border:1px solid #93c5fd; border-radius:5px; background:#fff; font-size:12px; color:#0f172a; }
+            .p9-grid-wrap { overflow:auto; border:1px solid #94a3b8; border-radius:8px; max-height:68vh; background:#fff; position:relative; }
+            .p9-grid-wrap.no-select { user-select:none; }
+            .p9-excel-grid { width:100%; border-collapse:separate; border-spacing:0; font-size:12px; user-select:none; font-variant-numeric:tabular-nums; background:#fff; }
+            .p9-excel-grid th, .p9-excel-grid td { border-right:1px solid #cbd5e1; border-bottom:1px solid #cbd5e1; white-space:nowrap; }
+            .p9-excel-grid thead th { position:sticky; top:0; z-index:20; background:#1e293b; color:#fff; padding:7px 8px; border-right:1px solid #334155; border-bottom:1px solid #334155; font-weight:700; text-align:left; cursor:pointer; }
+            .p9-excel-grid thead th:hover { background:#334155; }
+            .p9-excel-grid th:first-child, .p9-excel-grid td.p9-rowidx { position:sticky; left:0; z-index:15; border-right:1px solid #94a3b8; }
+            .p9-excel-grid thead th:first-child { z-index:30; background:#1e293b; text-align:center; width:40px; min-width:40px; }
+            .p9-excel-grid td.p9-rowidx { background:#f8fafc; color:#475569; text-align:center; font-family:ui-monospace,monospace; cursor:pointer; font-size:11.5px; padding:5px 6px; }
+            .p9-excel-grid td.p9-rowidx:hover { background:#e2e8f0; color:#0f172a; }
+            .p9-excel-grid td[data-r] { padding:5px 8px; vertical-align:middle; background:#fff; color:#0f172a; cursor:cell; position:relative; height:28px; box-sizing:border-box; }
+            .p9-excel-grid td[data-r].mono { font-family:ui-monospace,monospace; }
+            .p9-excel-grid td[data-r].warn-empty { background:#fffbeb; color:#b45309; box-shadow:inset 0 0 0 1px #f59e0b; }
+            .p9-excel-grid tbody tr:hover td[data-r] { filter:brightness(0.98); }
+            .p9-excel-grid tbody tr.p9-box-hdr td { position:sticky; left:0; background:#e2e8f0 !important; color:#0f172a; border-bottom:1px solid #94a3b8; padding:5px 8px !important; font-size:12px; cursor:default; }
+            .p9-excel-grid td.excel-cell-selected { background-color:#dbeafe !important; }
+            .p9-excel-grid td.excel-cell-active { background-color:#eff6ff !important; box-shadow:inset 0 0 0 2px #1d4ed8; z-index:8; }
+            .p9-excel-grid td.sel-top { border-top:2px solid #2563eb !important; }
+            .p9-excel-grid td.sel-bottom { border-bottom:2px solid #2563eb !important; }
+            .p9-excel-grid td.sel-left { border-left:2px solid #2563eb !important; }
+            .p9-excel-grid td.sel-right { border-right:2px solid #2563eb !important; }
+            .p9-excel-grid td.fill-preview { box-shadow:inset 0 0 0 1.5px #059669 !important; background-color:#ecfdf5 !important; }
+            .p9-fill-handle { position:absolute; right:-4px; bottom:-4px; width:8px; height:8px; background:#1d4ed8; border:1px solid #fff; cursor:crosshair; z-index:12; }
+            .p9-ed-wrap { position:absolute; inset:0; display:flex; align-items:stretch; z-index:25; background:#fff; }
+            .p9-ed-wrap input, .p9-ed-wrap select { flex:1; min-width:0; width:100%; height:100%; border:2px solid #1d4ed8; background:#fff; padding:0 6px; font-size:12px; outline:none; box-sizing:border-box; color:#0f172a; }
+            .p9-ed-pick { width:26px; flex:0 0 26px; border:2px solid #1d4ed8; border-left:none; background:#eff6ff; cursor:pointer; font-size:11px; padding:0; }
+            .p9-ed-pick:hover { background:#dbeafe; }
           </style>
           ${(() => {
             ensureP9DraftFromLegacy();
@@ -2630,7 +2643,6 @@
             const ls = state.p9LedgerStatus;
             const isSynced = Boolean(ls && ls.synced && !state.p9Dirty);
             const fMode = state.p9Filter || 'ALL';
-            const selSet = new Set(Array.isArray(state.p9Selected) ? state.p9Selected : []);
             const chip = (key, label, cnt, dot = '') => {
               const act = fMode === key ? ' act' : '';
               const dotHtml = dot ? `<i style="display:inline-block;width:7px;height:7px;border-radius:999px;background:${fMode === key ? '#fff' : dot};"></i>` : '';
@@ -2642,8 +2654,8 @@
                   <span style="font-weight:800;font-size:14.5px;color:#0f172a;">🔍 P9</span>
                   ${hasDraft ? `
                     <input type="text" id="o-p9-meta-no" class="p9-meta-in" value="${U.escHtml(meta.reqNo || '')}" placeholder="单号" style="width:146px;font-family:monospace;" title="单据号" />
-                    <input type="text" id="o-p9-meta-dept" class="p9-meta-in" value="${U.escHtml(meta.department || '')}" placeholder="领用单位" style="width:142px;" title="领用单位" />
-                    <input type="date" id="o-p9-meta-date" class="p9-meta-in" value="${U.escHtml(meta.reqDate || '')}" style="width:124px;font-family:monospace;" title="日期" />
+                    <input type="text" id="o-p9-meta-dept" class="p9-meta-in" value="${U.escHtml(meta.department || '')}" placeholder="领用单位" style="width:148px;" title="领用单位" />
+                    <input type="date" id="o-p9-meta-date" class="p9-meta-in" value="${U.escHtml(meta.reqDate || '')}" style="width:126px;font-family:monospace;" title="日期" />
                     <input type="text" id="o-p9-meta-req" class="p9-meta-in" value="${U.escHtml((meta.requester && meta.requester !== '未填') ? meta.requester : '')}" placeholder="领料人" style="width:80px;" title="领料人" />
                     <span class="pill ${isSynced ? 'pill-green' : 'pill-orange'}" style="font-size:11px;">${isSynced ? '已入总账' : '待入总账'}</span>
                   ` : `<span class="pill pill-blue" style="font-size:11.5px;">待导入清单</span>`}
@@ -2652,7 +2664,6 @@
                   <button type="button" class="btn-sm btn-primary" id="o-up-req">📋 导入P9</button>
                   <input type="file" id="o-in-req" accept=".xls,.xlsx" class="hidden-input" />
                   <button type="button" class="btn-sm" id="o-p9-auto-code" ${!draft.length ? 'disabled' : ''} style="${ds.noCode ? 'background:#fffbeb;color:#92400e;border-color:#f59e0b;font-weight:700;' : ''}">🔎 补编码${ds.noCode ? ` (${ds.noCode})` : ''}</button>
-                  <button type="button" class="btn-sm" id="o-p9-batch-ck" ${!draft.length ? 'disabled' : ''}>批量填CK</button>
                   <button type="button" class="btn-sm" id="o-p9-commit-ledger" ${!draft.length ? 'disabled' : ''} style="background:${isSynced ? '#059669' : '#2563eb'};color:#fff;border-color:${isSynced ? '#059669' : '#2563eb'};font-weight:700;">✅ 确认入总账</button>
                   <button type="button" class="btn-sm btn-success" id="o-exp" ${!hasDraft ? 'disabled' : ''}>💾 导出横版</button>
                   <button type="button" class="btn-sm" id="o-p9-tools-btn">⚙️ 更多</button>
@@ -2661,7 +2672,7 @@
 
               <div id="o-p9-tools-vault" style="display:none;flex-direction:column;gap:8px;width:100%;">
                 <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-                  <button type="button" class="btn-sm" id="o-p9-add-row" ${!hasDraft ? 'disabled' : ''}>➕ 新增行</button>
+                  <button type="button" class="btn-sm" id="o-p9-batch-ck" ${!draft.length ? 'disabled' : ''}>批量填CK</button>
                   <button type="button" class="btn-sm" id="o-p9-recheck" ${!draft.length || !state.stockMap.size ? 'disabled' : ''}>🔄 按库存重核</button>
                   <button type="button" class="btn-sm ${state.p9ViewMode === 'stage' ? 'btn-primary' : ''}" id="o-p9-v-stage">✏️ 编辑台</button>
                   <button type="button" class="btn-sm ${state.p9ViewMode === 'backfill' ? 'btn-primary' : ''}" id="o-p9-v-backfill">📄 原表</button>
@@ -2691,18 +2702,28 @@
                   ${chip('accessory', '配件', ds.accessory, '#9333ea')}
                   ${chip('NO_CODE', '无编码', ds.noCode, '#d97706')}
                   ${state.p9BoxHeaders.length ? `<button type="button" class="p9-chip${state.p9ShowBoxHeaders ? ' act' : ''}" id="o-p9-toggle-boxes">📦 主单 ${state.p9BoxHeaders.length}</button>` : ''}
-                  <input type="text" id="o-p9-search" value="${U.escHtml(state.p9Search || '')}" placeholder="搜编码/名称/规格/箱号/CK" style="height:26px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;font-size:12px;flex:1;min-width:160px;max-width:250px;margin-left:auto;" />
+                  <input type="text" id="o-p9-search" value="${U.escHtml(state.p9Search || '')}" placeholder="搜编码/名称/规格/箱号/CK" style="height:25px;padding:0 8px;border:1px solid #cbd5e1;border-radius:6px;font-size:12px;flex:1;min-width:160px;max-width:240px;margin-left:auto;background:#fff;" />
                 </div>
-                ${selSet.size > 0 && state.p9ViewMode === 'stage' ? `
-                  <div class="p9-batch-bar">
-                    <b style="color:#1d4ed8;">已选 ${selSet.size}</b>
-                    <select id="o-p9-batch-st" style="height:26px;border-radius:6px;border:1px solid #93c5fd;font-size:12px;">
+                ${state.p9ViewMode === 'stage' ? `
+                  <div id="o-p9-bulkbar" class="p9-bulk-bar">
+                    <span id="o-p9-selinfo" style="font-weight:700;color:#1e3a8a;min-width:74px;">未选格</span>
+                    <button type="button" class="btn-sm" id="o-p9-sel-all">全选</button>
+                    <button type="button" class="btn-sm btn-primary" id="o-p9-add-row">+ 新增</button>
+                    <button type="button" class="btn-sm btn-danger" id="o-p9-del-selrow">- 删行</button>
+                    <span style="color:#93c5fd;">|</span>
+                    <input type="text" id="o-p9-bulk-val" class="p9-bulk-in" placeholder="批量填充内容" style="width:136px;" />
+                    <button type="button" class="btn-sm btn-primary" id="o-p9-bulk-fill">填充</button>
+                    <select id="o-p9-bulk-st" class="p9-bulk-in" style="width:132px;cursor:pointer;">
                       ${P9_STATUS_ORDER.map(k => `<option value="${k}">${P9_STATUS_META[k].label}</option>`).join('')}
                     </select>
-                    <button type="button" class="btn-sm btn-primary" id="o-p9-batch-apply-st">改状态</button>
-                    <button type="button" class="btn-sm" id="o-p9-batch-apply-ck">填CK</button>
-                    <button type="button" class="btn-sm btn-danger" id="o-p9-batch-del">删除</button>
-                    <button type="button" class="btn-sm" id="o-p9-batch-clear" style="margin-left:auto;">取消</button>
+                    <button type="button" class="btn-sm" id="o-p9-bulk-apply-st" style="font-weight:700;">改状态</button>
+                    <input type="text" id="o-p9-bulk-ck" class="p9-bulk-in" placeholder="CK单号" style="width:128px;font-family:monospace;" />
+                    <button type="button" class="btn-sm" id="o-p9-bulk-apply-ck" style="font-weight:700;">填CK</button>
+                    <span style="margin-left:auto;display:inline-flex;gap:4px;">
+                      <button type="button" class="btn-sm" id="o-p9-clrsel">清空格</button>
+                      <button type="button" class="btn-sm" id="o-p9-undo">↩ 撤回</button>
+                      <button type="button" class="btn-sm" id="o-p9-cancelsel">取消</button>
+                    </span>
                   </div>
                 ` : ''}
               ` : ''}
@@ -3021,11 +3042,21 @@
       const btnAutoCode = root.querySelector('#o-p9-auto-code');
       if (btnAutoCode) btnAutoCode.onclick = () => openP9DraftAutoCodeModal(root);
       const btnBatchCk = root.querySelector('#o-p9-batch-ck');
-      if (btnBatchCk) btnBatchCk.onclick = () => openP9BatchCkModal(root, state.p9Selected.length ? state.p9Selected : null);
+      if (btnBatchCk) btnBatchCk.onclick = () => {
+        const b = getP9SelBounds();
+        const selIds = [];
+        if (b) {
+          for (let r = b.rMin; r <= b.rMax; r++) {
+            if (p9VisRows[r]) selIds.push(p9VisRows[r].id);
+          }
+        }
+        openP9BatchCkModal(root, selIds.length ? selIds : null);
+      };
       const btnCommit = root.querySelector('#o-p9-commit-ledger');
       if (btnCommit) btnCommit.onclick = () => commitP9DraftToLedger(root);
       const btnAddRow = root.querySelector('#o-p9-add-row');
       if (btnAddRow) btnAddRow.onclick = () => {
+        pushP9Undo();
         const lastBox = state.p9DraftRows.length ? state.p9DraftRows[state.p9DraftRows.length - 1] : null;
         state.p9DraftRows.push({
           id: makeDraftUid(),
@@ -3126,41 +3157,26 @@
           if (state.p9ViewMode === 'stage') renderP9StageTable(root);
         };
       }
-      const btnBatchApplySt = root.querySelector('#o-p9-batch-apply-st');
-      if (btnBatchApplySt) btnBatchApplySt.onclick = () => {
-        const nextSt = root.querySelector('#o-p9-batch-st').value;
-        const sel = new Set(state.p9Selected || []);
-        let cnt = 0;
-        for (const d of state.p9DraftRows) {
-          if (!sel.has(d.id)) continue;
-          d.status = nextSt;
-          if (nextSt !== 'sys') d.ckNo = '';
-          d.edited = true;
-          cnt++;
-        }
-        state.p9Dirty = true;
-        rebuildP9DerivedViews();
-        persistState();
-        renderModule(root);
-        U.toast(`已批量更新 ${cnt} 项为「${P9_STATUS_META[nextSt].label}」`, 'success');
-      };
-      const btnBatchApplyCk = root.querySelector('#o-p9-batch-apply-ck');
-      if (btnBatchApplyCk) btnBatchApplyCk.onclick = () => openP9BatchCkModal(root, state.p9Selected);
-      const btnBatchDel = root.querySelector('#o-p9-batch-del');
-      if (btnBatchDel) btnBatchDel.onclick = () => {
-        const sel = new Set(state.p9Selected || []);
-        const removed = state.p9DraftRows.filter(d => sel.has(d.id));
-        if (!removed.length) return;
-        state.p9DraftRows = state.p9DraftRows.filter(d => !sel.has(d.id));
-        state.p9Selected = [];
-        state.p9Dirty = true;
-        rebuildP9DerivedViews();
-        persistState();
-        renderModule(root);
-        U.toast(`已从草稿删除 ${removed.length} 行`, 'info');
-      };
-      const btnBatchClr = root.querySelector('#o-p9-batch-clear');
-      if (btnBatchClr) btnBatchClr.onclick = () => { state.p9Selected = []; renderModule(root); };
+      const btnSelAll = root.querySelector('#o-p9-sel-all');
+      if (btnSelAll) btnSelAll.onclick = () => selectAllP9Grid(root);
+      const btnDelSelRow = root.querySelector('#o-p9-del-selrow');
+      if (btnDelSelRow) btnDelSelRow.onclick = () => deleteSelectedP9Rows(root);
+      const btnBulkFill = root.querySelector('#o-p9-bulk-fill');
+      if (btnBulkFill) btnBulkFill.onclick = () => applyP9BulkFill(root);
+      const bulkValIn = root.querySelector('#o-p9-bulk-val');
+      if (bulkValIn) bulkValIn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); applyP9BulkFill(root); } });
+      const btnBulkSt = root.querySelector('#o-p9-bulk-apply-st');
+      if (btnBulkSt) btnBulkSt.onclick = () => applyP9BulkStatus(root);
+      const btnBulkCk = root.querySelector('#o-p9-bulk-apply-ck');
+      if (btnBulkCk) btnBulkCk.onclick = () => applyP9BulkCk(root);
+      const bulkCkIn = root.querySelector('#o-p9-bulk-ck');
+      if (bulkCkIn) bulkCkIn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); applyP9BulkCk(root); } });
+      const btnClrSel = root.querySelector('#o-p9-clrsel');
+      if (btnClrSel) btnClrSel.onclick = () => clearSelectedP9Cells(root);
+      const btnUndo = root.querySelector('#o-p9-undo');
+      if (btnUndo) btnUndo.onclick = () => undoP9Draft(root);
+      const btnCancelSel = root.querySelector('#o-p9-cancelsel');
+      if (btnCancelSel) btnCancelSel.onclick = () => clearP9Selection(root);
 
       const btnExp = root.querySelector('#o-exp');
       if (btnExp) btnExp.onclick = async () => {
@@ -3356,17 +3372,448 @@
     }
   }
 
+  const P9_GRID_COLS = [
+    { key: 'code',    label: '物资编码', w: 148, mono: true },
+    { key: 'name',    label: '物资名称', w: 175 },
+    { key: 'spec',    label: '规格型号', w: 165 },
+    { key: 'unit',    label: '单位',     w: 58,  align: 'center' },
+    { key: 'qty',     label: '数量',     w: 74,  align: 'right', mono: true },
+    { key: 'purpose', label: '用途',     w: 155 },
+    { key: 'status',  label: '状态标注', w: 148, align: 'center' },
+    { key: 'ckNo',    label: 'CK单号',   w: 150, mono: true },
+    { key: 'boxMark', label: '备注/箱号', w: 190, mono: true }
+  ];
+  let p9VisRows = [];
+  let p9Sel = { active: false, r0: -1, c0: -1, r1: -1, c1: -1 };
+  let p9UndoStack = [];
+  let _p9Editing = null;
+  let _p9DragState = null;
+  let _p9KeysBound = false;
+
+  function pushP9Undo() {
+    p9UndoStack.push(JSON.stringify(state.p9DraftRows || []));
+    if (p9UndoStack.length > 30) p9UndoStack.shift();
+  }
+
+  function undoP9Draft(root) {
+    if (!p9UndoStack.length) return U.toast('没有可撤回的修改', 'info');
+    try {
+      state.p9DraftRows = JSON.parse(p9UndoStack.pop());
+      state.p9Dirty = true;
+      rebuildP9DerivedViews();
+      persistState();
+      if (root && root.isConnected) renderModule(root);
+      U.toast('↩ 已撤回上一步修改', 'info');
+    } catch (_) {}
+  }
+
+  function getP9SelBounds() {
+    if (!p9Sel.active || p9Sel.r0 < 0 || !p9VisRows.length) return null;
+    const maxR = p9VisRows.length - 1;
+    const maxC = P9_GRID_COLS.length - 1;
+    const r0 = Math.max(0, Math.min(maxR, p9Sel.r0));
+    const r1 = Math.max(0, Math.min(maxR, p9Sel.r1));
+    const c0 = Math.max(0, Math.min(maxC, p9Sel.c0));
+    const c1 = Math.max(0, Math.min(maxC, p9Sel.c1));
+    return {
+      rMin: Math.min(r0, r1),
+      rMax: Math.max(r0, r1),
+      cMin: Math.min(c0, c1),
+      cMax: Math.max(c0, c1),
+      rAct: r0,
+      cAct: c0
+    };
+  }
+
+  function setP9CellValue(d, key, rawVal) {
+    if (!d) return false;
+    if (key === 'qty') {
+      d.qty = U.parseNum(rawVal) || 0;
+    } else if (key === 'code') {
+      d.code = U.formatCode(rawVal);
+      const matches = (d.code && state.stockMap.size) ? (state.stockMap.get(d.code) || []) : [];
+      d.hasStockOnScreen = matches.length > 0;
+      d.totalStock = matches.reduce((s, m) => s + m.qty, 0);
+      d.p9Locs = matches.filter(m => m.wh.includes('P9') || m.loc.includes('2105')).map(m => `${m.loc}(${U.fmtNum(m.qty)})`).join('; ');
+      d.allLocs = matches.map(m => `${m.wh}:${m.loc || '无货位'}(${U.fmtNum(m.qty)})`).join(' | ');
+      d.stockShortage = (matches.length > 0 && d.totalStock < d.qty) ? Math.max(0, d.qty - d.totalStock) : 0;
+    } else if (key === 'ckNo') {
+      d.ckNo = U.cleanStr(rawVal).toUpperCase();
+      if (d.ckNo && d.status !== 'sys') d.status = 'sys';
+    } else if (key === 'boxMark') {
+      d.boxMark = U.cleanStr(rawVal);
+      d.boxKey = normBoxKey(d.boxMark);
+    } else if (key === 'status') {
+      const s = U.cleanStr(rawVal);
+      let next = P9_STATUS_ORDER.includes(s) ? s : '';
+      if (!next) {
+        if (/系统|CK/i.test(s)) next = 'sys';
+        else if (/待填/.test(s)) next = 'pending_ck';
+        else if (/部分/.test(s)) next = 'partial_manual';
+        else if (/配件/.test(s)) next = 'accessory';
+        else if (/忽略/.test(s)) next = 'ignore';
+        else if (/手工|未入库/.test(s)) next = 'manual';
+      }
+      if (!next) return false;
+      d.status = next;
+      if (next !== 'sys') d.ckNo = '';
+    } else {
+      d[key] = U.cleanStr(rawVal);
+    }
+    d.edited = true;
+    return true;
+  }
+
+  function formatP9CellDisplay(d, col) {
+    if (col.key === 'status') return (P9_STATUS_META[d.status] || P9_STATUS_META.manual).label;
+    if (col.key === 'qty') return d.qty === '' || d.qty === null || d.qty === undefined ? '' : U.fmtNum(d.qty);
+    return String(d[col.key] ?? '');
+  }
+
+  function paintP9Cell(td, d, col) {
+    if (!td || !d || !col) return;
+    td.classList.remove('warn-empty');
+    td.style.backgroundColor = '';
+    td.style.color = '';
+    td.style.fontWeight = '';
+    const txt = formatP9CellDisplay(d, col);
+    if (col.key === 'status') {
+      const m = P9_STATUS_META[d.status] || P9_STATUS_META.manual;
+      td.style.backgroundColor = m.bg;
+      td.style.color = m.fg;
+      td.style.fontWeight = '700';
+      td.textContent = txt;
+    } else if (col.key === 'code') {
+      const needCode = !U.cleanStr(d.code) && d.status !== 'accessory' && d.status !== 'ignore';
+      if (needCode) {
+        td.classList.add('warn-empty');
+        td.textContent = '待补';
+      } else {
+        td.textContent = txt;
+      }
+      td.title = d.hasStockOnScreen ? `现存 ${U.fmtNum(d.totalStock)}${d.p9Locs ? ` · P9:${d.p9Locs}` : ''}` : '';
+    } else {
+      td.textContent = txt;
+    }
+  }
+
+  function applyP9SelectionStyles(root) {
+    const scope = root || lastMountedRoot;
+    if (!scope) return;
+    const tbody = scope.querySelector('#o-p9-tbody');
+    const bar = scope.querySelector('#o-p9-bulkbar');
+    const info = scope.querySelector('#o-p9-selinfo');
+    if (!tbody) return;
+    tbody.querySelectorAll('td.excel-cell-selected, td.excel-cell-active, td.sel-top, td.sel-bottom, td.sel-left, td.sel-right').forEach(td => {
+      td.classList.remove('excel-cell-selected', 'excel-cell-active', 'sel-top', 'sel-bottom', 'sel-left', 'sel-right');
+    });
+    tbody.querySelectorAll('.p9-fill-handle').forEach(el => el.remove());
+
+    const b = getP9SelBounds();
+    if (!b) {
+      if (bar) bar.classList.remove('has-sel');
+      if (info) info.textContent = '未选格';
+      return;
+    }
+    let count = 0;
+    const rowMap = new Map();
+    tbody.querySelectorAll('tr[data-r]').forEach(tr => rowMap.set(Number(tr.dataset.r), tr));
+    for (let r = b.rMin; r <= b.rMax; r++) {
+      const tr = rowMap.get(r);
+      if (!tr) continue;
+      for (let c = b.cMin; c <= b.cMax; c++) {
+        const td = tr.querySelector(`td[data-c="${c}"]`);
+        if (!td) continue;
+        td.classList.add('excel-cell-selected');
+        if (r === b.rMin) td.classList.add('sel-top');
+        if (r === b.rMax) td.classList.add('sel-bottom');
+        if (c === b.cMin) td.classList.add('sel-left');
+        if (c === b.cMax) td.classList.add('sel-right');
+        if (r === b.rAct && c === b.cAct) td.classList.add('excel-cell-active');
+        if (r === b.rMax && c === b.cMax) {
+          const h = document.createElement('div');
+          h.className = 'p9-fill-handle';
+          h.title = '拖动填充';
+          td.appendChild(h);
+        }
+        count++;
+      }
+    }
+    if (bar) bar.classList.add('has-sel');
+    if (info) info.textContent = `已选 ${b.rMax - b.rMin + 1}×${b.cMax - b.cMin + 1} (${count}格)`;
+  }
+
+  function clearP9Selection(root) {
+    p9Sel = { active: false, r0: -1, c0: -1, r1: -1, c1: -1 };
+    applyP9SelectionStyles(root);
+  }
+
+  function selectAllP9Grid(root) {
+    if (!p9VisRows.length) return U.toast('当前表格暂无数据', 'warn');
+    p9Sel = { active: true, r0: 0, c0: 0, r1: p9VisRows.length - 1, c1: P9_GRID_COLS.length - 1 };
+    applyP9SelectionStyles(root);
+  }
+
+  function syncP9UiAfterEdit(root) {
+    state.p9Dirty = true;
+    rebuildP9DerivedViews();
+    persistState();
+    if (root && root.isConnected) renderModule(root);
+  }
+
+  function applyP9BulkFill(root) {
+    const b = getP9SelBounds();
+    if (!b) return U.toast('请先点击或框选单元格', 'warn');
+    const inp = root.querySelector('#o-p9-bulk-val');
+    const val = inp ? inp.value : '';
+    pushP9Undo();
+    let changed = 0;
+    for (let r = b.rMin; r <= b.rMax; r++) {
+      const d = p9VisRows[r];
+      if (!d) continue;
+      for (let c = b.cMin; c <= b.cMax; c++) {
+        if (setP9CellValue(d, P9_GRID_COLS[c].key, val)) changed++;
+      }
+    }
+    syncP9UiAfterEdit(root);
+    U.toast(`已填充 ${changed} 格`, 'success');
+  }
+
+  function applyP9BulkStatus(root) {
+    const b = getP9SelBounds();
+    if (!b) return U.toast('请先点击或框选要改状态的行/列', 'warn');
+    const sel = root.querySelector('#o-p9-bulk-st');
+    const nextSt = sel ? sel.value : 'manual';
+    pushP9Undo();
+    let cnt = 0;
+    for (let r = b.rMin; r <= b.rMax; r++) {
+      const d = p9VisRows[r];
+      if (!d) continue;
+      d.status = nextSt;
+      if (nextSt !== 'sys') d.ckNo = '';
+      d.edited = true;
+      cnt++;
+    }
+    syncP9UiAfterEdit(root);
+    U.toast(`已改 ${cnt} 行为「${P9_STATUS_META[nextSt].label}」`, 'success');
+  }
+
+  function applyP9BulkCk(root) {
+    const b = getP9SelBounds();
+    const inp = root.querySelector('#o-p9-bulk-ck');
+    const ck = U.cleanStr(inp ? inp.value : '').toUpperCase();
+    if (!b) return openP9BatchCkModal(root, null);
+    if (ck && /[\u4e00-\u9fa5]/.test(ck)) return U.toast('CK 单号不能含中文', 'error');
+    pushP9Undo();
+    let cnt = 0;
+    for (let r = b.rMin; r <= b.rMax; r++) {
+      const d = p9VisRows[r];
+      if (!d) continue;
+      d.ckNo = ck;
+      if (ck) d.status = 'sys';
+      else if (d.status === 'sys') d.status = 'pending_ck';
+      d.edited = true;
+      cnt++;
+    }
+    syncP9UiAfterEdit(root);
+    U.toast(ck ? `已填 ${ck} 至 ${cnt} 行` : `已清空 ${cnt} 行 CK`, 'success');
+  }
+
+  function clearSelectedP9Cells(root) {
+    const b = getP9SelBounds();
+    if (!b) return U.toast('请先点击或框选单元格', 'warn');
+    pushP9Undo();
+    for (let r = b.rMin; r <= b.rMax; r++) {
+      const d = p9VisRows[r];
+      if (!d) continue;
+      for (let c = b.cMin; c <= b.cMax; c++) {
+        const key = P9_GRID_COLS[c].key;
+        if (key === 'status') { d.status = 'manual'; d.ckNo = ''; }
+        else setP9CellValue(d, key, '');
+      }
+    }
+    syncP9UiAfterEdit(root);
+  }
+
+  function deleteSelectedP9Rows(root) {
+    const b = getP9SelBounds();
+    if (!b) return U.toast('请先选中要删除的行', 'warn');
+    const ids = new Set();
+    for (let r = b.rMin; r <= b.rMax; r++) {
+      if (p9VisRows[r]) ids.add(p9VisRows[r].id);
+    }
+    if (!ids.size) return;
+    pushP9Undo();
+    state.p9DraftRows = (state.p9DraftRows || []).filter(d => !ids.has(d.id));
+    p9Sel = { active: false, r0: -1, c0: -1, r1: -1, c1: -1 };
+    syncP9UiAfterEdit(root);
+    U.toast(`已删除 ${ids.size} 行（Ctrl+Z 可撤回）`, 'info');
+  }
+
+  async function copyP9Selection(ev = null) {
+    const b = getP9SelBounds();
+    if (!b) return;
+    const lines = [];
+    for (let r = b.rMin; r <= b.rMax; r++) {
+      const d = p9VisRows[r];
+      if (!d) continue;
+      const cells = [];
+      for (let c = b.cMin; c <= b.cMax; c++) {
+        cells.push(formatP9CellDisplay(d, P9_GRID_COLS[c]).replace(/[\t\r\n]+/g, ' '));
+      }
+      lines.push(cells.join('\t'));
+    }
+    const tsv = lines.join('\n');
+    if (ev && ev.clipboardData) {
+      ev.clipboardData.setData('text/plain', tsv);
+      ev.preventDefault();
+    } else {
+      await U.copyText(tsv);
+    }
+    if (U.popCopyBadge) U.popCopyBadge(`已复制 ${b.rMax - b.rMin + 1}×${b.cMax - b.cMin + 1}`);
+    else U.toast(`已复制 ${b.rMax - b.rMin + 1}×${b.cMax - b.cMin + 1}`, 'success');
+  }
+
+  function pasteP9Range(tsvText, root) {
+    const b = getP9SelBounds();
+    if (!b || !tsvText) return;
+    const lines = String(tsvText).replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+    if (lines.length && lines[lines.length - 1] === '') lines.pop();
+    if (!lines.length) return;
+    const matrix = lines.map(l => l.split('\t'));
+    pushP9Undo();
+    let touched = 0;
+    if (matrix.length === 1 && matrix[0].length === 1) {
+      const v = matrix[0][0];
+      for (let r = b.rMin; r <= b.rMax; r++) {
+        for (let c = b.cMin; c <= b.cMax; c++) {
+          if (setP9CellValue(p9VisRows[r], P9_GRID_COLS[c].key, v)) touched++;
+        }
+      }
+    } else {
+      for (let dr = 0; dr < matrix.length; dr++) {
+        const d = p9VisRows[b.rAct + dr];
+        if (!d) break;
+        for (let dc = 0; dc < matrix[dr].length; dc++) {
+          const col = P9_GRID_COLS[b.cAct + dc];
+          if (!col) break;
+          if (setP9CellValue(d, col.key, matrix[dr][dc])) touched++;
+        }
+      }
+    }
+    if (touched > 0) syncP9UiAfterEdit(root);
+  }
+
+  function startP9CellEdit(root, rIdx, cIdx) {
+    const d = p9VisRows[rIdx];
+    const col = P9_GRID_COLS[cIdx];
+    const tbody = root && root.querySelector('#o-p9-tbody');
+    if (!d || !col || !tbody) return;
+    const tr = tbody.querySelector(`tr[data-r="${rIdx}"]`);
+    const td = tr && tr.querySelector(`td[data-c="${cIdx}"]`);
+    if (!td || td.querySelector('.p9-ed-wrap')) return;
+    if (_p9Editing && typeof _p9Editing.finish === 'function') _p9Editing.finish(true);
+
+    const oldVal = col.key === 'status' ? d.status : String(d[col.key] ?? '');
+    const wrap = document.createElement('div');
+    wrap.className = 'p9-ed-wrap';
+    let editor;
+    if (col.key === 'status') {
+      editor = document.createElement('select');
+      editor.innerHTML = P9_STATUS_ORDER.map(k => `<option value="${k}" ${k === d.status ? 'selected' : ''}>${P9_STATUS_META[k].label}</option>`).join('');
+      wrap.appendChild(editor);
+    } else {
+      editor = document.createElement('input');
+      editor.type = col.key === 'qty' ? 'number' : 'text';
+      if (col.key === 'qty') editor.step = 'any';
+      editor.value = oldVal;
+      if (col.mono) editor.style.fontFamily = 'ui-monospace,monospace';
+      if (col.align === 'right') editor.style.textAlign = 'right';
+      else if (col.align === 'center') editor.style.textAlign = 'center';
+      wrap.appendChild(editor);
+      if (col.key === 'code') {
+        const pickBtn = document.createElement('button');
+        pickBtn.type = 'button';
+        pickBtn.className = 'p9-ed-pick';
+        pickBtn.textContent = '🔎';
+        pickBtn.title = '查库选码';
+        pickBtn.onmousedown = e => e.preventDefault();
+        pickBtn.onclick = e => {
+          e.stopPropagation();
+          if (!window.OstLedgerV41 || typeof window.OstLedgerV41.openStockCodePicker !== 'function') {
+            return U.toast('请先加载现存量匹配组件', 'warn');
+          }
+          const idx = window.OstLedgerV41.buildStockSearchIndex(state.stockMap);
+          if (!idx.length) return U.toast('请先导入 OST 现存量表', 'warn');
+          finish(false);
+          window.OstLedgerV41.openStockCodePicker(idx, d.name || d.spec, entry => {
+            pushP9Undo();
+            setP9CellValue(d, 'code', entry.code);
+            if (!d.name && entry.name) d.name = entry.name;
+            if (!d.spec && entry.spec) d.spec = entry.spec;
+            if (entry.totalQty > 0 && d.status !== 'sys') d.status = 'pending_ck';
+            syncP9UiAfterEdit(root);
+          });
+        };
+        wrap.appendChild(pickBtn);
+      }
+    }
+
+    td.innerHTML = '';
+    td.appendChild(wrap);
+    let done = false;
+    const finish = (commit, move = '') => {
+      if (done) return;
+      done = true;
+      _p9Editing = null;
+      const newVal = commit ? editor.value : oldVal;
+      const changed = commit && String(newVal) !== String(oldVal);
+      if (changed) {
+        pushP9Undo();
+        setP9CellValue(d, col.key, newVal);
+      }
+      wrap.remove();
+      paintP9Cell(td, d, col);
+      if (move === 'down' && rIdx < p9VisRows.length - 1) p9Sel = { active: true, r0: rIdx + 1, c0: cIdx, r1: rIdx + 1, c1: cIdx };
+      else if (move === 'right' && cIdx < P9_GRID_COLS.length - 1) p9Sel = { active: true, r0: rIdx, c0: cIdx + 1, r1: rIdx, c1: cIdx + 1 };
+      else p9Sel = { active: true, r0: rIdx, c0: cIdx, r1: rIdx, c1: cIdx };
+      if (changed && (col.key === 'status' || col.key === 'ckNo' || col.key === 'code' || col.key === 'boxMark')) {
+        syncP9UiAfterEdit(root);
+      } else if (changed) {
+        state.p9Dirty = true;
+        rebuildP9DerivedViews();
+        persistState();
+        applyP9SelectionStyles(root);
+      } else {
+        applyP9SelectionStyles(root);
+      }
+    };
+    _p9Editing = { finish };
+    editor.focus();
+    if (editor.select) editor.select();
+    if (col.key === 'status') {
+      editor.onchange = () => finish(true);
+    }
+    editor.onkeydown = e => {
+      if (e.key === 'Enter') { e.preventDefault(); finish(true, 'down'); }
+      else if (e.key === 'Tab') { e.preventDefault(); finish(true, 'right'); }
+      else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+    };
+    editor.onblur = () => finish(true);
+  }
+
   function renderP9StageTable(root) {
     const host = root.querySelector('#o-p9-stage');
     if (!host) return;
     const allRows = Array.isArray(state.p9DraftRows) ? state.p9DraftRows : [];
     if (!allRows.length) {
+      p9VisRows = [];
       host.innerHTML = `<div class="empty-cell" style="padding:36px;">暂无数据</div>`;
+      applyP9SelectionStyles(root);
       return;
     }
     const fMode = state.p9Filter || 'ALL';
     const q = U.cleanStr(state.p9Search || '').toLowerCase();
-    const selSet = new Set(Array.isArray(state.p9Selected) ? state.p9Selected : []);
     const collapsed = state.p9CollapsedBoxes || {};
     const filtered = allRows.filter(d => {
       if (fMode === 'NO_CODE') {
@@ -3381,7 +3828,9 @@
       return true;
     });
     if (!filtered.length) {
+      p9VisRows = [];
       host.innerHTML = `<div class="empty-cell" style="padding:28px;">无匹配项</div>`;
+      applyP9SelectionStyles(root);
       return;
     }
 
@@ -3402,97 +3851,208 @@
       groups.push({ key: '__FLAT__', meta: null, rawLabel: '', rows: filtered });
     }
 
-    const renderRow = d => {
-      const m = P9_STATUS_META[d.status] || P9_STATUS_META.manual;
-      const needCode = !U.cleanStr(d.code) && d.status !== 'accessory' && d.status !== 'ignore';
-      const stkTip = d.hasStockOnScreen ? `现存 ${U.fmtNum(d.totalStock)}${d.p9Locs ? ` · P9:${d.p9Locs}` : ''}` : '';
-      return `<tr data-p9id="${U.escHtml(d.id)}">
-        <td style="text-align:center;"><input type="checkbox" class="p9-chk" data-id="${U.escHtml(d.id)}" ${selSet.has(d.id) ? 'checked' : ''} /></td>
-        <td style="text-align:center;color:#64748b;font-family:monospace;">${U.escHtml(d.seq)}</td>
-        <td>
-          <div style="display:flex;align-items:center;gap:2px;">
-            <input type="text" class="p9-cell-in mono${needCode ? ' warn-empty' : ''}" data-id="${U.escHtml(d.id)}" data-f="code" value="${U.escHtml(d.code || '')}" placeholder="${needCode ? '待补' : ''}" title="${U.escHtml(stkTip)}" />
-            <button type="button" class="p9-code-pick" data-id="${U.escHtml(d.id)}" title="查库选码">🔎</button>
-          </div>
-        </td>
-        <td><input type="text" class="p9-cell-in" data-id="${U.escHtml(d.id)}" data-f="name" value="${U.escHtml(d.name || '')}" /></td>
-        <td><input type="text" class="p9-cell-in" data-id="${U.escHtml(d.id)}" data-f="spec" value="${U.escHtml(d.spec || '')}" /></td>
-        <td><input type="text" class="p9-cell-in" data-id="${U.escHtml(d.id)}" data-f="unit" value="${U.escHtml(d.unit || '')}" style="text-align:center;" /></td>
-        <td><input type="number" step="any" class="p9-cell-in mono" data-id="${U.escHtml(d.id)}" data-f="qty" value="${U.escHtml(d.qty)}" style="text-align:right;" /></td>
-        <td><input type="text" class="p9-cell-in" data-id="${U.escHtml(d.id)}" data-f="purpose" value="${U.escHtml(d.purpose || '')}" /></td>
-        <td>
-          <select class="p9-st-sel" data-id="${U.escHtml(d.id)}" style="background:${m.bg};color:${m.fg};border:1px solid ${m.bd};">
-            ${P9_STATUS_ORDER.map(k => `<option value="${k}" ${k === d.status ? 'selected' : ''}>${P9_STATUS_META[k].label}</option>`).join('')}
-          </select>
-        </td>
-        <td><input type="text" class="p9-cell-in mono" data-id="${U.escHtml(d.id)}" data-f="ckNo" value="${U.escHtml(d.ckNo || '')}" placeholder="${d.status === 'pending_ck' ? '填CK' : ''}" /></td>
-        <td>
-          <div style="display:flex;align-items:center;gap:2px;">
-            <input type="text" class="p9-cell-in mono" data-id="${U.escHtml(d.id)}" data-f="boxMark" value="${U.escHtml(d.boxMark || '')}" style="font-size:11px;" />
-            <button type="button" class="p9-row-del" data-id="${U.escHtml(d.id)}" title="删除">×</button>
-          </div>
-        </td>
-      </tr>`;
-    };
-
-    const allChecked = filtered.length > 0 && filtered.every(d => selSet.has(d.id));
+    p9VisRows = [];
     let bodyHtml = '';
     for (const g of groups) {
       const isCollapsed = Boolean(state.p9ShowBoxHeaders && collapsed[g.key]);
+      const startVisIdx = p9VisRows.length;
       if (state.p9ShowBoxHeaders) {
         const allInBox = g.key === '__UNBOXED__' ? allRows.filter(x => !x.boxKey) : allRows.filter(x => x.boxKey === g.key);
         const rolled = computeRolledBoxStatus(allInBox);
         const rm = P9_STATUS_META[rolled.status] || P9_STATUS_META.ignore;
         const mInfo = g.meta ? `${g.meta.name || ''}${g.meta.pkg ? ` · ${g.meta.pkg}` : ''} · ` : '';
         bodyHtml += `<tr class="p9-box-hdr">
-          <td colspan="11">
+          <td colspan="${P9_GRID_COLS.length + 1}">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <button type="button" class="p9-box-tog" data-bk="${U.escHtml(g.key)}" style="border:none;background:transparent;cursor:pointer;font-weight:800;color:#0f172a;padding:0 2px;">${isCollapsed ? '▸' : '▾'} 📦 ${U.escHtml(mInfo)}${U.escHtml((g.meta && g.meta.rawBoxMark) || g.rawLabel)}</button>
-              <span style="color:#64748b;font-size:11px;">${g.rows.length} 项</span>
+              <span style="color:#475569;font-size:11px;">${g.rows.length} 项</span>
               ${rolled.label ? `<span style="padding:1px 7px;border-radius:999px;font-size:11px;font-weight:700;background:${rm.bg};color:${rm.fg};border:1px solid ${rm.bd};">${U.escHtml(rolled.label)}</span>` : ''}
-              <select class="p9-box-set" data-bk="${U.escHtml(g.key)}" style="margin-left:auto;height:22px;font-size:11px;border-radius:5px;border:1px solid #cbd5e1;background:#fff;">
-                <option value="">整箱改状态…</option>
-                ${P9_STATUS_ORDER.map(k => `<option value="${k}">${P9_STATUS_META[k].label}</option>`).join('')}
-              </select>
+              ${!isCollapsed ? `<button type="button" class="btn-sm p9-box-sel" data-r0="${startVisIdx}" data-r1="${startVisIdx + g.rows.length - 1}" style="height:20px;padding:0 7px;font-size:11px;margin-left:auto;">选整箱</button>` : ''}
             </div>
           </td>
         </tr>`;
       }
-      if (!isCollapsed) bodyHtml += g.rows.map(renderRow).join('');
+      if (!isCollapsed) {
+        for (const d of g.rows) {
+          const vIdx = p9VisRows.length;
+          p9VisRows.push(d);
+          const cellsHtml = P9_GRID_COLS.map((col, cIdx) => {
+            const cls = [col.mono ? 'mono' : ''];
+            let style = `min-width:${col.w}px;`;
+            if (col.align) style += `text-align:${col.align};`;
+            let txt = formatP9CellDisplay(d, col);
+            let tip = '';
+            if (col.key === 'status') {
+              const m = P9_STATUS_META[d.status] || P9_STATUS_META.manual;
+              style += `background-color:${m.bg};color:${m.fg};font-weight:700;`;
+            } else if (col.key === 'code') {
+              if (!U.cleanStr(d.code) && d.status !== 'accessory' && d.status !== 'ignore') {
+                cls.push('warn-empty');
+                txt = '待补';
+              }
+              if (d.hasStockOnScreen) tip = `现存 ${U.fmtNum(d.totalStock)}${d.p9Locs ? ` · P9:${d.p9Locs}` : ''}`;
+            }
+            return `<td data-r="${vIdx}" data-c="${cIdx}" class="${cls.filter(Boolean).join(' ')}" style="${style}"${tip ? ` title="${U.escHtml(tip)}"` : ''}>${U.escHtml(txt)}</td>`;
+          }).join('');
+          bodyHtml += `<tr data-r="${vIdx}"><td class="p9-rowidx" data-rowidx="${vIdx}">${U.escHtml(d.seq || String(vIdx + 1))}</td>${cellsHtml}</tr>`;
+        }
+      }
     }
 
-    host.innerHTML = `<div class="p9-stage-wrap"><table class="p9-tbl">
+    host.innerHTML = `<div class="p9-grid-wrap" data-wb-pan-wrap="1"><table class="p9-excel-grid" id="o-p9-grid-tbl">
       <thead><tr>
-        <th style="width:30px;text-align:center;"><input type="checkbox" id="o-p9-chk-all" ${allChecked ? 'checked' : ''} /></th>
-        <th style="width:40px;text-align:center;">#</th>
-        <th style="width:152px;">物资编码</th>
-        <th style="width:168px;">物资名称</th>
-        <th style="width:156px;">规格型号</th>
-        <th style="width:52px;text-align:center;">单位</th>
-        <th style="width:72px;text-align:right;">数量</th>
-        <th style="width:136px;">用途</th>
-        <th style="width:142px;">状态标注</th>
-        <th style="width:136px;">CK单号</th>
-        <th style="width:166px;">备注/箱号</th>
+        <th data-corner="1">#</th>
+        ${P9_GRID_COLS.map((col, cIdx) => `<th data-col="${cIdx}" style="min-width:${col.w}px;${col.align ? `text-align:${col.align};` : ''}">${U.escHtml(col.label)}</th>`).join('')}
       </tr></thead>
-      <tbody>${bodyHtml}</tbody>
+      <tbody id="o-p9-tbody">${bodyHtml}</tbody>
     </table></div>`;
 
-    const byId = new Map(allRows.map(d => [d.id, d]));
-    const chkAll = host.querySelector('#o-p9-chk-all');
-    if (chkAll) chkAll.onchange = () => {
-      const next = new Set(state.p9Selected || []);
-      for (const d of filtered) { if (chkAll.checked) next.add(d.id); else next.delete(d.id); }
-      state.p9Selected = Array.from(next);
-      renderModule(root);
+    const tbl = host.querySelector('#o-p9-grid-tbl');
+    const tbody = host.querySelector('#o-p9-tbody');
+    const wrap = host.querySelector('.p9-grid-wrap');
+    const blurActiveInput = () => {
+      const ae = document.activeElement;
+      if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) ae.blur();
     };
-    host.querySelectorAll('.p9-chk').forEach(cb => {
-      cb.onchange = () => {
-        const next = new Set(state.p9Selected || []);
-        if (cb.checked) next.add(cb.dataset.id); else next.delete(cb.dataset.id);
-        state.p9Selected = Array.from(next);
-        renderModule(root);
-      };
+    const clearFillPreview = () => {
+      tbody.querySelectorAll('td.fill-preview').forEach(el => el.classList.remove('fill-preview'));
+    };
+    const getFillBounds = (src, target) => {
+      if (!src || !target) return null;
+      let { rMin, rMax, cMin, cMax } = src;
+      const dr = Math.max(0, target.r - rMax, rMin - target.r);
+      const dc = Math.max(0, target.c - cMax, cMin - target.c);
+      if (dr >= dc) {
+        if (target.r > rMax) rMax = target.r; else if (target.r < rMin) rMin = target.r;
+      } else {
+        if (target.c > cMax) cMax = target.c; else if (target.c < cMin) cMin = target.c;
+      }
+      return { rMin, rMax, cMin, cMax };
+    };
+    const onMove = e => {
+      if (!_p9DragState) return;
+      const hit = document.elementFromPoint(e.clientX, e.clientY);
+      const td = hit && hit.closest ? hit.closest('td[data-r][data-c]') : null;
+      const th = hit && hit.closest ? hit.closest('th[data-col]') : null;
+      const ri = hit && hit.closest ? hit.closest('td[data-rowidx]') : null;
+      if (_p9DragState.mode === 'cell' && td) {
+        p9Sel.r1 = Number(td.dataset.r);
+        p9Sel.c1 = Number(td.dataset.c);
+        applyP9SelectionStyles(root);
+      } else if (_p9DragState.mode === 'row' && (ri || td)) {
+        p9Sel.r1 = Number((ri || td).dataset.rowidx !== undefined ? (ri || td).dataset.rowidx : (ri || td).dataset.r);
+        p9Sel.c1 = P9_GRID_COLS.length - 1;
+        applyP9SelectionStyles(root);
+      } else if (_p9DragState.mode === 'col' && (th || td)) {
+        p9Sel.c1 = Number((th || td).dataset.col !== undefined ? (th || td).dataset.col : (th || td).dataset.c);
+        p9Sel.r1 = p9VisRows.length - 1;
+        applyP9SelectionStyles(root);
+      } else if (_p9DragState.mode === 'fill' && td) {
+        _p9DragState.fillTarget = { r: Number(td.dataset.r), c: Number(td.dataset.c) };
+        clearFillPreview();
+        const fb = getFillBounds(_p9DragState.fillSrc, _p9DragState.fillTarget);
+        if (fb) {
+          for (let r = fb.rMin; r <= fb.rMax; r++) {
+            const trEl = tbody.querySelector(`tr[data-r="${r}"]`);
+            if (!trEl) continue;
+            for (let c = fb.cMin; c <= fb.cMax; c++) {
+              const tdEl = trEl.querySelector(`td[data-c="${c}"]`);
+              if (tdEl) tdEl.classList.add('fill-preview');
+            }
+          }
+        }
+      }
+    };
+    const onUp = () => {
+      if (!_p9DragState) return;
+      const st = _p9DragState;
+      _p9DragState = null;
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      if (wrap) wrap.classList.remove('no-select');
+      clearFillPreview();
+      if (st.mode === 'fill' && st.fillSrc && st.fillTarget) {
+        const fb = getFillBounds(st.fillSrc, st.fillTarget);
+        if (fb && (fb.rMin !== st.fillSrc.rMin || fb.rMax !== st.fillSrc.rMax || fb.cMin !== st.fillSrc.cMin || fb.cMax !== st.fillSrc.cMax)) {
+          pushP9Undo();
+          const srcH = st.fillSrc.rMax - st.fillSrc.rMin + 1;
+          const srcW = st.fillSrc.cMax - st.fillSrc.cMin + 1;
+          for (let r = fb.rMin; r <= fb.rMax; r++) {
+            for (let c = fb.cMin; c <= fb.cMax; c++) {
+              if (r >= st.fillSrc.rMin && r <= st.fillSrc.rMax && c >= st.fillSrc.cMin && c <= st.fillSrc.cMax) continue;
+              const sr = st.fillSrc.rMin + ((r - st.fillSrc.rMin + srcH * 100) % srcH);
+              const sc = st.fillSrc.cMin + ((c - st.fillSrc.cMin + srcW * 100) % srcW);
+              const srcRow = p9VisRows[sr];
+              const dstRow = p9VisRows[r];
+              if (!srcRow || !dstRow) continue;
+              setP9CellValue(dstRow, P9_GRID_COLS[c].key, srcRow[P9_GRID_COLS[sc].key]);
+            }
+          }
+          p9Sel = { active: true, r0: fb.rMin, c0: fb.cMin, r1: fb.rMax, c1: fb.cMax };
+          syncP9UiAfterEdit(root);
+        }
+      }
+    };
+    const startDrag = (mode, extra = {}) => {
+      _p9DragState = { mode, ...extra };
+      if (wrap) wrap.classList.add('no-select');
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    };
+
+    const corner = tbl.querySelector('thead th[data-corner]');
+    if (corner) corner.onclick = () => { blurActiveInput(); selectAllP9Grid(root); };
+    tbl.querySelectorAll('thead th[data-col]').forEach(th => {
+      th.addEventListener('mousedown', e => {
+        if (e.button !== 0 || !p9VisRows.length || (U.isPanModeEnabled && U.isPanModeEnabled())) return;
+        e.preventDefault();
+        blurActiveInput();
+        const c = Number(th.dataset.col);
+        p9Sel = (e.shiftKey && p9Sel.active)
+          ? { active: true, r0: 0, c0: p9Sel.c0, r1: p9VisRows.length - 1, c1: c }
+          : { active: true, r0: 0, c0: c, r1: p9VisRows.length - 1, c1: c };
+        applyP9SelectionStyles(root);
+        startDrag('col');
+      });
+    });
+    tbody.addEventListener('mousedown', e => {
+      if (e.button !== 0 || _p9Editing || (U.isPanModeEnabled && U.isPanModeEnabled())) return;
+      if (e.target.closest('.p9-fill-handle')) {
+        const src = getP9SelBounds();
+        if (!src) return;
+        e.preventDefault();
+        e.stopPropagation();
+        startDrag('fill', { fillSrc: src, fillTarget: null });
+        return;
+      }
+      const ri = e.target.closest('td[data-rowidx]');
+      if (ri) {
+        e.preventDefault();
+        blurActiveInput();
+        const r = Number(ri.dataset.rowidx);
+        p9Sel = (e.shiftKey && p9Sel.active)
+          ? { active: true, r0: p9Sel.r0, c0: 0, r1: r, c1: P9_GRID_COLS.length - 1 }
+          : { active: true, r0: r, c0: 0, r1: r, c1: P9_GRID_COLS.length - 1 };
+        applyP9SelectionStyles(root);
+        startDrag('row');
+        return;
+      }
+      const td = e.target.closest('td[data-r][data-c]');
+      if (!td) return;
+      e.preventDefault();
+      blurActiveInput();
+      const r = Number(td.dataset.r);
+      const c = Number(td.dataset.c);
+      p9Sel = (e.shiftKey && p9Sel.active)
+        ? { active: true, r0: p9Sel.r0, c0: p9Sel.c0, r1: r, c1: c }
+        : { active: true, r0: r, c0: c, r1: r, c1: c };
+      applyP9SelectionStyles(root);
+      startDrag('cell');
+    });
+    tbody.addEventListener('dblclick', e => {
+      const td = e.target.closest('td[data-r][data-c]');
+      if (!td) return;
+      startP9CellEdit(root, Number(td.dataset.r), Number(td.dataset.c));
     });
     host.querySelectorAll('.p9-box-tog').forEach(btn => {
       btn.onclick = () => {
@@ -3502,110 +4062,15 @@
         renderP9StageTable(root);
       };
     });
-    host.querySelectorAll('.p9-box-set').forEach(sel => {
-      sel.onchange = () => {
-        const nextSt = sel.value;
-        if (!nextSt) return;
-        const bk = sel.dataset.bk;
-        for (const d of allRows) {
-          if ((bk === '__UNBOXED__' ? !d.boxKey : d.boxKey === bk)) {
-            d.status = nextSt;
-            if (nextSt !== 'sys') d.ckNo = '';
-            d.edited = true;
-          }
-        }
-        state.p9Dirty = true;
-        rebuildP9DerivedViews();
-        persistState();
-        renderModule(root);
+    host.querySelectorAll('.p9-box-sel').forEach(btn => {
+      btn.onclick = e => {
+        e.stopPropagation();
+        blurActiveInput();
+        p9Sel = { active: true, r0: Number(btn.dataset.r0), c0: 0, r1: Number(btn.dataset.r1), c1: P9_GRID_COLS.length - 1 };
+        applyP9SelectionStyles(root);
       };
     });
-    host.querySelectorAll('.p9-cell-in').forEach(inp => {
-      inp.onchange = () => {
-        const d = byId.get(inp.dataset.id);
-        if (!d) return;
-        const f = inp.dataset.f;
-        if (f === 'qty') d.qty = U.parseNum(inp.value) || 0;
-        else if (f === 'code') {
-          d.code = U.formatCode(inp.value);
-          inp.value = d.code;
-          const matches = (d.code && state.stockMap.size) ? (state.stockMap.get(d.code) || []) : [];
-          d.hasStockOnScreen = matches.length > 0;
-          d.totalStock = matches.reduce((s, m) => s + m.qty, 0);
-          d.stockShortage = (matches.length > 0 && d.totalStock < d.qty) ? Math.max(0, d.qty - d.totalStock) : 0;
-          inp.classList.toggle('warn-empty', !d.code && d.status !== 'accessory' && d.status !== 'ignore');
-        } else if (f === 'ckNo') {
-          d.ckNo = U.cleanStr(inp.value).toUpperCase();
-          inp.value = d.ckNo;
-          if (d.ckNo && d.status !== 'sys') {
-            d.status = 'sys';
-            state.p9Dirty = true;
-            rebuildP9DerivedViews();
-            persistState();
-            renderModule(root);
-            return;
-          }
-        } else if (f === 'boxMark') {
-          d.boxMark = U.cleanStr(inp.value);
-          d.boxKey = normBoxKey(d.boxMark);
-        } else {
-          d[f] = U.cleanStr(inp.value);
-        }
-        d.edited = true;
-        state.p9Dirty = true;
-        rebuildP9DerivedViews();
-        persistState();
-      };
-    });
-    host.querySelectorAll('.p9-st-sel').forEach(sel => {
-      sel.onchange = () => {
-        const d = byId.get(sel.dataset.id);
-        if (!d) return;
-        d.status = sel.value;
-        if (d.status !== 'sys') d.ckNo = '';
-        d.edited = true;
-        state.p9Dirty = true;
-        rebuildP9DerivedViews();
-        persistState();
-        renderModule(root);
-      };
-    });
-    host.querySelectorAll('.p9-code-pick').forEach(btn => {
-      btn.onclick = () => {
-        const d = byId.get(btn.dataset.id);
-        if (!d) return;
-        if (!window.OstLedgerV41 || typeof window.OstLedgerV41.openStockCodePicker !== 'function') {
-          return U.toast('请先加载现存量匹配组件', 'warn');
-        }
-        const idx = window.OstLedgerV41.buildStockSearchIndex(state.stockMap);
-        if (!idx.length) return U.toast('请先导入 OST 现存量表', 'warn');
-        window.OstLedgerV41.openStockCodePicker(idx, d.name || d.spec, entry => {
-          d.code = entry.code;
-          if (!d.name && entry.name) d.name = entry.name;
-          if (!d.spec && entry.spec) d.spec = entry.spec;
-          d.totalStock = entry.totalQty;
-          d.hasStockOnScreen = entry.totalQty > 0;
-          d.stockShortage = (entry.totalQty > 0 && entry.totalQty < d.qty) ? Math.max(0, d.qty - entry.totalQty) : 0;
-          if (entry.totalQty > 0 && d.status !== 'sys') d.status = 'pending_ck';
-          d.edited = true;
-          state.p9Dirty = true;
-          rebuildP9DerivedViews();
-          persistState();
-          renderModule(root);
-        });
-      };
-    });
-    host.querySelectorAll('.p9-row-del').forEach(btn => {
-      btn.onclick = () => {
-        const id = btn.dataset.id;
-        state.p9DraftRows = state.p9DraftRows.filter(x => x.id !== id);
-        state.p9Selected = (state.p9Selected || []).filter(x => x !== id);
-        state.p9Dirty = true;
-        rebuildP9DerivedViews();
-        persistState();
-        renderModule(root);
-      };
-    });
+    applyP9SelectionStyles(root);
   }
 
   WB.register({
@@ -3619,6 +4084,68 @@
       await ostDeptPersonStore.load();
       await refreshP9RestockSummary();
       renderModule(container);
+      if (!_p9KeysBound) {
+        _p9KeysBound = true;
+        const isP9ModalOpen = () => Array.from(document.querySelectorAll('.modal-overlay, #wb-mod-tools-modal')).some(el => {
+          if (!el) return false;
+          const st = getComputedStyle(el);
+          return st.display !== 'none' && st.visibility !== 'hidden' && el.getClientRects().length > 0;
+        });
+        document.addEventListener('keydown', e => {
+          if (WB.activeModId !== 'mod_ost' || state.subTab !== 'p9' || state.p9ViewMode !== 'stage' || _p9Editing) return;
+          if (isP9ModalOpen()) return;
+          const ae = document.activeElement;
+          const inInput = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT');
+          if (inInput) return;
+          const b = getP9SelBounds();
+          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+            e.preventDefault();
+            undoP9Draft(this._root);
+            return;
+          }
+          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && b) {
+            copyP9Selection();
+            e.preventDefault();
+            return;
+          }
+          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+            e.preventDefault();
+            selectAllP9Grid(this._root);
+            return;
+          }
+          if (!b) return;
+          if (e.key === 'Delete' || e.key === 'Backspace') {
+            e.preventDefault();
+            clearSelectedP9Cells(this._root);
+          } else if (e.key === 'Enter' || e.key === 'F2') {
+            e.preventDefault();
+            startP9CellEdit(this._root, b.rAct, b.cAct);
+          } else if (e.key === 'Escape') {
+            clearP9Selection(this._root);
+          } else if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+            e.preventDefault();
+            const dr = e.key === 'ArrowDown' ? 1 : (e.key === 'ArrowUp' ? -1 : 0);
+            const dc = e.key === 'ArrowRight' ? 1 : (e.key === 'ArrowLeft' ? -1 : 0);
+            const nr = Math.max(0, Math.min(p9VisRows.length - 1, (e.shiftKey ? p9Sel.r1 : b.rAct) + dr));
+            const nc = Math.max(0, Math.min(P9_GRID_COLS.length - 1, (e.shiftKey ? p9Sel.c1 : b.cAct) + dc));
+            p9Sel = e.shiftKey
+              ? { active: true, r0: b.rAct, c0: b.cAct, r1: nr, c1: nc }
+              : { active: true, r0: nr, c0: nc, r1: nr, c1: nc };
+            applyP9SelectionStyles(this._root);
+          }
+        });
+        document.addEventListener('paste', e => {
+          if (WB.activeModId !== 'mod_ost' || state.subTab !== 'p9' || state.p9ViewMode !== 'stage' || _p9Editing) return;
+          if (isP9ModalOpen()) return;
+          const ae = document.activeElement;
+          if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) return;
+          const txt = e.clipboardData && e.clipboardData.getData('text/plain');
+          if (txt && getP9SelBounds()) {
+            e.preventDefault();
+            pasteP9Range(txt, this._root);
+          }
+        });
+      }
       if (!this._pasteBound) {
         this._pasteBound = true;
         document.addEventListener('paste', e => {

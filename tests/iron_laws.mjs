@@ -2238,9 +2238,10 @@ function walkJs(dir) {
   const ostSrc = fs.readFileSync('modules/mod_ost.js', 'utf8');
   const idxHtml = fs.readFileSync('index.html', 'utf8');
   assert.ok(idxHtml.includes('ost_ledger_v41.js?v=20270102a'), 'index.html must bump ost_ledger_v41.js to 20270102a');
-  assert.ok(idxHtml.includes('mod_ost.js?v=20270102a'), 'index.html must bump mod_ost.js to 20270102a');
+  assert.ok(idxHtml.includes('mod_ost.js?v=20270102b'), 'index.html must bump mod_ost.js to 20270102b');
   assert.ok(ostSrc.includes("restock && state.subTab !== 'ledger'"), 'mod_ost must hide duplicate restock pill on ledger tab');
   assert.ok(ostSrc.includes('p9DraftRows') && ostSrc.includes('id="o-p9-commit-ledger"') && ostSrc.includes('class="p9-head-row"') && ostSrc.includes('class="p9-strip"'), 'mod_ost must render compact 2-row editable staging workbench');
+  assert.ok(ostSrc.includes('class="p9-excel-grid"') && ostSrc.includes('id="o-p9-bulkbar"') && ostSrc.includes('function startP9CellEdit') && ostSrc.includes('p9-fill-handle') && ostSrc.includes('function pushP9Undo') && ostSrc.includes('data-wb-pan-wrap="1"'), 'mod_ost P9 must use HJF-style Excel spreadsheet grid with dblclick edit, top batch bar, fill handle, undo, and pan wrap');
   const auditFnSlice = ostSrc.slice(ostSrc.indexOf('async function auditRequisitionFile'), ostSrc.indexOf('async function recheckCachedP9WithStock'));
   assert.ok(!auditFnSlice.includes('syncP9PayloadAuto'), 'auditRequisitionFile must land in staging draft and NOT auto-commit into permanent ledger');
   assert.ok(ostSrc.includes("accessory:      { label: '配件'") && ostSrc.includes('openP9DraftAutoCodeModal') && ostSrc.includes('openP9BatchCkModal'), 'mod_ost must support 配件 status, draft auto-code, and batch CK modal');
