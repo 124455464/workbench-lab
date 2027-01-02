@@ -488,19 +488,27 @@
     dailyDedupEnabled: true,
     dailySeenCounts: {},
     dailySkippedCount: 0,
-    // OST P9 核对态（含箱件清单原表回填 + 10列现存量核对 + 在账物资2105 三视图）
-    p9ViewMode: 'backfill', // 'backfill' | 'audit' | 'instock'
+    // OST P9 核对态（可编辑暂存草稿台 + 箱件分组 + 原表回填 + 10列现存量核对 + 在账物资2105）
+    p9ViewMode: 'stage', // 'stage' | 'backfill' | 'audit' | 'instock'
     p9FileName: '',
     p9SheetName: '',
     p9BackfillHeaders: [],
     p9BackfillRows: [],
     p9InAccCol: -1,
-    p9Stats: { total: 0, hasAcc: 0, manual: 0, skipped: 0 },
+    p9Stats: { total: 0, hasAcc: 0, manual: 0, partialManual: 0, accessory: 0, skipped: 0 },
     auditRows: [],
     p9InStockRows: [],
     p9CellPatches: [],
     p9DocMeta: null,
     p9LedgerItems: [],
+    p9DraftRows: [],
+    p9BoxHeaders: [],
+    p9Dirty: false,
+    p9Filter: 'ALL',
+    p9Search: '',
+    p9Selected: [],
+    p9CollapsedBoxes: {},
+    p9ShowBoxHeaders: true,
     p9Alerts: [],
     p9LedgerStatus: null,
     p9RestockSummary: null,
@@ -509,6 +517,83 @@
   };
   let lastP9File = null;
   let lastMountedRoot = null;
+
+  const P9_STATUS_META = {
+    sys:            { label: '系统单',               bg: '#dcfce7', fg: '#166534', bd: '#86efac' },
+    pending_ck:     { label: '待填CK',               bg: '#e0f2fe', fg: '#0369a1', bd: '#7dd3fc' },
+    partial_manual: { label: '入库部分出库开手工单', bg: '#ffedd5', fg: '#9a3412', bd: '#fdba74' },
+    manual:         { label: '未入库开手工单',       bg: '#fee2e2', fg: '#991b1b', bd: '#fca5a5' },
+    accessory:      { label: '配件',                 bg: '#f3e8ff', fg: '#6b21a8', bd: '#d8b4fe' },
+    ignore:         { label: '忽略',                 bg: '#f1f5f9', fg: '#475569', bd: '#cbd5e1' }
+  };
+  const P9_STATUS_ORDER = ['sys', 'pending_ck', 'partial_manual', 'manual', 'accessory', 'ignore'];
+
+  function makeDraftUid() {
+    return 'p9_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
+  }
+
+  function inferDraftStatusFromSheet(rawInAcc, codeRaw, hasStock) {
+    const raw = U.cleanStr(rawInAcc || '');
+    const up = raw.toUpperCase();
+    if (/^CK\d+/i.test(up)) {
+      const ck = up.split(/[,，、;\s/]+/).filter(Boolean)[0] || up;
+      return { status: 'sys', ckNo: ck };
+    }
+    if (/配件/.test(raw)) return { status: 'accessory', ckNo: '' };
+    if (/部分出库/.test(raw)) return { status: 'partial_manual', ckNo: '' };
+    if (/未入库|手工单/.test(raw)) return { status: 'manual', ckNo: '' };
+    if (raw === '有' || /^已入库/.test(raw)) return { status: 'pending_ck', ckNo: '' };
+    if (codeRaw && hasStock) return { status: 'pending_ck', ckNo: '' };
+    return { status: 'manual', ckNo: '' };
+  }
+
+  function draftStatusToExcelLabel(row) {
+    if (!row) return '';
+    if (row.status === 'sys') {
+      const ck = U.cleanStr(row.ckNo || '').toUpperCase();
+      return ck || '有';
+    }
+    if (row.status === 'pending_ck') return '有';
+    if (row.status === 'partial_manual') return '入库部分出库开手工单';
+    if (row.status === 'manual') return '未入库开手工单';
+    if (row.status === 'accessory') return '配件';
+    return '';
+  }
+
+  function computeRolledBoxStatus(boxRows) {
+    const active = (boxRows || []).filter(r => r && r.status !== 'ignore');
+    if (!active.length) return { status: 'ignore', label: '' };
+    const nonAcc = active.filter(r => r.status !== 'accessory');
+    if (!nonAcc.length) return { status: 'accessory', label: '配件' };
+    const hasSys = nonAcc.some(r => r.status === 'sys' || r.status === 'pending_ck');
+    const hasManual = nonAcc.some(r => r.status === 'manual');
+    const hasPartial = nonAcc.some(r => r.status === 'partial_manual');
+    if (hasPartial || (hasSys && hasManual)) {
+      return { status: 'partial_manual', label: '入库部分出库开手工单' };
+    }
+    if (hasSys) {
+      const cks = Array.from(new Set(nonAcc.map(r => U.cleanStr(r.ckNo || '').toUpperCase()).filter(Boolean)));
+      if (cks.length === 1 && nonAcc.every(r => r.status === 'sys' && U.cleanStr(r.ckNo || '').toUpperCase() === cks[0])) {
+        return { status: 'sys', label: cks[0] };
+      }
+      return { status: cks.length ? 'sys' : 'pending_ck', label: cks.length ? cks.join('、') : '有' };
+    }
+    return { status: 'manual', label: '未入库开手工单' };
+  }
+
+  function computeDraftStats(rows) {
+    const st = { total: 0, sys: 0, pending_ck: 0, partial_manual: 0, manual: 0, accessory: 0, ignore: 0, noCode: 0, hasAcc: 0, partialBox: 0, skipped: 0 };
+    const list = Array.isArray(rows) ? rows : [];
+    st.total = list.length;
+    for (const r of list) {
+      if (!r) continue;
+      if (st[r.status] !== undefined) st[r.status]++;
+      if (!U.cleanStr(r.code) && r.status !== 'accessory' && r.status !== 'ignore') st.noCode++;
+    }
+    st.hasAcc = st.sys + st.pending_ck;
+    st.skipped = st.noCode;
+    return st;
+  }
 
   function arrayBufferToBase64(buf) {
     const bytes = new Uint8Array(buf);
@@ -574,6 +659,9 @@
       p9CellPatches: state.p9CellPatches,
       p9DocMeta: state.p9DocMeta,
       p9LedgerItems: state.p9LedgerItems,
+      p9DraftRows: state.p9DraftRows,
+      p9BoxHeaders: state.p9BoxHeaders,
+      p9Dirty: Boolean(state.p9Dirty),
       p9Alerts: state.p9Alerts,
       p9RawXlsxB64: state.p9RawXlsxB64 || ''
     });
@@ -679,6 +767,170 @@
     }
   }
 
+  function ensureP9DraftFromLegacy() {
+    if (Array.isArray(state.p9DraftRows) && state.p9DraftRows.length) return;
+    if (Array.isArray(state.p9LedgerItems) && state.p9LedgerItems.length) {
+      state.p9DraftRows = state.p9LedgerItems.map((it, idx) => {
+        const code = U.formatCode(it.materialCode || '');
+        const hasStock = Boolean(it.hasStockOnScreen || (code && state.stockMap.size > 0 && (state.stockMap.get(code) || []).length > 0));
+        const inferred = it.itemKind === 'accessory' || it.statusTag === '配件'
+          ? { status: 'accessory', ckNo: '' }
+          : (it.statusTag === '入库部分出库开手工单'
+            ? { status: 'partial_manual', ckNo: '' }
+            : (Array.isArray(it.ckNos) && it.ckNos.length
+              ? { status: 'sys', ckNo: it.ckNos[0] }
+              : { status: hasStock && code ? 'pending_ck' : 'manual', ckNo: '' }));
+        return {
+          id: makeDraftUid(),
+          seq: String(it.seq || idx + 1),
+          code,
+          name: U.cleanStr(it.materialName || ''),
+          spec: U.cleanStr(it.spec || ''),
+          unit: U.cleanStr(it.unit || ''),
+          qty: Number(it.qty) || 0,
+          purpose: U.cleanStr(it.purpose || ''),
+          status: inferred.status,
+          ckNo: inferred.ckNo,
+          boxMark: U.cleanStr(it.boxMark || ''),
+          boxKey: normBoxKey(it.boxMark || ''),
+          totalStock: Number(it.totalStock) || 0,
+          stockShortage: Number(it.stockShortage) || 0,
+          hasStockOnScreen: hasStock,
+          p9Locs: '',
+          allLocs: '',
+          origRowIdx: -1,
+          origBackfillIdx: -1,
+          origExcelRow: -1,
+          edited: false
+        };
+      });
+      rebuildP9DerivedViews();
+    }
+  }
+
+  function rebuildP9DerivedViews() {
+    const draft = Array.isArray(state.p9DraftRows) ? state.p9DraftRows : [];
+    if (!draft.length) return;
+    const hdrs = state.p9BackfillHeaders || [];
+    const iCode = hdrs.findIndex(x => /编码|kode/i.test(x) && !/货位|用途/.test(x));
+    const iName = hdrs.findIndex(x => /名称|material/i.test(x));
+    const iSpec = hdrs.findIndex(x => /规格|spesifikasi/i.test(x));
+    const iUnit = hdrs.findIndex(x => /单位|unit/i.test(x));
+    const iQty = hdrs.findIndex(x => /数量|qty/i.test(x));
+    const iPurpose = hdrs.findIndex(x => /用途|menggunakan/i.test(x));
+    const iRem = hdrs.findIndex(x => /备注|komentar/i.test(x));
+    const iInAcc = state.p9InAccCol;
+
+    const byBox = new Map();
+    const inStockRows = [];
+    const ledgerItems = [];
+    const auditOut = [];
+
+    for (const d of draft) {
+      if (d.boxKey) {
+        if (!byBox.has(d.boxKey)) byBox.set(d.boxKey, []);
+        byBox.get(d.boxKey).push(d);
+      }
+      const exLabel = draftStatusToExcelLabel(d);
+      if (d.origBackfillIdx >= 0 && Array.isArray(state.p9BackfillRows[d.origBackfillIdx])) {
+        const rr = state.p9BackfillRows[d.origBackfillIdx];
+        if (iCode >= 0) rr[iCode] = d.code || '';
+        if (iName >= 0) rr[iName] = d.name || '';
+        if (iSpec >= 0) rr[iSpec] = d.spec || '';
+        if (iUnit >= 0) rr[iUnit] = d.unit || '';
+        if (iQty >= 0) rr[iQty] = d.qty;
+        if (iPurpose >= 0) rr[iPurpose] = d.purpose || '';
+        if (iInAcc >= 0) rr[iInAcc] = exLabel;
+        if (iRem >= 0) rr[iRem] = d.boxMark || '';
+      }
+      if (d.status !== 'ignore') {
+        const isAcc = d.status === 'accessory';
+        const isSys = d.status === 'sys' || d.status === 'pending_ck';
+        const cks = (d.status === 'sys' && U.cleanStr(d.ckNo))
+          ? U.cleanStr(d.ckNo).toUpperCase().split(/[,，、;\s/]+/).filter(Boolean)
+          : [];
+        ledgerItems.push({
+          seq: d.seq,
+          materialCode: d.code || '',
+          materialName: d.name || '',
+          spec: d.spec || '',
+          unit: d.unit || '',
+          qty: Number(d.qty) || 0,
+          purpose: d.purpose || '',
+          boxMark: d.boxMark || '',
+          itemKind: isAcc ? 'accessory' : '',
+          statusTag: isAcc ? '配件' : (d.status === 'partial_manual' ? '入库部分出库开手工单' : ''),
+          hasStockOnScreen: isSys,
+          allocated: isAcc ? 0 : (isSys ? (Number(d.qty) || 0) : 0),
+          ckNos: isAcc ? [] : cks,
+          totalStock: Number(d.totalStock) || 0,
+          stockShortage: isAcc ? 0 : (Number(d.stockShortage) || 0),
+          customRemark: d.status === 'partial_manual' ? '入库部分出库开手工单' : '',
+          manualOverride: Boolean(d.edited || isAcc || d.status === 'partial_manual' || cks.length > 0)
+        });
+      }
+      if ((d.status === 'sys' || d.status === 'pending_ck') && hdrs.length) {
+        const rowArr = (d.origBackfillIdx >= 0 && Array.isArray(state.p9BackfillRows[d.origBackfillIdx]))
+          ? state.p9BackfillRows[d.origBackfillIdx].slice(0, hdrs.length)
+          : new Array(hdrs.length).fill('');
+        while (rowArr.length < hdrs.length) rowArr.push('');
+        if (iCode >= 0) rowArr[iCode] = d.code || '';
+        if (iName >= 0) rowArr[iName] = d.name || '';
+        if (iSpec >= 0) rowArr[iSpec] = d.spec || '';
+        if (iUnit >= 0) rowArr[iUnit] = d.unit || '';
+        if (iQty >= 0) rowArr[iQty] = d.qty;
+        if (iPurpose >= 0) rowArr[iPurpose] = d.purpose || '';
+        if (iInAcc >= 0) rowArr[iInAcc] = exLabel || '有';
+        if (iRem >= 0) rowArr[iRem] = d.boxMark || '';
+        inStockRows.push([...rowArr, '2105']);
+      }
+      const stAudit = d.status === 'sys'
+        ? `✅ ${d.ckNo || '系统单'}`
+        : (d.status === 'pending_ck'
+          ? (d.stockShortage > 1e-9 ? `⚠️ 有（库存不足，缺${U.fmtNum(d.stockShortage)}）` : '✅ 有（待填CK）')
+          : (d.status === 'partial_manual'
+            ? '🟠 入库部分出库开手工单'
+            : (d.status === 'accessory'
+              ? '🟣 配件'
+              : (d.status === 'ignore' ? '⏭️ 忽略' : '❌ 未入库开手工单'))));
+      auditOut.push([
+        d.origExcelRow > 0 ? d.origExcelRow : d.seq,
+        d.code || '',
+        d.name || '',
+        d.spec || '',
+        d.unit || '',
+        d.qty,
+        d.totalStock ? U.fmtNum(d.totalStock) : '',
+        d.p9Locs || '',
+        d.allLocs || (d.boxMark ? `箱件号: ${d.boxMark}` : ''),
+        stAudit
+      ]);
+    }
+
+    for (const bh of (state.p9BoxHeaders || [])) {
+      const rolled = computeRolledBoxStatus(byBox.get(bh.boxKey) || []);
+      bh.rolledStatus = rolled.status;
+      bh.rolledLabel = rolled.label;
+      if (bh.backfillIdx >= 0 && iInAcc >= 0 && Array.isArray(state.p9BackfillRows[bh.backfillIdx])) {
+        state.p9BackfillRows[bh.backfillIdx][iInAcc] = rolled.label;
+      }
+    }
+
+    state.p9LedgerItems = ledgerItems;
+    state.p9InStockRows = inStockRows;
+    state.auditRows = auditOut;
+    const ds = computeDraftStats(draft);
+    state.p9Stats = {
+      total: ds.total,
+      hasAcc: ds.hasAcc,
+      manual: ds.manual,
+      partialManual: ds.partial_manual,
+      accessory: ds.accessory,
+      partialBox: (state.p9BoxHeaders || []).filter(b => b.rolledStatus === 'partial_manual').length,
+      skipped: ds.noCode
+    };
+  }
+
   async function hydrateState() {
     const saved = await WB.Store.load('mod_ost');
     if (saved) {
@@ -697,18 +949,21 @@
       if (typeof saved.dailyDedupEnabled === 'boolean') state.dailyDedupEnabled = saved.dailyDedupEnabled;
       state.dailySeenCounts = (saved.dailySeenCounts && typeof saved.dailySeenCounts === 'object') ? saved.dailySeenCounts : {};
       state.dailySkippedCount = Number(saved.dailySkippedCount) || 0;
-      state.p9ViewMode = saved.p9ViewMode || 'backfill';
+      state.p9ViewMode = saved.p9ViewMode || 'stage';
       state.p9FileName = saved.p9FileName || '';
       state.p9SheetName = saved.p9SheetName || '';
       state.p9BackfillHeaders = saved.p9BackfillHeaders || [];
       state.p9BackfillRows = saved.p9BackfillRows || [];
       state.p9InAccCol = typeof saved.p9InAccCol === 'number' ? saved.p9InAccCol : -1;
-      state.p9Stats = saved.p9Stats || { total: 0, hasAcc: 0, manual: 0, skipped: 0 };
+      state.p9Stats = saved.p9Stats || { total: 0, hasAcc: 0, manual: 0, partialManual: 0, accessory: 0, skipped: 0 };
       state.auditRows = saved.auditRows || [];
       state.p9InStockRows = saved.p9InStockRows || [];
       state.p9CellPatches = saved.p9CellPatches || [];
       state.p9DocMeta = saved.p9DocMeta || null;
       state.p9LedgerItems = saved.p9LedgerItems || [];
+      state.p9DraftRows = Array.isArray(saved.p9DraftRows) ? saved.p9DraftRows : [];
+      state.p9BoxHeaders = Array.isArray(saved.p9BoxHeaders) ? saved.p9BoxHeaders : [];
+      state.p9Dirty = Boolean(saved.p9Dirty);
       state.p9Alerts = Array.isArray(saved.p9Alerts)
         ? saved.p9Alerts.filter(a => a && a.code !== 'CROSS_DUP' && a.code !== 'DUPLICATE')
         : [];
@@ -716,6 +971,7 @@
       state.p9RawXlsxB64 = saved.p9RawXlsxB64 || '';
       if (state.dailyRawRows.length) rebuildDailyOutput();
       reconcileCachedP9State();
+      ensureP9DraftFromLegacy();
     }
   }
 
@@ -1146,10 +1402,7 @@
   let p9InsertedInAccFlag = false;
 
   async function auditRequisitionFile(file) {
-    if (state.stockMap.size === 0) {
-      U.toast('⚠️ 请先导入【OST 现存量表】，否则无法判定是否在账！', 'error');
-      return;
-    }
+    const hasStockIndex = state.stockMap.size > 0;
     lastP9File = file;
     p9RawXlsxBuffer = /\.xlsx$/i.test(file.name || '') ? (await file.arrayBuffer()).slice(0) : null;
     state.p9RawXlsxB64 = (p9RawXlsxBuffer && p9RawXlsxBuffer.byteLength <= 2000000)
@@ -1178,7 +1431,6 @@
       if (txt.includes('编码') && txt.includes('名称')) { hdrIdx = i; break; }
     }
 
-    // 保留原表完整表头（裁去尾部纯空列）
     const rawH = (aoa[hdrIdx] || []).map(v => U.cleanStr(v));
     let lastCol = rawH.length - 1;
     while (lastCol >= 0 && !rawH[lastCol]) lastCol--;
@@ -1189,10 +1441,11 @@
     const iSpec = baseHeaders.findIndex(x => /规格|spesifikasi/i.test(x));
     const iUnit = baseHeaders.findIndex(x => /单位|unit/i.test(x));
     const iQty = baseHeaders.findIndex(x => /数量|qty/i.test(x));
+    const iPurpose = baseHeaders.findIndex(x => /用途|menggunakan/i.test(x));
     const iRem = baseHeaders.findIndex(x => /备注|komentar/i.test(x));
     let iInAcc = baseHeaders.findIndex(x => /是否在账|在账|akun\s*apakah/i.test(x));
+    const origInAccIdx = iInAcc;
 
-    // 若原表暂无「是否在账」列，则在「备注」列前插入（严禁改动备注列）
     const outHeaders = [...baseHeaders];
     let insertedInAcc = false;
     if (iInAcc < 0) {
@@ -1208,28 +1461,14 @@
     p9InsertedInAccFlag = insertedInAcc;
 
     const backfillRows = [];
-    const auditOut = [];
-    let hasAccCnt = 0;
-    let manualCnt = 0;
-    let skippedCnt = 0;
+    const p9DraftRows = [];
+    const p9BoxHeaders = [];
 
-    // 保留表头后的全部有效行（原行序 100% 锁定，备注列 100% 不改）
     let dataSlice = aoa.slice(hdrIdx + 1);
     while (dataSlice.length > 0 && dataSlice[dataSlice.length - 1].every(v => !U.cleanStr(v))) {
       dataSlice.pop();
     }
 
-    // 规范化箱件号（去空格、统一大写、统一短横线、兼容手工误敲 0ST- 与 OST-）
-    const normBoxKey = raw => {
-      const s = U.cleanStr(raw || '')
-        .toUpperCase()
-        .replace(/[—–－]/g, '-')
-        .replace(/\s+/g, '');
-      if (!s) return '';
-      return s.replace(/^0ST-/, 'OST-');
-    };
-
-    // 识别「上半区整箱汇总表」与「下半区箱件清单明细」分界线（优先定位第二个编码+名称表头，其次定位「箱件清单」横幅）
     let detailStartIdx = -1;
     let sawBoxBanner = false;
     for (let i = 0; i < dataSlice.length; i++) {
@@ -1256,12 +1495,7 @@
       }
     }
 
-    const boxStats = new Map(); // normBoxKey -> { hasAcc, manual, noCode }
-    const pendingBoxTopRows = []; // 上半区无编码但有箱件号的整箱行，待下半区清单核对完毕后联动回填
-    const inStockRows = []; // 新建「在账物资」工作表明细：仅取在账编码明细行，末尾固定追加一列 '2105'
-    const p9LedgerItems = []; // 同步给「永久领料总账」的完整箱件清单明细（有现存量=系统单，无现存量=手工单）
-    const iPurpose = baseHeaders.findIndex(x => /用途|menggunakan/i.test(x));
-
+    const outCodeCol = insertedInAcc && iCode >= iInAcc ? iCode + 1 : iCode;
     for (let idx = 0; idx < dataSlice.length; idx++) {
       const r = dataSlice[idx];
       const rowCopy = baseHeaders.map((_, c) => (c < r.length ? U.cleanStr(r[c]) : ''));
@@ -1269,7 +1503,12 @@
 
       const codeRaw = iCode >= 0 ? U.formatCode(r[iCode]) : '';
       const name = iName >= 0 ? U.cleanStr(r[iName]) : '';
+      const specVal = iSpec >= 0 ? U.cleanStr(r[iSpec]) : '';
+      const unitVal = iUnit >= 0 ? U.cleanStr(r[iUnit]) : '';
+      const reqQty = iQty >= 0 ? (U.parseNum(r[iQty]) || 0) : 0;
+      const purposeVal = iPurpose >= 0 ? U.cleanStr(r[iPurpose]) : '';
       const remRaw = iRem >= 0 ? U.cleanStr(r[iRem]) : '';
+      const rawInAcc = origInAccIdx >= 0 ? U.cleanStr(r[origInAccIdx]) : '';
       const boxKey = normBoxKey(remRaw);
       const isDetailZone = detailStartIdx >= 0 && idx >= detailStartIdx;
       const firstCell = U.cleanStr(r[0]);
@@ -1277,164 +1516,78 @@
       const isRepeatedHeader = (lineJoined.includes('编码') && lineJoined.includes('名称')) || /^序号/i.test(firstCell);
       const isBannerOrSign = /^(箱件清单|附箱件清单|附清单|开单员|领料人|领料单位|仓管员|仓库主管|仓储主管|编号)/.test(firstCell) ||
         /^(箱件清单|附箱件清单|附清单|开单员|领料人|领料单位|仓管员|仓库主管|仓储主管)/.test(name);
-      const isNonDataRow = isRepeatedHeader || isBannerOrSign || (!codeRaw && (
+      const isTrailingBlank = !codeRaw && (
         !name ||
-        /^(空白|合计|总计|小计|制单|审核|审批|主管|领料人)/.test(name) ||
-        /^(空白|合计|总计|小计|制单|审核|审批|主管|领料人)/.test(firstCell)
-      ));
+        /^(以下空白|空白|合计|总计|小计|制单|审核|审批|主管|领料人)/.test(name) ||
+        /^(以下空白|空白|合计|总计|小计|制单|审核|审批|主管|领料人)/.test(firstCell)
+      );
 
-      // 保持编码列文本格式与前导 0（排除表头文字行）
-      const outCodeCol = insertedInAcc && iCode >= iInAcc ? iCode + 1 : iCode;
-      if (!isNonDataRow && outCodeCol >= 0 && codeRaw) rowCopy[outCodeCol] = codeRaw;
+      if (!isRepeatedHeader && !isBannerOrSign && !isTrailingBlank && outCodeCol >= 0 && codeRaw) {
+        rowCopy[outCodeCol] = codeRaw;
+      }
 
-      if (isNonDataRow) {
-        // 空白/表尾行原样保留，不修改是否在账与备注
-        backfillRows.push(rowCopy);
+      const bfIdx = backfillRows.length;
+      backfillRows.push(rowCopy);
+      if (isRepeatedHeader || isBannerOrSign || isTrailingBlank) continue;
+
+      const excelRowNo = origStartRow + hdrIdx + 2 + idx;
+      // 上半区整箱汇总行：作为可折叠分组头，不混入总账重复明细行
+      if (detailStartIdx >= 0 && !isDetailZone) {
+        p9BoxHeaders.push({
+          boxKey: boxKey || `__BOX_${idx}`,
+          rawBoxMark: remRaw,
+          seq: firstCell,
+          name,
+          spec: specVal,
+          pkg: unitVal,
+          qty: reqQty,
+          purpose: purposeVal,
+          rawInAcc,
+          rolledStatus: '',
+          rolledLabel: rawInAcc,
+          backfillIdx: bfIdx,
+          origExcelRow: excelRowNo
+        });
         continue;
       }
 
-      const reqQty = iQty >= 0 ? U.parseNum(r[iQty]) : 0;
-      const specVal = iSpec >= 0 ? U.cleanStr(r[iSpec]) : '';
-      const unitVal = iUnit >= 0 ? U.cleanStr(r[iUnit]) : '';
-      const purposeVal = iPurpose >= 0 ? U.cleanStr(r[iPurpose]) : '';
-
-      if (!codeRaw) {
-        // 下半区箱件清单内若存在无编码行，也计入该箱件号 noCode（避免误判为全在账/全不在账）
-        if (isDetailZone && boxKey) {
-          if (!boxStats.has(boxKey)) boxStats.set(boxKey, { hasAcc: 0, manual: 0, noCode: 0 });
-          boxStats.get(boxKey).noCode++;
-        }
-        if (detailStartIdx < 0 || isDetailZone) {
-          p9LedgerItems.push({
-            seq: firstCell, materialCode: '', materialName: name, spec: specVal,
-            unit: unitVal, qty: reqQty, purpose: purposeVal, boxMark: remRaw,
-            hasStockOnScreen: false
-          });
-        }
-        const backfillIdx = backfillRows.length;
-        const auditIdx = auditOut.length;
-        backfillRows.push(rowCopy);
-        auditOut.push([
-          hdrIdx + 2 + idx, '', name,
-          specVal, unitVal,
-          reqQty, '', '', '', '⏭️ 无编码跳过'
-        ]);
-        // 上半区整箱行（无编码但备注有箱件号）先登记，等下半区清单统计完成后按箱件号联动判定
-        if (!isDetailZone && detailStartIdx >= 0 && boxKey) {
-          pendingBoxTopRows.push({ idx, backfillIdx, auditIdx, boxKey, remRaw });
-        } else {
-          skippedCnt++;
-        }
-        continue;
-      }
-
-      const matches = state.stockMap.get(codeRaw) || [];
+      const matches = (codeRaw && hasStockIndex) ? (state.stockMap.get(codeRaw) || []) : [];
       const totalStock = matches.reduce((s, m) => s + m.qty, 0);
       const p9Locs = matches.filter(m => m.wh.includes('P9') || m.loc.includes('2105')).map(m => `${m.loc}(${U.fmtNum(m.qty)})`).join('; ');
       const allLocs = matches.map(m => `${m.wh}:${m.loc || '无货位'}(${U.fmtNum(m.qty)})`).join(' | ');
-
-      // 铁律：有对应编码就写「有」，无就写「未入库开手工单」，备注严禁改动
-      const inAccText = matches.length > 0 ? '有' : '未入库开手工单';
-      if (matches.length > 0) hasAccCnt++;
-      else manualCnt++;
-      if (isDetailZone && boxKey) {
-        if (!boxStats.has(boxKey)) boxStats.set(boxKey, { hasAcc: 0, manual: 0, noCode: 0 });
-        if (matches.length > 0) boxStats.get(boxKey).hasAcc++;
-        else boxStats.get(boxKey).manual++;
-      }
-
-      rowCopy[iInAcc] = inAccText;
       const stockShortage = (matches.length > 0 && totalStock < reqQty) ? Math.max(0, reqQty - totalStock) : 0;
-      if (detailStartIdx < 0 || isDetailZone) {
-        p9LedgerItems.push({
-          seq: firstCell, materialCode: codeRaw, materialName: name, spec: specVal,
-          unit: unitVal, qty: reqQty, purpose: purposeVal, boxMark: remRaw,
-          hasStockOnScreen: matches.length > 0,
-          totalStock,
-          stockShortage
-        });
-      }
-      // 收入「在账物资(2105)」新建工作表：有箱件清单时取下半区明细（不与上半区整箱行重复），单表时取全部在账行，末尾固定追加 '2105'
-      if (matches.length > 0 && (detailStartIdx < 0 || isDetailZone)) {
-        inStockRows.push([...rowCopy, '2105']);
-      }
+      const inferred = inferDraftStatusFromSheet(rawInAcc, codeRaw, matches.length > 0);
+      const exLabel = draftStatusToExcelLabel({ status: inferred.status, ckNo: inferred.ckNo });
+      rowCopy[iInAcc] = exLabel;
       if (!insertedInAcc) {
-        p9CellPatches.push({
-          r: origStartRow + hdrIdx + 2 + idx,
-          c: origStartCol + iInAcc + 1,
-          val: inAccText
-        });
+        p9CellPatches.push({ r: excelRowNo, c: origStartCol + iInAcc + 1, val: exLabel });
       }
-      backfillRows.push(rowCopy);
-
-      let status = '✅ 有（库存充足）';
-      if (matches.length === 0) status = '❌ 未入库开手工单';
-      else if (totalStock < reqQty) status = `⚠️ 有（库存不足，缺${U.fmtNum(reqQty - totalStock)}）`;
-
-      auditOut.push([
-        hdrIdx + 2 + idx, codeRaw, name,
-        specVal, unitVal,
-        reqQty, U.fmtNum(totalStock), p9Locs, allLocs, status
-      ]);
+      p9DraftRows.push({
+        id: makeDraftUid(),
+        seq: firstCell || String(p9DraftRows.length + 1),
+        code: codeRaw,
+        name,
+        spec: specVal,
+        unit: unitVal,
+        qty: reqQty,
+        purpose: purposeVal,
+        status: inferred.status,
+        ckNo: inferred.ckNo,
+        boxMark: remRaw,
+        boxKey: boxKey || '',
+        totalStock,
+        stockShortage,
+        hasStockOnScreen: matches.length > 0,
+        p9Locs,
+        allLocs,
+        origRowIdx: idx,
+        origBackfillIdx: bfIdx,
+        origExcelRow: excelRowNo,
+        edited: false
+      });
     }
 
-    // 第二遍：按备注「箱件号」联动回填上半区整箱汇总行（全在账→「有」，全不在账→「未入库开手工单」，混合箱标提醒留空）
-    let boxRolledAcc = 0;
-    let boxRolledManual = 0;
-    let boxMixedCnt = 0;
-    const mixedBoxLabels = [];
-    for (const item of pendingBoxTopRows) {
-      const st = boxStats.get(item.boxKey);
-      if (!st || (st.hasAcc === 0 && st.manual === 0)) {
-        skippedCnt++;
-        continue;
-      }
-      if (st.hasAcc > 0 && st.manual === 0 && st.noCode === 0) {
-        const val = '有';
-        backfillRows[item.backfillIdx][iInAcc] = val;
-        if (!insertedInAcc) {
-          p9CellPatches.push({
-            r: origStartRow + hdrIdx + 2 + item.idx,
-            c: origStartCol + iInAcc + 1,
-            val
-          });
-        }
-        hasAccCnt++;
-        boxRolledAcc++;
-        auditOut[item.auditIdx][8] = `箱件号: ${item.remRaw}`;
-        auditOut[item.auditIdx][9] = `✅ 有（箱内 ${st.hasAcc}/${st.hasAcc} 项全在账）`;
-      } else if (st.manual > 0 && st.hasAcc === 0 && st.noCode === 0) {
-        const val = '未入库开手工单';
-        backfillRows[item.backfillIdx][iInAcc] = val;
-        if (!insertedInAcc) {
-          p9CellPatches.push({
-            r: origStartRow + hdrIdx + 2 + item.idx,
-            c: origStartCol + iInAcc + 1,
-            val
-          });
-        }
-        manualCnt++;
-        boxRolledManual++;
-        auditOut[item.auditIdx][8] = `箱件号: ${item.remRaw}`;
-        auditOut[item.auditIdx][9] = `❌ 未入库开手工单（箱内 ${st.manual}/${st.manual} 项全未入库）`;
-      } else {
-        const val = '部分出库';
-        backfillRows[item.backfillIdx][iInAcc] = val;
-        if (!insertedInAcc) {
-          p9CellPatches.push({
-            r: origStartRow + hdrIdx + 2 + item.idx,
-            c: origStartCol + iInAcc + 1,
-            val
-          });
-        }
-        boxMixedCnt++;
-        mixedBoxLabels.push(`${item.remRaw}(${st.hasAcc}在账/${st.manual}未入库${st.noCode ? `/${st.noCode}无码` : ''} → 部分出库)`);
-        auditOut[item.auditIdx][8] = `箱件号: ${item.remRaw}`;
-        auditOut[item.auditIdx][9] = `🟠 部分出库（混合箱：箱内 ${st.hasAcc} 在账 / ${st.manual} 未入库${st.noCode ? ` / ${st.noCode} 无编码` : ''}）`;
-      }
-    }
-
-    // 提取表头单据元信息（单据编号 / 日期 / 领用单位 / 领料人），供一键记入永久总账使用
+    // 提取表头单据元信息
     let docReqNo = '', docDate = '', docDept = '', docRequester = '';
     for (let r = 0; r < Math.min(hdrIdx + 1, aoa.length); r++) {
       const row = aoa[r] || [];
@@ -1469,65 +1622,10 @@
     const docType = titleUpper.includes('OST150') ? 'OST150设备领用单' : 'OST380领用单';
     if (!docDept) docDept = titleUpper.includes('OST150') ? 'OST电厂1X150' : 'OST4×380电厂';
 
-    // 构建 P9 核对错误与异常及时提醒列表
-    const p9Alerts = [];
-    const shortageItems = p9LedgerItems.filter(it => Number(it.stockShortage) > 1e-9);
-    const badQtyItems = p9LedgerItems.filter(it => !(Number(it.qty) > 0));
-    const badCodeItems = p9LedgerItems.filter(it => it.materialCode && /[\u4e00-\u9fa5]/.test(it.materialCode));
-    const noCodeItems = p9LedgerItems.filter(it => !it.materialCode);
-    if (shortageItems.length) {
-      p9Alerts.push({
-        level: 'error', code: 'SHORTAGE',
-        title: `现存量不足共 ${shortageItems.length} 项（申领数 > 现存量）`,
-        detail: shortageItems.slice(0, 5).map(x => `${x.materialCode} ${x.materialName}(领${U.fmtNum(x.qty)}/存${U.fmtNum(x.totalStock)}/缺${U.fmtNum(x.stockShortage)})`).join('；') + (shortageItems.length > 5 ? ' 等' : ''),
-        view: 'audit'
-      });
-    }
-    if (badQtyItems.length) {
-      p9Alerts.push({
-        level: 'error', code: 'BAD_QTY',
-        title: `领用数量异常（为空或 ≤0）共 ${badQtyItems.length} 项`,
-        detail: badQtyItems.slice(0, 5).map(x => `${x.materialCode || '无编码'} ${x.materialName}`).join('、') + (badQtyItems.length > 5 ? ' 等' : ''),
-        view: 'audit'
-      });
-    }
-    if (badCodeItems.length) {
-      p9Alerts.push({
-        level: 'error', code: 'BAD_CODE',
-        title: `物料编码含中文疑似与名称填反共 ${badCodeItems.length} 项`,
-        detail: badCodeItems.slice(0, 4).map(x => x.materialCode).join('、'),
-        view: 'audit'
-      });
-    }
-    if (mixedBoxLabels.length) {
-      p9Alerts.push({
-        level: 'warn', code: 'MIXED_BOX',
-        title: `存在 ${mixedBoxLabels.length} 个混合箱·部分出库（同箱内既有在账又有未入库，已在原表/导出表/总账标注「部分出库」）`,
-        detail: mixedBoxLabels.slice(0, 4).join('；') + (mixedBoxLabels.length > 4 ? ' 等' : ''),
-        view: 'audit'
-      });
-    }
-    if (noCodeItems.length) {
-      p9Alerts.push({
-        level: 'warn', code: 'NO_CODE',
-        title: `箱件清单中有 ${noCodeItems.length} 项缺少物料编码（无法自动匹配现存量与出库单）`,
-        detail: noCodeItems.slice(0, 5).map(x => x.materialName || `序号${x.seq}`).join('、') + (noCodeItems.length > 5 ? ' 等' : ''),
-        view: 'audit'
-      });
-    }
-    if (!docDate) {
-      p9Alerts.push({
-        level: 'warn', code: 'NO_DATE',
-        title: '未能从表头或文件名识别领用日期',
-        detail: '请在下方填单号栏手动补填日期，以便总账按日期准确排序。'
-      });
-    }
-
     state.p9FileName = file.name;
     state.p9SheetName = sn;
     state.p9BackfillHeaders = outHeaders;
     state.p9BackfillRows = backfillRows;
-    state.p9InStockRows = inStockRows;
     state.p9CellPatches = p9CellPatches;
     state.p9DocMeta = {
       sourceFile: file.name,
@@ -1537,77 +1635,84 @@
       reqDate: docDate,
       department: docDept,
       requester: docRequester || '未填',
-      ignoredNotes: detailStartIdx >= 0 ? '来自 P9 现存量核对（附箱件清单）' : '来自 P9 现存量核对'
+      ignoredNotes: detailStartIdx >= 0 ? '来自 P9 暂存工作台（附箱件清单）' : '来自 P9 暂存工作台'
     };
-    state.p9LedgerItems = p9LedgerItems;
-    state.p9Alerts = p9Alerts;
     state.p9InAccCol = iInAcc;
-    state.p9Stats = { total: auditOut.length, hasAcc: hasAccCnt, manual: manualCnt, partialBox: boxMixedCnt, skipped: skippedCnt };
-    state.auditRows = auditOut;
+    state.p9DraftRows = p9DraftRows;
+    state.p9BoxHeaders = p9BoxHeaders;
+    state.p9Dirty = true;
+    state.p9Filter = 'ALL';
+    state.p9Search = '';
+    state.p9Selected = [];
+    state.p9CollapsedBoxes = {};
+    state.p9ShowBoxHeaders = true;
+    state.p9ViewMode = 'stage';
     state.p9Page = 1;
+    state.p9LedgerStatus = null;
+    state.p9Alerts = [];
 
-    // 实时自动同步至「永久领料总账」（无需再手工点记入，开单后直接填 CK 单号即可实时跟随更新）
-    let syncNote = '';
-    if (window.OstLedgerV41 && typeof window.OstLedgerV41.syncP9PayloadAuto === 'function' && p9LedgerItems.length) {
-      try {
-        const syncRes = await window.OstLedgerV41.syncP9PayloadAuto(buildP9LedgerPayload());
-        if (syncRes && syncRes.status) {
-          state.p9LedgerStatus = syncRes.status;
-          syncNote = `；⚡ 已实时同步永久总账（待填单号 ${syncRes.status.pendingCkCnt} 项）`;
-        }
-      } catch (e) { console.warn('[P9 auto sync ledger]', e); }
-    }
-
+    rebuildP9DerivedViews();
+    const ds = computeDraftStats(p9DraftRows);
     persistState();
-    const errCnt = state.p9Alerts.filter(a => a.level === 'error').length;
-    const warnCnt = state.p9Alerts.filter(a => a.level === 'warn').length;
-    const boxTip = (boxRolledAcc || boxRolledManual || boxMixedCnt)
-      ? `；整箱联动：全在账 ${boxRolledAcc} / 全未入库 ${boxRolledManual}${boxMixedCnt ? ` / 部分出库 ${boxMixedCnt}` : ''}`
-      : '';
-    if (errCnt > 0) {
-      U.toast(`⚠️ P9 核对发现 ${errCnt} 项错误${warnCnt ? ` + ${warnCnt} 项预警` : ''}，请先核查上方红色提醒！${syncNote}`, 'error');
-    } else if (state.p9LedgerStatus && state.p9LedgerStatus.pendingCkCnt > 0) {
-      U.toast(`✅ P9 核对完成：有 ${hasAccCnt} 条 | 手工单 ${manualCnt} 条${boxTip}${syncNote}，开完单请直接在上方填写 CK 单号！`, 'success');
-    } else {
-      U.toast(`P9 核对完成：有 ${hasAccCnt} 条 | 未入库开手工单 ${manualCnt} 条 | 跳过 ${skippedCnt} 条${boxTip}${syncNote}`, 'success');
-    }
+    const stockNote = hasStockIndex ? '' : '（未导入现存量，按原表标注载入）';
+    U.toast(`已载入暂存草稿 ${ds.total} 项${stockNote}：系统 ${ds.sys} / 待填CK ${ds.pending_ck} / 部分 ${ds.partial_manual} / 手工 ${ds.manual} / 配件 ${ds.accessory} — 核对后点「确认入总账」`, 'success');
   }
 
   async function recheckCachedP9WithStock() {
-    if (!state.p9LedgerItems || !state.p9LedgerItems.length || !state.stockMap.size) return;
-    let hasAcc = 0, manual = 0;
-    const shortageItems = [];
-    for (const it of state.p9LedgerItems) {
-      const code = U.formatCode(it.materialCode);
+    if (!state.stockMap.size) return;
+    ensureP9DraftFromLegacy();
+    if (!state.p9DraftRows.length) return;
+    let hasAcc = 0, manual = 0, promoted = 0;
+    for (const d of state.p9DraftRows) {
+      if (d.status === 'accessory' || d.status === 'ignore') continue;
+      const code = U.formatCode(d.code);
       if (!code) continue;
       const matches = state.stockMap.get(code) || [];
       const totalStock = matches.reduce((s, m) => s + m.qty, 0);
-      const qty = Number(it.qty) || 0;
-      it.hasStockOnScreen = matches.length > 0;
-      it.totalStock = totalStock;
-      it.stockShortage = (matches.length > 0 && totalStock < qty) ? Math.max(0, qty - totalStock) : 0;
-      if (it.hasStockOnScreen) hasAcc++;
+      const qty = Number(d.qty) || 0;
+      d.hasStockOnScreen = matches.length > 0;
+      d.totalStock = totalStock;
+      d.p9Locs = matches.filter(m => m.wh.includes('P9') || m.loc.includes('2105')).map(m => `${m.loc}(${U.fmtNum(m.qty)})`).join('; ');
+      d.allLocs = matches.map(m => `${m.wh}:${m.loc || '无货位'}(${U.fmtNum(m.qty)})`).join(' | ');
+      d.stockShortage = (matches.length > 0 && totalStock < qty) ? Math.max(0, qty - totalStock) : 0;
+      if (d.status === 'manual' && !d.edited && matches.length > 0) {
+        d.status = 'pending_ck';
+        promoted++;
+      }
+      if (d.hasStockOnScreen) hasAcc++;
       else manual++;
-      if (it.stockShortage > 1e-9) shortageItems.push(it);
     }
-    state.p9Alerts = (state.p9Alerts || []).filter(a => a.code !== 'SHORTAGE');
-    if (shortageItems.length) {
-      state.p9Alerts.unshift({
-        level: 'error', code: 'SHORTAGE',
-        title: `最新现存量不足共 ${shortageItems.length} 项（申领数 > 现存量）`,
-        detail: shortageItems.slice(0, 5).map(x => `${x.materialCode} ${x.materialName}(缺${U.fmtNum(x.stockShortage)})`).join('；'),
-        view: 'audit'
-      });
-    }
-    if (window.OstLedgerV41 && typeof window.OstLedgerV41.syncP9PayloadAuto === 'function') {
-      const syncRes = await window.OstLedgerV41.syncP9PayloadAuto(buildP9LedgerPayload());
-      if (syncRes && syncRes.status) state.p9LedgerStatus = syncRes.status;
-    }
+    rebuildP9DerivedViews();
+    if (promoted > 0) state.p9Dirty = true;
     persistState();
-    U.toast(`🔄 已按最新现存量实时重核当前 P9（在账 ${hasAcc} / 手工 ${manual}）并同步永久总账`, 'info');
+    U.toast(`🔄 已按最新现存量重核草稿（在账 ${hasAcc} / 无库存 ${manual}${promoted ? ` · 转待填CK +${promoted}` : ''}）`, 'info');
+  }
+
+  async function commitP9DraftToLedger(root) {
+    if (!window.OstLedgerV41 || typeof window.OstLedgerV41.syncP9PayloadAuto !== 'function') {
+      return U.toast('总账模块尚未加载完成', 'warn');
+    }
+    ensureP9DraftFromLegacy();
+    rebuildP9DerivedViews();
+    const payload = buildP9LedgerPayload();
+    if (!payload || !payload.items.length) {
+      return U.toast('当前草稿没有可入总账的有效明细（已忽略行不入账）', 'warn');
+    }
+    const syncRes = await window.OstLedgerV41.syncP9PayloadAuto(payload);
+    if (syncRes && syncRes.status) {
+      state.p9LedgerStatus = syncRes.status;
+      state.p9Dirty = false;
+      persistState();
+      if (root && root.isConnected) renderModule(root);
+      const st = syncRes.status;
+      U.toast(`✅ 已入总账 ${st.totalItems} 项：系统 ${st.sysCnt}（已填CK ${st.filledCkCnt}/待填 ${st.pendingCkCnt}）· 手工 ${st.manualCnt}${st.accCnt ? ` · 配件 ${st.accCnt}` : ''}`, 'success');
+    }
   }
 
   function buildP9LedgerPayload() {
+    if (Array.isArray(state.p9DraftRows) && state.p9DraftRows.length) {
+      rebuildP9DerivedViews();
+    }
     if (state.p9DocMeta && Array.isArray(state.p9LedgerItems) && state.p9LedgerItems.length) {
       return { ...state.p9DocMeta, items: state.p9LedgerItems };
     }
@@ -2208,6 +2313,218 @@
     setTimeout(() => qIn.focus(), 40);
   }
 
+  function openP9DraftAutoCodeModal(root) {
+    if (!window.OstLedgerV41 || typeof window.OstLedgerV41.buildStockSearchIndex !== 'function') {
+      return U.toast('请先加载现存量匹配组件', 'warn');
+    }
+    const stockIndex = window.OstLedgerV41.buildStockSearchIndex(state.stockMap);
+    if (!stockIndex.length) {
+      return U.toast('请先导入 OST 现存量表', 'warn');
+    }
+    const old = document.getElementById('o-p9-autocode-modal');
+    if (old) old.remove();
+
+    const rowsData = (state.p9DraftRows || [])
+      .filter(d => d && !U.cleanStr(d.code) && d.status !== 'accessory' && d.status !== 'ignore')
+      .map(d => {
+        const cands = window.OstLedgerV41.matchStockCandidates({ materialName: d.name, spec: d.spec }, stockIndex);
+        const top = cands[0] || null;
+        const isUniqueHigh = Boolean(top && (top.score === 100 || (top.score === 85 && (cands.length === 1 || cands[1].score < 85))));
+        return {
+          draft: d,
+          cands,
+          chosenCode: top ? top.entry.code : '',
+          score: top ? top.score : 0,
+          stockQty: top ? top.entry.totalQty : 0,
+          checked: isUniqueHigh,
+          setPendingCk: Boolean(top && top.entry.totalQty > 0)
+        };
+      });
+    if (!rowsData.length) {
+      return U.toast('当前草稿没有缺编码项（配件与已忽略行已跳过）', 'info');
+    }
+
+    const byCode = new Map(stockIndex.map(e => [e.code, e]));
+    const ov = document.createElement('div');
+    ov.id = 'o-p9-autocode-modal';
+    ov.className = 'modal-overlay';
+    ov.style.zIndex = '10050';
+    ov.innerHTML = `
+      <div class="modal-box" style="max-width:980px;width:96vw;padding:0;overflow:hidden;display:flex;flex-direction:column;max-height:86vh;">
+        <div style="padding:11px 16px;background:linear-gradient(135deg,#0f172a,#1e3a8a);color:#fff;display:flex;justify-content:space-between;align-items:center;">
+          <h3 style="margin:0;font-size:14.5px;color:#fff;">🔎 草稿补编码 (${rowsData.length} 项)</h3>
+          <button type="button" id="opac-close" class="btn-sm" style="background:rgba(255,255,255,.15);color:#fff;border-color:rgba(255,255,255,.3);">✕</button>
+        </div>
+        <div style="padding:8px 14px;background:#f8fafc;border-bottom:1px solid #e2e8f0;display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12px;">
+          <button type="button" id="opac-chk-high" class="btn-sm">勾选精确/推荐</button>
+          <button type="button" id="opac-chk-none" class="btn-sm">全不选</button>
+        </div>
+        <div id="opac-body" style="flex:1;overflow:auto;"></div>
+        <div style="padding:10px 14px;background:#f8fafc;border-top:1px solid #e2e8f0;display:flex;justify-content:flex-end;gap:8px;">
+          <button type="button" id="opac-cancel" class="btn">取消</button>
+          <button type="button" id="opac-apply" class="btn btn-primary" style="font-weight:700;">✅ 回填选中编码</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(ov);
+    const close = () => ov.remove();
+    ov.querySelector('#opac-close').onclick = close;
+    ov.querySelector('#opac-cancel').onclick = close;
+    ov.onclick = e => { if (e.target === ov) close(); };
+
+    const body = ov.querySelector('#opac-body');
+    const renderRows = () => {
+      body.innerHTML = `<table style="width:100%;border-collapse:collapse;font-size:12px;">
+        <thead><tr style="background:#f8fafc;position:sticky;top:0;border-bottom:1px solid #e2e8f0;text-align:left;">
+          <th style="width:36px;padding:7px 8px;text-align:center;">选</th>
+          <th style="padding:7px 8px;">物资名称 / 规格</th>
+          <th style="width:68px;padding:7px 8px;text-align:right;">数量</th>
+          <th style="width:290px;padding:7px 8px;">候选编码</th>
+          <th style="width:76px;padding:7px 8px;text-align:right;">现存量</th>
+          <th style="width:72px;padding:7px 8px;text-align:center;">转在账</th>
+        </tr></thead>
+        <tbody>${rowsData.map((r, i) => `
+          <tr style="border-bottom:1px solid #f1f5f9;">
+            <td style="text-align:center;padding:6px 8px;"><input type="checkbox" class="opac-chk" data-i="${i}" ${r.checked ? 'checked' : ''} ${r.chosenCode ? '' : 'disabled'} /></td>
+            <td style="padding:6px 8px;"><b>${U.escHtml(r.draft.name)}</b><div style="font-size:11px;color:#64748b;">${U.escHtml(r.draft.spec || '-')}</div></td>
+            <td style="padding:6px 8px;text-align:right;font-family:monospace;">${U.fmtNum(r.draft.qty)}${U.escHtml(r.draft.unit || '')}</td>
+            <td style="padding:6px 8px;">
+              <div style="display:flex;gap:4px;align-items:center;">
+                ${r.cands.length
+                  ? `<select class="opac-sel" data-i="${i}" style="flex:1;height:28px;font-size:11.5px;">
+                      <option value="">-- 不填 --</option>
+                      ${r.cands.map(c => `<option value="${U.escHtml(c.entry.code)}" ${c.entry.code === r.chosenCode ? 'selected' : ''}>${U.escHtml(c.entry.code)} · ${U.escHtml(c.entry.name)} (${c.score}分)</option>`).join('')}
+                    </select>`
+                  : `<span style="color:#94a3b8;font-size:11.5px;">${r.chosenCode ? U.escHtml(r.chosenCode) : '无匹配'}</span>`}
+                <button type="button" class="btn-sm opac-pick" data-i="${i}" style="height:28px;padding:0 6px;">🔎</button>
+              </div>
+            </td>
+            <td style="padding:6px 8px;text-align:right;font-family:monospace;color:${r.stockQty > 0 ? '#166534' : '#94a3b8'};">${r.chosenCode ? U.fmtNum(r.stockQty) : '-'}</td>
+            <td style="text-align:center;padding:6px 8px;"><input type="checkbox" class="opac-sys" data-i="${i}" ${r.setPendingCk ? 'checked' : ''} ${r.chosenCode ? '' : 'disabled'} /></td>
+          </tr>
+        `).join('')}</tbody>
+      </table>`;
+      body.querySelectorAll('.opac-chk').forEach(el => { el.onchange = () => { rowsData[Number(el.dataset.i)].checked = el.checked; }; });
+      body.querySelectorAll('.opac-sys').forEach(el => { el.onchange = () => { rowsData[Number(el.dataset.i)].setPendingCk = el.checked; }; });
+      body.querySelectorAll('.opac-sel').forEach(el => {
+        el.onchange = () => {
+          const r = rowsData[Number(el.dataset.i)];
+          r.chosenCode = el.value;
+          const entry = byCode.get(el.value);
+          r.stockQty = entry ? entry.totalQty : 0;
+          r.checked = Boolean(el.value);
+          r.setPendingCk = Boolean(entry && entry.totalQty > 0);
+          renderRows();
+        };
+      });
+      body.querySelectorAll('.opac-pick').forEach(btn => {
+        btn.onclick = () => {
+          const r = rowsData[Number(btn.dataset.i)];
+          window.OstLedgerV41.openStockCodePicker(stockIndex, r.draft.name || r.draft.spec, entry => {
+            r.chosenCode = entry.code;
+            r.stockQty = entry.totalQty;
+            r.checked = true;
+            r.setPendingCk = entry.totalQty > 0;
+            renderRows();
+          });
+        };
+      });
+    };
+    ov.querySelector('#opac-chk-high').onclick = () => {
+      rowsData.forEach(r => { r.checked = Boolean(r.chosenCode && r.score >= 85); });
+      renderRows();
+    };
+    ov.querySelector('#opac-chk-none').onclick = () => {
+      rowsData.forEach(r => { r.checked = false; });
+      renderRows();
+    };
+    ov.querySelector('#opac-apply').onclick = () => {
+      let applied = 0;
+      for (const r of rowsData) {
+        if (!r.checked || !r.chosenCode) continue;
+        const entry = byCode.get(r.chosenCode);
+        r.draft.code = r.chosenCode;
+        if (entry) {
+          r.draft.totalStock = entry.totalQty;
+          r.draft.hasStockOnScreen = entry.totalQty > 0;
+          r.draft.stockShortage = (entry.totalQty > 0 && entry.totalQty < r.draft.qty) ? Math.max(0, r.draft.qty - entry.totalQty) : 0;
+        }
+        if (r.setPendingCk && r.draft.status !== 'sys') r.draft.status = 'pending_ck';
+        r.draft.edited = true;
+        applied++;
+      }
+      if (!applied) return U.toast('未勾选任何行', 'warn');
+      state.p9Dirty = true;
+      rebuildP9DerivedViews();
+      persistState();
+      close();
+      renderModule(root);
+      U.toast(`✅ 已回填 ${applied} 条编码到草稿`, 'success');
+    };
+    renderRows();
+  }
+
+  function openP9BatchCkModal(root, targetIds = null) {
+    const draft = state.p9DraftRows || [];
+    const pool = (Array.isArray(targetIds) && targetIds.length)
+      ? draft.filter(d => targetIds.includes(d.id))
+      : draft.filter(d => d.status === 'pending_ck' || d.status === 'sys');
+    if (!pool.length) {
+      return U.toast('没有可填 CK 的在账/已选行', 'warn');
+    }
+    const old = document.getElementById('o-p9-batch-ck-modal');
+    if (old) old.remove();
+    const ov = document.createElement('div');
+    ov.id = 'o-p9-batch-ck-modal';
+    ov.className = 'modal-overlay';
+    ov.style.zIndex = '10055';
+    ov.innerHTML = `
+      <div class="modal-box" style="max-width:440px;width:92vw;padding:0;overflow:hidden;">
+        <div style="padding:11px 16px;background:#0f172a;color:#fff;display:flex;justify-content:space-between;align-items:center;">
+          <h3 style="margin:0;font-size:14px;color:#fff;">批量填 CK (${pool.length} 项)</h3>
+          <button type="button" id="opbc-close" class="btn-sm" style="background:rgba(255,255,255,.15);color:#fff;border-color:rgba(255,255,255,.3);">✕</button>
+        </div>
+        <div style="padding:14px 16px;display:flex;flex-direction:column;gap:10px;font-size:12.5px;">
+          <input id="opbc-ck" type="text" placeholder="CK202612310200336" style="height:36px;padding:0 10px;border:1.5px solid #2563eb;border-radius:8px;font-family:monospace;font-size:13.5px;" />
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="checkbox" id="opbc-to-sys" checked />
+            <span>状态同步改为「系统单」</span>
+          </label>
+          <div style="display:flex;justify-content:flex-end;gap:8px;">
+            <button type="button" id="opbc-cancel" class="btn">取消</button>
+            <button type="button" id="opbc-save" class="btn btn-primary" style="font-weight:700;">✅ 应用</button>
+          </div>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(ov);
+    const close = () => ov.remove();
+    ov.querySelector('#opbc-close').onclick = close;
+    ov.querySelector('#opbc-cancel').onclick = close;
+    ov.onclick = e => { if (e.target === ov) close(); };
+    const ckIn = ov.querySelector('#opbc-ck');
+    const apply = () => {
+      const ck = U.cleanStr(ckIn.value).toUpperCase();
+      if (ck && /[\u4e00-\u9fa5]/.test(ck)) return U.toast('CK 单号不能含中文', 'error');
+      const toSys = ov.querySelector('#opbc-to-sys').checked;
+      for (const d of pool) {
+        d.ckNo = ck;
+        if (ck && toSys) d.status = 'sys';
+        else if (!ck && d.status === 'sys') d.status = 'pending_ck';
+        d.edited = true;
+      }
+      state.p9Dirty = true;
+      rebuildP9DerivedViews();
+      persistState();
+      close();
+      renderModule(root);
+      U.toast(ck ? `✅ 已填入 ${ck} 至 ${pool.length} 项` : `已清空 ${pool.length} 项 CK`, 'success');
+    };
+    ov.querySelector('#opbc-save').onclick = apply;
+    ckIn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); apply(); } });
+    setTimeout(() => ckIn.focus(), 40);
+  }
+
   function renderModule(root) {
     const st = state.p9Stats || { total: 0, hasAcc: 0, manual: 0, skipped: 0 };
     const restock = (state.stockMap && state.stockMap.size > 0 && state.p9RestockSummary && state.p9RestockSummary.count > 0)
@@ -2277,99 +2594,131 @@
       ` : (state.subTab === 'ledger' ? `
         <div id="o-ledger-root"></div>
       ` : `
-        <div class="panel">
-          <div class="panel-title">
-            <span>🔍 OST P9 核对</span>
-            <span class="pill pill-blue" style="display:inline-flex;align-items:center;gap:5px;">
-              ${state.p9FileName ? `${U.escHtml(state.p9FileName)} <button id="o-clr-p9" type="button" title="清空 P9 清单" style="border:none;background:none;color:#1d4ed8;cursor:pointer;font-weight:700;padding:0 2px;font-size:13px;">×</button>` : '待导入清单'}
-            </span>
-          </div>
-          <div class="kpi-grid">
-            <div class="kpi-card blue"><div class="kpi-label">现存量</div><div class="kpi-val">${state.stockCount}</div></div>
-            <div class="kpi-card green"><div class="kpi-label">在账</div><div class="kpi-val">${st.hasAcc}</div></div>
-            <div class="kpi-card ${st.manual ? 'red' : 'green'}"><div class="kpi-label">未入库开手工单</div><div class="kpi-val">${st.manual}</div></div>
-            ${st.partialBox ? `<div class="kpi-card orange"><div class="kpi-label">部分出库(混合箱)</div><div class="kpi-val">${st.partialBox}</div></div>` : ''}
-            <div class="kpi-card orange"><div class="kpi-label">无编码</div><div class="kpi-val">${st.skipped}</div></div>
-          </div>
-
-          ${restock ? `
-            <div id="o-p9-restock-banner" style="margin-bottom:12px;padding:10px 14px;border-radius:10px;border:1px solid #5eead4;background:#f0fdfa;font-size:12.5px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-              <div style="font-weight:700;color:#0f766e;">
-                💡 可补系统单 <b>${restock.count}</b> 项（${restock.docCount} 单 · 全额 ${restock.fullCount} / 部分 ${restock.partialCount}）
-              </div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <button type="button" class="btn-sm" id="o-p9-restock-open" style="background:#0f766e;color:#fff;border-color:#0f766e;font-weight:700;">查看明细</button>
-                <button type="button" class="btn-sm" id="o-p9-restock-copy" style="background:#fff;color:#0f766e;border-color:#5eead4;font-weight:700;">复制清单</button>
-                <button type="button" class="btn-sm" id="o-p9-restock-ledger" style="background:#fff;color:#1e40af;border-color:#93c5fd;font-weight:700;">去总账</button>
-              </div>
-            </div>
-          ` : ''}
-
+        <div class="panel" id="o-p9-panel" style="padding:12px 14px;">
+          <style>
+            .p9-head-row { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding-bottom:9px; border-bottom:1px solid #e2e8f0; }
+            .p9-meta-in { height:28px; padding:0 7px; border:1px solid #cbd5e1; border-radius:6px; font-size:12px; background:#f8fafc; color:#0f172a; }
+            .p9-meta-in:focus { outline:none; border-color:#2563eb; background:#fff; }
+            .p9-strip { display:flex; align-items:center; gap:5px; flex-wrap:wrap; margin:8px 0; padding:6px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:9px; }
+            .p9-chip { display:inline-flex; align-items:center; gap:4px; height:26px; padding:0 9px; border-radius:7px; border:1px solid #e2e8f0; font-size:12px; cursor:pointer; white-space:nowrap; background:#fff; color:#334155; }
+            .p9-chip:hover { border-color:#94a3b8; }
+            .p9-chip.act { background:#1e293b; color:#fff; border-color:#1e293b; font-weight:700; }
+            .p9-batch-bar { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:8px; padding:6px 10px; border-radius:8px; background:#eff6ff; border:1px solid #93c5fd; font-size:12px; }
+            .p9-stage-wrap { overflow-x:auto; border:1px solid #e2e8f0; border-radius:8px; max-height:66vh; overflow-y:auto; }
+            .p9-tbl { width:100%; border-collapse:collapse; font-size:12px; min-width:1060px; }
+            .p9-tbl thead th { position:sticky; top:0; z-index:2; background:#f1f5f9; color:#334155; font-weight:700; padding:7px 6px; border-bottom:1.5px solid #cbd5e1; text-align:left; white-space:nowrap; }
+            .p9-tbl tbody td { padding:3px 4px; border-bottom:1px solid #eef2f6; vertical-align:middle; }
+            .p9-tbl tbody tr:hover td { background:#f8fafc; }
+            .p9-box-hdr td { background:#f1f5f9 !important; border-top:1.5px solid #cbd5e1; border-bottom:1px solid #cbd5e1; padding:6px 8px !important; font-size:12px; }
+            .p9-cell-in { width:100%; height:26px; padding:0 5px; border:1px solid transparent; border-radius:4px; background:transparent; font-size:12px; color:#0f172a; box-sizing:border-box; }
+            .p9-cell-in:hover { border-color:#cbd5e1; background:#fff; }
+            .p9-cell-in:focus { outline:none; border-color:#2563eb; background:#fff; }
+            .p9-cell-in.mono { font-family:ui-monospace,monospace; }
+            .p9-cell-in.warn-empty { border:1px dashed #f59e0b; background:#fffbeb; }
+            .p9-st-sel { height:26px; width:100%; padding:0 4px; border-radius:5px; font-size:11.5px; font-weight:700; cursor:pointer; }
+            .p9-row-del { border:none; background:transparent; color:#94a3b8; cursor:pointer; padding:2px 5px; border-radius:4px; font-size:12px; }
+            .p9-row-del:hover { color:#dc2626; background:#fee2e2; }
+            .p9-code-pick { border:1px solid #cbd5e1; background:#fff; border-radius:4px; padding:0 4px; height:24px; cursor:pointer; font-size:11px; flex:0 0 auto; }
+            .p9-code-pick:hover { border-color:#2563eb; background:#eff6ff; }
+          </style>
           ${(() => {
-            if (!state.p9BackfillRows.length) return '';
-            const ls = state.p9LedgerStatus;
+            ensureP9DraftFromLegacy();
+            const draft = Array.isArray(state.p9DraftRows) ? state.p9DraftRows : [];
+            const hasDraft = draft.length > 0 || state.p9BackfillRows.length > 0;
             const meta = state.p9DocMeta || {};
-            const sysCnt = ls ? ls.sysCnt : (state.p9InStockRows || []).length;
-            const manualCnt = ls ? ls.manualCnt : Math.max(0, (state.p9LedgerItems || []).length - sysCnt);
-            const pendingCnt = ls ? ls.pendingCkCnt : sysCnt;
-            const filledCnt = ls ? ls.filledCkCnt : 0;
-            const curCks = (ls && ls.ckNos && ls.ckNos.length) ? ls.ckNos.join('、') : '';
-            const curDate = (ls && ls.reqDate) || meta.reqDate || U.localTodayStr();
-            const curReq = (meta.requester && meta.requester !== '未填') ? meta.requester : '';
-            const needsCk = sysCnt > 0 && pendingCnt > 0;
-            const cardBorder = needsCk ? '#3b82f6' : (sysCnt > 0 ? '#22c55e' : '#f59e0b');
-            const cardBg = needsCk ? '#eff6ff' : (sysCnt > 0 ? '#f0fdf4' : '#fffbeb');
-            return `<div id="o-p9-ck-bar" style="margin-bottom:12px;padding:12px 14px;border-radius:10px;border:1px solid ${cardBorder};background:${cardBg};font-size:12.5px;">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:${sysCnt > 0 ? '10px' : '0'};">
-                <div style="font-weight:700;color:${needsCk ? '#1e3a8a' : (sysCnt > 0 ? '#166534' : '#92400e')};">
-                  ${needsCk
-                    ? `📝 待填 CK 单号：<b>${pendingCnt}</b> / ${sysCnt} 项${curCks ? `（已填 ${U.escHtml(curCks)}）` : ''}`
-                    : (sysCnt > 0
-                      ? `🟢 已同步总账：系统单 <b>${filledCnt}</b> 项（<span style="font-family:monospace;">${U.escHtml(curCks)}</span>）· 手工单 <b>${manualCnt}</b> 项`
-                      : `🟠 全部 <b>${manualCnt}</b> 项无库存，已记入总账为手工单`)}
+            const ds = computeDraftStats(draft);
+            const ls = state.p9LedgerStatus;
+            const isSynced = Boolean(ls && ls.synced && !state.p9Dirty);
+            const fMode = state.p9Filter || 'ALL';
+            const selSet = new Set(Array.isArray(state.p9Selected) ? state.p9Selected : []);
+            const chip = (key, label, cnt, dot = '') => {
+              const act = fMode === key ? ' act' : '';
+              const dotHtml = dot ? `<i style="display:inline-block;width:7px;height:7px;border-radius:999px;background:${fMode === key ? '#fff' : dot};"></i>` : '';
+              return `<button type="button" class="p9-chip${act}" data-p9f="${key}">${dotHtml}<span>${label}</span> <b style="font-variant-numeric:tabular-nums;">${cnt}</b></button>`;
+            };
+            return `
+              <div class="p9-head-row">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;">
+                  <span style="font-weight:800;font-size:14.5px;color:#0f172a;">🔍 P9</span>
+                  ${hasDraft ? `
+                    <input type="text" id="o-p9-meta-no" class="p9-meta-in" value="${U.escHtml(meta.reqNo || '')}" placeholder="单号" style="width:146px;font-family:monospace;" title="单据号" />
+                    <input type="text" id="o-p9-meta-dept" class="p9-meta-in" value="${U.escHtml(meta.department || '')}" placeholder="领用单位" style="width:142px;" title="领用单位" />
+                    <input type="date" id="o-p9-meta-date" class="p9-meta-in" value="${U.escHtml(meta.reqDate || '')}" style="width:124px;font-family:monospace;" title="日期" />
+                    <input type="text" id="o-p9-meta-req" class="p9-meta-in" value="${U.escHtml((meta.requester && meta.requester !== '未填') ? meta.requester : '')}" placeholder="领料人" style="width:80px;" title="领料人" />
+                    <span class="pill ${isSynced ? 'pill-green' : 'pill-orange'}" style="font-size:11px;">${isSynced ? '已入总账' : '待入总账'}</span>
+                  ` : `<span class="pill pill-blue" style="font-size:11.5px;">待导入清单</span>`}
                 </div>
-                <button type="button" class="btn-sm" id="o-p9-jump-ledger" style="background:#fff;color:#1e40af;border-color:#93c5fd;font-weight:700;">📒 查看总账</button>
+                <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                  <button type="button" class="btn-sm btn-primary" id="o-up-req">📋 导入P9</button>
+                  <input type="file" id="o-in-req" accept=".xls,.xlsx" class="hidden-input" />
+                  <button type="button" class="btn-sm" id="o-p9-auto-code" ${!draft.length ? 'disabled' : ''} style="${ds.noCode ? 'background:#fffbeb;color:#92400e;border-color:#f59e0b;font-weight:700;' : ''}">🔎 补编码${ds.noCode ? ` (${ds.noCode})` : ''}</button>
+                  <button type="button" class="btn-sm" id="o-p9-batch-ck" ${!draft.length ? 'disabled' : ''}>批量填CK</button>
+                  <button type="button" class="btn-sm" id="o-p9-commit-ledger" ${!draft.length ? 'disabled' : ''} style="background:${isSynced ? '#059669' : '#2563eb'};color:#fff;border-color:${isSynced ? '#059669' : '#2563eb'};font-weight:700;">✅ 确认入总账</button>
+                  <button type="button" class="btn-sm btn-success" id="o-exp" ${!hasDraft ? 'disabled' : ''}>💾 导出横版</button>
+                  <button type="button" class="btn-sm" id="o-p9-tools-btn">⚙️ 更多</button>
+                </div>
               </div>
-              ${sysCnt > 0 ? `
-                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-                  <input type="text" id="o-p9-live-ck" value="${U.escHtml(curCks)}" placeholder="填写 CK 单号（多单逗号隔开，回车保存）" style="flex:2;min-width:220px;height:34px;padding:0 10px;border:1.5px solid #2563eb;border-radius:8px;font-family:monospace;font-size:13px;background:#fff;" />
-                  <input type="text" id="o-p9-live-date" value="${U.escHtml(curDate)}" placeholder="日期" style="width:120px;height:34px;padding:0 8px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;font-size:12px;" title="出库/领用日期" />
-                  <input type="text" id="o-p9-live-req" value="${U.escHtml(curReq)}" placeholder="领料人(选填)" style="width:110px;height:34px;padding:0 8px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;font-size:12px;" title="领料人" />
-                  <button type="button" class="btn btn-primary" id="o-p9-live-ck-save" style="height:34px;font-weight:700;">✅ 保存单号</button>
+
+              <div id="o-p9-tools-vault" style="display:none;flex-direction:column;gap:8px;width:100%;">
+                <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                  <button type="button" class="btn-sm" id="o-p9-add-row" ${!hasDraft ? 'disabled' : ''}>➕ 新增行</button>
+                  <button type="button" class="btn-sm" id="o-p9-recheck" ${!draft.length || !state.stockMap.size ? 'disabled' : ''}>🔄 按库存重核</button>
+                  <button type="button" class="btn-sm ${state.p9ViewMode === 'stage' ? 'btn-primary' : ''}" id="o-p9-v-stage">✏️ 编辑台</button>
+                  <button type="button" class="btn-sm ${state.p9ViewMode === 'backfill' ? 'btn-primary' : ''}" id="o-p9-v-backfill">📄 原表</button>
+                  <button type="button" class="btn-sm ${state.p9ViewMode === 'instock' ? 'btn-primary' : ''}" id="o-p9-v-instock">✅ 在账 (${(state.p9InStockRows || []).length})</button>
+                  <button type="button" class="btn-sm ${state.p9ViewMode === 'audit' ? 'btn-primary' : ''}" id="o-p9-v-audit">🔍 10列详单</button>
+                  <button type="button" class="btn-sm" id="o-p9-copy-instock" ${!(state.p9InStockRows || []).length ? 'disabled' : ''}>📋 复制在账</button>
+                  <button type="button" class="btn-sm" id="o-p9-copy-col" ${!state.p9BackfillRows.length ? 'disabled' : ''}>📋 复制状态</button>
+                  <button type="button" class="btn-sm" id="o-p9-to-ledger" ${!hasDraft ? 'disabled' : ''}>🔄 同步弹窗</button>
+                  <button type="button" class="btn-sm" id="o-p9-jump-ledger">📒 去总账</button>
+                  ${state.p9FileName ? `<button type="button" class="btn-sm btn-danger" id="o-clr-p9" style="margin-left:auto;">🗑️ 清空</button>` : ''}
                 </div>
+                ${restock ? `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 8px;border-radius:7px;background:#f0fdfa;border:1px solid #5eead4;font-size:12px;">
+                  <b style="color:#0f766e;">可补 ${restock.count} 项</b>
+                  <button type="button" class="btn-sm" id="o-p9-restock-open">明细</button>
+                  <button type="button" class="btn-sm" id="o-p9-restock-copy">复制</button>
+                  <button type="button" class="btn-sm" id="o-p9-restock-ledger">去总账</button>
+                </div>` : ''}
+              </div>
+
+              ${hasDraft ? `
+                <div class="p9-strip">
+                  ${chip('ALL', '全部', ds.total)}
+                  ${chip('sys', '系统/CK', ds.sys, '#16a34a')}
+                  ${chip('pending_ck', '待填CK', ds.pending_ck, '#0284c7')}
+                  ${chip('partial_manual', '部分出库', ds.partial_manual, '#ea580c')}
+                  ${chip('manual', '手工单', ds.manual, '#dc2626')}
+                  ${chip('accessory', '配件', ds.accessory, '#9333ea')}
+                  ${chip('NO_CODE', '无编码', ds.noCode, '#d97706')}
+                  ${state.p9BoxHeaders.length ? `<button type="button" class="p9-chip${state.p9ShowBoxHeaders ? ' act' : ''}" id="o-p9-toggle-boxes">📦 主单 ${state.p9BoxHeaders.length}</button>` : ''}
+                  <input type="text" id="o-p9-search" value="${U.escHtml(state.p9Search || '')}" placeholder="搜编码/名称/规格/箱号/CK" style="height:26px;padding:0 8px;border:1px solid #cbd5e1;border-radius:7px;font-size:12px;flex:1;min-width:160px;max-width:250px;margin-left:auto;" />
+                </div>
+                ${selSet.size > 0 && state.p9ViewMode === 'stage' ? `
+                  <div class="p9-batch-bar">
+                    <b style="color:#1d4ed8;">已选 ${selSet.size}</b>
+                    <select id="o-p9-batch-st" style="height:26px;border-radius:6px;border:1px solid #93c5fd;font-size:12px;">
+                      ${P9_STATUS_ORDER.map(k => `<option value="${k}">${P9_STATUS_META[k].label}</option>`).join('')}
+                    </select>
+                    <button type="button" class="btn-sm btn-primary" id="o-p9-batch-apply-st">改状态</button>
+                    <button type="button" class="btn-sm" id="o-p9-batch-apply-ck">填CK</button>
+                    <button type="button" class="btn-sm btn-danger" id="o-p9-batch-del">删除</button>
+                    <button type="button" class="btn-sm" id="o-p9-batch-clear" style="margin-left:auto;">取消</button>
+                  </div>
+                ` : ''}
               ` : ''}
-            </div>`;
-          })()}
 
-          ${(() => {
-            const alerts = state.p9Alerts || [];
-            if (!alerts.length) return '';
-            const hasErr = alerts.some(a => a.level === 'error');
-            return `<div id="o-p9-alerts-banner" style="margin-bottom:12px;padding:9px 14px;border-radius:10px;border:1px solid ${hasErr ? '#f87171' : '#fbbf24'};background:${hasErr ? '#fef2f2' : '#fffbeb'};font-size:12px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-              <b style="color:${hasErr ? '#991b1b' : '#92400e'};">⚠️ 核对提醒（${alerts.length} 项）：${U.escHtml(alerts.map(a => a.title).join('；'))}</b>
-              <button type="button" class="btn-sm o-p9-alert-view" style="background:#fff;color:#991b1b;border-color:#fca5a5;">查看10列详单</button>
-            </div>`;
+              ${state.p9ViewMode === 'stage' ? `<div id="o-p9-stage"></div>` : `<div id="o-p9-table"></div>`}
+            `;
           })()}
-
-          <div class="toolbar">
-            <button class="btn btn-primary" id="o-up-req" title="导入 P9 领料清单">📋 导入P9</button>
-            <input type="file" id="o-in-req" accept=".xls,.xlsx" class="hidden-input" />
-            <button class="btn ${state.p9ViewMode === 'backfill' ? 'btn-primary' : ''}" id="o-p9-v-backfill" title="原表回填视图">📄 原表</button>
-            <button class="btn ${state.p9ViewMode === 'instock' ? 'btn-primary' : ''}" id="o-p9-v-instock" title="在账物资(2105)视图">✅ 在账 (${(state.p9InStockRows || []).length})</button>
-            <button class="btn ${state.p9ViewMode === 'audit' ? 'btn-primary' : ''}" id="o-p9-v-audit" title="10列核对详单">🔍 10列详单</button>
-            <span style="flex:1"></span>
-            <button class="btn" id="o-p9-to-ledger" ${!state.p9BackfillRows.length ? 'disabled' : ''} style="background:#1e40af;color:#fff;border-color:#1e40af;font-weight:700;" title="打开弹窗核对或重新同步到永久总账">🔄 同步总账</button>
-            <button class="btn" id="o-p9-copy-instock" ${!(state.p9InStockRows || []).length ? 'disabled' : ''} title="复制全部在账物资明细（末尾已固定追加 2105 列，无表头可直接贴进新表）">📋 复制在账</button>
-            <button class="btn" id="o-p9-copy-col" ${!state.p9BackfillRows.length ? 'disabled' : ''} title="复制「是否在账」列">📋 复制状态</button>
-            <button class="btn btn-success" id="o-exp" ${!state.p9BackfillRows.length && !state.auditRows.length ? 'disabled' : ''} title="导出 P9 核对三表 (.xlsx)">💾 导出</button>
-          </div>
-          <div id="o-p9-table"></div>
         </div>
       `)}
     `;
 
     lastMountedRoot = root;
     U.wireToolsTrigger(root, '#o-tools-btn', '#o-tools-vault', 'OST 每日筛选 · 工具箱', '');
+    if (root.querySelector('#o-p9-tools-btn')) {
+      U.wireToolsTrigger(root, '#o-p9-tools-btn', '#o-p9-tools-vault', 'P9 · 更多', '');
+    }
     root.querySelector('#ost-sub-daily').onclick = () => { state.subTab = 'daily'; persistState(); renderModule(root); };
     root.querySelector('#ost-sub-p9').onclick = () => { state.subTab = 'p9'; persistState(); renderModule(root); };
     root.querySelector('#ost-sub-ledger').onclick = () => { state.subTab = 'ledger'; persistState(); renderModule(root); };
@@ -2491,13 +2840,13 @@
     };
     const btnClrP9 = root.querySelector('#o-clr-p9');
     if (btnClrP9) btnClrP9.onclick = () => {
-      if ((state.auditRows.length || state.p9FileName) && WB.Trash) {
+      if ((state.p9DraftRows.length || state.auditRows.length || state.p9FileName) && WB.Trash) {
         WB.Trash.push({
           modId: 'mod_ost', modLabel: 'OST 每日/P9', company: 'OST',
           category: 'ost_p9',
           title: `清空 OST P9 清单：${state.p9FileName || 'P9 核对表'}`,
-          summary: `共 ${state.auditRows.length} 行核对结果`,
-          count: Math.max(1, state.auditRows.length),
+          summary: `共 ${state.p9DraftRows.length || state.auditRows.length} 行`,
+          count: Math.max(1, state.p9DraftRows.length || state.auditRows.length),
           restoreAction: 'ost_p9',
           locateHint: { subTab: 'p9' },
           payload: {
@@ -2506,7 +2855,9 @@
             p9InAccCol: state.p9InAccCol, p9Stats: state.p9Stats,
             auditRows: state.auditRows, p9InStockRows: state.p9InStockRows,
             p9CellPatches: state.p9CellPatches, p9DocMeta: state.p9DocMeta,
-            p9LedgerItems: state.p9LedgerItems, p9Alerts: state.p9Alerts, p9LedgerStatus: state.p9LedgerStatus
+            p9LedgerItems: state.p9LedgerItems, p9DraftRows: state.p9DraftRows,
+            p9BoxHeaders: state.p9BoxHeaders, p9Dirty: state.p9Dirty,
+            p9Alerts: state.p9Alerts, p9LedgerStatus: state.p9LedgerStatus
           }
         });
       }
@@ -2518,12 +2869,20 @@
       state.p9BackfillHeaders = [];
       state.p9BackfillRows = [];
       state.p9InAccCol = -1;
-      state.p9Stats = { total: 0, hasAcc: 0, manual: 0, skipped: 0 };
+      state.p9Stats = { total: 0, hasAcc: 0, manual: 0, partialManual: 0, accessory: 0, skipped: 0 };
       state.auditRows = [];
       state.p9InStockRows = [];
       state.p9CellPatches = [];
       state.p9DocMeta = null;
       state.p9LedgerItems = [];
+      state.p9DraftRows = [];
+      state.p9BoxHeaders = [];
+      state.p9Dirty = false;
+      state.p9Filter = 'ALL';
+      state.p9Search = '';
+      state.p9Selected = [];
+      state.p9CollapsedBoxes = {};
+      state.p9ViewMode = 'stage';
       state.p9Alerts = [];
       state.p9LedgerStatus = null;
       state.p9RawXlsxB64 = '';
@@ -2629,18 +2988,85 @@
         window.OstLedgerV41.mount(ledgerRoot);
       }
     } else {
+      ensureP9DraftFromLegacy();
       const inReq = root.querySelector('#o-in-req');
-      root.querySelector('#o-up-req').onclick = () => inReq.click();
-      inReq.onchange = async e => {
-        if (e.target.files[0]) {
-          try { await auditRequisitionFile(e.target.files[0]); renderModule(root); }
-          catch (err) { U.toast('P9 领料单核对失败：' + err.message, 'error'); }
-        }
-        e.target.value = '';
+      const btnUpReq = root.querySelector('#o-up-req');
+      if (btnUpReq && inReq) btnUpReq.onclick = () => inReq.click();
+      if (inReq) {
+        inReq.onchange = async e => {
+          if (e.target.files[0]) {
+            try { await auditRequisitionFile(e.target.files[0]); renderModule(root); }
+            catch (err) { U.toast('P9 领料单载入失败：' + err.message, 'error'); }
+          }
+          e.target.value = '';
+        };
+      }
+
+      const bindMeta = (sel, field, trimUpper = false) => {
+        const el = root.querySelector(sel);
+        if (!el) return;
+        el.onchange = () => {
+          if (!state.p9DocMeta) state.p9DocMeta = { sourceFile: state.p9FileName || 'P9.xlsx', sheetName: state.p9SheetName || '横版', docType: 'OST380领用单' };
+          const v = U.cleanStr(el.value);
+          state.p9DocMeta[field] = trimUpper ? v.toUpperCase() : v;
+          state.p9Dirty = true;
+          persistState();
+        };
       };
-      root.querySelector('#o-p9-v-backfill').onclick = () => { state.p9ViewMode = 'backfill'; state.p9Page = 1; renderModule(root); };
-      root.querySelector('#o-p9-v-instock').onclick = () => { state.p9ViewMode = 'instock'; state.p9Page = 1; renderModule(root); };
-      root.querySelector('#o-p9-v-audit').onclick = () => { state.p9ViewMode = 'audit'; state.p9Page = 1; renderModule(root); };
+      bindMeta('#o-p9-meta-no', 'reqNo');
+      bindMeta('#o-p9-meta-dept', 'department');
+      bindMeta('#o-p9-meta-date', 'reqDate');
+      bindMeta('#o-p9-meta-req', 'requester');
+
+      const btnAutoCode = root.querySelector('#o-p9-auto-code');
+      if (btnAutoCode) btnAutoCode.onclick = () => openP9DraftAutoCodeModal(root);
+      const btnBatchCk = root.querySelector('#o-p9-batch-ck');
+      if (btnBatchCk) btnBatchCk.onclick = () => openP9BatchCkModal(root, state.p9Selected.length ? state.p9Selected : null);
+      const btnCommit = root.querySelector('#o-p9-commit-ledger');
+      if (btnCommit) btnCommit.onclick = () => commitP9DraftToLedger(root);
+      const btnAddRow = root.querySelector('#o-p9-add-row');
+      if (btnAddRow) btnAddRow.onclick = () => {
+        const lastBox = state.p9DraftRows.length ? state.p9DraftRows[state.p9DraftRows.length - 1] : null;
+        state.p9DraftRows.push({
+          id: makeDraftUid(),
+          seq: String(state.p9DraftRows.length + 1),
+          code: '',
+          name: '',
+          spec: '',
+          unit: '个',
+          qty: 1,
+          purpose: lastBox ? lastBox.purpose : '',
+          status: 'manual',
+          ckNo: '',
+          boxMark: lastBox ? lastBox.boxMark : '',
+          boxKey: lastBox ? lastBox.boxKey : '',
+          totalStock: 0,
+          stockShortage: 0,
+          hasStockOnScreen: false,
+          p9Locs: '',
+          allLocs: '',
+          origRowIdx: -1,
+          origBackfillIdx: -1,
+          origExcelRow: -1,
+          edited: true
+        });
+        state.p9Dirty = true;
+        state.p9ViewMode = 'stage';
+        rebuildP9DerivedViews();
+        persistState();
+        renderModule(root);
+      };
+      const btnRecheck = root.querySelector('#o-p9-recheck');
+      if (btnRecheck) btnRecheck.onclick = async () => { await recheckCachedP9WithStock(); renderModule(root); };
+
+      const bindView = (sel, mode) => {
+        const b = root.querySelector(sel);
+        if (b) b.onclick = () => { state.p9ViewMode = mode; state.p9Page = 1; persistState(); renderModule(root); };
+      };
+      bindView('#o-p9-v-stage', 'stage');
+      bindView('#o-p9-v-backfill', 'backfill');
+      bindView('#o-p9-v-instock', 'instock');
+      bindView('#o-p9-v-audit', 'audit');
 
       const btnJumpLedger = root.querySelector('#o-p9-jump-ledger');
       if (btnJumpLedger) {
@@ -2653,80 +3079,93 @@
           renderModule(root);
         };
       }
-      root.querySelectorAll('.o-p9-alert-view').forEach(btn => {
-        btn.onclick = () => { state.p9ViewMode = 'audit'; state.p9Page = 1; renderModule(root); };
-      });
-      const ckInLive = root.querySelector('#o-p9-live-ck');
-      const btnCkSaveLive = root.querySelector('#o-p9-live-ck-save');
-      const commitLiveCk = async () => {
-        if (!window.OstLedgerV41 || typeof window.OstLedgerV41.updateDocCkRealtime !== 'function') {
-          return U.toast('总账模块尚未加载完成', 'warn');
-        }
-        const payload = buildP9LedgerPayload();
-        if (!payload || !payload.items.length) return U.toast('当前 P9 清单无有效明细', 'warn');
-        const ckVal = ckInLive ? ckInLive.value : '';
-        const dtVal = (root.querySelector('#o-p9-live-date') && root.querySelector('#o-p9-live-date').value) || '';
-        const reqVal = (root.querySelector('#o-p9-live-req') && root.querySelector('#o-p9-live-req').value) || '';
-        if (state.p9DocMeta) {
-          if (dtVal.trim()) state.p9DocMeta.reqDate = dtVal.trim();
-          if (reqVal.trim()) state.p9DocMeta.requester = reqVal.trim();
-        }
-        const res = await window.OstLedgerV41.updateDocCkRealtime(payload, ckVal, dtVal, reqVal);
-        if (!res || !res.ok) {
-          return U.toast(`⚠️ ${(res && res.error) || '保存单号失败'}`, 'error');
-        }
-        state.p9LedgerStatus = res.status;
-        if (dtVal.trim()) {
-          state.p9Alerts = (state.p9Alerts || []).filter(a => a.code !== 'NO_DATE');
-        }
-        persistState();
-        renderModule(root);
-        if (res.ckList && res.ckList.length) {
-          const dtHint = res.effectiveDate ? `（按出库单日期归入【${res.effectiveDate}】）` : '';
-          U.toast(`✅ 已填入单号 ${res.ckList.join('、')}${dtHint}，永久总账已实时更新（${res.updatedRows} 行系统出库单）`, 'success');
-        } else {
-          U.toast(`ℹ️ 已清空本单 CK 单号，永久总账已同步恢复为「待填单号」`, 'info');
-        }
-      };
-      if (btnCkSaveLive) btnCkSaveLive.onclick = commitLiveCk;
-      if (ckInLive) {
-        ckInLive.addEventListener('keydown', e => {
-          if (e.key === 'Enter') { e.preventDefault(); commitLiveCk(); }
-        });
-        ckInLive.addEventListener('change', () => {
-          if (ckInLive.value.trim()) commitLiveCk();
-        });
-      }
-
       const btnToLedger = root.querySelector('#o-p9-to-ledger');
       if (btnToLedger) {
         btnToLedger.onclick = () => {
           if (!window.OstLedgerV41) return U.toast('总账模块尚未加载完成', 'warn');
           const payload = buildP9LedgerPayload();
-          if (!payload || !payload.items.length) return U.toast('当前 P9 清单无可记入的箱件清单明细', 'warn');
+          if (!payload || !payload.items.length) return U.toast('当前草稿无可记入明细', 'warn');
           window.OstLedgerV41.openP9SaveModal(payload, () => {
+            state.p9Dirty = false;
+            persistState();
             renderModule(root);
           });
         };
       }
-      root.querySelector('#o-p9-copy-instock').onclick = async () => {
+      const btnCopyIn = root.querySelector('#o-p9-copy-instock');
+      if (btnCopyIn) btnCopyIn.onclick = async () => {
+        rebuildP9DerivedViews();
         const rows = state.p9InStockRows || [];
         if (!rows.length) return;
         const tsv = rows.map(r => r.map(v => String(v ?? '').replace(/[\t\r\n]+/g, ' ')).join('\t')).join('\n');
         await U.copyText(tsv);
-        U.toast(`✅ 已复制 ${rows.length} 条在账物资明细（末尾固定列 2105，直接粘贴到新表即可）`, 'success');
+        U.toast(`✅ 已复制 ${rows.length} 条在账物资明细（末尾列 2105）`, 'success');
       };
-      root.querySelector('#o-p9-copy-col').onclick = async () => {
+      const btnCopyCol = root.querySelector('#o-p9-copy-col');
+      if (btnCopyCol) btnCopyCol.onclick = async () => {
+        rebuildP9DerivedViews();
         const colIdx = state.p9InAccCol;
         if (colIdx < 0 || !state.p9BackfillRows.length) return;
         const lines = state.p9BackfillRows.map(r => String(r[colIdx] ?? '').replace(/[\t\r\n]+/g, ' '));
         await U.copyText(lines.join('\n'));
-        U.toast(`已复制「是否在账」列（共 ${lines.length} 行，1:1 对齐原表行序，可直接粘贴回原表格）`, 'success');
+        U.toast(`已复制「是否在账」列（${lines.length} 行）`, 'success');
       };
-      root.querySelector('#o-exp').onclick = async () => {
-        // 100% 原文件无损回写：直接在上传的原 .xlsx 上按 ExcelJS 精确坐标执行两遍回填（编码行 + 上半区整箱按箱件号联动），并追加「现存量核对」与「在账物资(末尾列2105)」工作表！
+
+      root.querySelectorAll('[data-p9f]').forEach(btn => {
+        btn.onclick = () => { state.p9Filter = btn.dataset.p9f; renderModule(root); };
+      });
+      const btnToggleBoxes = root.querySelector('#o-p9-toggle-boxes');
+      if (btnToggleBoxes) btnToggleBoxes.onclick = () => {
+        state.p9ShowBoxHeaders = !state.p9ShowBoxHeaders;
+        renderModule(root);
+      };
+      const searchEl = root.querySelector('#o-p9-search');
+      if (searchEl) {
+        searchEl.oninput = () => {
+          state.p9Search = searchEl.value;
+          if (state.p9ViewMode === 'stage') renderP9StageTable(root);
+        };
+      }
+      const btnBatchApplySt = root.querySelector('#o-p9-batch-apply-st');
+      if (btnBatchApplySt) btnBatchApplySt.onclick = () => {
+        const nextSt = root.querySelector('#o-p9-batch-st').value;
+        const sel = new Set(state.p9Selected || []);
+        let cnt = 0;
+        for (const d of state.p9DraftRows) {
+          if (!sel.has(d.id)) continue;
+          d.status = nextSt;
+          if (nextSt !== 'sys') d.ckNo = '';
+          d.edited = true;
+          cnt++;
+        }
+        state.p9Dirty = true;
+        rebuildP9DerivedViews();
+        persistState();
+        renderModule(root);
+        U.toast(`已批量更新 ${cnt} 项为「${P9_STATUS_META[nextSt].label}」`, 'success');
+      };
+      const btnBatchApplyCk = root.querySelector('#o-p9-batch-apply-ck');
+      if (btnBatchApplyCk) btnBatchApplyCk.onclick = () => openP9BatchCkModal(root, state.p9Selected);
+      const btnBatchDel = root.querySelector('#o-p9-batch-del');
+      if (btnBatchDel) btnBatchDel.onclick = () => {
+        const sel = new Set(state.p9Selected || []);
+        const removed = state.p9DraftRows.filter(d => sel.has(d.id));
+        if (!removed.length) return;
+        state.p9DraftRows = state.p9DraftRows.filter(d => !sel.has(d.id));
+        state.p9Selected = [];
+        state.p9Dirty = true;
+        rebuildP9DerivedViews();
+        persistState();
+        renderModule(root);
+        U.toast(`已从草稿删除 ${removed.length} 行`, 'info');
+      };
+      const btnBatchClr = root.querySelector('#o-p9-batch-clear');
+      if (btnBatchClr) btnBatchClr.onclick = () => { state.p9Selected = []; renderModule(root); };
+
+      const btnExp = root.querySelector('#o-exp');
+      if (btnExp) btnExp.onclick = async () => {
+        rebuildP9DerivedViews();
         const rawBuf = p9RawXlsxBuffer || (state.p9RawXlsxB64 ? base64ToArrayBuffer(state.p9RawXlsxB64) : null);
-        const patches = (p9CellPatches && p9CellPatches.length) ? p9CellPatches : (state.p9CellPatches || []);
         let inStockList = (state.p9InStockRows && state.p9InStockRows.length) ? state.p9InStockRows : [];
         if (rawBuf && window.ExcelJS) {
           try {
@@ -2746,127 +3185,51 @@
                 }
                 return String(v).trim();
               };
-              let codeCol = -1, nameCol = -1, inAccCol = -1, remCol = -1, hdrRowNo = -1, maxCol = 0;
+              let codeCol = -1, nameCol = -1, specCol = -1, unitCol = -1, qtyCol = -1, purpCol = -1, inAccCol = -1, remCol = -1;
               for (let r = 1; r <= Math.min(35, ws.rowCount); r++) {
                 const row = ws.getRow(r);
-                let cCode = -1, cName = -1, cInAcc = -1, cRem = -1, cLast = 0;
+                let cCode = -1, cName = -1;
                 for (let c = 1; c <= Math.min(20, ws.columnCount || 15); c++) {
                   const t = cellStr(row.getCell(c));
-                  if (t) cLast = c;
                   if (/编码|kode/i.test(t) && !/货位|用途/.test(t)) cCode = c;
                   if (/名称|material/i.test(t)) cName = c;
-                  if (/是否在账|在账|akun\s*apakah/i.test(t)) cInAcc = c;
-                  if (/备注|komentar/i.test(t)) cRem = c;
+                  if (/规格|spesifikasi/i.test(t)) specCol = c;
+                  if (/单位|unit/i.test(t)) unitCol = c;
+                  if (/数量|qty/i.test(t)) qtyCol = c;
+                  if (/用途|menggunakan/i.test(t)) purpCol = c;
+                  if (/是否在账|在账|akun\s*apakah/i.test(t)) inAccCol = c;
+                  if (/备注|komentar/i.test(t)) remCol = c;
                 }
-                if (cCode > 0 && cName > 0) {
-                  codeCol = cCode; nameCol = cName; inAccCol = cInAcc; remCol = cRem; hdrRowNo = r; maxCol = cLast || Math.max(cRem, cInAcc, cCode, cName);
-                  break;
-                }
+                if (cCode > 0 && cName > 0) { codeCol = cCode; nameCol = cName; break; }
               }
-              if (codeCol > 0 && inAccCol > 0 && state.stockMap.size > 0) {
-                // 直接在 ExcelJS 原表上执行完整两遍核对（天然免疫 SheetJS/缓存行偏移，且无需重新上传旧缓存表）
-                let detailStartRow = -1;
-                let sawBoxBanner = false;
-                for (let r = hdrRowNo + 1; r <= ws.rowCount; r++) {
-                  const row = ws.getRow(r);
-                  const firstCell = cellStr(row.getCell(1));
-                  const nameCell = nameCol > 0 ? cellStr(row.getCell(nameCol)) : '';
-                  let lineJoined = '';
-                  for (let c = 1; c <= maxCol; c++) lineJoined += ' ' + cellStr(row.getCell(c));
-                  lineJoined = lineJoined.trim();
-                  if (/^箱件清单/.test(firstCell) || /^箱件清单/.test(nameCell) || /(?:^|\s)箱件清单(?:\s|$)/.test(lineJoined)) {
-                    sawBoxBanner = true;
+              const tintCell = (cell, st) => {
+                if (st === 'partial_manual') cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFEDD5' } };
+                else if (st === 'accessory') cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF3E8FF' } };
+              };
+              if (inAccCol > 0 && state.p9DraftRows.length > 0) {
+                for (const d of state.p9DraftRows) {
+                  if (!(d.origExcelRow > 0)) continue;
+                  const row = ws.getRow(d.origExcelRow);
+                  if (codeCol > 0) {
+                    const cc = row.getCell(codeCol);
+                    cc.value = d.code || '';
+                    cc.numFmt = '@';
                   }
-                  const isRepHdr = (lineJoined.includes('编码') && lineJoined.includes('名称')) || /^序号/i.test(firstCell);
-                  if (isRepHdr && (sawBoxBanner || r >= hdrRowNo + 3)) {
-                    detailStartRow = r + 1;
-                    break;
-                  }
+                  if (nameCol > 0) row.getCell(nameCol).value = d.name || '';
+                  if (specCol > 0) row.getCell(specCol).value = d.spec || '';
+                  if (unitCol > 0) row.getCell(unitCol).value = d.unit || '';
+                  if (qtyCol > 0) row.getCell(qtyCol).value = Number(d.qty) || 0;
+                  if (purpCol > 0) row.getCell(purpCol).value = d.purpose || '';
+                  if (remCol > 0) row.getCell(remCol).value = d.boxMark || '';
+                  const ic = row.getCell(inAccCol);
+                  ic.value = draftStatusToExcelLabel(d);
+                  tintCell(ic, d.status);
                 }
-                if (detailStartRow < 0) {
-                  for (let r = hdrRowNo + 1; r <= ws.rowCount; r++) {
-                    const row = ws.getRow(r);
-                    let lineJoined = '';
-                    for (let c = 1; c <= maxCol; c++) lineJoined += ' ' + cellStr(row.getCell(c));
-                    if (/^箱件清单/.test(lineJoined.trim())) { detailStartRow = r + 1; break; }
-                  }
-                }
-                const boxStats = new Map();
-                const pendingTopBoxes = [];
-                const wsInStockRows = [];
-                for (let r = hdrRowNo + 1; r <= ws.rowCount; r++) {
-                  const row = ws.getRow(r);
-                  const firstCell = cellStr(row.getCell(1));
-                  const rawCodeTxt = cellStr(row.getCell(codeCol));
-                  const codeNorm = rawCodeTxt && !/编码|kode/i.test(rawCodeTxt) ? U.formatCode(rawCodeTxt) : '';
-                  const nameTxt = nameCol > 0 ? cellStr(row.getCell(nameCol)) : '';
-                  const remTxt = remCol > 0 ? cellStr(row.getCell(remCol)) : '';
-                  const boxKey = normBoxKey(remTxt);
-                  const isDetailZone = detailStartRow > 0 && r >= detailStartRow;
-                  let lineJoined = '';
-                  for (let c = 1; c <= maxCol; c++) lineJoined += ' ' + cellStr(row.getCell(c));
-                  lineJoined = lineJoined.trim();
-                  const isRepHdr = (lineJoined.includes('编码') && lineJoined.includes('名称')) || /^序号/i.test(firstCell);
-                  const isBanner = /^(箱件清单|附箱件清单|附清单|开单员|领料人|领料单位|仓管员|仓库主管|仓储主管|编号)/.test(firstCell) ||
-                    /^(箱件清单|附箱件清单|附清单|开单员|领料人|领料单位|仓管员|仓库主管|仓储主管)/.test(nameTxt);
-                  const isNonData = isRepHdr || isBanner || (!codeNorm && (
-                    !nameTxt ||
-                    /^(空白|合计|总计|小计|制单|审核|审批|主管|领料人)/.test(nameTxt) ||
-                    /^(空白|合计|总计|小计|制单|审核|审批|主管|领料人)/.test(firstCell)
-                  ));
-                  if (isNonData) continue;
-                  if (!codeNorm) {
-                    if (isDetailZone && boxKey) {
-                      if (!boxStats.has(boxKey)) boxStats.set(boxKey, { hasAcc: 0, manual: 0, noCode: 0 });
-                      boxStats.get(boxKey).noCode++;
-                    } else if (!isDetailZone && detailStartRow > 0 && boxKey) {
-                      pendingTopBoxes.push({ r, boxKey });
-                    }
-                    continue;
-                  }
-                  const matches = state.stockMap.get(codeNorm) || [];
-                  const val = matches.length > 0 ? '有' : '未入库开手工单';
-                  row.getCell(inAccCol).value = val;
-                  if (isDetailZone && boxKey) {
-                    if (!boxStats.has(boxKey)) boxStats.set(boxKey, { hasAcc: 0, manual: 0, noCode: 0 });
-                    if (matches.length > 0) boxStats.get(boxKey).hasAcc++;
-                    else boxStats.get(boxKey).manual++;
-                  }
-                  if (matches.length > 0 && (detailStartRow < 0 || isDetailZone)) {
-                    const rowArr = [];
-                    for (let c = 1; c <= maxCol; c++) {
-                      if (c === codeCol) rowArr.push(codeNorm);
-                      else if (c === inAccCol) rowArr.push('有');
-                      else rowArr.push(cellStr(row.getCell(c)));
-                    }
-                    rowArr.push('2105');
-                    wsInStockRows.push(rowArr);
-                  }
-                }
-                for (const item of pendingTopBoxes) {
-                  const st = boxStats.get(item.boxKey);
-                  if (!st || (st.hasAcc === 0 && st.manual === 0)) continue;
-                  if (st.hasAcc > 0 && st.manual === 0 && st.noCode === 0) {
-                    ws.getCell(item.r, inAccCol).value = '有';
-                  } else if (st.manual > 0 && st.hasAcc === 0 && st.noCode === 0) {
-                    ws.getCell(item.r, inAccCol).value = '未入库开手工单';
-                  } else {
-                    const mc = ws.getCell(item.r, inAccCol);
-                    mc.value = '部分出库';
-                    mc.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFEDD5' } };
-                  }
-                }
-                if (!inStockList.length && wsInStockRows.length) {
-                  inStockList = wsInStockRows;
-                  state.p9InStockRows = wsInStockRows;
-                }
-              } else if (patches.length) {
-                for (const pt of patches) {
-                  const pc = ws.getCell(pt.r, pt.c);
-                  pc.value = pt.val;
-                  if (pt.val === '部分出库') {
-                    pc.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFEDD5' } };
-                  }
+                for (const bh of (state.p9BoxHeaders || [])) {
+                  if (!(bh.origExcelRow > 0)) continue;
+                  const mc = ws.getCell(bh.origExcelRow, inAccCol);
+                  mc.value = bh.rolledLabel || '';
+                  tintCell(mc, bh.rolledStatus);
                 }
               }
             }
@@ -2893,18 +3256,17 @@
                 const er = aws.addRow(r);
                 er.height = 20;
                 const isPartialRow = String(r[9] || '').includes('部分出库');
+                const isAccRow = String(r[9] || '').includes('配件');
                 er.eachCell((c, colNo) => {
-                  c.font = { name: '宋体', size: 11, bold: isPartialRow && colNo === 10 };
+                  c.font = { name: '宋体', size: 11, bold: (isPartialRow || isAccRow) && colNo === 10 };
                   c.alignment = { horizontal: colNo === 1 || colNo === 5 ? 'center' : 'left', vertical: 'middle', wrapText: false };
                   c.border = thinB;
                   if (colNo === 2) c.numFmt = '@';
-                  if (isPartialRow && colNo === 10) {
-                    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFEDD5' } };
-                  }
+                  if (isPartialRow && colNo === 10) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFEDD5' } };
+                  if (isAccRow && colNo === 10) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF3E8FF' } };
                 });
               });
             }
-            // 新建第 3 个工作表「在账物资」：直接放全部在账编码明细行，末尾固定追加一列 '2105'（1:1 匹配实操样表，无多余表头行）
             if (inStockList.length) {
               const oldIn = ejWb.getWorksheet('在账物资');
               if (oldIn) ejWb.removeWorksheet(oldIn.id);
@@ -2934,7 +3296,7 @@
             document.body.appendChild(a);
             a.click();
             setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 1500);
-            U.toast(`✅ 已原样导出三表：原表回填 + 现存量核对 + 在账物资(${inStockList.length}条，末尾列2105)`, 'success');
+            U.toast(`✅ 已导出横版三表（在账 ${inStockList.length} 条，末尾列2105）`, 'success');
             return;
           } catch (err) {
             console.warn('[P9 in-place export fallback]', err);
@@ -2943,33 +3305,19 @@
         const sheets = [];
         const iCode = state.p9BackfillHeaders.findIndex(x => /编码|kode/i.test(x) && !/货位|用途/.test(x));
         if (state.p9BackfillHeaders.length && state.p9BackfillRows.length) {
-          sheets.push({
-            name: state.p9SheetName || '箱件清单',
-            headers: state.p9BackfillHeaders,
-            rows: state.p9BackfillRows,
-            textCols: iCode >= 0 ? [iCode] : []
-          });
+          sheets.push({ name: state.p9SheetName || '横版', headers: state.p9BackfillHeaders, rows: state.p9BackfillRows, textCols: iCode >= 0 ? [iCode] : [] });
         }
-        sheets.push({
-          name: '现存量核对',
-          headers: AUDIT_HEADERS,
-          rows: state.auditRows,
-          textCols: [1],
-          numCols: [5, 6]
-        });
+        sheets.push({ name: '现存量核对', headers: AUDIT_HEADERS, rows: state.auditRows, textCols: [1], numCols: [5, 6] });
         if (inStockList.length) {
-          sheets.push({
-            name: '在账物资',
-            headers: [...state.p9BackfillHeaders, '货位'],
-            rows: inStockList,
-            textCols: [iCode >= 0 ? iCode : 1, inStockList[0].length - 1]
-          });
+          sheets.push({ name: '在账物资', headers: [...state.p9BackfillHeaders, '货位'], rows: inStockList, textCols: [iCode >= 0 ? iCode : 1, inStockList[0].length - 1] });
         }
         U.exportWorkbook(sheets, 'OST_P9_箱件清单核对结果.xlsx');
-        U.toast(`已导出 OST_P9_箱件清单核对结果.xlsx（含原表回填 + 现存量核对 + 在账物资 ${inStockList.length} 条/列2105）`, 'success');
+        U.toast(`已导出 OST_P9_箱件清单核对结果.xlsx`, 'success');
       };
 
-      if (state.p9ViewMode === 'backfill' && state.p9BackfillHeaders.length) {
+      if (state.p9ViewMode === 'stage') {
+        renderP9StageTable(root);
+      } else if (state.p9ViewMode === 'backfill' && state.p9BackfillHeaders.length) {
         const colIdx = state.p9InAccCol;
         U.renderPagedTable(root.querySelector('#o-p9-table'), {
           headers: state.p9BackfillHeaders,
@@ -2978,8 +3326,8 @@
           pageSize: 100,
           rowClassFn: r => {
             const v = colIdx >= 0 ? (r[colIdx] || '') : '';
-            if (v === '有') return 'row-ok';
-            if (v === '部分出库') return 'row-warn';
+            if (v === '有' || /^CK\d+/i.test(v)) return 'row-ok';
+            if (v.includes('部分出库')) return 'row-warn';
             if (v === '未入库开手工单') return 'row-err';
             return '';
           },
@@ -3006,6 +3354,258 @@
         });
       }
     }
+  }
+
+  function renderP9StageTable(root) {
+    const host = root.querySelector('#o-p9-stage');
+    if (!host) return;
+    const allRows = Array.isArray(state.p9DraftRows) ? state.p9DraftRows : [];
+    if (!allRows.length) {
+      host.innerHTML = `<div class="empty-cell" style="padding:36px;">暂无数据</div>`;
+      return;
+    }
+    const fMode = state.p9Filter || 'ALL';
+    const q = U.cleanStr(state.p9Search || '').toLowerCase();
+    const selSet = new Set(Array.isArray(state.p9Selected) ? state.p9Selected : []);
+    const collapsed = state.p9CollapsedBoxes || {};
+    const filtered = allRows.filter(d => {
+      if (fMode === 'NO_CODE') {
+        if (U.cleanStr(d.code) || d.status === 'accessory' || d.status === 'ignore') return false;
+      } else if (fMode !== 'ALL' && d.status !== fMode) {
+        return false;
+      }
+      if (q) {
+        const hay = `${d.seq} ${d.code} ${d.name} ${d.spec} ${d.unit} ${d.purpose} ${d.ckNo} ${d.boxMark}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    if (!filtered.length) {
+      host.innerHTML = `<div class="empty-cell" style="padding:28px;">无匹配项</div>`;
+      return;
+    }
+
+    const boxMetaByKey = new Map((state.p9BoxHeaders || []).map(b => [b.boxKey, b]));
+    const groups = [];
+    const grpByKey = new Map();
+    if (state.p9ShowBoxHeaders) {
+      for (const d of filtered) {
+        const gk = d.boxKey || '__UNBOXED__';
+        if (!grpByKey.has(gk)) {
+          const g = { key: gk, meta: boxMetaByKey.get(gk) || null, rawLabel: d.boxMark || '未分箱', rows: [] };
+          grpByKey.set(gk, g);
+          groups.push(g);
+        }
+        grpByKey.get(gk).rows.push(d);
+      }
+    } else {
+      groups.push({ key: '__FLAT__', meta: null, rawLabel: '', rows: filtered });
+    }
+
+    const renderRow = d => {
+      const m = P9_STATUS_META[d.status] || P9_STATUS_META.manual;
+      const needCode = !U.cleanStr(d.code) && d.status !== 'accessory' && d.status !== 'ignore';
+      const stkTip = d.hasStockOnScreen ? `现存 ${U.fmtNum(d.totalStock)}${d.p9Locs ? ` · P9:${d.p9Locs}` : ''}` : '';
+      return `<tr data-p9id="${U.escHtml(d.id)}">
+        <td style="text-align:center;"><input type="checkbox" class="p9-chk" data-id="${U.escHtml(d.id)}" ${selSet.has(d.id) ? 'checked' : ''} /></td>
+        <td style="text-align:center;color:#64748b;font-family:monospace;">${U.escHtml(d.seq)}</td>
+        <td>
+          <div style="display:flex;align-items:center;gap:2px;">
+            <input type="text" class="p9-cell-in mono${needCode ? ' warn-empty' : ''}" data-id="${U.escHtml(d.id)}" data-f="code" value="${U.escHtml(d.code || '')}" placeholder="${needCode ? '待补' : ''}" title="${U.escHtml(stkTip)}" />
+            <button type="button" class="p9-code-pick" data-id="${U.escHtml(d.id)}" title="查库选码">🔎</button>
+          </div>
+        </td>
+        <td><input type="text" class="p9-cell-in" data-id="${U.escHtml(d.id)}" data-f="name" value="${U.escHtml(d.name || '')}" /></td>
+        <td><input type="text" class="p9-cell-in" data-id="${U.escHtml(d.id)}" data-f="spec" value="${U.escHtml(d.spec || '')}" /></td>
+        <td><input type="text" class="p9-cell-in" data-id="${U.escHtml(d.id)}" data-f="unit" value="${U.escHtml(d.unit || '')}" style="text-align:center;" /></td>
+        <td><input type="number" step="any" class="p9-cell-in mono" data-id="${U.escHtml(d.id)}" data-f="qty" value="${U.escHtml(d.qty)}" style="text-align:right;" /></td>
+        <td><input type="text" class="p9-cell-in" data-id="${U.escHtml(d.id)}" data-f="purpose" value="${U.escHtml(d.purpose || '')}" /></td>
+        <td>
+          <select class="p9-st-sel" data-id="${U.escHtml(d.id)}" style="background:${m.bg};color:${m.fg};border:1px solid ${m.bd};">
+            ${P9_STATUS_ORDER.map(k => `<option value="${k}" ${k === d.status ? 'selected' : ''}>${P9_STATUS_META[k].label}</option>`).join('')}
+          </select>
+        </td>
+        <td><input type="text" class="p9-cell-in mono" data-id="${U.escHtml(d.id)}" data-f="ckNo" value="${U.escHtml(d.ckNo || '')}" placeholder="${d.status === 'pending_ck' ? '填CK' : ''}" /></td>
+        <td>
+          <div style="display:flex;align-items:center;gap:2px;">
+            <input type="text" class="p9-cell-in mono" data-id="${U.escHtml(d.id)}" data-f="boxMark" value="${U.escHtml(d.boxMark || '')}" style="font-size:11px;" />
+            <button type="button" class="p9-row-del" data-id="${U.escHtml(d.id)}" title="删除">×</button>
+          </div>
+        </td>
+      </tr>`;
+    };
+
+    const allChecked = filtered.length > 0 && filtered.every(d => selSet.has(d.id));
+    let bodyHtml = '';
+    for (const g of groups) {
+      const isCollapsed = Boolean(state.p9ShowBoxHeaders && collapsed[g.key]);
+      if (state.p9ShowBoxHeaders) {
+        const allInBox = g.key === '__UNBOXED__' ? allRows.filter(x => !x.boxKey) : allRows.filter(x => x.boxKey === g.key);
+        const rolled = computeRolledBoxStatus(allInBox);
+        const rm = P9_STATUS_META[rolled.status] || P9_STATUS_META.ignore;
+        const mInfo = g.meta ? `${g.meta.name || ''}${g.meta.pkg ? ` · ${g.meta.pkg}` : ''} · ` : '';
+        bodyHtml += `<tr class="p9-box-hdr">
+          <td colspan="11">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="p9-box-tog" data-bk="${U.escHtml(g.key)}" style="border:none;background:transparent;cursor:pointer;font-weight:800;color:#0f172a;padding:0 2px;">${isCollapsed ? '▸' : '▾'} 📦 ${U.escHtml(mInfo)}${U.escHtml((g.meta && g.meta.rawBoxMark) || g.rawLabel)}</button>
+              <span style="color:#64748b;font-size:11px;">${g.rows.length} 项</span>
+              ${rolled.label ? `<span style="padding:1px 7px;border-radius:999px;font-size:11px;font-weight:700;background:${rm.bg};color:${rm.fg};border:1px solid ${rm.bd};">${U.escHtml(rolled.label)}</span>` : ''}
+              <select class="p9-box-set" data-bk="${U.escHtml(g.key)}" style="margin-left:auto;height:22px;font-size:11px;border-radius:5px;border:1px solid #cbd5e1;background:#fff;">
+                <option value="">整箱改状态…</option>
+                ${P9_STATUS_ORDER.map(k => `<option value="${k}">${P9_STATUS_META[k].label}</option>`).join('')}
+              </select>
+            </div>
+          </td>
+        </tr>`;
+      }
+      if (!isCollapsed) bodyHtml += g.rows.map(renderRow).join('');
+    }
+
+    host.innerHTML = `<div class="p9-stage-wrap"><table class="p9-tbl">
+      <thead><tr>
+        <th style="width:30px;text-align:center;"><input type="checkbox" id="o-p9-chk-all" ${allChecked ? 'checked' : ''} /></th>
+        <th style="width:40px;text-align:center;">#</th>
+        <th style="width:152px;">物资编码</th>
+        <th style="width:168px;">物资名称</th>
+        <th style="width:156px;">规格型号</th>
+        <th style="width:52px;text-align:center;">单位</th>
+        <th style="width:72px;text-align:right;">数量</th>
+        <th style="width:136px;">用途</th>
+        <th style="width:142px;">状态标注</th>
+        <th style="width:136px;">CK单号</th>
+        <th style="width:166px;">备注/箱号</th>
+      </tr></thead>
+      <tbody>${bodyHtml}</tbody>
+    </table></div>`;
+
+    const byId = new Map(allRows.map(d => [d.id, d]));
+    const chkAll = host.querySelector('#o-p9-chk-all');
+    if (chkAll) chkAll.onchange = () => {
+      const next = new Set(state.p9Selected || []);
+      for (const d of filtered) { if (chkAll.checked) next.add(d.id); else next.delete(d.id); }
+      state.p9Selected = Array.from(next);
+      renderModule(root);
+    };
+    host.querySelectorAll('.p9-chk').forEach(cb => {
+      cb.onchange = () => {
+        const next = new Set(state.p9Selected || []);
+        if (cb.checked) next.add(cb.dataset.id); else next.delete(cb.dataset.id);
+        state.p9Selected = Array.from(next);
+        renderModule(root);
+      };
+    });
+    host.querySelectorAll('.p9-box-tog').forEach(btn => {
+      btn.onclick = () => {
+        const k = btn.dataset.bk;
+        if (!state.p9CollapsedBoxes) state.p9CollapsedBoxes = {};
+        state.p9CollapsedBoxes[k] = !state.p9CollapsedBoxes[k];
+        renderP9StageTable(root);
+      };
+    });
+    host.querySelectorAll('.p9-box-set').forEach(sel => {
+      sel.onchange = () => {
+        const nextSt = sel.value;
+        if (!nextSt) return;
+        const bk = sel.dataset.bk;
+        for (const d of allRows) {
+          if ((bk === '__UNBOXED__' ? !d.boxKey : d.boxKey === bk)) {
+            d.status = nextSt;
+            if (nextSt !== 'sys') d.ckNo = '';
+            d.edited = true;
+          }
+        }
+        state.p9Dirty = true;
+        rebuildP9DerivedViews();
+        persistState();
+        renderModule(root);
+      };
+    });
+    host.querySelectorAll('.p9-cell-in').forEach(inp => {
+      inp.onchange = () => {
+        const d = byId.get(inp.dataset.id);
+        if (!d) return;
+        const f = inp.dataset.f;
+        if (f === 'qty') d.qty = U.parseNum(inp.value) || 0;
+        else if (f === 'code') {
+          d.code = U.formatCode(inp.value);
+          inp.value = d.code;
+          const matches = (d.code && state.stockMap.size) ? (state.stockMap.get(d.code) || []) : [];
+          d.hasStockOnScreen = matches.length > 0;
+          d.totalStock = matches.reduce((s, m) => s + m.qty, 0);
+          d.stockShortage = (matches.length > 0 && d.totalStock < d.qty) ? Math.max(0, d.qty - d.totalStock) : 0;
+          inp.classList.toggle('warn-empty', !d.code && d.status !== 'accessory' && d.status !== 'ignore');
+        } else if (f === 'ckNo') {
+          d.ckNo = U.cleanStr(inp.value).toUpperCase();
+          inp.value = d.ckNo;
+          if (d.ckNo && d.status !== 'sys') {
+            d.status = 'sys';
+            state.p9Dirty = true;
+            rebuildP9DerivedViews();
+            persistState();
+            renderModule(root);
+            return;
+          }
+        } else if (f === 'boxMark') {
+          d.boxMark = U.cleanStr(inp.value);
+          d.boxKey = normBoxKey(d.boxMark);
+        } else {
+          d[f] = U.cleanStr(inp.value);
+        }
+        d.edited = true;
+        state.p9Dirty = true;
+        rebuildP9DerivedViews();
+        persistState();
+      };
+    });
+    host.querySelectorAll('.p9-st-sel').forEach(sel => {
+      sel.onchange = () => {
+        const d = byId.get(sel.dataset.id);
+        if (!d) return;
+        d.status = sel.value;
+        if (d.status !== 'sys') d.ckNo = '';
+        d.edited = true;
+        state.p9Dirty = true;
+        rebuildP9DerivedViews();
+        persistState();
+        renderModule(root);
+      };
+    });
+    host.querySelectorAll('.p9-code-pick').forEach(btn => {
+      btn.onclick = () => {
+        const d = byId.get(btn.dataset.id);
+        if (!d) return;
+        if (!window.OstLedgerV41 || typeof window.OstLedgerV41.openStockCodePicker !== 'function') {
+          return U.toast('请先加载现存量匹配组件', 'warn');
+        }
+        const idx = window.OstLedgerV41.buildStockSearchIndex(state.stockMap);
+        if (!idx.length) return U.toast('请先导入 OST 现存量表', 'warn');
+        window.OstLedgerV41.openStockCodePicker(idx, d.name || d.spec, entry => {
+          d.code = entry.code;
+          if (!d.name && entry.name) d.name = entry.name;
+          if (!d.spec && entry.spec) d.spec = entry.spec;
+          d.totalStock = entry.totalQty;
+          d.hasStockOnScreen = entry.totalQty > 0;
+          d.stockShortage = (entry.totalQty > 0 && entry.totalQty < d.qty) ? Math.max(0, d.qty - entry.totalQty) : 0;
+          if (entry.totalQty > 0 && d.status !== 'sys') d.status = 'pending_ck';
+          d.edited = true;
+          state.p9Dirty = true;
+          rebuildP9DerivedViews();
+          persistState();
+          renderModule(root);
+        });
+      };
+    });
+    host.querySelectorAll('.p9-row-del').forEach(btn => {
+      btn.onclick = () => {
+        const id = btn.dataset.id;
+        state.p9DraftRows = state.p9DraftRows.filter(x => x.id !== id);
+        state.p9Selected = (state.p9Selected || []).filter(x => x !== id);
+        state.p9Dirty = true;
+        rebuildP9DerivedViews();
+        persistState();
+        renderModule(root);
+      };
+    });
   }
 
   WB.register({
@@ -3155,10 +3755,15 @@
           p9CellPatches: Array.isArray(p.p9CellPatches) ? p.p9CellPatches : [],
           p9DocMeta: p.p9DocMeta || null,
           p9LedgerItems: Array.isArray(p.p9LedgerItems) ? p.p9LedgerItems : [],
+          p9DraftRows: Array.isArray(p.p9DraftRows) ? p.p9DraftRows : [],
+          p9BoxHeaders: Array.isArray(p.p9BoxHeaders) ? p.p9BoxHeaders : [],
+          p9Dirty: Boolean(p.p9Dirty),
+          p9ViewMode: 'stage',
           p9Alerts: Array.isArray(p.p9Alerts) ? p.p9Alerts : [],
           p9LedgerStatus: p.p9LedgerStatus || null,
           p9Page: 1
         });
+        ensureP9DraftFromLegacy();
       } else {
         return { ok: false, msg: '未知 OST 恢复类型' };
       }

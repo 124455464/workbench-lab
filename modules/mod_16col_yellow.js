@@ -181,8 +181,8 @@
     items: { hjf: [], ost_vnext: [], kps: [] },
     loaded: { hjf: false, ost_vnext: false, kps: false },
     byDesk: {
-      hjf_ost: { manualBinds: {}, manualUnbinds: {}, heldDocs: {}, splitSlips: {}, recentActions: [] },
-      kps_bjl_ckm: { manualBinds: {}, manualUnbinds: {}, heldDocs: {}, splitSlips: {}, recentActions: [] }
+      hjf_ost: { manualBinds: {}, manualUnbinds: {}, heldDocs: {}, splitSlips: {}, prOutDates: {}, recentActions: [] },
+      kps_bjl_ckm: { manualBinds: {}, manualUnbinds: {}, heldDocs: {}, splitSlips: {}, prOutDates: {}, recentActions: [] }
     },
     lastSyncedAt: ''
   };
@@ -870,6 +870,7 @@
           manualUnbinds: (saved.manualUnbinds && typeof saved.manualUnbinds === 'object') ? saved.manualUnbinds : {},
           heldDocs: (saved.heldDocs && typeof saved.heldDocs === 'object') ? saved.heldDocs : {},
           splitSlips: (saved.splitSlips && typeof saved.splitSlips === 'object') ? saved.splitSlips : {},
+          prOutDates: (saved.prOutDates && typeof saved.prOutDates === 'object') ? saved.prOutDates : {},
           recentActions: Array.isArray(saved.recentActions) ? saved.recentActions.slice(0, 20) : []
         };
       }
@@ -890,6 +891,15 @@
     persistPrHoldDesk(desk);
   }
 
+  function getPrEffectiveOutDate(pr, store) {
+    if (!pr) return '';
+    const map = (store && store.prOutDates && typeof store.prOutDates === 'object') ? store.prOutDates : null;
+    const ov = (map && pr.prKey && /^20\d{2}-\d{2}-\d{2}$/.test(String(map[pr.prKey] || ''))) ? String(map[pr.prKey]) : '';
+    if (ov) return ov;
+    if (pr.createdDate && /^20\d{2}-\d{2}-\d{2}$/.test(pr.createdDate)) return pr.createdDate;
+    return pr.prDate || '';
+  }
+
   function buildPrLookup(deskGroup) {
     const byKey = new Map();
     const bySig = new Map();
@@ -898,6 +908,7 @@
       (prState.items[cfg.src] || []).forEach(p => {
         if (!p || (p.status !== 'pending' && p.status !== 'approved' && p.status !== 'rejected')) return;
         const pk = getPrKey(cfg.src, p);
+        const rawCreated = normIsoDateAny(p.createdAt) || normIsoDateAny(p.row && p.row._intakeDate);
         const rec = {
           src: cfg.src,
           label: cfg.label,
@@ -907,6 +918,7 @@
           status: p.status,
           resolvedDate: (p.status === 'approved' || p.status === 'rejected') ? getPrResolvedDate(p) : '',
           prDate: normIsoDateAny(p.row && p.row.date),
+          createdDate: /^20\d{2}-\d{2}-\d{2}$/.test(rawCreated || '') ? rawCreated : '',
           dept: String((p.row && p.row.dept) || '').trim(),
           code: normPrMatCode(p.row && p.row.code),
           name: String((p.row && p.row.name) || '').trim(),
@@ -2463,7 +2475,7 @@
 
   function buildPrSlipGroups(deskGroup) {
     const isDeskB = deskGroup === 'kps_bjl_ckm';
-    const store = prState.byDesk[deskGroup] || { splitSlips: {} };
+    const store = prState.byDesk[deskGroup] || { splitSlips: {}, prOutDates: {} };
     const splitMap = (store && store.splitSlips && typeof store.splitSlips === 'object') ? store.splitSlips : {};
     const lookup = buildPrLookup(deskGroup);
     const slipMap = new Map();
@@ -2474,14 +2486,17 @@
       if (!cls) return;
       const dept = String(pr.dept || '').trim() || '未填部门';
       const deptKey = normPrDeptCore(dept) || dept;
-      const prDate = pr.prDate || '';
-      const slipKey = `${prDate}|${pr.src}|${deptKey}|${cls.baseWh}|${cls.catId}`;
+      const outDate = getPrEffectiveOutDate(pr, store);
+      const reqDate = pr.prDate || '';
+      const slipKey = `${outDate}|${pr.src}|${deptKey}|${cls.baseWh}|${cls.catId}`;
       if (!slipMap.has(slipKey)) {
         slipMap.set(slipKey, {
           slipKey,
           src: pr.src,
           srcLabel: pr.label || String(pr.src || '').toUpperCase(),
-          prDate,
+          prDate: outDate,
+          outDate,
+          reqDate,
           dept,
           baseWh: cls.baseWh,
           catId: cls.catId,
@@ -2489,7 +2504,9 @@
           items: []
         });
       }
-      slipMap.get(slipKey).items.push(pr);
+      const grp = slipMap.get(slipKey);
+      if (reqDate && (!grp.reqDate || reqDate < grp.reqDate)) grp.reqDate = reqDate;
+      grp.items.push(pr);
     });
 
     const holdEvents = [];
@@ -2602,6 +2619,30 @@
     });
 
     return { holdEvents, carryEvents, splitPendingSlips, allDates };
+  }
+
+  function setPrSlipOutDate(deskGroup, items, newDate, oldSlipKey = '') {
+    const store = prState.byDesk[deskGroup];
+    if (!store || !Array.isArray(items) || !items.length) return false;
+    const clean = /^20\d{2}-\d{2}-\d{2}$/.test(String(newDate || '').trim()) ? String(newDate).trim() : '';
+    if (!store.prOutDates || typeof store.prOutDates !== 'object') store.prOutDates = {};
+    items.forEach(it => {
+      if (!it || !it.prKey) return;
+      if (clean) store.prOutDates[it.prKey] = clean;
+      else delete store.prOutDates[it.prKey];
+    });
+    if (clean && oldSlipKey && store.splitSlips && store.splitSlips[oldSlipKey]) {
+      const nextSlipKey = oldSlipKey.replace(/^[^|]*\|/, `${clean}|`);
+      if (nextSlipKey !== oldSlipKey) {
+        store.splitSlips[nextSlipKey] = true;
+        delete store.splitSlips[oldSlipKey];
+      }
+    }
+    persistPrHoldDesk(deskGroup);
+    if (typeof U !== 'undefined' && U && typeof U.toast === 'function') {
+      U.toast(clean ? `已调整出库配送日期为 ${clean}` : '已恢复默认出库日期', 'success');
+    }
+    return true;
   }
 
   function toggleSplitPrSlip(deskGroup, slipKey, splitOn) {
@@ -2908,7 +2949,7 @@
     });
 
     const heldRows = (sum.prHeldSlips || []).map(h => [
-      h.prDate,
+      h.outDate || h.prDate,
       h.srcLabel || String(h.src || '').toUpperCase(),
       h.baseWh,
       h.catLabel,
@@ -2942,7 +2983,7 @@
     if (heldRows.length) {
       sheets.push({
         name: '请购暂扣(不配送)',
-        headers: ['原日期', '来源', '仓库', '分类', '领用部门', '状态', '物资明细'],
+        headers: ['出库日期', '来源', '仓库', '分类', '领用部门', '状态', '物资明细'],
         rows: heldRows, textCols: [0], colWidths: [12, 12, 12, 10, 18, 16, 40]
       });
     }
@@ -3422,6 +3463,15 @@
         </div>`;
       }).join('');
 
+      const renderPrOutDateCell = (h) => {
+        const od = h.outDate || h.prDate || '';
+        const rd = h.reqDate || '';
+        const diffNote = (rd && rd !== od)
+          ? `<div style="font-size:10px;color:#94a3b8;line-height:1.1;margin-top:2px;">领料 ${U.escHtml(rd.slice(5))}</div>`
+          : '';
+        return `<input type="date" class="d-pr-outdate" data-slip="${U.escHtml(h.slipKey)}" value="${U.escHtml(od)}" style="width:116px;height:22px;font-size:11px;font-family:monospace;border:1px solid #cbd5e1;border-radius:4px;padding:0 3px;background:#fff;" />${diffNote}`;
+      };
+
       root.innerHTML = `
         <style>
           .m1-detail-tbl { overflow-x: auto; }
@@ -3542,7 +3592,7 @@
                 <table class="data-table" style="width:100%;font-size:12px;background:#fff;">
                   <thead>
                     <tr>
-                      <th style="width:88px;">业务日期</th>
+                      <th style="width:126px;">出库日期</th>
                       <th style="width:72px;">来源</th>
                       <th style="width:118px;">仓库 · 分类</th>
                       <th style="width:112px;">领用部门</th>
@@ -3552,9 +3602,10 @@
                   </thead>
                   <tbody>
                     ${prHeldSlips.map(h => {
-                      const isCross = /^\d{4}-\d{2}-\d{2}$/.test(h.prDate || '') && h.prDate < getLocalTodayIso();
+                      const od = h.outDate || h.prDate || '';
+                      const isCross = /^\d{4}-\d{2}-\d{2}$/.test(od) && od < getLocalTodayIso();
                       return `<tr>
-                        <td style="text-align:center;font-family:monospace;">${U.escHtml(h.prDate || '-')}</td>
+                        <td style="text-align:center;vertical-align:middle;">${renderPrOutDateCell(h)}</td>
                         <td style="text-align:center;">${U.escHtml(h.srcLabel || h.src.toUpperCase())}</td>
                         <td style="text-align:center;font-weight:700;color:#1d4ed8;">${U.escHtml(`${h.baseWh} · ${h.catLabel}`)}</td>
                         <td style="font-weight:600;">${U.escHtml(h.dept)}</td>
@@ -3563,7 +3614,7 @@
                           ${h.status === 'deferred'
                             ? `<span style="padding:2px 6px;border-radius:5px;background:#fef3c7;color:#92400e;font-size:11px;font-weight:700;">已延至 ${U.escHtml((h.deferredToDate || '').slice(5))}</span> ${h.approvedItems.map(it => `<button type="button" class="btn d-pr-revert" data-src="${U.escHtml(it.src)}" data-prkey="${U.escHtml(it.prKey)}" style="font-size:10.5px;padding:0 6px;height:20px;">↩ 撤回</button>`).join('')}`
                             : `<div style="display:flex;gap:4px;flex-wrap:wrap;">
-                                ${isCross ? `<button type="button" class="btn d-pr-approve-slip" data-slip="${U.escHtml(h.slipKey)}" data-rdate="${U.escHtml(h.prDate)}" style="font-size:10.5px;padding:0 6px;height:22px;background:#d97706;color:#fff;border-color:#d97706;">✔ 算${U.escHtml(h.prDate.slice(5))}</button>` : ''}
+                                ${isCross ? `<button type="button" class="btn d-pr-approve-slip" data-slip="${U.escHtml(h.slipKey)}" data-rdate="${U.escHtml(od)}" style="font-size:10.5px;padding:0 6px;height:22px;background:#d97706;color:#fff;border-color:#d97706;">✔ 算${U.escHtml(od.slice(5))}</button>` : ''}
                                 ${h.pendingItems.length > 1 ? `<button type="button" class="btn btn-success d-pr-approve-slip" data-slip="${U.escHtml(h.slipKey)}" style="font-size:10.5px;padding:0 6px;height:22px;">✔ 整单同意</button>` : ''}
                                 ${h.canSplit ? `<button type="button" class="btn d-pr-split" data-slip="${U.escHtml(h.slipKey)}" style="font-size:10.5px;padding:0 6px;height:22px;border-color:#2563eb;color:#1d4ed8;">✂ 分开配送</button>` : ''}
                               </div>`}
@@ -3589,20 +3640,23 @@
                 <div style="overflow-x:auto;">
                   <table class="data-table" style="width:100%;font-size:12px;background:#fff;">
                     <tbody>
-                      ${prOverdueSlips.map(h => `<tr>
-                        <td style="width:88px;text-align:center;font-family:monospace;">${U.escHtml(h.prDate || '-')}</td>
+                      ${prOverdueSlips.map(h => {
+                        const od = h.outDate || h.prDate || '';
+                        return `<tr>
+                        <td style="width:126px;text-align:center;vertical-align:middle;">${renderPrOutDateCell(h)}</td>
                         <td style="width:72px;text-align:center;">${U.escHtml(h.srcLabel || h.src.toUpperCase())}</td>
                         <td style="width:118px;text-align:center;font-weight:700;color:#1d4ed8;">${U.escHtml(`${h.baseWh} · ${h.catLabel}`)}</td>
                         <td style="width:112px;font-weight:600;">${U.escHtml(h.dept)}</td>
                         <td>${renderSlipItemChips(h.items, true)}</td>
                         <td style="width:195px;white-space:nowrap;">
                           <div style="display:flex;gap:4px;flex-wrap:wrap;">
-                            <button type="button" class="btn d-pr-approve-slip" data-slip="${U.escHtml(h.slipKey)}" data-rdate="${U.escHtml(h.prDate)}" style="font-size:10.5px;padding:0 6px;height:22px;background:#d97706;color:#fff;border-color:#d97706;">✔ 算${U.escHtml((h.prDate || '').slice(5))}</button>
+                            <button type="button" class="btn d-pr-approve-slip" data-slip="${U.escHtml(h.slipKey)}" data-rdate="${U.escHtml(od)}" style="font-size:10.5px;padding:0 6px;height:22px;background:#d97706;color:#fff;border-color:#d97706;">✔ 算${U.escHtml(od.slice(5))}</button>
                             <button type="button" class="btn btn-success d-pr-approve-slip" data-slip="${U.escHtml(h.slipKey)}" style="font-size:10.5px;padding:0 6px;height:22px;">✔ 今天同意</button>
                             ${h.canSplit ? `<button type="button" class="btn d-pr-split" data-slip="${U.escHtml(h.slipKey)}" style="font-size:10.5px;padding:0 6px;height:22px;border-color:#2563eb;color:#1d4ed8;">✂ 分开配送</button>` : ''}
                           </div>
                         </td>
-                      </tr>`).join('')}
+                      </tr>`;
+                      }).join('')}
                     </tbody>
                   </table>
                 </div>
@@ -3615,7 +3669,7 @@
                   <table class="data-table" style="width:100%;font-size:12px;background:#fff;">
                     <tbody>
                       ${prSplitSlips.map(h => `<tr>
-                        <td style="width:88px;text-align:center;font-family:monospace;">${U.escHtml(h.prDate || '-')}</td>
+                        <td style="width:126px;text-align:center;vertical-align:middle;">${renderPrOutDateCell(h)}</td>
                         <td style="width:72px;text-align:center;">${U.escHtml(h.srcLabel || h.src.toUpperCase())}</td>
                         <td style="width:118px;text-align:center;font-weight:700;color:#1d4ed8;">${U.escHtml(`${h.baseWh} · ${h.catLabel}`)}</td>
                         <td style="width:112px;font-weight:600;">${U.escHtml(h.dept)}</td>
@@ -3730,6 +3784,14 @@
       root.querySelector('#d-search').oninput = e => { delivState.searchQ = e.target.value; delivState.page = 1; renderModule(root); };
       const dPrShowAll = root.querySelector('#d-pr-show-all');
       if (dPrShowAll) dPrShowAll.onclick = () => { delivState.dateFilter = { dates: [], start: '', end: '' }; delivState.page = 1; renderModule(root); };
+      root.querySelectorAll('.d-pr-outdate').forEach(inp => {
+        inp.onchange = () => {
+          const slip = prSlipMapByKey.get(inp.dataset.slip);
+          if (!slip || !Array.isArray(slip.items)) return;
+          setPrSlipOutDate(delivState.deskGroup, slip.items, inp.value, slip.slipKey);
+          renderModule(root);
+        };
+      });
       root.querySelectorAll('.d-pr-approve-slip').forEach(btn => {
         btn.onclick = async () => {
           const slip = prSlipMapByKey.get(btn.dataset.slip);

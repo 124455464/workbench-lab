@@ -76,11 +76,16 @@
     suppRows: 0,
     partialRows: 0,
     manualRows: 0,
+    accessoryRows: 0,
     noCodeRows: 0,
     issueRows: 0,
     lastSyncSummary: '',   // 最近一次材料出库单自动补单结果提示
     lastUpdatedAt: 0
   };
+
+  function isAccessoryItem(it) {
+    return Boolean(it && (it.itemKind === 'accessory' || it.statusTag === '配件'));
+  }
 
   // =========================================================================
   // 1. 通用工具
@@ -497,6 +502,7 @@
     const boxStatusMap = new Map();
     for (const { doc } of bundles) {
       for (const it of (doc.items || [])) {
+        if (isAccessoryItem(it)) continue;
         const nb = it.normBox || normalizeBoxMark(it.boxMark);
         if (!isRealBoxMark(nb)) continue;
         const alloc = Number(it.allocated) || 0;
@@ -524,7 +530,7 @@
     const restockedItems = [];
     const restockedDocIds = new Set();
     let detailSeq = 1;
-    let sysNormalRows = 0, pendingCkRows = 0, suppRows = 0, partialRows = 0, partialBoxRows = 0, manualRows = 0, restockedRows = 0, noCodeRows = 0, issueRows = 0;
+    let sysNormalRows = 0, pendingCkRows = 0, suppRows = 0, partialRows = 0, partialBoxRows = 0, manualRows = 0, accessoryRows = 0, restockedRows = 0, noCodeRows = 0, issueRows = 0;
     const liveStockMap = (typeof window !== 'undefined' && window.__wbOstStockMap instanceof Map) ? window.__wbOstStockMap : null;
 
     bundles.forEach((bundle, bIdx) => {
@@ -535,11 +541,11 @@
       if (bIdx > 0 && items.length > 0) {
         detailRows.push({
           cells: new Array(HEADERS.details.length).fill(''),
-          meta: { isSep: true, docId: doc.id, itemUid: '', statusColor: '', remarkColor: '', issueColor: '', dateColor: '', isLegacyDoc: false, hasIssue: false, isPartialBox: false, isPendingCk: false, isRestocked: false, isNoCode: false }
+          meta: { isSep: true, docId: doc.id, itemUid: '', statusColor: '', remarkColor: '', issueColor: '', dateColor: '', isLegacyDoc: false, hasIssue: false, isPartialBox: false, isPendingCk: false, isRestocked: false, isNoCode: false, isAccessory: false }
         });
       }
 
-      let docSysNormal = 0, docPendingCk = 0, docSupp = 0, docPartial = 0, docManual = 0, docRestocked = 0, docNoCode = 0;
+      let docSysNormal = 0, docPendingCk = 0, docSupp = 0, docPartial = 0, docManual = 0, docAcc = 0, docRestocked = 0, docNoCode = 0;
       let docHasPartialBox = false;
       const docPartialBoxes = new Set();
       const docEarlierDates = [], docLaterDates = [], docCks = [], docFinalRequesters = [];
@@ -551,9 +557,10 @@
         const ckNos = Array.isArray(it.ckNos) ? it.ckNos.filter(Boolean) : [];
         const sysDates = Array.isArray(it.sysDates) ? [...new Set(it.sysDates.filter(Boolean))].sort() : [];
 
-        const isManual = !it.materialCode || allocated <= 1e-9;
-        const isPendingCk = !isManual && ckNos.length === 0;
-        const isPartial = !isManual && unissued > 1e-6;
+        const isAcc = isAccessoryItem(it);
+        const isManual = !isAcc && (!it.materialCode || allocated <= 1e-9);
+        const isPendingCk = !isAcc && !isManual && ckNos.length === 0;
+        const isPartial = !isAcc && !isManual && unissued > 1e-6;
         const laterDates = sysDates.filter(d => unifiedDate && d > unifiedDate);
         const earlierThanFile = doc.reqDate ? sysDates.filter(d => d < doc.reqDate) : [];
         const liveCode = String(it.materialCode || '').trim();
@@ -561,7 +568,7 @@
         let p9StockQty = 0;
         let p9Locs = '';
         let allWhLocs = '';
-        const needsBackfill = Boolean(liveCode && unissued > 1e-6 && ((isManual && !ckNos.length) || isPartial));
+        const needsBackfill = !isAcc && Boolean(liveCode && unissued > 1e-6 && ((isManual && !ckNos.length) || isPartial));
         if (needsBackfill && liveStockMap) {
           const stkHits = liveStockMap.get(liveCode) || [];
           liveStockQty = Math.round(stkHits.reduce((s, h) => s + (Number(h.qty) || 0), 0) * 1e6) / 1e6;
@@ -621,11 +628,14 @@
         }
 
         let statusText, statusColor;
-        if (isManual) {
+        if (isAcc) {
+          statusText = '配件';
+          statusColor = 'purple'; docAcc++; accessoryRows++;
+        } else if (isManual) {
           statusText = isRestocked
             ? `手工单·${canFullBackfill ? '可全补' : '可部分补'}(现存${fmtNum(liveStockQty)})`
-            : '手工单';
-          statusColor = 'red'; docManual++; manualRows++;
+            : (it.statusTag === '入库部分出库开手工单' ? '入库部分出库开手工单' : '手工单');
+          statusColor = it.statusTag === '入库部分出库开手工单' ? 'orange' : 'red'; docManual++; manualRows++;
         } else if (laterDates.length > 0) {
           statusText = isPartial
             ? `手工单已补单(部分)(${laterDates.join('/')})`
@@ -669,20 +679,20 @@
           issues.push('历史旧页(非2026/非OST)');
           setIssueColor('purple');
         }
-        if (!it.materialCode) {
+        if (!isAcc && !it.materialCode) {
           issues.push('无物料编码');
           setIssueColor('purple');
           docNoCode++;
           noCodeRows++;
-        } else if (/[\u4e00-\u9fa5]/.test(it.materialCode)) {
+        } else if (it.materialCode && /[\u4e00-\u9fa5]/.test(it.materialCode)) {
           issues.push('编码含中文疑似填反');
           setIssueColor('red');
         }
-        if (!(qty > 0)) {
+        if (!isAcc && !(qty > 0)) {
           issues.push('领用数量异常(≤0)');
           setIssueColor('red');
         }
-        if (Number(it.stockShortage) > 1e-9 && (!ckNos.length || unissued > 1e-9)) {
+        if (!isAcc && Number(it.stockShortage) > 1e-9 && (!ckNos.length || unissued > 1e-9)) {
           issues.push(`现存量不足(缺${fmtNum(it.stockShortage)})`);
           setIssueColor('red');
         }
@@ -695,9 +705,9 @@
           issues.push(String(it.customIssue).trim());
           setIssueColor('purple');
         }
-        const outNoDisplay = isManual ? '手工单' : (ckNos.length ? ckNos.join('、') : '待填单号');
+        const outNoDisplay = isAcc ? '配件' : (isManual ? '手工单' : (ckNos.length ? ckNos.join('、') : '待填单号'));
         const nb = it.normBox || normalizeBoxMark(it.boxMark);
-        const isPartialBox = Boolean(nb && partialBoxSet.has(nb));
+        const isPartialBox = !isAcc && Boolean(nb && partialBoxSet.has(nb));
         if (isPartialBox) {
           docHasPartialBox = true;
           partialBoxRows++;
@@ -717,20 +727,24 @@
           cells: [
             String(detailSeq++), unifiedDate, rowDept, finalRequester, statusText, outNoDisplay,
             it.materialCode || '', it.materialName || '', it.spec || '', it.unit || '',
-            fmtNum(qty), fmtNum(allocated), fmtNum(unissued),
+            fmtNum(qty), fmtNum(allocated), isAcc ? '0' : fmtNum(unissued),
             it.boxMark || '', it.purpose || '', remarkText, issues.join('；')
           ],
           meta: {
             isSep: false, docId: doc.id, itemUid: it.uid,
             statusColor, remarkColor: (isPartialBox || remarkText.includes('部分出库')) ? 'orange' : '', issueColor,
             dateColor: earlierThanFile.length > 0 ? 'blue' : '',
-            isLegacyDoc, hasIssue: issues.length > 0, isPartialBox, isPendingCk, isRestocked, isNoCode: !it.materialCode, liveStockQty
+            isLegacyDoc, hasIssue: issues.length > 0, isPartialBox, isPendingCk, isRestocked, isNoCode: !isAcc && !it.materialCode, isAccessory: isAcc, liveStockQty
           }
         });
       }
 
       let docStatusText, docStatusColor;
-      if (docSysNormal === items.length && docPartial === 0 && items.length > 0) {
+      const activeCount = items.length - docAcc;
+      if (items.length > 0 && activeCount === 0) {
+        docStatusText = '配件';
+        docStatusColor = 'purple';
+      } else if (docSysNormal === activeCount && docPartial === 0 && activeCount > 0) {
         docStatusText = docPendingCk > 0 ? `待填单号(${docPendingCk}行)` : '系统出库单';
         docStatusColor = docPendingCk > 0 ? 'teal' : 'green';
       } else if (docSysNormal === 0 && docSupp === 0) {
@@ -769,7 +783,7 @@
       fileSummaryRows.push({
         cells: [
           String(bIdx + 1), unifiedDate, doc.reqDate || '', doc.department || '', docRequesterStr, docStatusText,
-          docCks.length ? docCks.join('、') : (docSysNormal > 0 ? '待填单号' : '手工单'),
+          docCks.length ? docCks.join('、') : (docSysNormal > 0 ? '待填单号' : (activeCount === 0 && docAcc > 0 ? '配件' : '手工单')),
           doc.reqNo || '', doc.docType || '',
           String(items.length), String(docSysNormal), String(docSupp), String(docManual),
           sourceLabel, docIssues.join('；')
@@ -778,7 +792,7 @@
           isSep: false, docId: doc.id,
           statusColor: docStatusColor, issueColor: docIssueColor,
           dateColor: docEarlierDates.length > 0 ? 'blue' : '',
-          isLegacyDoc, hasIssue: docIssues.length > 0, isPartialBox: docHasPartialBox, isPendingCk: docPendingCk > 0, isRestocked: docRestocked > 0, isNoCode: docNoCode > 0, noCodeCount: docNoCode
+          isLegacyDoc, hasIssue: docIssues.length > 0, isPartialBox: docHasPartialBox, isPendingCk: docPendingCk > 0, isRestocked: docRestocked > 0, isNoCode: docNoCode > 0, isAccessory: activeCount === 0 && docAcc > 0, noCodeCount: docNoCode
         }
       });
     });
@@ -794,6 +808,7 @@
     state.partialBoxCount = partialBoxSet.size;
     state.partialBoxLabels = Array.from(partialBoxLabelMap.values());
     state.manualRows = manualRows;
+    state.accessoryRows = accessoryRows;
     state.restockedRows = restockedRows;
     state.restockedDocCount = restockedDocIds.size;
     state.restockedItems = restockedItems;
@@ -819,6 +834,7 @@
     for (const doc of docs) {
       if (!doc.reqDate) noDateDocs.push(doc.sourceFile || doc.reqNo || '未命名');
       for (const it of (doc.items || [])) {
+        if (isAccessoryItem(it)) continue;
         const qty = Number(it.qty) || 0;
         const alloc = Number(it.allocated) || 0;
         const cks = (it.ckNos || []).filter(Boolean);
@@ -1654,7 +1670,7 @@
     // Pass 1：优先为「有现存量但待填单号（allocated > 0 && ckNos.length === 0）」的系统单行自动回填 CK 单号
     for (const doc of sortedDocs) {
       for (const it of (doc.items || [])) {
-        if (!it.materialCode) continue;
+        if (isAccessoryItem(it) || !it.materialCode) continue;
         const cks = it.ckNos || [];
         const qty = Number(it.qty) || 0;
         if ((Number(it.allocated) || 0) > 1e-9 && cks.length === 0) {
@@ -1688,7 +1704,7 @@
     // Pass 2：为「手工单 / 部分出库（qty - allocated > 0）」自动补单，写入新 CK 单号与补单日期
     for (const doc of sortedDocs) {
       for (const it of (doc.items || [])) {
-        if (!it.materialCode) continue;
+        if (isAccessoryItem(it) || !it.materialCode) continue;
         const qty = Number(it.qty) || 0;
         const prevAlloc = Number(it.allocated) || 0;
         const unissued = Math.max(0, qty - prevAlloc);
@@ -1773,6 +1789,8 @@
       return {
         ...ni,
         uid: prev.uid || ni.uid,
+        itemKind: ni.manualOverride ? (ni.itemKind || '') : (prev.itemKind || ni.itemKind || ''),
+        statusTag: ni.manualOverride ? (ni.statusTag || '') : (prev.statusTag || ni.statusTag || ''),
         allocated: Math.min(ni.qty, mergedAlloc),
         ckNos: mergedCks,
         sysDates: mergedAlloc > 1e-9 ? mergedDates : [],
@@ -1780,7 +1798,7 @@
           ? prev.requester
           : ((ni.requester && ni.requester !== '未填') ? ni.requester : prev.requester),
         departmentOverride: prev.departmentOverride || ni.departmentOverride || '',
-        customRemark: prev.customRemark !== undefined ? prev.customRemark : (ni.customRemark || ''),
+        customRemark: ni.manualOverride ? (ni.customRemark || prev.customRemark || '') : (prev.customRemark !== undefined ? prev.customRemark : (ni.customRemark || '')),
         customIssue: prev.customIssue !== undefined ? prev.customIssue : (ni.customIssue || ''),
         manualOverride: prev.manualOverride || ni.manualOverride
       };
@@ -1815,9 +1833,10 @@
     const doc = findDocInLedger(sourceFile, sheetName, reqNo);
     if (!doc) return { synced: false };
     const items = doc.items || [];
-    let sysCnt = 0, filledCkCnt = 0, pendingCkCnt = 0, manualCnt = 0, shortageCnt = 0;
+    let sysCnt = 0, filledCkCnt = 0, pendingCkCnt = 0, manualCnt = 0, accCnt = 0, shortageCnt = 0;
     const ckSet = new Set();
     for (const it of items) {
+      if (isAccessoryItem(it)) { accCnt++; continue; }
       const alloc = Number(it.allocated) || 0;
       const cks = (it.ckNos || []).filter(Boolean);
       cks.forEach(c => ckSet.add(c));
@@ -1836,7 +1855,7 @@
       sourceFile: doc.sourceFile,
       reqDate: doc.reqDate || '',
       totalItems: items.length,
-      sysCnt, filledCkCnt, pendingCkCnt, manualCnt, shortageCnt,
+      sysCnt, filledCkCnt, pendingCkCnt, manualCnt, accCnt, shortageCnt,
       ckNos: Array.from(ckSet),
       addedAt: doc.addedAt || 0
     };
@@ -1861,14 +1880,25 @@
       reqDate: dt,
       department: dept,
       requesters: person,
-      ignoredNotes: p9Payload.ignoredNotes || '来自 P9 实时自动同步',
+      ignoredNotes: p9Payload.ignoredNotes || '来自 P9 确认入总账',
       sourceKind: 'p9_audit',
       addedAt: Date.now(),
       items: items.map(it => {
-        const isSys = Boolean(it.hasStockOnScreen && it.materialCode);
+        const isAcc = isAccessoryItem(it);
+        const explicitCks = Array.isArray(it.ckNos) ? it.ckNos.map(c => cleanStr(c).toUpperCase()).filter(Boolean) : [];
+        const isSys = !isAcc && (explicitCks.length > 0 || Boolean(it.hasStockOnScreen && it.materialCode));
         const qty = Number(it.qty) || 0;
+        const alloc = isAcc ? 0 : (it.allocated !== undefined && it.allocated !== null
+          ? Math.max(0, Math.min(qty, Number(it.allocated) || 0))
+          : (isSys ? qty : 0));
         const totalStock = it.totalStock !== undefined ? (Number(it.totalStock) || 0) : undefined;
-        const stockShortage = it.stockShortage !== undefined ? (Number(it.stockShortage) || 0) : 0;
+        const stockShortage = isAcc ? 0 : (it.stockShortage !== undefined ? (Number(it.stockShortage) || 0) : 0);
+        const ckDt = extractDateFromCkList(explicitCks);
+        const sysDates = alloc > 1e-9 ? ((ckDt || dt) ? [ckDt || dt] : []) : [];
+        const statusTag = cleanStr(it.statusTag || '');
+        const customRemark = it.customRemark !== undefined
+          ? collapseWs(it.customRemark)
+          : (statusTag === '入库部分出库开手工单' ? '入库部分出库开手工单' : '');
         return {
           uid: makeUid(),
           seq: String(it.seq || ''),
@@ -1882,12 +1912,15 @@
           purpose: collapseWs(it.purpose),
           boxMark: collapseWs(it.boxMark),
           normBox: normalizeBoxMark(it.boxMark),
+          itemKind: isAcc ? 'accessory' : (cleanStr(it.itemKind || '')),
+          statusTag,
           hasStockOnScreen: isSys,
-          allocated: isSys ? qty : 0,
-          ckNos: [],
-          sysDates: isSys && dt ? [dt] : [],
-          requester: person,
-          manualOverride: false
+          allocated: alloc,
+          ckNos: isAcc ? [] : explicitCks,
+          sysDates,
+          requester: collapseWs(it.requester) || person,
+          customRemark,
+          manualOverride: Boolean(it.manualOverride || isAcc || statusTag === '入库部分出库开手工单' || explicitCks.length > 0)
         };
       })
     };
@@ -1913,8 +1946,8 @@
 
     const res = upsertDocument(docObj, { liveStockSync: true });
     const status = await getDocStatus(docObj.sourceFile, docObj.sheetName, docObj.reqNo);
-    const actText = res.action === 'added' ? '自动新增入账' : '实时增量更新';
-    state.lastSyncSummary = `⚡ P9 核对已${actText}《${docObj.sourceFile}》（共 ${status.totalItems} 项：系统单 ${status.sysCnt}［已填${status.filledCkCnt}/待填${status.pendingCkCnt}］ · 手工单 ${status.manualCnt}${res.upgradedCnt ? ` · 现存量转在账 +${res.upgradedCnt}` : ''}${res.downgradedCnt ? ` · 转手工单 ${res.downgradedCnt}` : ''}）`;
+    const actText = res.action === 'added' ? '新增入账' : '增量更新';
+    state.lastSyncSummary = `⚡ P9 已${actText}《${docObj.sourceFile}》（共 ${status.totalItems} 项：系统单 ${status.sysCnt}［已填${status.filledCkCnt}/待填${status.pendingCkCnt}］ · 手工单 ${status.manualCnt}${status.accCnt ? ` · 配件 ${status.accCnt}` : ''}${res.upgradedCnt ? ` · 转在账 +${res.upgradedCnt}` : ''}${res.downgradedCnt ? ` · 转手工 ${res.downgradedCnt}` : ''}）`;
     persistLedger();
     if (lastMountContainer && lastMountContainer.isConnected) {
       renderPanel(lastMountContainer);
@@ -2623,7 +2656,7 @@
     const byCode = new Map(stockIndex.map(e => [e.code, e]));
     for (const doc of state.docs) {
       for (const it of (doc.items || [])) {
-        if (it.materialCode) continue;
+        if (isAccessoryItem(it) || it.materialCode) continue;
         const cands = matchStockCandidates(it, stockIndex);
         const top = cands[0] || null;
         const isUniqueHigh = Boolean(top && (top.score === 100 || (top.score === 85 && (cands.length === 1 || cands[1].score < 85))));
@@ -2934,9 +2967,10 @@
             <span style="font-weight:700;">附加问题/异常标注（选填）</span>
             <input id="oer-issue" type="text" value="${U.escHtml(it.customIssue || '')}" placeholder="如：待财务复核 / 紧急借用" style="height:33px;padding:0 9px;border:1px solid #cbd5e1;border-radius:7px;" />
           </label>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
             <button type="button" id="oer-set-sys" class="btn-sm" style="background:#dcfce7;color:#166534;border-color:#86efac;">设为全额系统出库</button>
             <button type="button" id="oer-set-manual" class="btn-sm" style="background:#fee2e2;color:#991b1b;border-color:#fca5a5;">设为手工单 (0)</button>
+            <button type="button" id="oer-set-acc" class="btn-sm" style="background:#f3e8ff;color:#6b21a8;border-color:#d8b4fe;${isAccessoryItem(it) ? 'font-weight:800;box-shadow:inset 0 0 0 1.5px #7e22ce;' : ''}">🟣 设为配件</button>
           </div>
         </div>
         <div style="padding:11px 16px;background:#f8fafc;border-top:1px solid #e2e8f0;display:flex;justify-content:space-between;align-items:center;gap:8px;">
@@ -2957,12 +2991,24 @@
     const dtIn = overlay.querySelector('#oer-dates');
     const qtyIn = overlay.querySelector('#oer-qty');
     const allocIn = overlay.querySelector('#oer-alloc');
+    const accBtn = overlay.querySelector('#oer-set-acc');
+    let draftAcc = isAccessoryItem(it);
+    const syncAccVisual = () => {
+      accBtn.style.fontWeight = draftAcc ? '800' : '';
+      accBtn.style.boxShadow = draftAcc ? 'inset 0 0 0 1.5px #7e22ce' : '';
+    };
 
     overlay.querySelector('#oer-set-sys').onclick = () => {
+      draftAcc = false; syncAccVisual();
       allocIn.value = qtyIn.value || fmtNum(it.qty);
       if (!dtIn.value.trim()) dtIn.value = doc.reqDate || U.localTodayStr();
     };
     overlay.querySelector('#oer-set-manual').onclick = () => {
+      draftAcc = false; syncAccVisual();
+      allocIn.value = '0'; ckIn.value = ''; dtIn.value = '';
+    };
+    accBtn.onclick = () => {
+      draftAcc = true; syncAccVisual();
       allocIn.value = '0'; ckIn.value = ''; dtIn.value = '';
     };
     overlay.querySelector('#oer-pick-code').onclick = () => {
@@ -2974,6 +3020,7 @@
         if (!overlay.querySelector('#oer-name').value.trim() && entry.name) overlay.querySelector('#oer-name').value = entry.name;
         if (!overlay.querySelector('#oer-spec').value.trim() && entry.spec) overlay.querySelector('#oer-spec').value = entry.spec;
         if (entry.totalQty > 0 && !(parseNumber(allocIn.value) > 0)) {
+          draftAcc = false; syncAccVisual();
           allocIn.value = qtyIn.value || fmtNum(it.qty);
           if (!dtIn.value.trim()) dtIn.value = doc.reqDate || U.localTodayStr();
         }
@@ -2992,7 +3039,7 @@
       if (newQty !== null && newQty >= 0) it.qty = newQty;
       let alloc = parseNumber(allocIn.value);
       if (alloc === null) alloc = cks.length ? it.qty : 0;
-      if (cks.length > 0 && alloc <= 0) alloc = it.qty;
+      if (cks.length > 0 && alloc <= 0) { alloc = it.qty; draftAcc = false; }
       it.materialCode = normalizeCode(overlay.querySelector('#oer-code').value);
       it.materialName = collapseWs(overlay.querySelector('#oer-name').value);
       it.spec = collapseWs(overlay.querySelector('#oer-spec').value);
@@ -3003,10 +3050,12 @@
       it.departmentOverride = collapseWs(overlay.querySelector('#oer-dept').value);
       it.customRemark = collapseWs(overlay.querySelector('#oer-rem').value);
       it.customIssue = collapseWs(overlay.querySelector('#oer-issue').value);
-      it.ckNos = cks;
-      it.allocated = Math.max(0, Math.min(it.qty, alloc));
-      it.hasStockOnScreen = it.allocated > 0;
-      it.sysDates = it.allocated > 0 ? (dates.length ? dates : (doc.reqDate ? [doc.reqDate] : [])) : [];
+      it.itemKind = draftAcc ? 'accessory' : '';
+      it.statusTag = draftAcc ? '配件' : (it.statusTag === '配件' ? '' : (it.statusTag || ''));
+      it.ckNos = draftAcc ? [] : cks;
+      it.allocated = draftAcc ? 0 : Math.max(0, Math.min(it.qty, alloc));
+      it.hasStockOnScreen = !draftAcc && it.allocated > 0;
+      it.sysDates = (!draftAcc && it.allocated > 0) ? (dates.length ? dates : (doc.reqDate ? [doc.reqDate] : [])) : [];
       it.requester = collapseWs(overlay.querySelector('#oer-req').value) || '未填';
       it.manualOverride = true;
       rebuildViews();
@@ -3272,6 +3321,7 @@
       if (colIdx === 1 && meta.dateColor) return meta.dateColor;
       if (colIdx === 4 && meta.statusColor) return meta.statusColor;
       if (colIdx === 5) {
+        if (val === '配件') return 'purple';
         if (val === '手工单') return 'red';
         if (val === '待填单号') return 'teal';
         if (meta.statusColor === 'yellow') return 'yellow';
@@ -3281,6 +3331,7 @@
     } else if (tabKey === 'fileSummary') {
       if (colIdx === 1 && meta.dateColor) return meta.dateColor;
       if (colIdx === 5 && meta.statusColor) return meta.statusColor;
+      if (colIdx === 6 && val === '配件') return 'purple';
       if (colIdx === 6 && val === '手工单') return 'red';
       if (colIdx === 6 && val === '待填单号') return 'teal';
       if (colIdx === 14 && meta.issueColor) return meta.issueColor;
@@ -3426,6 +3477,7 @@
         if (natureFilter === 'YELLOW' && (!meta || meta.statusColor !== 'yellow')) return false;
         if (natureFilter === 'ORANGE' && (!meta || meta.statusColor !== 'orange')) return false;
         if (natureFilter === 'RED' && (!meta || meta.statusColor !== 'red')) return false;
+        if (natureFilter === 'ACCESSORY' && (!meta || !meta.isAccessory)) return false;
         if (natureFilter === 'RESTOCKED' && (!meta || !meta.isRestocked)) return false;
         if (natureFilter === 'NO_CODE' && (!meta || !meta.isNoCode)) return false;
         if (natureFilter === 'PARTIAL_BOX' && (!meta || !meta.isPartialBox)) return false;
@@ -3584,6 +3636,7 @@
             ${segChip('YELLOW', '已补单', state.suppRows, '#ca8a04')}
             ${segChip('ORANGE', '部分出库', state.partialRows, '#ea580c')}
             ${segChip('RED', '手工单', state.manualRows, '#dc2626')}
+            ${segChip('ACCESSORY', '配件', state.accessoryRows || 0, '#9333ea')}
             ${segChip('RESTOCKED', '可补', state.restockedRows || 0, '#2563eb', 'blue')}
             ${segChip('NO_CODE', '无编码', state.noCodeRows || 0, '#d97706', 'amber')}
             ${segChip('PARTIAL_BOX', '混合箱', state.partialBoxRows || 0, '#f97316')}
@@ -3826,6 +3879,7 @@
     },
     openP9SaveModal,
     openAutoCodeModal,
+    openStockCodePicker,
     buildStockSearchIndex,
     matchStockCandidates,
     syncP9PayloadAuto,
@@ -3846,6 +3900,7 @@
         detailCount: state.realDetailCount,
         pendingCkRows: state.pendingCkRows,
         manualRows: state.manualRows,
+        accessoryRows: state.accessoryRows || 0,
         noCodeRows: state.noCodeRows || 0,
         restockedRows: state.restockedRows || 0,
         restockedDocCount: state.restockedDocCount || 0,

@@ -987,6 +987,7 @@ function walkJs(dir) {
     grabFn('normPrMatName'),
     grabFn('getPrKey'),
     grabFn('getPrResolvedDate'),
+    grabFn('getPrEffectiveOutDate'),
     grabFn('daysBetweenIso'),
     grabFn('doesPrMatchItem'),
     grabFn('buildPrLookup'),
@@ -1000,11 +1001,12 @@ function walkJs(dir) {
     grabFn('formatDateFilterLabel'),
     grabFn('classifyPrItemWhCat'),
     grabFn('buildPrSlipGroups'),
+    grabFn('setPrSlipOutDate'),
     grabFn('toggleSplitPrSlip'),
     grabFn('computeDeliverySummary'),
     grabFn('fmtRegPlusCarryText'),
     grabFn('buildDeliveryReportText'),
-    `this.api = { classifyPrItemWhCat, buildPrSlipGroups, toggleSplitPrSlip, computeDeliverySummary, buildDeliveryReportText };`
+    `this.api = { classifyPrItemWhCat, buildPrSlipGroups, setPrSlipOutDate, toggleSplitPrSlip, computeDeliverySummary, buildDeliveryReportText };`
   ].join('\n');
 
   const mkHarness = (docsByDate, prHjf = [], prKps = [], steelSet = new Set(), excludedMap = new Map()) => {
@@ -1012,8 +1014,8 @@ function walkJs(dir) {
       items: { hjf: prHjf, ost_vnext: [], kps: prKps },
       loaded: { hjf: true, ost_vnext: true, kps: true },
       byDesk: {
-        hjf_ost: { manualBinds: {}, manualUnbinds: {}, heldDocs: {}, splitSlips: {}, recentActions: [] },
-        kps_bjl_ckm: { manualBinds: {}, manualUnbinds: {}, heldDocs: {}, splitSlips: {}, recentActions: [] }
+        hjf_ost: { manualBinds: {}, manualUnbinds: {}, heldDocs: {}, splitSlips: {}, prOutDates: {}, recentActions: [] },
+        kps_bjl_ckm: { manualBinds: {}, manualUnbinds: {}, heldDocs: {}, splitSlips: {}, prOutDates: {}, recentActions: [] }
       }
     };
     const rawState = { docs: docsByDate };
@@ -1021,7 +1023,11 @@ function walkJs(dir) {
       Set, Map, Array, Object, String, Number, Boolean, RegExp, Date, Math,
       prState,
       rawState,
-      normIsoDateAny: (v) => String(v || '').trim(),
+      normIsoDateAny: (v) => {
+        const s = String(v || '').trim();
+        const m = s.match(/(\d{4})[.\-\/年](\d{1,2})[.\-\/月](\d{1,2})/);
+        return m ? `${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}` : s;
+      },
       isFiveGasItem: (name) => /氧气|乙炔|氩气|二氧化碳|氮气/.test(String(name || '')),
       isPrExcludedForDeskA: (code, wh, loc) => {
         if (loc && ['6-07', '6-08', '6K13', '9'].includes(String(loc).trim().toUpperCase())) return true;
@@ -1137,7 +1143,28 @@ function walkJs(dir) {
   assert.strictEqual(sB.stats.parts.prHold, 1);
   assert.strictEqual(sB.stats.parts.total, 1, 'Desk B KPS must use identical Scheme B deduction');
 
-  console.log('[Iron 15/15] Scheme B PR-delivery (wh+loc, Desk A/B, unopened ignored, splitSlips, cross-day -1/+1, remarks) PASSED');
+  // 场景 6：领料单日期 2027-01-01、实际出库/入单 2027-01-02 → 默认按 2027-01-02 扣减且可手改至 2027-01-03，不污染原领料日期
+  const prOutShift = [
+    { id: 'os1', sig: 'sos1', status: 'pending', createdAt: '2027/1/2 09:30:00', row: { date: '2027-01-01', dept: '调度中心', warehouse: '综合仓', code: '0500991', name: '手套', qty: 2 } },
+    { id: 'os2', sig: 'sos2', status: 'pending', createdAt: '2027/1/2 09:35:00', row: { date: '2027-01-01', dept: '调度中心', warehouse: '综合仓', code: '0500992', name: '胶带', qty: 3 } }
+  ];
+  const outDocs = [
+    { src: 'hjf', docNo: 'CK-0102', date: '2027-01-02', dept: '调度中心', items: [{ catId: 'gen_3', catLabel: 'P2', dept: '调度中心', wh: '综合仓', code: '0500991', name: '手套', qty: 2, unit: '双', loc: 'P2', rem: '' }] },
+    { src: 'hjf', docNo: 'CK-0103', date: '2027-01-03', dept: '调度中心', items: [{ catId: 'gen_3', catLabel: 'P2', dept: '调度中心', wh: '综合仓', code: '0500991', name: '手套', qty: 2, unit: '双', loc: 'P2', rem: '' }] }
+  ];
+  const h6 = mkHarness(outDocs, prOutShift);
+  const s6d1 = h6.api.computeDeliverySummary('2027-01-01', 'hjf_ost');
+  const s6d2 = h6.api.computeDeliverySummary('2027-01-02', 'hjf_ost');
+  assert.strictEqual(s6d1.stats.gen_3.prHold, 0, '2027-01-01 req entered on 01-02 must NOT hold 01-01');
+  assert.strictEqual(s6d2.stats.gen_3.prHold, 1, 'must hold 2027-01-02 by createdAt');
+  assert.strictEqual(s6d2.prHeldSlips[0].reqDate, '2027-01-01', 'must keep reqDate=01-01 for display hint');
+  assert.strictEqual(s6d2.prHeldSlips[0].outDate, '2027-01-02');
+  h6.api.setPrSlipOutDate('hjf_ost', s6d2.prHeldSlips[0].items, '2027-01-03', s6d2.prHeldSlips[0].slipKey);
+  assert.strictEqual(h6.api.computeDeliverySummary('2027-01-02', 'hjf_ost').stats.gen_3.prHold, 0, 'shift to 01-03 must release 01-02');
+  assert.strictEqual(h6.api.computeDeliverySummary('2027-01-03', 'hjf_ost').stats.gen_3.prHold, 1, 'shift to 01-03 must hold 01-03');
+  assert.strictEqual(prOutShift[0].row.date, '2027-01-01', 'must never mutate source requisition row.date');
+
+  console.log('[Iron 15/15] Scheme B PR-delivery (wh+loc, Desk A/B, unopened ignored, splitSlips, cross-day -1/+1, outDate shift, remarks) PASSED');
 }
 
 // 16. 气体/不在帐总账与待打行内可编辑 + 待打直入总账 + 删除无刷新不重置滚动条/拖拽位置
@@ -1242,6 +1269,7 @@ function walkJs(dir) {
     grabFn17('normPrMatName'),
     grabFn17('getPrKey'),
     grabFn17('getPrResolvedDate'),
+    grabFn17('getPrEffectiveOutDate'),
     grabFn17('daysBetweenIso'),
     grabFn17('doesPrMatchItem'),
     grabFn17('buildPrLookup'),
@@ -2209,9 +2237,14 @@ function walkJs(dir) {
   const olSrc = fs.readFileSync('modules/ost_ledger_v41.js', 'utf8');
   const ostSrc = fs.readFileSync('modules/mod_ost.js', 'utf8');
   const idxHtml = fs.readFileSync('index.html', 'utf8');
-  assert.ok(idxHtml.includes('ost_ledger_v41.js?v=20270101a'), 'index.html must bump ost_ledger_v41.js to 20270101a');
-  assert.ok(idxHtml.includes('mod_ost.js?v=20270101a'), 'index.html must bump mod_ost.js to 20270101a');
+  assert.ok(idxHtml.includes('ost_ledger_v41.js?v=20270102a'), 'index.html must bump ost_ledger_v41.js to 20270102a');
+  assert.ok(idxHtml.includes('mod_ost.js?v=20270102a'), 'index.html must bump mod_ost.js to 20270102a');
   assert.ok(ostSrc.includes("restock && state.subTab !== 'ledger'"), 'mod_ost must hide duplicate restock pill on ledger tab');
+  assert.ok(ostSrc.includes('p9DraftRows') && ostSrc.includes('id="o-p9-commit-ledger"') && ostSrc.includes('class="p9-head-row"') && ostSrc.includes('class="p9-strip"'), 'mod_ost must render compact 2-row editable staging workbench');
+  const auditFnSlice = ostSrc.slice(ostSrc.indexOf('async function auditRequisitionFile'), ostSrc.indexOf('async function recheckCachedP9WithStock'));
+  assert.ok(!auditFnSlice.includes('syncP9PayloadAuto'), 'auditRequisitionFile must land in staging draft and NOT auto-commit into permanent ledger');
+  assert.ok(ostSrc.includes("accessory:      { label: '配件'") && ostSrc.includes('openP9DraftAutoCodeModal') && ostSrc.includes('openP9BatchCkModal'), 'mod_ost must support 配件 status, draft auto-code, and batch CK modal');
+  assert.ok(olSrc.includes('function isAccessoryItem') && olSrc.includes("segChip('ACCESSORY', '配件'") && olSrc.includes('id="oer-set-acc"') && olSrc.includes('openStockCodePicker,'), 'ost_ledger_v41 must support independent 配件 status and export openStockCodePicker');
 
   assert.ok(olSrc.includes('class="ol-head-row"') && olSrc.includes('class="ol-nav-row"') && olSrc.includes('class="ol-strip"'), 'ost_ledger_v41 must use unified 3-row layout');
   assert.ok(!olSrc.includes('id="ol-kpi-restocked"'), 'redundant giant KPI cards must be removed');
@@ -2270,7 +2303,7 @@ function walkJs(dir) {
   const noneHits = OL.matchStockCandidates({ materialName: '完全不存在的神秘设备', spec: 'XYZ999' }, idx);
   assert.strictEqual(noneHits.length, 0, 'unrelated item must return empty candidates');
 
-  console.log('[Iron 27/27] OST P9 ledger 3-row redesign & stock code matcher PASSED');
+  console.log('[Iron 27/27] OST P9 staging workbench, 配件 status, 3-row ledger & stock code matcher PASSED');
 }
 
 // 28. 配送明细「请购暂存」一键撤回（同意/算MM-DD/拒绝/解绑/绑定 + 已拒剔除撤回）+ 3.请购「同意日期」全链路（新增/卡片/表格/底表 _intakeDate 同步）
@@ -2278,7 +2311,8 @@ function walkJs(dir) {
   const m16 = fs.readFileSync('modules/mod_16col_yellow.js', 'utf8');
   const idxHtml = fs.readFileSync('index.html', 'utf8');
   const engineSrc = fs.readFileSync('shared_ledger_engine.js', 'utf8');
-  assert.ok(idxHtml.includes('mod_16col_yellow.js?v=20270101b'), 'index.html must bump mod_16col_yellow.js to 20270101b');
+  assert.ok(idxHtml.includes('mod_16col_yellow.js?v=20270101c'), 'index.html must bump mod_16col_yellow.js to 20270101c');
+  assert.ok(m16.includes('class="d-pr-outdate"') && m16.includes('prOutDates:'), 'mod_16col_yellow must expose inline PR outbound date shift');
 
   for (const tok of [
     'recentActions: []',
